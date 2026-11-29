@@ -10,7 +10,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本：0.10.4。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）和 Windows（x64）；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
+**当前版本：0.10.5。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）和 Windows（x64）；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
 
 ---
 
@@ -37,6 +37,12 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 **KTeam 目前不声明完整兼容 AIMP v3.2，也不声明通过 Core-L2 认证。** 生产身份根、收据激活和完整状态迁移等仍未完成。本版新增限作用域的 effect 只读核对及 HTML/邮件宿主回执，不代表所有工具已认证，也不代替业务验收。规范里提到的复验脚本 `verify_v31_vectors.py` 没有随本仓库提供。后续实现按 v3.2 规范逐条核对。标准契约握手、Templates 和 FastJoin 当前明确不可用。
 
 ---
+
+## 0.10.5 有什么
+
+- 两台电脑可在同一私网（含 Tailscale 的 100.x 地址）上配对，并通过一台活动协调端使用共享群：两端都能建群、管理成员和独立发信。
+- 本版只走私网 HTTPS，不包含公网统一中继；派发和执行仍关闭。
+- 已知限制：部分环境下 IPv6 自探测可能超时；个别 Windows 机器上的安全软件可能拦截本机回环连接；历史截断、备份恢复和跨机迁移接口尚未提供。
 
 ## 0.10.4 有什么
 
@@ -177,8 +183,8 @@ Intel Mac 暂不支持。已有 Mac 安装版可通过 KTeam 自己的更新渠�
 
 **Windows（x64）**
 
-- **安装版（推荐）：** 下载 `KTeam-setup-0.10.4.exe` 运行安装，支持自动更新。
-- **便携版：** 下载 `KTeam-portable-0.10.4.exe` 直接运行。新版可从 Releases 下载。
+- **安装版（推荐）：** 下载 `KTeam-setup-0.10.5.exe` 运行安装，支持自动更新。
+- **便携版：** 下载 `KTeam-portable-0.10.5.exe` 直接运行。新版可从 Releases 下载。
 
 Windows 包暂未签名，第一次运行会出现「Windows 已保护你的电脑」，点「更多信息」，再点「仍要运行」即可。
 
@@ -235,6 +241,10 @@ node dist/src/cli.js teams
 正式版本由 GitHub Actions 在 Mac、Windows 构建、跨平台检查和安装包校验全部通过后自动发布；失败时保留草稿。
 
 ## 版本日志
+
+### v0.10.5
+
+跨机器共享群的第一阶段改动见上方[0.10.5 有什么](#0105-有什么)。
 
 ### v0.10.4
 
