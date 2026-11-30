@@ -11,6 +11,8 @@ import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
+import {AssistantDaily} from '../src/service/assistant-daily.js';
+import {defaultDaily} from '../src/protocol/assistant-daily.js';
 import {dailyBriefCard,dailyBriefMessage,dailyBriefPublisher,dailyMessageNotice} from '../src/service/assistant-daily-delivery.js';
 import {projectMessage} from '../src/service/conversation-pages.js';
 import {validateA2uiMessages} from '../runtime-core/src/a2ui/decoder.js';
@@ -19,6 +21,54 @@ import {TeamCoordinator} from '../src/service/coordination.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {startHost} from '../src/service/server.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
+
+test('a calendar-only meeting reminder reaches the private assistant transcript through the real broker',async()=>{
+ const upstream=await realUpstreams();
+ const root=join(upstream.root,'host'),modelRoot=join(upstream.root,'model');
+ mkdirSync(root,{mode:0o700});
+ mkdirSync(modelRoot,{mode:0o700});
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ process.env.KTEAM_MODEL_CONFIG_DIR=modelRoot;
+ let host:Awaited<ReturnType<typeof startHost>>|undefined;
+ let store:TeamStore|undefined;
+ let daily:AssistantDaily|undefined;
+ try{
+  const core=await sharedRuntime(),config=await core.loadConfig();
+  config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:1/v1'};
+  config.models.fixture={provider:'openai',model:'calendar-fixture'};
+  config.defaultModelId='fixture';
+  writeFileSync(join(modelRoot,'config.json'),JSON.stringify(config),{mode:0o600});
+  const options=upstream.upstream.options;
+  initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl,brokerTokenFile:join(root,'broker-token'),kswarmTokenFile:join(root,'kswarm-token')});
+  writeFileSync(join(root,'broker-token'),options.brokerToken,{mode:0o600});
+  writeFileSync(join(root,'kswarm-token'),options.kswarmToken,{mode:0o600});
+  host=await startHost({root,upstream:options});
+  const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+  const {roomId,botId}=await api.ensureAssistant();
+  store=new TeamStore(root);
+  const source={kind:'yzj-calendar' as const,id:'calendar',account:'fixture',revision:'1',label:'样例日历'};
+  const now=Date.now(),start=now+9*60000,end=start+30*60000;
+  const meeting={source,id:'calendar-entry',title:'样例产品周会',detail:'私有备注',observedAt:now,urgent:false,deadline:start,calendarEnd:end,calendarBusy:true};
+  store.setState('assistant-daily-plan',{revision:1,changedAt:now,skips:[],config:{...defaultDaily('Asia/Shanghai'),sources:[source]}});
+  const publish=dailyBriefPublisher(upstream.upstream,store,new TeamCoordinator(upstream.upstream,store,host.epoch),()=>({roomId,botId}),host.epoch);
+  daily=new AssistantDaily(store,{catalog:async()=>({sources:[source],yzjAvailable:true}),current:async()=>true,
+   scan:async()=>({items:[meeting],partial:false}),original:async()=>({url:undefined}),newsSource:async()=>assert.fail('not a news plan'),
+  },()=>roomId,()=>now,async()=>{},publish);
+  daily.start();
+  await daily.refresh();
+  await daily.refresh();
+  const history=await api.conversationHistory({roomId,tail:true});
+  const reminders=history.messages.filter((message:{text?:string})=>message.text?.includes('会议即将开始'));
+  assert.equal(reminders.length,1);
+  assert.match(reminders[0]!.text,/样例产品周会/);
+  assert.doesNotMatch(reminders[0]!.text,/私有备注/);
+ }finally{
+  await daily?.close();
+  store?.close();
+  await host?.close();
+  await upstream.close();
+ }
+});
 
 test('conversation drafts reach the authenticated desktop bridge and persist only after user confirmation',async()=>{
  const upstream=await realUpstreams();

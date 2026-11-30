@@ -5,7 +5,7 @@ import {nativeTurn,sharedRuntime} from '../runtime/native.js';
 import {invitationContext,messageCalendarDate,type CalendarContext} from './assistant-calendar-context.js';
 import {calendarWindow} from '../runtime/calendar.js';
 import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,defaultDaily,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailySource} from '../protocol/assistant-daily.js';
-import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
+import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
 import {dailyKinds,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyMessage,isDailyRecentChats,recentGroupsInterval,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
 import type {TeamStore} from './team-store.js';
 import {AssistantWatch} from './assistant-watch.js';
@@ -15,6 +15,7 @@ const planKey='assistant-daily-plan';
 const sourcePrefix='assistant-daily-source:';
 const briefPrefix='assistant-daily-brief:';
 const messageNoticeKey='assistant-daily-message-notice';
+const meetingReminderKey='assistant-daily-meeting-reminders';
 const yzjLoginNoticeKey='assistant-daily-yzj-login-notice';
 const messageNoticeWindow=recentGroupsInterval+60000;
 const messageCatchupWindow=60*60000;
@@ -25,9 +26,12 @@ const briefSourceRetryInterval=2*60000;
 const maxAge=24*3600000;
 const checkInterval=10*60000;
 const mailCheckInterval=60*60000;
+const calendarCheckInterval=5*60000;
+const meetingReminderLead=15*60000;
 function periodicSourceInterval(source:DailySource){
  if(source.kind==='mail')return mailCheckInterval;
  if(isDailyMessage(source))return recentGroupsInterval;
+ if(isDailyCalendar(source))return calendarCheckInterval;
 }
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
 const dailyMessageKey=(item:DailyItem)=>sha(JSON.stringify([dailySourceKey(item.source),item.messageAttention]));
@@ -52,6 +56,7 @@ interface Brief {
 }
 type PublishBrief=(input:BriefDelivery)=>Promise<string>;
 type MessageNoticeState={version?:1;seen:Record<string,number>;receipt?:{id:string;status:'attempted'|'sent'|'unconfirmed';messageId?:string}};
+type MeetingReminderReceipt={start:number;titleKey:string;status:'attempted'|'sent'|'unconfirmed';messageId?:string};
 type YzjLoginNotice={id:string;roomId:string;status:'attempted'|'sent'|'unconfirmed';messageId?:string};
 type YzjLogin=Awaited<ReturnType<AssistantDailySources['checkYzjSources']>>['login'];
 interface Scan {
@@ -418,8 +423,53 @@ export class AssistantDaily {
     }
    });
   }
+  await this.deliverMeetingReminders(plan,guard,controller.signal);
   await this.deliverBriefs(plan,guard,controller.signal);
   await this.deliverMessageNotice(plan,guard,controller.signal);
+ }
+ private async deliverMeetingReminders(plan:Plan,guard:()=>void,signal:AbortSignal){
+  const roomId=this.assistantRoom();
+  if(!this.publishBrief||!roomId)return;
+  const now=this.now();
+  const scans=this.retained(plan).filter(scan=>isDailyCalendar(scan.coverage.source)&&
+   scan.coverage.state!=='unavailable'&&scan.at>=now-calendarCheckInterval&&plan.config.sources.some(source=>
+    dailySourceKey(source)===dailySourceKey(scan.coverage.source)&&source.revision===scan.coverage.source.revision));
+  const items=scans.flatMap(scan=>scan.items).flatMap(item=>{
+   const start=item.deadline,end=item.calendarEnd;
+   if(item.calendarBusy!==true||start===undefined||end===undefined||!Number.isFinite(start)||!Number.isFinite(end)||
+    end<=start||start<=now||start>now+meetingReminderLead||this.isSnoozed(item,now))return [];
+   return [{item,start,end}];
+  }).sort((a,b)=>a.start-b.start);
+  if(!items.length)return;
+  const receipts=Object.fromEntries(Object.entries(this.store.state<Record<string,MeetingReminderReceipt>>(meetingReminderKey)??{})
+   .filter(([,receipt])=>receipt.start>now-maxAge));
+  const core=await sharedRuntime();
+  for(const {item,start,end} of items){
+   const id='assistant-meeting-'+sha(JSON.stringify([roomId,dailySourceKey(item.source),item.originalId??item.id,start]));
+   const titleKey=sha(JSON.stringify([roomId,item.title.normalize('NFKC').trim().toLowerCase(),start,end]));
+   if(receipts[id]||Object.values(receipts).some(receipt=>receipt.titleKey===titleKey))continue;
+   const body=dailyMeetingReminder(item,start,end,plan.config.timeZone,text=>core.redactSecrets(text).text);
+   if(!body)continue;
+   const assertEligible=async()=>{
+    await this.verifyScope?.();
+    guard();
+    if(this.assistantRoom()!==roomId||this.now()>=start||this.isSnoozed(item,this.now()))
+     throw new KTeamError('daily_brief_scope_changed',409);
+    if(!await this.current(item.source,new Map(),signal))throw new KTeamError('daily_source_changed',409);
+    guard();
+   };
+   try{await assertEligible();}catch{continue;}
+   // Reserve before sending so an ambiguous receipt or restart cannot send it twice.
+   receipts[id]={start,titleKey,status:'attempted'};
+   this.store.setState(meetingReminderKey,receipts);
+   try{
+    const messageId=await this.publishBrief({kind:'meeting-reminder',id,roomId,body,deadline:start,guard:assertEligible});
+    receipts[id]={start,titleKey,status:'sent',messageId};
+   }catch{
+    receipts[id]={start,titleKey,status:'unconfirmed'};
+   }
+   this.store.setState(meetingReminderKey,receipts);
+  }
  }
  private async updateYzjLoginNotice(login:YzjLogin,plan:Plan,guard:()=>void,signal:AbortSignal){
   const roomId=this.assistantRoom(),previous=this.store.state<YzjLoginNotice>(yzjLoginNoticeKey);

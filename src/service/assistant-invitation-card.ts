@@ -1,7 +1,7 @@
 import {normalizeA2uiMessages} from '../../runtime-core/src/a2ui/decoder.js';
 import type {RenderUISection} from '../../runtime-core/src/a2ui/protocol.js';
 import type {AssistantDailyCard} from '../protocol/assistant-daily-card.js';
-import {invitationTimeRange,messageCalendarDate} from './assistant-calendar-context.js';
+import {invitationTimeRange,invitationTitle,messageCalendarDate} from './assistant-calendar-context.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
 
 const weekdayFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'UTC',weekday:'long'});
@@ -14,7 +14,7 @@ export function invitationCardContent(input:{group:string;text:string;source?:st
  const date=hasDate&&at!==undefined?messageCalendarDate(text,at,timeZone):undefined;
  const range=invitationTimeRange(text);
  const times=range?range.start+'–'+range.end:undefined;
- const title=text.match(/(?:^|[：:。！\s])([^：:。！？、，,\s]{2,48}会议)\s*(?:计划|拟定|拟于|定于|将于)/)?.[1]??group;
+ const title=invitationTitle(text,group);
  const location=text.match(/(?:会议地点|开会地点)\s*[:：]?\s*([^。；]{2,100}?)(?=\s*[一二三四五六七八九十]+、|[。；]|$)/)?.[1]?.trim();
  const sections:RenderUISection[]=[
   {kind:'metric',label:'会议日期',value:date?dateFormat.format(new Date(date)):'日期待确认',...(date?{change:weekdayFormat.format(new Date(date))}:{})},

@@ -4,12 +4,79 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
+import {invitationContext} from '../src/service/assistant-calendar-context.js';
 import {yzjRecentGroupsId} from '../src/protocol/assistant-daily-types.js';
 import {dailyTimes,defaultDaily,type DailyItem,type DailySource} from '../src/protocol/assistant-daily.js';
 import {TeamStore} from '../src/service/team-store.js';
 
 const mail:DailySource={kind:'mail',id:'synthetic-mail',label:'fixture@example.test',account:'synthetic-mail',revision:'1'};
 const at='2026-11-23T07:10:00Z';
+test('an abbreviated invitation excludes only an unambiguous calendar match',()=>{
+ const source:DailySource={kind:'yzj-calendar',id:'calendar',label:'样例日历',account:'fixture',revision:'1'};
+ const start=Date.parse('2026-12-01T06:30:00Z'),end=Date.parse('2026-12-01T08:00:00Z');
+ const title='技术与产品评审委员会例会';
+ const attention={kind:'invitation' as const,group:title,text:'12月1日 14:30–16:00，邀请你参加。',at:start-86400000};
+ const item={source,id:'meeting',title:'华星'+title,detail:'',observedAt:start-1000,urgent:false,deadline:start,calendarEnd:end,calendarBusy:true};
+ const check=(items:DailyItem[])=>invitationContext(attention,'2026-12-01',items,false,'Asia/Shanghai').observation;
+ assert.match(check([item]),/这场会议已在日程中/);
+ const other={...item,id:'other',title:'项目审计会议'};
+ const conflict=check([item,other]);
+ assert.match(conflict,/与「项目审计会议」时间冲突/);
+ assert.doesNotMatch(conflict,/华星/);
+ assert.match(check([item,{...other,title:'云峰'+title}]),/华星.*云峰.*时间冲突/);
+ assert.match(check([{...item,calendarEnd:end+60000}]),/时间冲突/);
+});
+
+test('calendar reminders recover before a meeting, honor source consent and suppress ambiguous replays',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-meeting-reminder-'));
+ const store=new TeamStore(root),roomId='assistant-room';
+ const source:DailySource={kind:'yzj-calendar',id:'calendar',label:'样例日历',account:'fixture',revision:'1'};
+ const start=Date.parse('2026-11-30T14:00:00Z'),minute=60000;
+ let now=start-16*minute,available=true,allowed=true;
+ const notices:{body:string;deadline:number}[]=[];
+ store.configure({roomId,kind:'assistant',goal:'',mode:'auto',paused:false,quiet:false,maxRuns:5,dailyCalls:5,revision:0},0);
+ store.setState('assistant-daily-plan',{revision:1,changedAt:now,skips:[],config:{...defaultDaily('UTC'),sources:[source],middayUrgentOnly:true}});
+ const create=()=>new AssistantDaily(store,{
+  catalog:async()=>({sources:[source],yzjAvailable:true}),current:async()=>allowed,
+  original:async()=>({url:undefined}),newsSource:async()=>assert.fail('not a news plan'),
+  scan:async()=>{
+   if(!available)throw Error('calendar unavailable');
+   const meeting={source,id:'meeting',title:'样例产品周会',detail:'私有备注',observedAt:now,urgent:false,
+    deadline:start,calendarEnd:start+30*minute,calendarBusy:true};
+   return {partial:false,items:[meeting,{...meeting,id:'duplicate'},
+    {...meeting,id:'free',title:'空闲日程',calendarBusy:false},
+    {...meeting,id:'past',title:'已开始会议',deadline:start-20*minute}]};
+  },
+ },()=>roomId,()=>now,async()=>{},async notice=>{
+  await notice.guard();
+  assert.equal(notice.kind,'meeting-reminder');
+  notices.push({body:notice.body,deadline:notice.deadline});
+  throw Error('delivery receipt lost');
+ });
+ let daily=create();
+ try{
+  await daily.refresh();
+  now=start-14*minute;
+  allowed=false;
+  await daily.refresh();
+  allowed=true;
+  available=false;
+  await daily.refresh();
+  assert.equal(notices.length,0);
+  available=true;
+  now=start-9*minute;
+  await daily.refresh();
+  assert.equal(notices.length,1);
+  assert.equal(notices[0]!.deadline,start);
+  assert.match(notices[0]!.body,/会议即将开始.*14:00.*14:30.*样例产品周会/s);
+  assert.doesNotMatch(notices[0]!.body,/私有备注|空闲日程|已开始会议/);
+  await daily.close();
+  daily=create();
+  await daily.refresh();
+  assert.equal(notices.length,1);
+ }finally{await daily.close();store.close();rmSync(root,{recursive:true,force:true});}
+});
+
 test('confirmed Yunzhijia sign-out sends one private reconnect reminder until login recovers',async()=>{
  const root=mkdtempSync(join(tmpdir(),'kteam-daily-login-notice-'));
  const store=new TeamStore(root),roomId='assistant-room';
