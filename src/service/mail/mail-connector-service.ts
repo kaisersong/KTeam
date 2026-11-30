@@ -6,6 +6,7 @@ import { requireMailUser,type MailAccountRecord,type MailStore } from './mail-ac
 import { ImapMailReader,type MailReader } from './mail-imap-reader.js';
 import { OAuthMailReader } from './mail-oauth-reader.js';
 import { MailSmtpSender,type MailSender } from './mail-smtp-sender.js';
+import { loadMailOAuthApps,type MailOAuthApps } from './mail-oauth-apps.js';
 import { MailOAuthFlow } from './mail-oauth-flow.js';
 import type {MailCapabilityAccount} from '../../protocol/mail-capability.js';
 export function mailError(error:unknown):Error {
@@ -15,11 +16,13 @@ export function mailError(error:unknown):Error {
  if(/timeout|timed.out/i.test(message))return Error('mail_timeout');return Error('mail_network_error');
 }
 const accountId=(provider:string,email:string,host:string,port:number)=>createHash('sha256').update(JSON.stringify([provider,email.toLowerCase(),host.toLowerCase(),port])).digest('hex').slice(0,32);
-interface Dependencies {store:MailStore;reader?:MailReader;sender?:MailSender;openExternal(url:string):Promise<void>;fetch?:typeof fetch}
+interface Dependencies {store:MailStore;reader?:MailReader;sender?:MailSender;openExternal(url:string):Promise<void>;fetch?:typeof fetch;oauthApps?:MailOAuthApps}
 export class MailConnectorService {
  private readonly reader:MailReader;private readonly sender:MailSender;private readonly oauthReader:OAuthMailReader;private readonly oauth:MailOAuthFlow;
+ private readonly oauthApps:MailOAuthApps;
  private readonly generation=new Map<string,number>();private readonly status=new Map<string,{status:MailAccountDto['status'];errorCode?:MailAccountDto['errorCode']}>();private disposed=false;
  constructor(private readonly deps:Dependencies){
+  this.oauthApps=deps.oauthApps??loadMailOAuthApps();
   this.oauthReader=new OAuthMailReader({fetch:deps.fetch,onRefresh:(a,token)=>{if(!deps.store.rotateRefreshToken)throw Error('mail_store_unavailable');deps.store.rotateRefreshToken(a.id,a.revision,a.auth.kind==='oauth'?a.auth.refreshToken:'',token,'scheduler');}});
   const imap=new ImapMailReader();this.reader=deps.reader??{test:a=>a.auth.kind==='oauth'?this.oauthReader.test(a):imap.test(a),search:(a,i)=>a.auth.kind==='oauth'?this.oauthReader.search(a,i):imap.search(a,i),read:(a,i)=>a.auth.kind==='oauth'?this.oauthReader.read(a,i):imap.read(a,i),close:id=>{imap.close(id);this.oauthReader.close(id);}};
   const smtp=new MailSmtpSender();this.sender=deps.sender??{send:(a,i,assert)=>a.auth.kind==='oauth'?this.oauthReader.send(a,i,assert):smtp.send(a,i,assert),close:id=>smtp.close(id)};
@@ -82,7 +85,16 @@ export class MailConnectorService {
  }
  getSendReceipt(requestId:string,source:MailRequestSource){requireMailUser(source);return this.deps.store.getSendReceipt?.(requestId);}
  getOAuthState(){return this.oauth.getState();}
- beginOAuth(raw:MailOAuthInput,source:MailRequestSource){requireMailUser(source);const input=MAIL_OAUTH_INPUT_SCHEMA.parse(raw);if(input.accountId&&this.account(input.accountId,'user').revision!==input.expectedRevision)throw Error('mail_stale_account');return this.oauth.start(input,'user');}
+ getOAuthAvailability(){return {gmail:!!this.oauthApps.gmail,outlook:!!this.oauthApps.outlook};}
+ beginOAuth(raw:MailOAuthInput,source:MailRequestSource){
+  requireMailUser(source);
+  const {clientId,clientSecret,...input}=MAIL_OAUTH_INPUT_SCHEMA.parse(raw);
+  const official=this.oauthApps[input.provider];
+  const credentials=official??(clientId?{clientId,clientSecret}:undefined);
+  if(!credentials||(official&&(clientId!==undefined||clientSecret!==undefined)))throw Error('mail_invalid_input');
+  if(input.accountId&&this.account(input.accountId,'user').revision!==input.expectedRevision)throw Error('mail_stale_account');
+  return this.oauth.start({...input,...credentials},'user');
+ }
  cancelOAuth(operationId:string|undefined,source:MailRequestSource){requireMailUser(source);return this.oauth.cancel(operationId,'user');}
  dispose():void{this.disposed=true;this.oauth.dispose();this.reader.close();this.sender.close();this.oauthReader.close();}
 }

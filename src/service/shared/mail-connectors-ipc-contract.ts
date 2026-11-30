@@ -1,7 +1,7 @@
 import { z } from 'zod';
 export const MAIL_PROVIDER_SCHEMA=z.enum(['qq','netease163','gmail','outlook','imap']);
 export type MailProvider=z.infer<typeof MAIL_PROVIDER_SCHEMA>;
-export const MAIL_ERROR_CODES=['mail_user_only','mail_secure_storage_unavailable','mail_store_unavailable','mail_auth_failed','mail_network_error','mail_timeout','mail_invalid_input','mail_stale_account','mail_account_not_found','mail_account_changed','mail_assistant_access_denied','mail_message_changed','mail_message_not_found','mail_authorization_cancelled','mail_authorization_failed','mail_authorization_busy','mail_needs_reconnect','mail_read_limit','mail_send_denied','mail_send_unknown','mail_send_conflict','mail_send_reauthorize','mail_send_rejected','mail_send_limit'] as const;
+export const MAIL_ERROR_CODES=['mail_user_only','mail_secure_storage_unavailable','mail_store_unavailable','mail_auth_failed','mail_network_error','mail_timeout','mail_invalid_input','mail_stale_account','mail_account_not_found','mail_account_changed','mail_assistant_access_denied','mail_message_changed','mail_message_not_found','mail_authorization_cancelled','mail_authorization_failed','mail_authorization_busy','mail_authorization_port_in_use','mail_needs_reconnect','mail_read_limit','mail_send_denied','mail_send_unknown','mail_send_conflict','mail_send_reauthorize','mail_send_rejected','mail_send_limit'] as const;
 export const MAIL_ERROR_SCHEMA=z.enum(MAIL_ERROR_CODES);
 export type MailErrorCode=z.infer<typeof MAIL_ERROR_SCHEMA>;
 const id=z.string().regex(/^[a-f0-9]{32}$/), revision=z.number().int().nonnegative();
@@ -12,7 +12,13 @@ export type MailAccountDto=z.infer<typeof MAIL_ACCOUNT_SCHEMA>;
 export const MAIL_CONNECT_SCHEMA=z.object({provider:z.enum(['qq','netease163','imap']),email,password:secret,host:host.optional(),port:z.number().int().min(1).max(65535).optional(),allowSend:z.boolean(),smtpHost:host.optional(),smtpPort:z.number().int().min(1).max(65535).optional(),expectedRevision:revision}).strict();
 export type MailConnectInput=z.infer<typeof MAIL_CONNECT_SCHEMA>;
 export const MAIL_ACCOUNT_REQUEST_SCHEMA=z.object({id,expectedRevision:revision.min(1)}).strict();
-export const MAIL_OAUTH_INPUT_SCHEMA=z.object({provider:z.enum(['gmail','outlook']),clientId:z.string().trim().min(3).max(512).regex(/^[A-Za-z0-9._-]+$/),clientSecret:secret.optional(),allowSend:z.boolean(),expectedRevision:revision,accountId:id.optional()}).strict();
+// Desktop OAuth app registrations use this exact loopback callback.
+export const MAIL_OAUTH_REDIRECT_URI='http://127.0.0.1:48176/oauth/callback';
+export const MAIL_OAUTH_CREDENTIALS_SCHEMA=z.object({
+ clientId:z.string().trim().min(3).max(512).regex(/^[A-Za-z0-9._-]+$/),
+ clientSecret:secret.optional(),
+}).strict();
+export const MAIL_OAUTH_INPUT_SCHEMA=MAIL_OAUTH_CREDENTIALS_SCHEMA.partial().extend({provider:z.enum(['gmail','outlook']),allowSend:z.boolean(),expectedRevision:revision,accountId:id.optional()});
 export type MailOAuthInput=z.infer<typeof MAIL_OAUTH_INPUT_SCHEMA>;
 export const MAIL_OAUTH_STATE_SCHEMA=z.object({phase:z.enum(['idle','waiting','exchanging','connected','failed','cancelled','timed_out']),operationId:z.string().uuid().optional(),errorCode:MAIL_ERROR_SCHEMA.optional()}).strict();
 export type MailOAuthState=z.infer<typeof MAIL_OAUTH_STATE_SCHEMA>;

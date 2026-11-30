@@ -27,3 +27,10 @@ test('credential storage copy names both system stores',()=>{
  assert.match(models,/<option value="keychain">系统凭据（Mac 钥匙串 \/ Windows 凭据管理器）<\/option>/);
  assert.doesNotMatch(models,/>Mac 钥匙串</);
 });
+
+test('mail settings gate OAuth credential inputs and submission on host availability',()=>{
+ const panel=readFileSync('desktop/renderer/src/mail-connectors.tsx','utf8');
+ assert.match(panel,/officialOAuth=data\?\.oauthAvailability\?\.\[selected\?\.provider\]===true/);
+ assert.match(panel,/officialOAuth\?\{\}:\{clientId:draft\.clientId,\.\.\.\(draft\.clientSecret\?/);
+ assert.match(panel,/\{!officialOAuth&&<><label>Client ID[\s\S]*?<label>Client Secret[\s\S]*?<\/label><\/>\}/);
+});
