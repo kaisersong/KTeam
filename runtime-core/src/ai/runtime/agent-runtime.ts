@@ -609,7 +609,7 @@ export class AgentRuntime {
               ...toolExecutionContext,
               prepareToolApproval:this.toolApprovalPort?async value=>{const batch=this.session.getToolBatch()!;const approved=await this.toolApprovalPort!.prepare({batchId:batch.id,index:toolBatchCompletedCount(batch),...value});this.session.setToolBatch({...batch,state:'executing',approvalId:undefined});await checkpointBatch();return approved;}:undefined,
               retainToolOutput: content => {
-                if(toolCall.name==='read_runtime_output'||!this.spillDir||content.length<=2000||Buffer.byteLength(content)>32*1024*1024)return;
+                if(['read_runtime_output','read_connected_obsidian'].includes(toolCall.name)||!this.spillDir||content.length<=2000||Buffer.byteLength(content)>32*1024*1024)return;
                 const snapshot=this.session.exportSnapshot(),saved=truncateToolResult(content,0,{sessionId:snapshot.sessionId,toolCallId:toolCall.id,runId:spillRunId,spillDir:this.spillDir??join(snapshot.cwd,'.kteam','spill')});
                 if(!saved.spillPath)return;
                 onEvent({type:'tool_output_saved',runId:run.runId,invocationId:toolCall.id,toolName:toolCall.name,sessionId:snapshot.sessionId,key:createHash('sha256').update(JSON.stringify([spillRunId,toolCall.id])).digest('hex'),sha256:createHash('sha256').update(content).digest('hex'),bytes:Buffer.byteLength(content)});
