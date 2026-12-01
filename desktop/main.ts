@@ -10,6 +10,7 @@ import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {existsSync,openSync,closeSync,readFileSync,appendFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
+import {desktopObsidianConnector,startObsidianMemberReads} from './obsidian-connector.js';
 import {nativeActions} from './native-actions.js';
 import {dataRoot,initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
@@ -33,8 +34,9 @@ const notificationActivations=createNotificationActivationRouter(process.platfor
 const root=dataRoot();
 const telegram=new TelegramConnector(new TelegramStore(root,safeStorage),approval=>confirmTelegramSend(window,approval,owner=>window===owner));
 const github=desktopGitHubConnector(root,()=>window);
+const obsidian=desktopObsidianConnector(root,()=>window);
 const splash=new SplashService({runtime:join(resources(),'build','splash-runtime.cjs'),sha256:SPLASH_SHA256,dataDir:join(root,'splash'),openExternal:url=>shell.openExternal(url)});
-app.on('before-quit',()=>{telegram.stop();github.close();void splash.close();});
+app.on('before-quit',()=>{telegram.stop();github.close();obsidian.cancel();void splash.close();});
 const environment=()=>Object.fromEntries(Object.entries(process.env).filter(([name,value])=>value!==undefined&&(['PATH','HOME','USER','LOGNAME','SHELL','TMPDIR','TEMP','TMP','TZ','LANG','LANGUAGE','SystemRoot','APPDATA','LOCALAPPDATA','USERPROFILE',...(process.platform==='win32'?WINDOWS_SYSTEM_ENV:[]),'NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','SSL_CERT_DIR','HTTP_PROXY','HTTPS_PROXY','NO_PROXY','CODEX_HOME','KIMI_HOME','KIMI_CODE_HOME','ZCODE_HOME','XIAOK_HOME','http_proxy','https_proxy','no_proxy'].includes(name)||name.startsWith('LC_'))));
 // Auto-update: KTeam's own GitHub Releases only (see desktop/updater.ts). Log lives in KTeam's data dir.
 function logUpdater(event:string,diagnostic?:string){try{appendFileSync(join(root,'updater.log'),`${new Date().toISOString()} ${event}${diagnostic?' '+redactUpdaterDiagnostic(diagnostic):''}\n`,{mode:0o600});}catch{}}
@@ -115,9 +117,9 @@ async function show(){
  window.once('ready-to-show',()=>window?.show());
  if(!app.isPackaged&&process.env.KTEAM_DEV_URL)await window.loadURL(process.env.KTEAM_DEV_URL);
  else await window.loadFile(join(app.getAppPath(),'build','renderer','index.html'));
- window.webContents.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument)github.close();});
- window.webContents.on('render-process-gone',()=>github.close());
- window.once('closed',()=>{github.close();window=undefined;});
+ window.webContents.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument){github.close();obsidian.cancel();}});
+ window.webContents.on('render-process-gone',()=>{github.close();obsidian.cancel();});
+ window.once('closed',()=>{github.close();obsidian.cancel();window=undefined;});
 }
 if(locked){
  app.once('ready',(_event,launchInfo)=>{if(process.platform==='darwin')void notificationActivations.receive(launchInfo);});
@@ -131,11 +133,14 @@ if(locked){
   const stopGitHubBridge=startGitHubMemberBridge(github,()=>!!window&&!window.isDestroyed()&&!window.webContents.isCrashed(),
    input=>connectedRequest('/v1/app/github-member/bridge',input));
   app.once('before-quit',stopGitHubBridge);
+  startObsidianMemberReads(obsidian,()=>!!window&&!window.isDestroyed()&&!window.webContents.isCrashed(),
+   input=>connectedRequest('/v1/app/obsidian-member/bridge',input));
+  app.once('before-quit',()=>obsidian.cancel());
   notificationDelivery=new NotificationDelivery({request:connectedRequest,supported:()=>Notification.isSupported(),foreground:()=>!!window&&!window.isDestroyed()&&window.isVisible()&&window.isFocused(),create:options=>new Notification(nativeNotificationOptions(process.platform,options)),navigate:async navigation=>{pendingNotificationNavigation=navigation;await show();window?.webContents.send('kteam:notification-open');}});
   if(process.platform==='win32')Notification.handleActivation(details=>void notificationActivations.receive(details));
   notificationTimer=setInterval(()=>void notificationDelivery?.poll(),2000);notificationTimer.unref();
   app.once('before-quit',stopNotificationPolling);
-  const api=createDesktopAPI(async(route,value)=>{if(!hostReady)await ensureHost();const result=await connectedRequest(route,value);return route==='/v1/status'?{...result,desktop:buildInfo}:result;},{nativeActions:{...nativeActions(root,()=>window),telegramConnector:input=>telegram.control(input,'user'),githubConnector:async()=>github.view(),controlGitHubConnector:input=>github.control(input,'user'),openSplash:input=>splash.open(input,'user'),updateStatus:async()=>projectUpdate(updater),checkForUpdates:async()=>{await updater.checkForUpdates({requestSource:'user'});return projectUpdate(updater);},downloadUpdate:async()=>{await updater.downloadUpdate({requestSource:'user'});return projectUpdate(updater);},installUpdate:async()=>{if(process.platform==='win32')await stopWindowsHostIfNeeded();const outcome=updaterHandoff.begin({requestSource:'user'});logUpdater('install-requested',outcome.status);return {...projectUpdate(updater),outcome};},openKTeamReleases,takeNotificationNavigation:async()=>{const navigation=pendingNotificationNavigation;pendingNotificationNavigation=undefined;return {ok:true,navigation};},testDesktopNotification:async()=>notificationDelivery!.test(),notificationDeliveryState:async()=>{const state=notificationDelivery!.status();let testInSystemCenter:boolean|undefined;if(process.platform==='darwin'&&state.lastTestId)try{testInSystemCenter=(await Notification.getHistory()).some(notice=>notice.id===state.lastTestId);}catch{}return {ok:true,...state,testInSystemCenter};}},agentLauncher:[app.isPackaged?join(process.resourcesPath,'bin','kteam'):process.execPath,...(app.isPackaged?[]:[join(app.getAppPath(),'build','agent-cli.cjs')])]});
+  const api=createDesktopAPI(async(route,value)=>{if(!hostReady)await ensureHost();const result=await connectedRequest(route,value);return route==='/v1/status'?{...result,desktop:buildInfo}:result;},{nativeActions:{...nativeActions(root,()=>window),telegramConnector:input=>telegram.control(input,'user'),githubConnector:async()=>github.view(),controlGitHubConnector:input=>github.control(input,'user'),obsidianVault:async()=>obsidian.view(),controlObsidianVault:input=>obsidian.control(input,'user'),openSplash:input=>splash.open(input,'user'),updateStatus:async()=>projectUpdate(updater),checkForUpdates:async()=>{await updater.checkForUpdates({requestSource:'user'});return projectUpdate(updater);},downloadUpdate:async()=>{await updater.downloadUpdate({requestSource:'user'});return projectUpdate(updater);},installUpdate:async()=>{if(process.platform==='win32')await stopWindowsHostIfNeeded();const outcome=updaterHandoff.begin({requestSource:'user'});logUpdater('install-requested',outcome.status);return {...projectUpdate(updater),outcome};},openKTeamReleases,takeNotificationNavigation:async()=>{const navigation=pendingNotificationNavigation;pendingNotificationNavigation=undefined;return {ok:true,navigation};},testDesktopNotification:async()=>notificationDelivery!.test(),notificationDeliveryState:async()=>{const state=notificationDelivery!.status();let testInSystemCenter:boolean|undefined;if(process.platform==='darwin'&&state.lastTestId)try{testInSystemCenter=(await Notification.getHistory()).some(notice=>notice.id===state.lastTestId);}catch{}return {ok:true,...state,testInSystemCenter};}},agentLauncher:[app.isPackaged?join(process.resourcesPath,'bin','kteam'):process.execPath,...(app.isPackaged?[]:[join(app.getAppPath(),'build','agent-cli.cjs')])]});
   ipcMain.handle('kteam:semantic',async(event,method,args)=>{
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
    try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}

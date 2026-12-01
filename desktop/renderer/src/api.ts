@@ -62,6 +62,8 @@ export interface KTeamAPI {
  telegramConnector:(input:unknown)=>Promise<import('../../../src/service/telegram/telegram-connector.js').TelegramStatus|{ok:true;outcome:'cancelled'|'accepted';messageId?:number}>;
  githubConnector:()=>Promise<GitHubView>;
  controlGitHubConnector:(input:GitHubCommand)=>Promise<GitHubView | {result:GitHubReadResult} | {receipt:GitHubWriteReceipt}>;
+ obsidianVault():Promise<import('../../../src/service/obsidian-vault').VaultView>;
+ controlObsidianVault(input:import('../../../src/service/obsidian-vault').VaultControl):Promise<import('./obsidian-connector').VaultResponse>;
  mailConnectors:()=>Promise<any>;controlMailConnector:(input:unknown)=>Promise<any>;
  enterpriseConnectors():Promise<any>;controlEnterpriseConnector(input:any):Promise<any>;
  toolPermissions():Promise<any>;revokeToolPermission(input:{id:string}):Promise<any>;
@@ -123,6 +125,17 @@ async function dev(method:string,args:unknown[]){
 }
 export const api:KTeamAPI=window.kteam??new Proxy({} as KTeamAPI,{get:(_target,key:string)=>(...args:unknown[])=>dev(key,args)});
 const reasons:Record<string,string>={
+ obsidian_denied:'当前没有这篇 Obsidian 笔记的授权。',
+ obsidian_invalid_input:'请核对笔记路径和正文。正文最大为 128 KB。',
+ obsidian_invalid_path:'请选择仓库中的普通 Markdown 文件，并使用仓库内的相对路径。',
+ obsidian_vault_changed:'仓库或授权已变化，请刷新设置或重新选择目录。',
+ obsidian_note_changed:'笔记已变化，请重新打开并核对后再提交。',
+ obsidian_note_missing:'笔记已移走或删除，请刷新列表。',
+ obsidian_note_limit:'笔记超过 128 KB。',
+ obsidian_busy:'请先完成当前的 Obsidian 操作。',
+ obsidian_storage:'本机安全存储不可用，无法保存 Obsidian 授权。',
+ obsidian_write_unknown:'写入结果待核对。请先检查仓库中的文件，再决定是否重新提交。',
+ obsidian_read_unavailable:'本机 Obsidian 笔记暂时无法读取。',
  plugin_manifest_version:'此插件需要受支持的清单版本。',
  plugin_preview_changed:'清单内容已变化，请重新预览。',
  plugin_changed:'插件状态已变化，请刷新后重试。',
