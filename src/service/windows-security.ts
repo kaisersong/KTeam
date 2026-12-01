@@ -4,14 +4,15 @@ import {lstatSync} from 'node:fs';
 import {KTeamError} from '../errors.js';
 
 const powershell=()=>join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+// A JSON line terminates on its delimiter even if the Windows pipe stays open.
 export function windowsPowerShell(script:string,input?:unknown){
- return execFileSync(powershell(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{input:input===undefined?undefined:JSON.stringify(input),encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:256*1024,stdio:['pipe','pipe','pipe']}).replace(/^\uFEFF/,'').trim();
+ return execFileSync(powershell(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{input:input===undefined?undefined:JSON.stringify(input)+'\n',encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:256*1024,stdio:[input===undefined?'ignore':'pipe','pipe','pipe']}).replace(/^\uFEFF/,'').trim();
 }
 const aclScript=String.raw`
 $ErrorActionPreference='Stop'
 [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$payload=[Console]::In.ReadToEnd()|ConvertFrom-Json
+$payload=[Console]::ReadLine()|ConvertFrom-Json
 $index=0
 foreach($v in $payload.entries) { try {
 $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent()

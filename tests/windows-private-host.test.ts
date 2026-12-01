@@ -4,7 +4,7 @@ import {X509Certificate} from 'node:crypto';
 import {privateTempDir} from './helpers/private-temp.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';import {rmSync,lstatSync,writeFileSync,chmodSync,readFileSync,readdirSync,renameSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import https from 'node:https';
 import {ensurePrivateRoot,privateRead,initConfig,clientToken} from '../src/service/config.js';import {assertWindowsPrivate,assertWindowsImportSource,windowsPowerShell} from '../src/service/windows-security.js';import {windowsCertificate,publishWindowsEndpoint,localRequest} from '../src/service/windows-transport.js';
-const grant=(path:string)=>windowsPowerShell(String.raw`$ErrorActionPreference='Stop';$v=[Console]::In.ReadToEnd()|ConvertFrom-Json;$a=Get-Acl -LiteralPath $v.path;$sid=New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0');$r=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::Read,[System.Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $v.path -AclObject $a;[Console]::Write('ok')`,{path});
+const grant=(path:string)=>windowsPowerShell(String.raw`$ErrorActionPreference='Stop';$v=[Console]::ReadLine()|ConvertFrom-Json;$a=Get-Acl -LiteralPath $v.path;$sid=New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0');$r=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::Read,[System.Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $v.path -AclObject $a;[Console]::Write('ok')`,{path});
 async function holdEndpointWithoutDeleteSharing(path:string){
  const script=String.raw`$ErrorActionPreference='Stop';[Console]::InputEncoding=New-Object Text.UTF8Encoding($false);$v=[Console]::ReadLine()|ConvertFrom-Json;$f=New-Object IO.FileStream($v.path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite);try{[Console]::WriteLine('locked');[void][Console]::ReadLine()}finally{$f.Dispose()}`;
  const child=spawn(powershellPath(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{stdio:['pipe','pipe','pipe'],windowsHide:true});
@@ -14,6 +14,11 @@ async function holdEndpointWithoutDeleteSharing(path:string){
  catch(error){child.kill();await exited;throw error;}
  let released:Promise<void>|undefined;return {release:()=>released??=(async()=>{child.stdin.end('\n');await exited;})()};
 }
+test('Windows passes a Unicode JSON line to the fixed PowerShell process',{skip:process.platform!=='win32'},()=>{
+ const value='路径\nA';
+ const script=String.raw`[Console]::InputEncoding=New-Object Text.UTF8Encoding($false);[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false);$v=[Console]::ReadLine()|ConvertFrom-Json;[Console]::Write($v.value)`;
+ assert.equal(windowsPowerShell(script,{value}),value);
+});
 const sharingError=(error:unknown)=>['EPERM','EACCES','EBUSY'].includes((error as NodeJS.ErrnoException).code??'');
 test('Windows endpoint publication survives a real temporary no-delete-sharing reader without removing the old descriptor',{skip:process.platform!=='win32'},async()=>{
  const root=privateTempDir(join(tmpdir(),'kteam-endpoint-sharing-'));ensurePrivateRoot(root);const path=join(root,'host-endpoint.json');let lock:Awaited<ReturnType<typeof holdEndpointWithoutDeleteSharing>>|undefined;
@@ -42,7 +47,7 @@ test('Windows explicit import allows foreign readers, rejects foreign writers an
   const file=join(root,'external-config.json');writeFileSync(file,'{}');grant(file);
   assertWindowsImportSource(file);
   assert.throws(()=>privateRead(file),/private_file_required/);
-  windowsPowerShell(String.raw`$ErrorActionPreference='Stop';$v=[Console]::In.ReadToEnd()|ConvertFrom-Json;$a=Get-Acl -LiteralPath $v.path;$sid=New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0');$r=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::Write,[System.Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $v.path -AclObject $a;[Console]::Write('ok')`,{path:file});
+  windowsPowerShell(String.raw`$ErrorActionPreference='Stop';$v=[Console]::ReadLine()|ConvertFrom-Json;$a=Get-Acl -LiteralPath $v.path;$sid=New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0');$r=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::Write,[System.Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $v.path -AclObject $a;[Console]::Write('ok')`,{path:file});
   assert.throws(()=>assertWindowsImportSource(file),/private_file_required/);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
