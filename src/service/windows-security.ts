@@ -4,15 +4,25 @@ import {lstatSync} from 'node:fs';
 import {KTeamError} from '../errors.js';
 
 const powershell=()=>join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-// A JSON line terminates on its delimiter even if the Windows pipe stays open.
+// Pass structured data outside the command text. Windows Arm64 child-process
+// stdin can stall when PowerShell is launched by the synchronous host.
 export function windowsPowerShell(script:string,input?:unknown){
- return execFileSync(powershell(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{input:input===undefined?undefined:JSON.stringify(input)+'\n',encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:256*1024,stdio:[input===undefined?'ignore':'pipe','pipe','pipe']}).replace(/^\uFEFF/,'').trim();
+ const env={...process.env};
+ if(input!==undefined){
+  const prefix='KTEAM_PRIVATE_PS_INPUT_';
+  for(const key of Object.keys(env))if(key.toUpperCase().startsWith(prefix))delete env[key];
+  const chunks=Buffer.from(JSON.stringify(input),'utf8').toString('base64').match(/.{1,8192}/g)!;
+  for(const [index,chunk] of chunks.entries())env[prefix+index]=chunk;
+  const payload=`$encoded=-join @(0..${chunks.length-1} | ForEach-Object { [Environment]::GetEnvironmentVariable('${prefix}'+$_) });
+`;
+  script=payload+"$kteamInput=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))|ConvertFrom-Json;\n"+script;
+ }
+ return execFileSync(powershell(),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{env,encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:256*1024,stdio:['ignore','pipe','pipe']}).replace(/^\uFEFF/,'').trim();
 }
 const aclScript=String.raw`
 $ErrorActionPreference='Stop'
-[Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$payload=[Console]::ReadLine()|ConvertFrom-Json
+$payload=$kteamInput
 $index=0
 foreach($v in $payload.entries) { try {
 $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent()
