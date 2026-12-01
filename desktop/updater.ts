@@ -66,6 +66,7 @@ export interface UpdaterEnvironment {
   fileExists: (path: string) => boolean;
   loadModule: () => Promise<unknown>;
   platform: NodeJS.Platform;
+  arch: NodeJS.Architecture;
   setTimer: (callback: () => void, delayMs: number) => unknown;
   clearTimer: (handle: unknown) => void;
   setRepeating: (callback: () => void, delayMs: number) => unknown;
@@ -86,6 +87,7 @@ export function defaultUpdaterEnvironment(input: { isPackaged: boolean }): Updat
     fileExists: existsSync,
     loadModule: () => import('electron-updater'),
     platform: process.platform,
+    arch: process.arch,
     setTimer: (callback, delayMs) => { const t = setTimeout(callback, delayMs); t.unref?.(); return t; },
     clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
     setRepeating: (callback, delayMs) => { const t = setInterval(callback, delayMs); t.unref?.(); return t; },
@@ -198,10 +200,10 @@ export async function skipUpdateCodeSignature(_publisherNames: string[], _file: 
 }
 
 /** Stable builds never move to a prerelease or an older version. */
-export function configureAutoUpdater(updater: Record<string, unknown>): void {
+export function configureAutoUpdater(updater: Record<string, unknown>, platform = process.platform, arch = process.arch): void {
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = true;
-  updater.channel = 'latest';
+  updater.channel = platform === 'win32' && arch === 'arm64' ? 'latest-arm64' : 'latest';
   if (typeof updater.setFeedURL === 'function') (updater.setFeedURL as (feed: unknown) => void)({ ...KTEAM_UPDATE_FEED });
   // The SDK channel setter enables downgrades. Apply stable policy after channel/feed setup.
   updater.allowPrerelease = false;
@@ -325,7 +327,7 @@ export function createKTeamUpdater(environment: UpdaterEnvironment, events: Upda
     try {
       autoUpdater = resolveAutoUpdaterExport(await environment.loadModule());
       if (!autoUpdater) { setUpdateStatus({ error: '无法加载更新器: electron-updater 未导出 autoUpdater' }); return false; }
-      configureAutoUpdater(autoUpdater);
+      configureAutoUpdater(autoUpdater, environment.platform, environment.arch);
       return true;
     } catch (error) {
       setUpdateStatus({ error: `无法加载更新器: ${toError(error).message}` });

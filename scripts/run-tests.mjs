@@ -12,7 +12,7 @@ export function runTests(){
  const requested=process.env.KTEAM_TEST_CONCURRENCY;
  if(requested!==undefined&&!/^(?:[1-9]|1[0-6])$/.test(requested))throw Error('invalid_test_concurrency');
  const concurrency=requested?Math.min(windows?2:16,Number(requested)):windows?2:undefined;
- const directory='build/test-reports',stem=process.platform+'-'+process.versions.node+'-'+shard.index;
+ const directory='build/test-reports',stem=process.platform+'-'+process.arch+'-'+process.versions.node+'-'+shard.index;
  mkdirSync(directory,{recursive:true});const tap=directory+'/'+stem+'.tap',report=directory+'/'+stem+'.json';rmSync(tap,{force:true});rmSync(report,{force:true});
  // Each run installs into a private directory. The test process receives only that path.
  withMobileInstall({mobile:'mobile'},(installRoot)=>{
@@ -21,7 +21,7 @@ export function runTests(){
   if(result.status!==0){process.exitCode=result.status??1;return;}
   const stats=parseStats(readFileSync(tap,'utf8'));assertStats(stats);if(shard.count===1)assertFloor(stats,floorFor(process.platform));
   const revision=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-  writeFileSync(report,JSON.stringify({revision,platform:process.platform,node:process.versions.node,shard,inventory:files.map(name=>({name,sha256:digest(readFileSync(name))})),files:selected,stats},null,2));
+  writeFileSync(report,JSON.stringify({revision,platform:process.platform,arch:process.arch,node:process.versions.node,shard,inventory:files.map(name=>({name,sha256:digest(readFileSync(name))})),files:selected,stats},null,2));
   console.log(JSON.stringify({testReport:report,declared:stats.tests,skipped:stats.skipped,shard,fullFloor:floorFor(process.platform)}));
  });
 }

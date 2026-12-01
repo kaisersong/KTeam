@@ -56,6 +56,7 @@ function fakeEnvironment(overrides: Partial<UpdaterEnvironment> = {}, updater?: 
     resourcesPath: '/fixture/resources',
     fileExists: path => path === join('/fixture/resources', 'app-update.yml'),
     loadModule: async () => ({ autoUpdater: updater }),
+    arch: 'x64',
     platform: 'darwin',
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,

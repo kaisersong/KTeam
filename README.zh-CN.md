@@ -143,7 +143,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 ## 0.4 有什么
 
-- **Windows（x64）。** 提供安装版（`KTeam-setup-0.4.0.exe`）和便携版（`KTeam-portable-0.4.0.exe`）。进程管理、凭据存储（Windows 凭据管理器）都已适配 Windows。
+- **Windows（x64 和 ARM64）。** 两种架构均提供安装版和便携版。原生 ARM64 包需要 Windows 11 on Arm。内置云之家连接器使用 Windows 的 x64 兼容层运行。进程管理、凭据存储（Windows 凭据管理器）都已适配 Windows。
 - **Windows 自动更新。** 安装版和 Mac 版一样自动更新：只接收正式版，安装包校验不通过会拒绝更新。便携版不自动更新，点「检查更新」会引导你去 Releases 下载。
 - **设置里检查更新。** 设置 ▸ 数据与关于 里显示当前版本，可以手动检查更新。
 - **Windows 关窗即退出。** 关闭窗口后 KTeam 完全退出，后台不留进程。
@@ -183,8 +183,8 @@ Intel Mac 暂不支持。已有 Mac 安装版可通过 KTeam 自己的更新渠�
 
 **Windows（x64）**
 
-- **安装版（推荐）：** 下载 `KTeam-setup-0.10.5.exe` 运行安装，支持自动更新。
-- **便携版：** 下载 `KTeam-portable-0.10.5.exe` 直接运行。新版可从 Releases 下载。
+- **安装版（推荐）**：x64 选择 `KTeam-setup-<版本>.exe`，Windows on Arm 选择 `KTeam-setup-<版本>-arm64.exe`。自动更新使用各自架构的安装包。
+- **便携版**：x64 选择 `KTeam-portable-<版本>.exe`，Windows on Arm 选择 `KTeam-portable-<版本>-arm64.exe`。新版可从 Releases 下载。
 
 Windows 包暂未签名，第一次运行会出现「Windows 已保护你的电脑」，点「更多信息」，再点「仍要运行」即可。
 
@@ -325,7 +325,7 @@ Electron 45.3.2 / Node 24.22.2、群聊身份点名、轻量审批提示、易�
 
 ### v0.4.0
 
-- 支持 Windows x64：安装版和便携版（暂未签名）。
+- Windows x64 和 ARM64 均提供安装版和便携版（暂未签名）。
 - Windows 自动更新（仅安装版）。
 - 设置里显示当前版本，可以「检查更新」。
 - Windows 上关闭窗口后完全退出。

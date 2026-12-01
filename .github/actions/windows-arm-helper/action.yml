@@ -1,0 +1,22 @@
+name: Prepare Windows connector installer
+description: Locate the emulated x64 Node executable used to install the pinned Windows helper
+inputs:
+  node-version:
+    description: Node version to install
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        architecture: x64
+    - name: Record the x64 installer runtime
+      shell: pwsh
+      run: |
+        $node = node -p "process.execPath"
+        if ((& $node -p "process.platform + '-' + process.arch") -ne "win32-x64") {
+          throw "Expected the x64 connector installer runtime"
+        }
+        "KTEAM_WINDOWS_X64_NODE=$node" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        "YZJ_CLI_SKIP_INSTALL=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
