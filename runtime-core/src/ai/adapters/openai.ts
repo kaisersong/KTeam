@@ -41,6 +41,8 @@ import {
   type KimiSchemaLimitKind,
 } from '../providers/kimi-tool-schema.js';
 import { getProviderProfile, resolveProviderModelVariant } from '../providers/registry.js';
+import { isOfficialDeepSeekEndpoint } from '../providers/deepseek-vision.js';
+import { fitHistoricalConversationImages } from '../../shared/media/conversation-image.js';
 import type { ModelReasoningEffort } from '../providers/types.js';
 import {
   consumeProviderConversationAuthorization,
@@ -584,6 +586,10 @@ export class OpenAIAdapter implements ModelAdapter {
     }
     try {
     assertKimiTransportAllowed(this.harnessContext.identity);
+    if (!disclosure && !options?.semanticSummaryAttempt && this.getCapabilities().supportsImageInput
+      && this.harnessContext.identity.providerId === 'deepseek' && isOfficialDeepSeekEndpoint(this.client.baseURL)) {
+      messages = await fitHistoricalConversationImages(messages, options?.signal);
+    }
     const profileId = this.getOwnedHarnessProfileId();
     const strictProfile = isStrictKimiK3ProfileId(profileId)
       ? profileId

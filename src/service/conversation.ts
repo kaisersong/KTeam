@@ -1,7 +1,7 @@
 import{hostname}from'node:os';import{createHash,randomUUID}from'node:crypto';import{join,extname,basename}from'node:path';import{mkdirSync,openSync,closeSync,fstatSync,readFileSync,writeFileSync,fsyncSync,renameSync,existsSync,realpathSync,unlinkSync,constants}from'node:fs';
 import{Upstreams}from'../adapters/upstream.js';import{TeamStore}from'./team-store.js';import{KTeamError,record,fields,text}from'../errors.js';import{harnessWorkspace}from'../runtime/harness.js';
 import{modelIdentity,sharedRuntime}from'../runtime/native.js';
-import{attachmentMessageView,attachmentImageType,ATTACHMENT_EXTENSIONS}from'../protocol/message-attachments.js';
+import{attachmentImageType,ATTACHMENT_EXTENSIONS,type AttachmentMessage}from'../protocol/message-attachments.js';
 const hash=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
 const DOCUMENTS=ATTACHMENT_EXTENSIONS;
 export function decodeLibraryUpload(value:unknown){const input=record(value);fields(input,['name','data']);const name=text(input.name,'file_name',256),extension=extname(name).slice(1).toLowerCase();if(basename(name)!==name||/[\\/\0]/.test(name)||!DOCUMENTS.has(extension))throw new KTeamError('library_file_type_unsupported');if(typeof input.data!=='string'||input.data.length>6*1024*1024)throw new KTeamError('library_file_too_large');const bytes=Buffer.from(input.data,'base64');if(bytes.length>4*1024*1024||bytes.toString('base64')!==input.data)throw new KTeamError('library_import_invalid');return {name,extension,bytes};}
@@ -16,7 +16,37 @@ export class ConversationService{
  async message(roomId:string,messageId:string){await this.scope(roomId);return this.upstream.conversationMessage(roomId,messageId);}
  async search(roomId:string,query:string,before?:number){await this.scope(roomId);if(query.length>256||before!==undefined&&(!Number.isSafeInteger(before)||before<1))throw new KTeamError('invalid_input');return this.upstream.searchConversation(roomId,query,before);}
  async updateMessage(roomId:string,value:unknown){await this.scope(roomId);const input=record(value);fields(input,['messageId','action','value','emoji','requestId']);if(!['pin','react'].includes(String(input.action)))throw new KTeamError('invalid_input');return this.upstream.updateConversation(roomId,{operation:input.action==='pin'?'message.pin':'message.react',messageId:text(input.messageId,'message_id'),value:input.value,...(input.action==='react'?{emoji:input.emoji}:{}),requestId:text(input.requestId,'request_id')});}
- async libraryTools(roomId:string,assertCurrent:()=>Promise<void>){const data=await this.data(roomId);if(!(data.library as any[]).length)return [];const core=await sharedRuntime();return [{permission:'safe',definition:{name:'read_material',description:'读取当前会话资料库中仍有效的资料；fileId 来自本轮 library 列表。支持文本、PDF、Office 与图片；扫描PDF没有文字层时会明确返回无法提取。',inputSchema:{type:'object',additionalProperties:false,required:['fileId'],properties:{fileId:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},max_chars:{type:'integer',minimum:100,maximum:16000}}}},execute:async(input:Record<string,unknown>,context:any)=>{await assertCurrent();const value=await this.file(roomId,String(input.fileId)),reader=core.createReadTool({cwd:this.libraryDirectory(roomId)}),result=await reader.execute({file_path:value.path,offset:input.offset,limit:input.limit,max_chars:Math.min(16000,Math.max(100,Number(input.max_chars)||12000))},context);const current=await this.file(roomId,String(input.fileId));if(current.file.sha256!==value.file.sha256)throw new KTeamError('library_file_changed');await assertCurrent();return result;}}];}
+ async libraryTools(roomId:string,assertCurrent:()=>Promise<void>,attachmentIds?:ReadonlySet<string>){
+  const data=await this.data(roomId);
+  if(!(data.library as any[]).some(file=>!attachmentIds||attachmentIds.has(file.fileId)))return [];
+  const core=await sharedRuntime();
+  return [{
+   permission:'safe',
+   definition:{name:'read_material',description:'按 fileId 只读当前会话内已提交的材料，无需审批或本地路径。可提取文本、PDF、Office 内容；支持看图的模型会收到图片。扫描件或图片无法读取时会明确说明。',inputSchema:{type:'object',additionalProperties:false,required:['fileId'],properties:{fileId:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},max_chars:{type:'integer',minimum:100,maximum:16000}}}},
+   execute:async(input:Record<string,unknown>,context:any)=>{
+    await assertCurrent();
+    const fileId=String(input.fileId);
+    if(attachmentIds&&!attachmentIds.has(fileId))throw new KTeamError('library_file_not_found',404);
+    const value=await this.file(roomId,fileId);
+    const mediaType=attachmentImageType(value.file.extension);
+    if(mediaType){
+     if(context?.modelSupportsImageInput!==true||!context.emitToolImage)return '当前模型无法读取该会话图片。附件原件已保留。';
+     const prepared=await core.prepareConversationImage(value.body,mediaType).catch(()=>undefined);
+     await assertCurrent();
+     if(!prepared)return '无法解码这份会话图片，可使用会话中的原件核对。';
+     context.signal?.throwIfAborted();
+     context.emitToolImage(prepared.image);
+     return prepared.firstFrame?'已读取会话图片的第一帧。':'已读取会话图片。';
+    }
+    const reader=core.createReadTool({cwd:this.libraryDirectory(roomId)});
+    const result=await reader.execute({file_path:value.path,offset:input.offset,limit:input.limit,max_chars:Math.min(16000,Math.max(100,Number(input.max_chars)||12000))},context);
+    const current=await this.file(roomId,fileId);
+    if(current.file.sha256!==value.file.sha256)throw new KTeamError('library_file_changed');
+    await assertCurrent();
+    return result;
+   }
+  }];
+ }
  async importFile(roomId:string,value:unknown,expectedRoomRevision?:number,hostId=hostname()){await this.owner(roomId);const {name,extension,bytes}=decodeLibraryUpload(value);const directory=this.libraryDirectory(roomId,true),sha256=hash(bytes),fileId=libraryFileIdentity(roomId,name,sha256,hostId),destination=join(directory,fileId+'.'+extension);if(!existsSync(destination)){const stage=destination+'.'+randomUUID(),output=openSync(stage,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);try{writeFileSync(output,bytes);fsyncSync(output);}finally{closeSync(output);}renameSync(stage,destination);}else{const fd=openSync(destination,constants.O_RDONLY|constants.O_NOFOLLOW|(constants.O_NONBLOCK??0));try{const stat=fstatSync(fd);if(!stat.isFile()||stat.nlink!==1||stat.size!==bytes.length||hash(readFileSync(fd))!==sha256)throw new KTeamError('library_file_changed',409);}finally{closeSync(fd);}}await this.scope(roomId);return this.upstream.updateConversation(roomId,{operation:'library.register',requestId:'file-'+fileId+'-'+randomUUID(),expectedRoomRevision,file:{fileId,name,bytes:bytes.length,sha256,extension,hostId}});}
 
  async file(roomId:string,fileId:string){
@@ -45,7 +75,33 @@ export class ConversationService{
   await this.scope(roomId);
   return {file,path,body};
  }
- async messageImages(roomId:string,message:any,assertCurrent:()=>Promise<void>){const payload=attachmentMessageView(message);if(!payload)return [];const result=[];for(const attachment of payload.attachments){const type=attachmentImageType(attachment.extension);if(!type)continue;await assertCurrent();const value=await this.file(roomId,attachment.fileId);if(value.file.sha256!==attachment.sha256||value.file.bytes!==attachment.bytes)throw new KTeamError('library_file_changed',409);result.push({type:'image',source:{type:'base64',media_type:type,data:value.body.toString('base64')}});}await assertCurrent();return result;}
+ async attachmentInputs(roomId:string,payload:AttachmentMessage,supportsImages:boolean,assertCurrent:()=>Promise<void>){
+  const core=await sharedRuntime();
+  const images=[];
+  const materials=[];
+  for(const {fileId,name,extension,sha256,bytes} of payload.attachments){
+   const item={fileId,name};
+   const mediaType=attachmentImageType(extension);
+   if(!mediaType){materials.push({...item,access:'read_material'});continue;}
+   if(!supportsImages){materials.push({...item,access:'image_unavailable',reason:'model_has_no_vision'});continue;}
+   await assertCurrent();
+   const value=await this.file(roomId,fileId).catch(error=>{
+    if(['ENOENT','library_file_not_found','library_file_other_host','library_file_changed'].includes(error?.code))return undefined;
+    throw error;
+   });
+   if(!value||value.file.sha256!==sha256||value.file.bytes!==bytes){
+    materials.push({...item,access:'image_unavailable',reason:'verified_file_unavailable'});
+    continue;
+   }
+   const prepared=await core.prepareConversationImage(value.body,mediaType).catch(()=>undefined);
+   if(prepared){
+    materials.push({...item,access:'image_input',imageNumber:images.length+1,resized:prepared.resized,firstFrame:prepared.firstFrame});
+    images.push(prepared.image);
+   }else materials.push({...item,access:'image_unavailable',reason:'invalid_or_oversized_image'});
+  }
+  await assertCurrent();
+  return {images,materials,limited:materials.some(file=>file.access==='image_unavailable')};
+ }
  async nativeMaterials(roomId:string,assertCurrent:()=>Promise<void>){const data=await this.data(roomId),tools=await this.libraryTools(roomId,assertCurrent),reader=tools[0];let remaining=24000;const materials=[];for(const file of data.library as any[]){if(remaining<=0)break;if(file.hostId!==hostname())continue;if(!['md','txt','csv','json','log','html','pdf','docx','pptx','xlsx'].includes(file.extension)){materials.push({fileId:file.fileId,name:file.name,content:'此格式暂不投影到原生 Agent 文本上下文；可在本机目录提供可读文本。'});continue;}await assertCurrent();const output=String(await reader!.execute({fileId:file.fileId,max_chars:Math.min(12000,remaining)},{}));remaining-=output.length;materials.push({fileId:file.fileId,name:file.name,content:output});}return materials;}
  previewFile(value:{file:any;body:Buffer}){if(!['md','txt','csv','json','log','html'].includes(value.file.extension))return {ok:true,file:value.file,preview:null};return {ok:true,file:value.file,preview:value.body.subarray(0,256*1024).toString('utf8'),truncated:value.body.length>256*1024};}
  async preview(roomId:string,fileId:string){return this.previewFile(await this.file(roomId,fileId));}

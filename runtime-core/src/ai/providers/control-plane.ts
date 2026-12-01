@@ -6,6 +6,7 @@ import { findCatalogModel, getProviderProfile } from './registry.js';
 import type { ModelRuntimeOptions, ProtocolId } from './types.js';
 import { resolveProviderTransport } from './auth-resolver.js';
 import { resolveConfiguredModelBinding } from './model-binding.js';
+import { isOfficialDeepSeekEndpoint } from './deepseek-vision.js';
 import {
   isOfficialKimiK3OpenAIEndpoint,
   resolveModelRuntimeOptions,
@@ -96,6 +97,16 @@ export function resolveRuntimeModelBinding(rawConfig: ConfigInput, requestedMode
     reasoningEfforts: legacyCodingAlias ? [] : getSupportedModelReasoningEfforts({ providerId, providerType: providerConfig.type, protocol: providerConfig.protocol, wireModel, baseUrl: transport.baseUrl }),
   });
 
+  // The official endpoint still serves the 0910 alias with native vision.
+  // Keep saved model IDs and tool bindings intact, and leave custom gateways alone.
+  const officialDeepSeekPreview = providerId === 'deepseek'
+    && providerConfig.protocol === 'openai_legacy'
+    && wireModel === 'deepseek-v4.1-flash-expires-on-0910'
+    && isOfficialDeepSeekEndpoint(transport.baseUrl);
+  const capabilities = modelEntry.capabilities
+    ?? (legacyCodingAlias && catalogModel ? ['tools', 'thinking'] : catalogModel?.capabilities)
+    ?? (providerConfig.type === 'first_party' ? providerProfile?.defaultModel.capabilities ?? [] : []);
+
   return {
     providerId,
     providerType: providerConfig.type,
@@ -105,19 +116,9 @@ export function resolveRuntimeModelBinding(rawConfig: ConfigInput, requestedMode
     apiKey: transport.apiKey,
     baseUrl: transport.baseUrl,
     headers: transport.headers,
-    // capabilities 优先取「解析出的 catalog 变体」：钉死 legacy wire 名(如
-    // deepseek-v4-pro)的存量绑定应继承该 wire 的元数据，而不是默认模型换新后
-    // 把新默认的能力(image_in 等)泄露给旧绑定 —— 否则图片会发给不支持它的
-    // wire 模型并被 API 静默替换成占位文本(control-plane 回归)。
-    // 与 runtimeOptions 的 catalogRuntimeModel 解析保持同一事实来源。
-    // 最后一级 profile.defaultModel 兜底同样受 first-party 限制：id 与官方撞名
-    // 的 custom provider 拿到的是官方 profile，但运行在自己 baseUrl 上的模型
-    // 不能继承官方能力（评审 P2 #4）——custom 无显式声明时按保守空集。
-    capabilities: modelEntry.capabilities
-      ?? (legacyCodingAlias && catalogModel ? ['tools', 'thinking'] : catalogModel?.capabilities)
-      ?? (providerConfig.type === 'first_party'
-        ? providerProfile?.defaultModel.capabilities ?? []
-        : []),
+    capabilities: officialDeepSeekPreview && !capabilities.includes('image_in')
+      ? [...capabilities, 'image_in']
+      : capabilities,
     ...(runtimeOptions ? { runtimeOptions } : {}),
   };
 }
