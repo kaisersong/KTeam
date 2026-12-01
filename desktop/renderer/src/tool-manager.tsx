@@ -1,5 +1,6 @@
 import {useState} from 'react';
-import {WebToolsSettings,CUASettings} from './integration-settings';
+import {WebToolsSettings} from './integration-settings';
+import {CUASettings} from './computer-control-settings';
 import {SettingsSection,SettingsTabs} from './settings-shared';
 
 export function ToolsSettings({initialTab='web'}:{initialTab?:'web'|'computer'}){

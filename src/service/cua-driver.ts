@@ -1,0 +1,65 @@
+import {execFile} from 'node:child_process';
+import {accessSync,constants,realpathSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {delimiter,join} from 'node:path';
+import {promisify} from 'node:util';
+import {sharedRuntime} from '../runtime/native.js';
+
+export type CuaControlAction = 'inspect' | 'enable' | 'disable' | 'install';
+export type CuaReadiness = 'ready' | 'driver-missing' | 'permissions-missing' | 'unverified' | 'driver-unavailable';
+export interface CuaStatus {
+ readiness:CuaReadiness;
+ accessibility:boolean|null;
+ screenRecording:boolean|null;
+}
+
+const exec=promisify(execFile);
+const unknownPermissions={accessibility:null,screenRecording:null};
+const pathDirectories=()=>(process.env.PATH??'').split(delimiter).filter(Boolean);
+
+function driverIn(directories:string[]){
+ for(const dir of directories){
+  const candidate=join(dir,'cua-driver');
+  try{accessSync(candidate,constants.X_OK);return candidate;}catch{}
+ }
+ return '';
+}
+
+export function findCuaDriver(){
+ return process.platform==='darwin'?driverIn([join(homedir(),'.local/bin'),'/usr/local/bin','/opt/homebrew/bin',...pathDirectories()]):'';
+}
+
+export function parseCuaPermissions(output:string){
+ try{
+  const report=JSON.parse(output);
+  if(report?.source?.bundle_id!=='com.trycua.driver'||report.source.disclaim_env!==false)return unknownPermissions;
+  return {
+   accessibility:typeof report.accessibility==='boolean'?report.accessibility:null,
+   screenRecording:typeof report.screen_recording==='boolean'?report.screen_recording:null,
+  };
+ }catch{return unknownPermissions;}
+}
+
+export async function inspectCuaDriver(driver:string,config:{command:string;args:string[]}):Promise<CuaStatus>{
+ if(!driver)return {readiness:'driver-missing',...unknownPermissions};
+ // Only probe the discovered driver. A saved custom launch command can be a wrapper.
+ const command=config.command==='cua-driver'?driverIn(pathDirectories()):config.command||driver;
+ let permissions;
+ try{
+  if(config.args.length!==1||config.args[0]!=='mcp'||realpathSync(command)!==realpathSync(driver))return {readiness:'unverified',...unknownPermissions};
+  const result=await exec(driver,['permissions','status','--json'],{timeout:5000,maxBuffer:64*1024});
+  permissions=parseCuaPermissions(result.stdout);
+ }catch{return {readiness:'unverified',...unknownPermissions};}
+ if(permissions.accessibility===false||permissions.screenRecording===false)return {readiness:'permissions-missing',...permissions};
+ if(permissions.accessibility!==true||permissions.screenRecording!==true)return {readiness:'unverified',...permissions};
+
+ try{
+  const core=await sharedRuntime();
+  const connection=await core.createMcpClientConnection('kteam-cua-readiness',{type:'stdio',command,args:config.args},{startupSignal:AbortSignal.timeout(6000)});
+  try{
+   const catalog=await connection.client.listTools(undefined,{timeout:5000});
+   core.selectMacosCuaAbiProfile(core.macosCuaCatalog(catalog.tools));
+   return {readiness:'ready',...permissions};
+  }finally{await connection.close();}
+ }catch{return {readiness:'driver-unavailable',...permissions};}
+}
