@@ -1,3 +1,4 @@
+import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
@@ -59,6 +60,8 @@ export interface KTeamAPI {
  openGeneratedFile(input:{roomId:string;toolCallId:string;target?:'browser'|'system'}):Promise<any>;
  conversationAction(input:any):Promise<any>;
  telegramConnector:(input:unknown)=>Promise<import('../../../src/service/telegram/telegram-connector.js').TelegramStatus|{ok:true;outcome:'cancelled'|'accepted';messageId?:number}>;
+ githubConnector:()=>Promise<GitHubView>;
+ controlGitHubConnector:(input:GitHubCommand)=>Promise<GitHubView | {result:GitHubReadResult} | {receipt:GitHubWriteReceipt}>;
  mailConnectors:()=>Promise<any>;controlMailConnector:(input:unknown)=>Promise<any>;
  enterpriseConnectors():Promise<any>;controlEnterpriseConnector(input:any):Promise<any>;
  toolPermissions():Promise<any>;revokeToolPermission(input:{id:string}):Promise<any>;

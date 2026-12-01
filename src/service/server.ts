@@ -326,6 +326,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname.startsWith('/v1/app/')){
         if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);
+        if(url.pathname==='/v1/app/github-member/bridge'&&req.method==='POST')return send(res,200,automation.githubReads.exchange(await body(req,128*1024)));
         if(url.pathname==='/v1/app/mail-connectors'&&req.method==='GET')return send(res,200,await mailConnectors.view());
         if(url.pathname==='/v1/app/mail-connectors'&&req.method==='POST')return send(res,200,await mailConnectors.control(await body(req)));
         if(url.pathname==='/v1/app/enterprise-connectors'&&req.method==='GET')return send(res,200,await enterpriseConnectors.view());
@@ -611,7 +612,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await mobileGateway.close();
         await sharedListener?.close();
         await dailyWork.close();
-        links.close();approvals.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        links.close();approvals.close();automation.githubReads.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(path))unlinkSync(path);

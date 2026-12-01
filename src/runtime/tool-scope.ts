@@ -32,7 +32,7 @@ export function toolScopePolicy(core:any,scope:BotToolScope,privateRoot?:string)
   if(name==='validate_skill')return scope.files.mode!=='none'&&typeof args.path==='string'&&sandbox.checkPath(resolve(base,args.path)).allowed;
   if(name==='wait_for_condition'){const condition=args.condition as any;return condition?.kind==='work_result'||scope.files.mode!=='none'&&typeof condition?.path==='string'&&sandbox.checkPath(resolve(base,condition.path)).allowed;}
   if(name==='bash')return scope.terminal==='inherit'&&opaqueAllowed;
-  if(['web_fetch','web_search','read_mail','search_mail','send_mail','send_connected_mail','mail_search','mail_read'].includes(name))return scope.network==='inherit';
+  if(['web_fetch','web_search','read_mail','search_mail','send_mail','send_connected_mail','mail_search','mail_read','read_connected_github'].includes(name))return scope.network==='inherit';
   if(name.startsWith('mcp__')){const split=name.indexOf('__',5);return split>5&&mcpAllowed(name.slice(5,split));}
   if(name==='render_ui')return !args.output_path||opaqueAllowed;
   if(['install_skill','uninstall_skill','lsp'].includes(name))return opaqueAllowed;
