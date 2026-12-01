@@ -17,7 +17,7 @@ const {commandNeedsShell,installMobileDependencies,requireFromMobileInstall,with
 
 function temp(){const dir=join(tmpdir(),'kteam-mobile-install-'+Math.random().toString(16).slice(2));mkdirSync(dir,{recursive:true});return dir;}
 function packageRoot(dir:string){mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'package.json'),'{"name":"mobile-install-fixture","private":true}\n');}
-type Row={kind:string,id:string,time:number,root:string,pid:number,ppid:number,markerId?:string};
+type Row={kind:string,id:string,time:number,root:string,pid:number,ppid:number,markerId?:string,since?:number,observed?:number};
 function events(file:string):Row[]{
   if(!existsSync(file))return [];
   return readFileSync(file,'utf8').split('\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line) as Row];}catch{return [];}});
@@ -37,25 +37,30 @@ fs.writeFileSync(path.join(pkg,'index.js'),'module.exports='+JSON.stringify({id}
 const marker=path.join(pkg,'marker.txt');
 const now=()=>Math.floor(performance.timeOrigin+performance.now());
 const publish=()=>{const time=now();const next=id+'\\n'+time+'\\n';const tmp=marker+'.next';fs.writeFileSync(tmp,next);fs.renameSync(tmp,marker);return time;};
-const note=(kind,time=now())=>{fs.appendFileSync(log,JSON.stringify({kind,id,time,root,pid:process.pid,ppid:process.ppid})+'\\n');return time;};
-const seen=(since,waitLog,waitId)=>{
-  if(!waitLog)return false;
-  return fs.readFileSync(waitLog,'utf8').split('\\n').filter(Boolean).some(line=>{try{const row=JSON.parse(line);return row.kind==='write'&&row.id===waitId&&row.time>=since;}catch{return false;}});
+const note=(kind,time=now(),extra={})=>{fs.appendFileSync(log,JSON.stringify({kind,id,time,root,pid:process.pid,ppid:process.ppid,...extra})+'\\n');return time;};
+const lastWrite=(waitLog,waitId)=>{
+  let time=-1;
+  if(!waitLog)return time;
+  for(const line of fs.readFileSync(waitLog,'utf8').split('\\n').filter(Boolean)){
+    try{const row=JSON.parse(line);if(row.kind==='write'&&row.id===waitId&&row.time>time)time=row.time;}catch{}
+  }
+  return time;
 };
-const installStarted=note('install-start');
+const waitLog=process.env.WAIT_WRITE_LOG,waitId=process.env.WAIT_WRITE_ID;
+const installSince=waitLog?lastWrite(waitLog,waitId):-1;
+note('install-start',now(),{since:installSince});
 if(process.env.HOLD==='1'){
   while(!fs.existsSync(release)){note('write',publish());Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
 }else{
   note('write',publish());
-  const waitLog=process.env.WAIT_WRITE_LOG,waitId=process.env.WAIT_WRITE_ID;
   if(waitLog){
     const deadline=Date.now()+8000;
-    while(!seen(installStarted,waitLog,waitId)){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
-    const after=now();
-    while(!seen(after,waitLog,waitId)){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
+    while(lastWrite(waitLog,waitId)<=installSince){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
+    const mid=lastWrite(waitLog,waitId);
+    while(lastWrite(waitLog,waitId)<=mid){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
   }
 }
-note('install-end');
+note('install-end',now(),{observed:waitLog?lastWrite(waitLog,waitId):-1});
 `);
 }
 
@@ -69,21 +74,26 @@ const waitLog=${JSON.stringify(options.waitForLog??'')};
 const waitId=${JSON.stringify(options.waitForId??'')};
 const rows=()=>waitLog?readFileSync(waitLog,'utf8').split('\\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}}):[];
 const now=()=>Math.floor(performance.timeOrigin+performance.now());
+const lastWrite=()=>{
+  let time=-1;
+  for(const row of rows()){if(row.kind==='write'&&row.id===waitId&&row.time>time)time=row.time;}
+  return time;
+};
 withMobileInstall({mobile:${JSON.stringify(options.mobile)},command:process.execPath,args:[${JSON.stringify(options.installer)}],stdio:'ignore',env:{...process.env,RUN_ID:id,EVENT_LOG:log,HOLD:${JSON.stringify(options.hold?'1':'0')},RELEASE_FILE:${JSON.stringify(options.release)},WAIT_WRITE_LOG:waitLog,WAIT_WRITE_ID:waitId}},root=>{
-  const readStart=now();
-  appendFileSync(log,JSON.stringify({kind:'read-start',id,time:readStart,root,pid:process.pid,ppid:process.ppid})+'\\n');
+  const since=waitId?lastWrite():-1;
+  appendFileSync(log,JSON.stringify({kind:'read-start',id,time:now(),root,pid:process.pid,ppid:process.ppid,since})+'\\n');
   const got=requireFromMobileInstall(root,'pkg');
   if(!got||got.id!==id)throw Error('wrong_install_tree');
   const marker=readFileSync(join(root,'node_modules','pkg','marker.txt'),'utf8');
   if(!marker.startsWith(id+'\\n'))throw Error('wrong_marker');
   if(waitId){
     const deadline=Date.now()+8000;
-    while(!rows().some(row=>row.kind==='write'&&row.id===waitId&&row.time>=readStart)){
+    while(lastWrite()<=since){
       if(Date.now()>deadline)throw Error('writer_not_active_during_read');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
     }
   }
-  appendFileSync(log,JSON.stringify({kind:'read-end',id,time:now(),root,pid:process.pid,ppid:process.ppid,markerId:marker.split('\\n')[0]})+'\\n');
+  appendFileSync(log,JSON.stringify({kind:'read-end',id,time:now(),root,pid:process.pid,ppid:process.ppid,markerId:marker.split('\\n')[0],observed:waitId?lastWrite():-1})+'\\n');
 });`;
 }
 
@@ -259,8 +269,8 @@ test('a second runner reads and writes only its own tree while the other install
         const readerInstallStart=readerRows.find(row=>row.kind==='install-start'&&row.id===readerId);
         const readerInstallEnd=readerRows.find(row=>row.kind==='install-end'&&row.id===readerId);
         assert.ok(readStart&&readEnd&&readerInstallStart&&readerInstallEnd);
-        const duringRead=writerRows.filter(row=>row.kind==='write'&&row.id===writerId&&row.time>=readStart.time&&row.time<=readEnd.time);
-        const duringInstall=writerRows.filter(row=>row.kind==='write'&&row.id===writerId&&row.time>=readerInstallStart.time&&row.time<=readerInstallEnd.time);
+        const duringRead=writerRows.filter(row=>row.kind==='write'&&row.id===writerId&&row.time>readStart.since!&&row.time<=readEnd.observed!);
+        const duringInstall=writerRows.filter(row=>row.kind==='write'&&row.id===writerId&&row.time>readerInstallStart.since!&&row.time<=readerInstallEnd.observed!);
         assert.ok(duringRead.length>=1);
         assert.ok(duringInstall.length>=1);
         assert.equal(readEnd.markerId,readerId);
@@ -317,8 +327,8 @@ test('killing the runner leaves the install writing only its private tree',async
     const readerInstallStart=events(readerLog).find(row=>row.kind==='install-start');
     const readerInstallEnd=events(readerLog).find(row=>row.kind==='install-end');
     assert.ok(readStart&&readEnd&&readerInstallStart&&readerInstallEnd);
-    const duringRead=events(writerLog).filter(row=>row.kind==='write'&&row.pid===writerPid&&row.time>=readStart.time&&row.time<=readEnd.time);
-    const duringInstall=events(writerLog).filter(row=>row.kind==='write'&&row.pid===writerPid&&row.time>=readerInstallStart.time&&row.time<=readerInstallEnd.time);
+    const duringRead=events(writerLog).filter(row=>row.kind==='write'&&row.pid===writerPid&&row.time>readStart.since!&&row.time<=readEnd.observed!);
+    const duringInstall=events(writerLog).filter(row=>row.kind==='write'&&row.pid===writerPid&&row.time>readerInstallStart.since!&&row.time<=readerInstallEnd.observed!);
     if(writing){
       assert.ok(duringRead.length>=1);
       assert.ok(duringInstall.length>=1);
@@ -332,7 +342,7 @@ test('killing the runner leaves the install writing only its private tree',async
     assert.equal(marker.split('\n')[0],'owner');
     assert.equal(marker.includes('other'),false);
     assert.equal(existsSync(join(mobile,'node_modules')),false);
-    if(writing)assert.ok(Number(marker.split('\n')[1])>=readStart.time);
+    if(writing)assert.ok(Number(marker.split('\n')[1])>readStart.since!);
   }finally{
     writeFileSync(release,'go\n');
     if(writerPid&&alive(writerPid)){try{process.kill(writerPid,'SIGKILL');}catch{/* already gone */}}
