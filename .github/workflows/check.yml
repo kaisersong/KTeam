@@ -18,18 +18,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, node: '22.22.0', shard: '1/1'}
-          - {os: macos-15, node: '24.16.0', shard: '1/1'}
-          - {os: ubuntu-latest, node: '22.22.0', shard: '1/1'}
-          - {os: ubuntu-latest, node: '24.16.0', shard: '1/1'}
-          - {os: windows-2022, node: '22.22.0', shard: '1/2'}
-          - {os: windows-2022, node: '22.22.0', shard: '2/2'}
-          - {os: windows-2022, node: '24.16.0', shard: '1/2'}
-          - {os: windows-2022, node: '24.16.0', shard: '2/2'}
+          - {os: macos-15, arch: arm64, node: '22.22.0', shard: '1/1'}
+          - {os: macos-15, arch: arm64, node: '24.16.0', shard: '1/1'}
+          - {os: ubuntu-latest, arch: x64, node: '22.22.0', shard: '1/1'}
+          - {os: ubuntu-latest, arch: x64, node: '24.16.0', shard: '1/1'}
+          - {os: windows-2022, arch: x64, node: '22.22.0', shard: '1/2'}
+          - {os: windows-2022, arch: x64, node: '22.22.0', shard: '2/2'}
+          - {os: windows-2022, arch: x64, node: '24.16.0', shard: '1/2'}
+          - {os: windows-2022, arch: x64, node: '24.16.0', shard: '2/2'}
+          - {os: windows-11-arm, arch: arm64, node: '24.16.0', shard: '1/2'}
+          - {os: windows-11-arm, arch: arm64, node: '24.16.0', shard: '2/2'}
 
     runs-on: ${{ matrix.os }}
     # A hung test process must not hold a runner for the 6h default.
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 80 || 55 }}
     # All platforms are blocking, including Windows.
     env:
       KTEAM_TEST_SHARD: ${{ matrix.shard }}
@@ -42,6 +44,7 @@ jobs:
         with:
           path: kteam
           ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
       - id: pins
         working-directory: kteam
         run: |
@@ -69,9 +72,16 @@ jobs:
           ref: ${{ steps.pins.outputs.creator_plugins }}
           path: creator-plugins
           token: ${{ secrets.SIBLING_READ_TOKEN }}
+      - uses: ./kteam/.github/actions/windows-arm-helper
+        if: runner.os == 'Windows' && matrix.arch == 'arm64'
+        with:
+          node-version: ${{ matrix.node }}
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          architecture: ${{ matrix.arch }}
+      - name: Verify native Node architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, process.argv[1])" "${{ matrix.arch }}"
       - run: npm ci
         working-directory: kteam
       - name: Verify bundled connector CLI
@@ -85,15 +95,45 @@ jobs:
         working-directory: kteam
       - name: Verify private Windows host transport and independent CLI lifecycle
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run build
           node scripts/build-runtime.mjs
           node --test dist/tests/windows-private-host.test.js dist/tests/windows-runtime-security.test.js
-          ELECTRON_RUN_AS_NODE=1 ./node_modules/electron/dist/electron.exe --test dist/tests/windows-private-host.test.js
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & ./node_modules/electron/dist/electron.exe --test dist/tests/windows-private-host.test.js
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
           node scripts/smoke-cli.mjs
         timeout-minutes: 5
         working-directory: kteam
+      - name: Package and exercise the native Windows Arm64 app
+        if: runner.os == 'Windows' && matrix.arch == 'arm64' && matrix.shard == '1/2'
+        run: npm run pack:windows
+        timeout-minutes: 25
+        working-directory: kteam
+      - name: Preserve Windows Arm64 installer and portable executables
+        if: runner.os == 'Windows' && matrix.arch == 'arm64' && matrix.shard == '1/2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-preview
+          path: |
+            kteam/release/KTeam-*-arm64.exe
+            kteam/release/KTeam-*-arm64.exe.blockmap
+            kteam/release/latest-arm64.yml
+          if-no-files-found: error
+      - name: Restore the standalone SQLite addon after packaging
+        if: runner.os == 'Windows' && matrix.arch == 'arm64' && matrix.shard == '1/2'
+        run: npm rebuild better-sqlite3
+        working-directory: kteam
+      - name: Check native Windows Arm64
+        if: runner.os == 'Windows' && matrix.arch == 'arm64'
+        run: npm run check
+        shell: pwsh
+        timeout-minutes: 50
+        working-directory: kteam
       - run: npm run check
+        if: runner.os != 'Windows' || matrix.arch != 'arm64'
         # macOS runs the full suite on one runner and can exceed ten minutes.
         # Windows shards also need time for build and CLI cleanup.
         timeout-minutes: ${{ runner.os == 'Windows' && 50 || 20 }}

@@ -60,6 +60,7 @@ function fakeEnvironment(overrides: Partial<UpdaterEnvironment> = {}, updater?: 
     resourcesPath: '/fixture/resources',
     fileExists: path => path === join('/fixture/resources', 'app-update.yml'),
     loadModule: async () => ({ autoUpdater: updater }),
+    arch: 'x64',
     platform: 'darwin',
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
@@ -299,4 +300,17 @@ describe('settings 检查更新 presentation', () => {
     assert.equal(dismissed, 'dismissed');
     assert.equal(opened, 1);
   });
+});
+
+it('Windows Arm64 uses its stable architecture feed and keeps downgrade protection',()=>{
+ const updater:Record<string,unknown>={channel:'beta',allowDowngrade:true,allowPrerelease:true,setFeedURL:fn()};
+ configureAutoUpdater(updater,'win32','arm64');
+ assert.equal(updater.channel,'latest-arm64');
+ assert.equal(updater.allowDowngrade,false);
+ assert.equal(updater.allowPrerelease,false);
+ assert.deepEqual((updater.setFeedURL as Mock).calls,[[{...KTEAM_UPDATE_FEED}]]);
+ configureAutoUpdater(updater,'win32','x64');
+ assert.equal(updater.channel,'latest');
+ configureAutoUpdater(updater,'darwin','arm64');
+ assert.equal(updater.channel,'latest');
 });

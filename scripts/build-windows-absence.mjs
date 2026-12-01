@@ -13,10 +13,11 @@ if(process.platform==='win32'){
  try{
   let environment;try{
    const finder=join(process.env['ProgramFiles(x86)']??'C:\\Program Files (x86)','Microsoft Visual Studio/Installer/vswhere.exe');
-   const installation=execFileSync(finder,['-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000}).trim();
+   const component=process.arch==='arm64'?'ARM64':'x86.x64';
+   const installation=execFileSync(finder,['-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.'+component,'-property','installationPath'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000}).trim();
    if(!/^[A-Za-z]:\\[^"\r\n&|<>%^!]+$/.test(installation))throw Error();
    const setup=join(installation,'Common7/Tools/VsDevCmd.bat'),arch=process.arch==='x64'?'amd64':'arm64';
-   const rows=execFileSync(join(process.env.SystemRoot??'C:\\Windows','System32/cmd.exe'),['/d','/s','/c','""'+setup+'" -no_logo -arch='+arch+' && set"'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],windowsVerbatimArguments:true,timeout:30000,maxBuffer:1024*1024});
+   const rows=execFileSync(join(process.env.SystemRoot??'C:\\Windows','System32/cmd.exe'),['/d','/s','/c','""'+setup+'" -no_logo -host_arch='+arch+' -arch='+arch+' && set"'],{encoding:'utf8',stdio:['ignore','pipe','pipe'],windowsVerbatimArguments:true,timeout:30000,maxBuffer:1024*1024});
    environment=Object.fromEntries(rows.split(/\r?\n/).filter(line=>/^[^=]+=/.test(line)).map(line=>{const i=line.indexOf('=');return [line.slice(0,i),line.slice(i+1)];}));
   }catch{throw Error('windows_absence_compiler_unavailable');}
   writeFileSync(join(stage,'windows-installation-absence-core.h'),header);

@@ -13,12 +13,15 @@ export function assertFloor(stats,minimum){assertStats(stats);if(!Number.isSafeI
 export function shardSpec(value){if(value===undefined)return {index:1,count:1};const match=/^([1-9]\d*)\/([1-9]\d*)$/.exec(value);if(!match||Number(match[1])>Number(match[2])||Number(match[2])>16)throw Error('invalid_test_shard');return {index:Number(match[1]),count:Number(match[2])};}
 export const partition=(files,shard)=>files.filter((_,index)=>index%shard.count===shard.index-1);
 export const digest=value=>createHash('sha256').update(value).digest('hex');
-export const GROUPS=['darwin','linux','win32'].flatMap(platform=>['22.22.0','24.16.0'].map(node=>({platform,node,count:platform==='win32'?2:1})));
+export const GROUPS=[
+ ...['darwin','linux','win32'].flatMap(platform=>['22.22.0','24.16.0'].map(node=>({platform,arch:platform==='darwin'?'arm64':'x64',node,count:platform==='win32'?2:1}))),
+ {platform:'win32',arch:'arm64',node:'24.16.0',count:2},
+];
 export function verifyReports(reports,revision,groups=GROUPS){
  if(reports.length!==groups.reduce((sum,g)=>sum+g.count,0))throw Error('test_report_set_incomplete');
  const summaries=[];
  for(const group of groups){
-  const parts=reports.filter(r=>r.platform===group.platform&&r.node===group.node);
+  const parts=reports.filter(r=>r.platform===group.platform&&r.arch===group.arch&&r.node===group.node);
   if(parts.length!==group.count||new Set(parts.map(r=>r.shard.index)).size!==group.count)throw Error('test_shards_missing_or_duplicated');
   const inventory=parts[0].inventory;
   if(!Array.isArray(inventory)||!inventory.length||new Set(inventory.map(f=>f.name)).size!==inventory.length)throw Error('test_inventory_invalid');

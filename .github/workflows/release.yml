@@ -56,7 +56,7 @@ jobs:
           KTeam 桌面安装包（构建中，全部校验通过后自动发布）。
 
           - macOS Apple Silicon：Developer ID 签名，已公证并装订；提供 dmg 与 zip（zip 供自动更新使用）。
-          - Windows x64：NSIS 安装包与便携版 exe（当前均未签名，首次运行会有 SmartScreen 提示）；NSIS 附带 latest.yml 与 blockmap 供自动更新使用，便携版不自动更新。
+          - Windows x64 和 ARM64：分别提供 NSIS 安装版和便携版。ARM64 文件名带 arm64。安装版通过对应架构的更新清单自动更新，便携版由用户下载更新。
           - 自动更新只认 KTeam 自己的 GitHub Releases（kaisersong/KTeam）。
           - GitHub Actions 在 Mac、Windows 构建及跨平台检查全部通过，且安装包与更新元数据校验完成后自动发布。失败时保留草稿。
 
@@ -369,8 +369,14 @@ jobs:
     needs: create-release
     permissions:
       contents: write
-    runs-on: windows-2022
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2022, arch: x64}
+          - {runner: windows-11-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
     defaults:
       run:
         working-directory: kteam
@@ -416,79 +422,36 @@ jobs:
           path: creator-plugins
           token: ${{ secrets.SIBLING_READ_TOKEN }}
           persist-credentials: false
+      - uses: ./kteam/.github/actions/windows-arm-helper
+        if: matrix.arch == 'arm64'
+        with:
+          node-version: '24.16.0'
       - uses: actions/setup-node@v4
         with:
           node-version: '24.16.0'
+          architecture: ${{ matrix.arch }}
           cache: npm
           cache-dependency-path: kteam/package-lock.json
+      - name: Verify native Node architecture
+        run: node -e "require('node:assert/strict').equal(process.arch, process.argv[1])" "${{ matrix.arch }}"
       - run: npm ci
-      - name: Install and verify pinned Electron / Node 24 runtime
-        run: |
-          node node_modules/electron/install.js
-          node scripts/verify-electron-runtime.mjs
-      - run: npm run build:desktop
-      - name: Package unsigned Windows NSIS installer and portable exe
-        # Targets, x64 and artifact names come from electron-builder.yml (win/nsis/portable).
-        # latest.yml and the NSIS .blockmap are written from its publish block (kaisersong/KTeam).
-        run: node node_modules/electron-builder/out/cli/cli.js --config electron-builder.yml --win nsis portable --x64 --publish never
-      - name: Verify packaged source identity and dependency fingerprint
-        run: node scripts/verify-packaged-build.mjs release/win-unpacked/resources
-      - name: Verify latest.yml matches the NSIS installer
-        run: |
-          set -euo pipefail
-          node - <<'JS'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const crypto = require("node:crypto");
-          const yaml = require("js-yaml");
-          const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
-          const setup = `KTeam-setup-${version}.exe`;
-          const doc = yaml.load(fs.readFileSync(path.join("release", "latest.yml"), "utf8"));
-          const digest = (file) => crypto.createHash("sha512").update(fs.readFileSync(file)).digest("base64");
-          if (String(doc.version) !== version) throw new Error(`latest.yml version ${doc.version} != package ${version}`);
-          if (doc.path !== setup) throw new Error(`latest.yml path must be ${setup}, got ${doc.path}`);
-          if (!Array.isArray(doc.files) || doc.files.length === 0) throw new Error("latest.yml has no files");
-          for (const entry of doc.files) {
-            const file = path.join("release", entry.url);
-            if (!fs.existsSync(file)) throw new Error(`latest.yml references missing file ${entry.url}`);
-            if (entry.sha512 !== digest(file) || entry.size !== fs.statSync(file).size) throw new Error(`${entry.url} does not match latest.yml`);
-          }
-          if (doc.sha512 !== digest(path.join("release", setup))) throw new Error("latest.yml top-level sha512 does not match the installer");
-          if (!fs.existsSync(path.join("release", `${setup}.blockmap`))) throw new Error(`missing ${setup}.blockmap`);
-          JS
-          cat release/latest.yml
+      - name: Package and verify native Windows artifacts
+        run: npm run pack:windows
       - name: Upload Windows artifacts to draft release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          release = Path("release")
-          listing = "\n".join(sorted(p.name for p in release.iterdir())) if release.exists() else "(missing release dir)"
-          required = {
-              "setup exe": list(release.glob("KTeam-setup-*.exe")),
-              "setup blockmap": list(release.glob("KTeam-setup-*.exe.blockmap")),
-              "portable exe": list(release.glob("KTeam-portable-*.exe")),
-              "latest.yml": list(release.glob("latest.yml")),
-          }
-          missing = [name for name, files in required.items() if len(files) != 1]
-          if missing:
-              raise SystemExit(f"Required Windows artifacts missing or duplicated: {missing}\n{listing}")
-          Path(".artifacts").mkdir(parents=True, exist_ok=True)
-          uploads = [files[0] for files in required.values()]
-          with open(".artifacts/windows-upload.txt", "w", encoding="utf-8", newline="\n") as handle:
-              handle.write("\n".join(str(p) for p in uploads) + "\n")
-          PY
+          mapfile -t assets < <(node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import {verifyWindowsRelease} from "./scripts/windows-release.mjs";
+            const {version}=JSON.parse(readFileSync("package.json","utf8"));
+            console.log(verifyWindowsRelease("release",process.arch,version).artifacts.map(name=>"release/"+name).join("\n"));
+          ')
+          test "${#assets[@]}" -eq 4
           gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -qx true
-          uploads=()
-          while IFS= read -r line || [[ -n "$line" ]]; do
-            line=${line%$'\r'}
-            [[ -z "$line" ]] && continue
-            uploads+=("$line")
-          done < .artifacts/windows-upload.txt
-          gh release upload "$RELEASE_TAG" "${uploads[@]}" --clobber
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
 
   release-checks:
     needs: create-release
@@ -550,10 +513,12 @@ jobs:
           names = sorted(p.name for p in root.iterdir() if p.is_file() and p.name != "SHA256SUMS")
           version = os.environ["RELEASE_TAG"].removeprefix("v")
           required = {
-              "latest-mac.yml", "latest.yml",
+              "latest-mac.yml", "latest.yml", "latest-arm64.yml",
               f"KTeam-{version}-arm64-mac.dmg", f"KTeam-{version}-arm64-mac.zip",
               f"KTeam-setup-{version}.exe", f"KTeam-setup-{version}.exe.blockmap",
               f"KTeam-portable-{version}.exe",
+              f"KTeam-setup-{version}-arm64.exe", f"KTeam-setup-{version}-arm64.exe.blockmap",
+              f"KTeam-portable-{version}-arm64.exe",
           }
           optional = {f"KTeam-{version}-arm64-mac.dmg.blockmap", f"KTeam-{version}-arm64-mac.zip.blockmap"}
           missing = sorted(required - set(names))
