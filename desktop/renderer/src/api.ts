@@ -58,6 +58,7 @@ export interface KTeamAPI {
  downloadArtifact(input:ArtifactDownloadIdentity):Promise<{ok:true;cancelled:boolean}>;
  openGeneratedFile(input:{roomId:string;toolCallId:string;target?:'browser'|'system'}):Promise<any>;
  conversationAction(input:any):Promise<any>;
+ telegramConnector:(input:unknown)=>Promise<import('../../../src/service/telegram/telegram-connector.js').TelegramStatus|{ok:true;outcome:'cancelled'|'accepted';messageId?:number}>;
  mailConnectors:()=>Promise<any>;controlMailConnector:(input:unknown)=>Promise<any>;
  enterpriseConnectors():Promise<any>;controlEnterpriseConnector(input:any):Promise<any>;
  toolPermissions():Promise<any>;revokeToolPermission(input:{id:string}):Promise<any>;
