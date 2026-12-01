@@ -10,7 +10,7 @@ KTeam's collaboration is built on **AIMP (Agent Intent Messaging Protocol)**. Th
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version: 0.10.5.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64) and Windows (x64). Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
+**Current version: 0.10.6.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
 
 ---
 
@@ -37,6 +37,17 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 **KTeam does not yet claim full AIMP v3.2 compliance or Core-L2 certification.** A production identity root, receipt activation and complete state transitions are still unavailable. This release adds scoped effect observation and verified host receipts for typed HTML and mail paths; these do not certify every tool or replace business acceptance. The verification script `verify_v31_vectors.py` mentioned in the spec is not shipped in this repository. The v3.2 specification is the reference for incremental implementation. Standard session negotiation, Templates and FastJoin are currently unavailable; existing local discussion remains experimental.
 
 ---
+
+## What's in 0.10.6
+
+- Mail connections can use official one-tap app authorization for Gmail and Outlook: the callback stays on a fixed local address and PKCE is retained. The repository and installers contain no secrets.
+- Telegram connects through the official Bot API with long polling. Every send is reviewed and approved one at a time.
+- GitHub connects through the official OAuth 2.0 device flow. Members can view issues, PRs, and code of selected repositories read-only; comments and writes are reviewed and approved one at a time.
+- Obsidian vaults are authorized with the system directory picker, and reads and writes stay inside the real path. Writes are reviewed and approved one at a time.
+- Mac Calendar, Reminders, and locations work on Apple silicon Macs only, through EventKit and the official location and maps interfaces. Writes are reviewed and approved one at a time; other people's locations from Find My are not included.
+- Computer-operation entries are consolidated into tool management, and drivers can be updated from Settings. Session attachments are read directly, removing the roundabout approval for reading images.
+- Native Windows ARM64 installer and portable builds are available, with auto-update inside that architecture; the existing x64 packages and update URLs keep working.
+- Known limits: the local Mail and Notes apps are not delivered because there is no complete official interface equivalent to EventKit that a third-party Mac app can request system permission to read and write, and this version does not use scripted system apps or unofficial interfaces; WhatsApp is not delivered because the repository has no implementation; iMessage is not delivered and is not a release gate. See the [0.10.6 release notes](release-notes/0.10.6.md).
 
 ## What's in 0.10.5
 
@@ -239,6 +250,10 @@ Never put credentials in command arguments or commit them to Git.
 Official releases are published automatically by GitHub Actions after Mac and Windows builds, cross-platform checks and artifact verification pass. Failed builds remain drafts.
 
 ## Version History
+
+### v0.10.6
+
+See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for official one-tap authorization for Gmail/Outlook, GitHub, and Telegram, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, and native Windows ARM64 builds.
 
 ### v0.10.5
 
