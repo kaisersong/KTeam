@@ -4,6 +4,7 @@ import {buildDetails} from './build-info';
 import {SharedGroupsSettings} from './shared-groups';
 import {MobileSettings} from './mobile-settings';
 import {TelegramConnectorSettings} from './telegram-connector';
+import {GitHubConnectorSettings} from './github-connector';
 import {MailConnectorSettings} from './mail-connectors';
 import {ToolsSettings} from './tool-manager';
 import {MCPSettings} from './mcp-settings';
@@ -66,7 +67,7 @@ function ConnectorSettings({initialConnector,bots,onBot,onCreate}:{initialConnec
   ]}/></Section>
   {tab==='agents'
    ?<div role="tabpanel" aria-label="本机 Agent"><AgentsPanel bots={bots} onBot={onBot} onCreate={onCreate}/></div>
-   :<div role="tabpanel" aria-label="应用连接器"><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
+   :<div role="tabpanel" aria-label="应用连接器"><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><GitHubConnectorSettings bots={bots}/><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
  </>;
 }
 

@@ -66,7 +66,7 @@ export async function createHarness(input:HarnessContext){
    }
    const normalized=normalize(name,args,this.base);if(input.transientReadOnly&&!observationToolAllowed(name))return 'deny';if(input.discussionOnly&&(name==='bash'?!readOnlyTerminalCommands(core,String(normalized.command??'')):!discussionToolAllowed(name)))return 'deny';if(!toolPolicy.permits(name,normalized,this.base))return 'deny';
    const decision=await super.check(name,normalized);if(decision==='deny')return 'deny';
-   if(name==='render_ui'&&!normalized.output_path)return 'allow';
+   if(name==='read_connected_github'||name==='render_ui'&&!normalized.output_path)return 'allow';
    if(decision!=='allow'&&sensitiveFileInvocation(core,name,normalized,this.base))return 'prompt';
    if(['send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name))return 'prompt';
    const effective=name==='bash'?harnessWorkspace(String(normalized.workdir)):this.base,scope=permissionScope(effective);
