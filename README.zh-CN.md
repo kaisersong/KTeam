@@ -143,7 +143,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 ## 0.4 有什么
 
-- **Windows（x64 和 ARM64）。** 两种架构均提供安装版和便携版。原生 ARM64 包需要 Windows 11 on Arm。内置云之家连接器使用 Windows 的 x64 兼容层运行。进程管理、凭据存储（Windows 凭据管理器）都已适配 Windows。
+- **Windows（x64 和 ARM64）。** 两种架构均提供安装版和便携版。原生 ARM64 包需要 Windows 11 on Arm。云之家和企业微信连接器的辅助程序及幻灯片插件使用 Windows 的 x64 兼容层运行。进程管理、凭据存储（Windows 凭据管理器）都已适配 Windows。
 - **Windows 自动更新。** 安装版和 Mac 版一样自动更新：只接收正式版，安装包校验不通过会拒绝更新。便携版不自动更新，点「检查更新」会引导你去 Releases 下载。
 - **设置里检查更新。** 设置 ▸ 数据与关于 里显示当前版本，可以手动检查更新。
 - **Windows 关窗即退出。** 关闭窗口后 KTeam 完全退出，后台不留进程。
@@ -181,7 +181,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 Intel Mac 暂不支持。已有 Mac 安装版可通过 KTeam 自己的更新渠道升级到最新正式版本。
 
-**Windows（x64）**
+**Windows（x64 和 ARM64）**
 
 - **安装版（推荐）**：x64 选择 `KTeam-setup-<版本>.exe`，Windows on Arm 选择 `KTeam-setup-<版本>-arm64.exe`。自动更新使用各自架构的安装包。
 - **便携版**：x64 选择 `KTeam-portable-<版本>.exe`，Windows on Arm 选择 `KTeam-portable-<版本>-arm64.exe`。新版可从 Releases 下载。

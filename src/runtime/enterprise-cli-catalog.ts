@@ -59,7 +59,9 @@ export function getEnterpriseCliArtifact(provider: EnterpriseCliProvider, platfo
   if (!['darwin', 'linux', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) return undefined;
   const target = `${platform}-${arch}`;
   if (provider === 'wecom') {
-    const artifact = wecom[target as keyof typeof wecom];
+    // The pinned Windows vendor release has one x64 binary, which Windows 11 on Arm can run.
+    const artifactTarget = target === 'win32-arm64' ? 'win32-x64' : target;
+    const artifact = wecom[artifactTarget as keyof typeof wecom];
     return artifact ? { version: '1.3.4', urls: [artifact.url], checksum: artifact.integrity.replace('sha512-', 'sha512:'), format: 'tar.gz', entry: `package/bin/wecom-cli${platform === 'win32' ? '.exe' : ''}`, licenseEntry: 'package/LICENSE' } : undefined;
   }
   const os = platform === 'win32' ? 'windows' : platform;

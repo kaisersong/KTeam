@@ -143,7 +143,7 @@ The reviewed [combined optimization roadmap](https://github.com/kaisersong/mydoc
 
 ## What's in 0.4
 
-- **Windows (x64 and ARM64).** Installers and portable downloads are available for both architectures. Native ARM64 packages require Windows 11 on Arm. The bundled Yunzhijia connector uses its x64 helper through Windows emulation. Process management and credential storage (Windows Credential Manager) work on Windows.
+- **Windows (x64 and ARM64).** Installers and portable downloads are available for both architectures. Native ARM64 packages require Windows 11 on Arm. The Yunzhijia and WeCom connector helpers and the slide plugin use Windows x64 emulation. Process management and credential storage (Windows Credential Manager) work on Windows.
 - **Auto-update on Windows.** The installer build updates the same way as the Mac build: official releases only, and an update whose package fails verification is rejected. The portable build does not auto-update; "检查更新" (Check for Updates) points you to Releases instead.
 - **Check for updates in Settings.** Settings ▸ 数据与关于 (Data & About) shows the current version and lets you check manually.
 - **Clean exit on Windows.** Closing the window fully exits KTeam with nothing left running in the background.
@@ -179,7 +179,7 @@ Open [KTeam Releases](https://github.com/kaisersong/KTeam/releases/latest) and d
 
 Intel Macs are not supported yet. Existing Mac installations can update to the latest official release from KTeam's own update channel.
 
-**Windows (x64)**
+**Windows (x64 and ARM64)**
 
 - **Installer (recommended):** choose `KTeam-setup-<version>.exe` for x64 or `KTeam-setup-<version>-arm64.exe` for Windows on Arm. Installed builds update within their architecture.
 - **Portable:** choose `KTeam-portable-<version>.exe` for x64 or `KTeam-portable-<version>-arm64.exe` for Windows on Arm. Download new versions from Releases.

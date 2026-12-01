@@ -15,6 +15,12 @@ import {initConfig} from '../src/service/config.js';
 import {startHost} from '../src/service/server.js';
 import {hostRequest} from '../src/service/client.js';
 
+test('Windows Arm64 can install the pinned Windows WeCom helper',()=>{
+ const x64=getEnterpriseCliArtifact('wecom','win32','x64');
+ assert.ok(x64);
+ assert.deepEqual(getEnterpriseCliArtifact('wecom','win32','arm64'),x64);
+});
+
 test('renewing the same Yunzhijia account retains its daily source identity across restart',async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-yzj-reauth-')));
  const historyPath=join(root,'history.json');
