@@ -140,10 +140,9 @@ export class TeamAutomation {
  }
  tick():Promise<void>{
   if(this.dispatching)return this.dispatching;
-  let completions:Promise<void>[]=[];
-  const dispatch=this.tickBody().then(work=>{completions=work;});
+  const dispatch=(async()=>{const completions=await this.tickBody();await Promise.all(completions);})();
   this.dispatching=dispatch.finally(()=>{this.dispatching=undefined;});
-  return this.dispatching.then(async()=>{await Promise.all(completions);});
+  return this.dispatching;
  }
  private async tickBody():Promise<Promise<void>[]>{
   if(!this.accepting||this.starting||this.polling||this.store.workPaused())return [];this.polling=true;const completions:Promise<void>[]=[];

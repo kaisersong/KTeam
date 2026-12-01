@@ -35,8 +35,9 @@ fs.mkdirSync(pkg,{recursive:true});
 fs.writeFileSync(path.join(pkg,'package.json'),JSON.stringify({name:'pkg',main:'index.js'}));
 fs.writeFileSync(path.join(pkg,'index.js'),'module.exports='+JSON.stringify({id}));
 const marker=path.join(pkg,'marker.txt');
-const publish=()=>{const time=Date.now();const next=id+'\\n'+time+'\\n';const tmp=marker+'.next';fs.writeFileSync(tmp,next);fs.renameSync(tmp,marker);return time;};
-const note=(kind,time=Date.now())=>{fs.appendFileSync(log,JSON.stringify({kind,id,time,root,pid:process.pid,ppid:process.ppid})+'\\n');return time;};
+const now=()=>Math.floor(performance.timeOrigin+performance.now());
+const publish=()=>{const time=now();const next=id+'\\n'+time+'\\n';const tmp=marker+'.next';fs.writeFileSync(tmp,next);fs.renameSync(tmp,marker);return time;};
+const note=(kind,time=now())=>{fs.appendFileSync(log,JSON.stringify({kind,id,time,root,pid:process.pid,ppid:process.ppid})+'\\n');return time;};
 const seen=(since,waitLog,waitId)=>{
   if(!waitLog)return false;
   return fs.readFileSync(waitLog,'utf8').split('\\n').filter(Boolean).some(line=>{try{const row=JSON.parse(line);return row.kind==='write'&&row.id===waitId&&row.time>=since;}catch{return false;}});
@@ -50,6 +51,8 @@ if(process.env.HOLD==='1'){
   if(waitLog){
     const deadline=Date.now()+8000;
     while(!seen(installStarted,waitLog,waitId)){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
+    const after=now();
+    while(!seen(after,waitLog,waitId)){if(Date.now()>deadline)throw Error('writer_not_active_during_install');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}
   }
 }
 note('install-end');
@@ -65,8 +68,9 @@ const log=${JSON.stringify(options.log)};
 const waitLog=${JSON.stringify(options.waitForLog??'')};
 const waitId=${JSON.stringify(options.waitForId??'')};
 const rows=()=>waitLog?readFileSync(waitLog,'utf8').split('\\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}}):[];
+const now=()=>Math.floor(performance.timeOrigin+performance.now());
 withMobileInstall({mobile:${JSON.stringify(options.mobile)},command:process.execPath,args:[${JSON.stringify(options.installer)}],stdio:'ignore',env:{...process.env,RUN_ID:id,EVENT_LOG:log,HOLD:${JSON.stringify(options.hold?'1':'0')},RELEASE_FILE:${JSON.stringify(options.release)},WAIT_WRITE_LOG:waitLog,WAIT_WRITE_ID:waitId}},root=>{
-  const readStart=Date.now();
+  const readStart=now();
   appendFileSync(log,JSON.stringify({kind:'read-start',id,time:readStart,root,pid:process.pid,ppid:process.ppid})+'\\n');
   const got=requireFromMobileInstall(root,'pkg');
   if(!got||got.id!==id)throw Error('wrong_install_tree');
@@ -79,7 +83,7 @@ withMobileInstall({mobile:${JSON.stringify(options.mobile)},command:process.exec
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
     }
   }
-  appendFileSync(log,JSON.stringify({kind:'read-end',id,time:Date.now(),root,pid:process.pid,ppid:process.ppid,markerId:marker.split('\\n')[0]})+'\\n');
+  appendFileSync(log,JSON.stringify({kind:'read-end',id,time:now(),root,pid:process.pid,ppid:process.ppid,markerId:marker.split('\\n')[0]})+'\\n');
 });`;
 }
 
