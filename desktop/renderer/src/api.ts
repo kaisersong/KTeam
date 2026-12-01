@@ -1,4 +1,6 @@
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
+import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
+import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
@@ -10,6 +12,7 @@ export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:bo
 import type {AssistantDailyCard} from '../../../src/protocol/assistant-daily-card';
 export interface Message {assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 export interface KTeamAPI {
+ macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  sharedGroupSettings():Promise<any>;changeSharedGroupSettings(input:unknown):Promise<any>;sharedGroupClient(input:unknown):Promise<any>;
  mobileSettings():Promise<any>;changeMobileSettings(input:any):Promise<any>;
  teamWorkspace(roomId:string):Promise<any>;saveTeamWorkspace(input:any):Promise<any>;
@@ -136,6 +139,7 @@ const reasons:Record<string,string>={
  obsidian_storage:'本机安全存储不可用，无法保存 Obsidian 授权。',
  obsidian_write_unknown:'写入结果待核对。请先检查仓库中的文件，再决定是否重新提交。',
  obsidian_read_unavailable:'本机 Obsidian 笔记暂时无法读取。',
+ ...macPersonalErrors,
  plugin_manifest_version:'此插件需要受支持的清单版本。',
  plugin_preview_changed:'清单内容已变化，请重新预览。',
  plugin_changed:'插件状态已变化，请刷新后重试。',
