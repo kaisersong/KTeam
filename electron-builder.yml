@@ -36,6 +36,7 @@ extraResources:
     filter:
       - "sharp-*/README.md"
       - "sharp-*/LICENSE*"
+afterPack: ./scripts/pack-mac-personal.mjs
 asar: true
 asarUnpack:
   - build/splash-runtime.cjs
@@ -68,6 +69,12 @@ mac:
   entitlements: desktop/assets/entitlements.mac.plist
   entitlementsInherit: desktop/assets/entitlements.mac.inherit.plist
   extendInfo:
+    NSCalendarsUsageDescription: KTeam 按你的授权读取日历，创建或修改事件前逐次请求批准。
+    NSCalendarsFullAccessUsageDescription: KTeam 按你的授权读取日历，创建或修改事件前逐次请求批准。
+    NSRemindersUsageDescription: KTeam 按你的授权读取提醒事项，创建或修改前逐次请求批准。
+    NSRemindersFullAccessUsageDescription: KTeam 按你的授权读取提醒事项，创建或修改前逐次请求批准。
+    NSLocationUsageDescription: KTeam 按你的授权使用地点服务，以便查询地点并填写事件或提醒事项。
+    NSLocationWhenInUseUsageDescription: KTeam 按你的授权使用地点服务，以便查询地点并填写事件或提醒事项。
     NSMicrophoneUsageDescription: KTeam 在你点击语音输入后使用麦克风，将录音转为文字。
 dmg:
   artifactName: ${productName}-${version}-${arch}-mac.${ext}

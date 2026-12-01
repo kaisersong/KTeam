@@ -1,3 +1,4 @@
+import {MacPersonalSettings} from './mac-personal-settings';
 import {SettingsTabs} from './settings-shared';
 import {PluginSettings} from './plugin-settings';
 import {buildDetails} from './build-info';
@@ -68,7 +69,7 @@ function ConnectorSettings({initialConnector,bots,onBot,onCreate}:{initialConnec
   ]}/></Section>
   {tab==='agents'
    ?<div role="tabpanel" aria-label="本机 Agent"><AgentsPanel bots={bots} onBot={onBot} onCreate={onCreate}/></div>
-   :<div role="tabpanel" aria-label="应用连接器"><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><GitHubConnectorSettings bots={bots}/><ObsidianConnectorSettings bots={bots}/><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
+   :<div role="tabpanel" aria-label="应用连接器"><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><GitHubConnectorSettings bots={bots}/><ObsidianConnectorSettings bots={bots}/><MacPersonalSettings/><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
  </>;
 }
 
