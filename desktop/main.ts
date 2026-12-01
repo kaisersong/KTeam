@@ -1,9 +1,10 @@
 import {TelegramConnector,TelegramStore} from '../src/service/telegram/telegram-connector.js';
+import {confirmTelegramSend} from './telegram-approval.js';
 import {SplashService} from './splash-service.js';
 import {SPLASH_SHA256} from './splash-runtime-identity.js';
 import {desktopGeneration} from './host-generation.js';
 import {initStandalone} from '../src/runtime/managed-services.js';
-import {app,BrowserWindow,dialog,ipcMain,Menu,Notification,safeStorage,shell} from 'electron';
+import {app,BrowserWindow,ipcMain,Menu,Notification,safeStorage,shell} from 'electron';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {existsSync,openSync,closeSync,readFileSync,appendFileSync} from 'node:fs';
@@ -29,16 +30,7 @@ if(!locked)app.quit();
 let window:BrowserWindow|undefined;let pendingNotificationNavigation:any;let notificationDelivery:NotificationDelivery|undefined;let notificationTimer:NodeJS.Timeout|undefined;
 const notificationActivations=createNotificationActivationRouter(process.platform);
 const root=dataRoot();
-const telegram=new TelegramConnector(new TelegramStore(root,safeStorage),async approval=>{
- const owner=window;
- if(!owner||owner.isDestroyed()||!owner.isFocused())return false;
- const result=await dialog.showMessageBox(owner,{
-  type:'question',title:'KTeam · Telegram 发送审批',message:'批准向此 Telegram 会话发送回复？',
-  detail:`@${approval.bot} → ${approval.title}（会话 ${approval.chatId}${approval.threadId ? '，话题 '+approval.threadId : ''}）\n\n${approval.text}`,
-  buttons:['取消','批准并发送'],defaultId:0,cancelId:0,noLink:true,
- });
- return result.response===1&&window===owner&&!owner.isDestroyed();
-});
+const telegram=new TelegramConnector(new TelegramStore(root,safeStorage),approval=>confirmTelegramSend(window,approval,owner=>window===owner));
 app.on('before-quit',()=>telegram.stop());
 const splash=new SplashService({runtime:join(resources(),'build','splash-runtime.cjs'),sha256:SPLASH_SHA256,dataDir:join(root,'splash'),openExternal:url=>shell.openExternal(url)});
 app.on('before-quit',()=>{void splash.close();});
