@@ -13,6 +13,7 @@ import {initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 import {parseCuaPermissions} from '../src/service/cua-driver.js';
+import {installCuaDriver} from '../src/service/cua-installer.js';
 
 test('computer permissions use only verified driver reports and preserve unknown values',()=>{
  const source={bundle_id:'com.trycua.driver',disclaim_env:false};
@@ -20,6 +21,17 @@ test('computer permissions use only verified driver reports and preserve unknown
  assert.deepEqual(parseCuaPermissions(JSON.stringify({source,accessibility:'true',screen_recording:true})),{accessibility:null,screenRecording:true});
  assert.deepEqual(parseCuaPermissions(JSON.stringify({source:{...source,disclaim_env:true},accessibility:true,screen_recording:true})),{accessibility:null,screenRecording:null});
  assert.deepEqual(parseCuaPermissions('invalid'),{accessibility:null,screenRecording:null});
+});
+
+test('the installed computer driver runs its update command without falling back on an update failure',{skip:process.platform!=='darwin'},async()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-computer-update-'));
+ const driver=join(root,'cua-driver');
+ try{
+  writeFileSync(driver,'#!/bin/sh\n[ "$#" -eq 2 ] && [ "$1" = update ] && [ "$2" = --apply ]\n',{mode:0o700});
+  await installCuaDriver(AbortSignal.timeout(5_000),driver);
+  writeFileSync(driver,'#!/bin/sh\nprintf "%s\\n" "installer failed after starting" >&2\nexit 2\n',{mode:0o700});
+  await assert.rejects(installCuaDriver(AbortSignal.timeout(5_000),driver),/cua_update_failed/);
+ }finally{rmSync(root,{recursive:true,force:true});}
 });
 
 test('preferences are bounded, versioned and durable; duplicate and stale writes do not override newer settings',()=>{

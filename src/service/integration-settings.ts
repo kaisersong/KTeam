@@ -58,7 +58,7 @@ export class IntegrationSettings{
    if(install){
     if(this.disposed)throw new KTeamError('integration_busy',409);
     this.installer=new AbortController();
-    this.installation=installCuaDriver(this.installer.signal);
+    this.installation=installCuaDriver(this.installer.signal,driver);
     await this.installation;
     driver=findCuaDriver();
     if(!driver)throw new KTeamError('cua_install_failed',502);
