@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {privateTempDir} from './helpers/private-temp.js';
 import {MailConnectors} from '../src/service/mail-connectors.js';
 import {MailConnectorService} from '../src/service/mail/mail-connector-service.js';
-import {loadMailOAuthApps} from '../src/service/mail/mail-oauth-apps.js';
+import {loadMailOAuthApps,OFFICIAL_GMAIL_OAUTH_CLIENT_ID} from '../src/service/mail/mail-oauth-apps.js';
 import {MailOAuthFlow} from '../src/service/mail/mail-oauth-flow.js';
 
 test('connected mail shares one account owner, encrypts secrets, fences revisions and refuses automatic resend',async()=>{
@@ -30,7 +30,9 @@ test('real loopback OAuth callback requires state and PKCE, and cancellation clo
 });
 
 test('official OAuth configuration is provider-specific and contains no bundled credentials',()=>{
- assert.deepEqual(loadMailOAuthApps({}),{});
+ const official=loadMailOAuthApps({});
+ assert.deepEqual(official,{gmail:{clientId:OFFICIAL_GMAIL_OAUTH_CLIENT_ID}});
+ assert.equal('clientSecret' in (official.gmail??{}),false);
  assert.deepEqual(loadMailOAuthApps({KTEAM_GMAIL_OAUTH_CLIENT_ID:'invalid id',KTEAM_OUTLOOK_OAUTH_CLIENT_ID:' fixture-outlook '}),{outlook:{clientId:'fixture-outlook'}});
 });
 
@@ -115,7 +117,7 @@ test('OAuth host resolves official apps, preserves manual fallback, and recovers
 
   host.dispose();
   service=new MailConnectorService({
-   store,oauthApps:loadMailOAuthApps({KTEAM_OUTLOOK_OAUTH_CLIENT_ID:'fixture-outlook'}),
+   store,oauthApps:loadMailOAuthApps({KTEAM_GMAIL_OAUTH_CLIENT_ID:'',KTEAM_OUTLOOK_OAUTH_CLIENT_ID:'fixture-outlook'}),
    openExternal:async url=>{launches.push(new URL(url));},
   });
   assert.deepEqual(service.getOAuthAvailability(),{gmail:false,outlook:true});
