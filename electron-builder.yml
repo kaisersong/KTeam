@@ -29,6 +29,13 @@ extraResources:
     to: skills
   - from: desktop/app-update.yml
     to: app-update.yml
+  - from: node_modules/sharp/LICENSE
+    to: third-party-notices/sharp/LICENSE
+  - from: node_modules/@img
+    to: third-party-notices/@img
+    filter:
+      - "sharp-*/README.md"
+      - "sharp-*/LICENSE*"
 asar: true
 asarUnpack:
   - build/splash-runtime.cjs

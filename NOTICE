@@ -51,4 +51,4 @@ KTeam control-plane adaptations (2026-11-15) add host-owned physical request acc
 
 Conversation attachment previews for model input use sharp (Apache-2.0, Lovell Fuller).
 Platform builds link the libvips binaries distributed by the corresponding @img/sharp-libvips package (LGPL-3.0-or-later).
-The package README lists the bundled libraries, their terms and source locations. The pinned binary build and sources are available at https://github.com/lovell/sharp-libvips/tree/v1.3.5.
+The packaged third-party-notices directory includes the dependency license and platform READMEs with the bundled libraries, their terms and source locations. The pinned binary build and sources are available at https://github.com/lovell/sharp-libvips/tree/v1.3.5.
