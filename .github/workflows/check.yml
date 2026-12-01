@@ -95,11 +95,15 @@ jobs:
         working-directory: kteam
       - name: Verify private Windows host transport and independent CLI lifecycle
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run build
           node scripts/build-runtime.mjs
           node --test dist/tests/windows-private-host.test.js dist/tests/windows-runtime-security.test.js
-          ELECTRON_RUN_AS_NODE=1 ./node_modules/electron/dist/electron.exe --test dist/tests/windows-private-host.test.js
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & ./node_modules/electron/dist/electron.exe --test dist/tests/windows-private-host.test.js
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
           node scripts/smoke-cli.mjs
         timeout-minutes: 5
         working-directory: kteam
@@ -122,7 +126,14 @@ jobs:
         if: runner.os == 'Windows' && matrix.arch == 'arm64' && matrix.shard == '1/2'
         run: npm rebuild better-sqlite3
         working-directory: kteam
+      - name: Check native Windows Arm64
+        if: runner.os == 'Windows' && matrix.arch == 'arm64'
+        run: npm run check
+        shell: pwsh
+        timeout-minutes: 50
+        working-directory: kteam
       - run: npm run check
+        if: runner.os != 'Windows' || matrix.arch != 'arm64'
         # macOS runs the full suite on one runner and can exceed ten minutes.
         # Windows shards also need time for build and CLI cleanup.
         timeout-minutes: ${{ runner.os == 'Windows' && 50 || 20 }}
