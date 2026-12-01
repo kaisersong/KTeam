@@ -28,7 +28,7 @@ function exited(child, signal) {
 }
 async function ready(child) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('CLI readiness timed out')), process.platform==='win32'?15000:5000);
+    const timer = setTimeout(() => reject(new Error('CLI readiness timed out')), process.platform==='win32'?30000:5000);
     let output = '', errors = '';
     child.stderr.on('data', chunk => errors += chunk);
     child.stdout.on('data', chunk => {

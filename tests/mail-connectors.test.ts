@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -10,6 +10,8 @@ import {MailConnectors} from '../src/service/mail-connectors.js';
 import {MailConnectorService} from '../src/service/mail/mail-connector-service.js';
 import {loadMailOAuthApps,OFFICIAL_GMAIL_OAUTH_CLIENT_ID} from '../src/service/mail/mail-oauth-apps.js';
 import {MailOAuthFlow} from '../src/service/mail/mail-oauth-flow.js';
+
+describe('mail connectors',{concurrency:1},()=>{
 
 test('connected mail shares one account owner, encrypts secrets, fences revisions and refuses automatic resend',async()=>{
  const root=privateTempDir(join(tmpdir(),'kteam-connected-mail-')),previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=root;const first=new MailConnectors(),second=new MailConnectors();
@@ -134,4 +136,5 @@ test('OAuth host resolves official apps, preserves manual fallback, and recovers
   if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;
   rmSync(root,{recursive:true,force:true});
  }
+});
 });
