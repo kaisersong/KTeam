@@ -2986,7 +2986,7 @@ function Attachment({ message, file, call, onOpen, colors }: any) {
             content: data.preview,
           });
       }}
-      style={[s.file, { borderColor: colors.line }]}
+      style={image ? s.fileImage : [s.file, { borderColor: colors.line }]}
     >
       {image ? (
         <Image
@@ -2994,7 +2994,8 @@ function Attachment({ message, file, call, onOpen, colors }: any) {
           source={{
             uri: "data:" + image.mediaType + ";base64," + image.base64,
           }}
-          style={{ width: 180, height: 120, borderRadius: 10 }}
+          resizeMode="contain"
+          style={{ width: 180, height: 120 }}
         />
       ) : (
         <>
@@ -3398,6 +3399,10 @@ const s = StyleSheet.create({
     marginVertical: 7,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  fileImage: {
+    alignSelf: "flex-start",
+    marginTop: 10,
   },
   file: {
     flexDirection: "row",
