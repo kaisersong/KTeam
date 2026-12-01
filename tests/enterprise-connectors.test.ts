@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,rmSync,writeFileSync,readFileSync,symlinkSync,unlinkSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,symlinkSync,unlinkSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {privateTempDir} from './helpers/private-temp.js';
@@ -66,7 +67,7 @@ test('renewing the same Yunzhijia account retains its daily source identity acro
   user='owner';
   now+=1000;
   assert.equal((await login()).connectedAt,new Date(now).toISOString());
- }finally{await connector.dispose();rmSync(root,{recursive:true,force:true});}
+ }finally{await connector.dispose();await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 test('bundled native CLI and process-local launcher execute; existing updated copy survives; symlinks fail closed',async()=>{
@@ -76,7 +77,7 @@ test('bundled native CLI and process-local launcher execute; existing updated co
   const env:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin'};const configured=configureBundledYzjCli({configDir:root,env})!;assert.ok(configured);assert.equal((process.platform==='win32'?spawnSync(process.env.ComSpec??'C:\\Windows\\System32\\cmd.exe',['/d','/s','/c','""'+join(configured.binDir,'yzj-cli.cmd')+'" --version"'],{encoding:'utf8',windowsVerbatimArguments:true,windowsHide:true,timeout:20000}).stdout.trim():(await connectorCommand(join(configured.binDir,'yzj-cli'),['--version'])).stdout.trim()),'yzj-cli 0.1.8');assert.ok(env.PATH!.startsWith(configured.binDir));
   writeFileSync(cli.binaryPath,'preserved-update');ensureBundledYzjCli({configDir:root});assert.equal(readFileSync(cli.binaryPath,'utf8'),'preserved-update');
   unlinkSync(cli.binaryPath);symlinkSync(join(root,'outside'),cli.binaryPath);assert.throws(()=>ensureBundledYzjCli({configDir:root}),/符号链接/);
- }finally{rmSync(root,{recursive:true,force:true});}
+ }finally{await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 test('owned subprocess timeout, cancellation and oversized output reach physical close',async()=>{
@@ -95,7 +96,7 @@ test('connector mutations fence stale/forged inputs, cancel duplicate and recove
   const cancelled=await owner.control({provider:'yzj',action:'cancel',expectedRevision:cloud.revision});const current=cancelled.connectors[0]!;
   await owner.control({provider:'yzj',action:'cancel',expectedRevision:current.revision});
   await owner.close();owner=new EnterpriseConnectors({configRoot:root});assert.equal((await owner.view()).connectors[0]!.installed,true);
- }finally{await owner.close();rmSync(root,{recursive:true,force:true});}
+ }finally{await owner.close();await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 test('opening settings restores all existing CLI logins after each host restart without initiating login', {skip:process.platform==='win32'}, async()=>{
@@ -147,7 +148,7 @@ STATUS
  }finally{
   if(savedPath===undefined)delete process.env.PATH;
   else process.env.PATH=savedPath;
-  rmSync(root,{recursive:true,force:true});
+  await rm(root,{recursive:true,force:true,maxRetries:5});
  }
 });
 
@@ -158,7 +159,7 @@ test('real host exposes connector semantic routes only to authenticated main cli
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/enterprise-connectors',{provider:'yzj',action:'login',expectedRevision:'forged'}),/app_settings_forbidden/);
   const state:any=await hostRequest(root,'kteam-main','/v1/app/enterprise-connectors');assert.equal(state.connectors.length,4);assert.equal(state.messageChannel.provider,'yzj');assert.equal(state.messageChannel.nativeCards,false);assert.equal(state.connectors[0].defaultMessageChannel,true);
   await assert.rejects(hostRequest(root,'kteam-main','/v1/app/enterprise-connectors',{provider:'yzj',action:'check',expectedRevision:'forged'}),/connector_changed/);
- }finally{await host.close();rmSync(root,{recursive:true,force:true});}
+ }finally{await host.close();await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 test('updater verifies native candidates, rejects duplicate owners, preserves working version on failure and reclaims dead-owner lock',async()=>{
@@ -171,7 +172,7 @@ test('updater verifies native candidates, rejects duplicate owners, preserves wo
   writeFileSync(join(lock,'owner.json'),JSON.stringify({pid:2147483647}));await updateCli(input,deps);assert.deepEqual(readFileSync(cli.binaryPath),original);assert.equal(existsSync(lock),false);
   await assert.rejects(updateCli(input,{...deps,fetchMetadata:async()=>({version:'99.0.0'})}),/版本.*不一致/);assert.deepEqual(readFileSync(cli.binaryPath),original);assert.equal(existsSync(lock),false);
   await updateCli(input,deps);assert.equal((await connectorCommand(cli.binaryPath,['--version'])).stdout.trim(),'yzj-cli 0.1.8');
- }finally{rmSync(root,{recursive:true,force:true});}
+ }finally{await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
 
 test('desktop CommonJS bundle launches the packaged runner with Electron-compatible Node arguments',async()=>{
@@ -182,5 +183,5 @@ test('desktop CommonJS bundle launches the packaged runner with Electron-compati
   const script=`const m=require(${JSON.stringify(bundle)});const cli=m.configureBundledYzjCli({configDir:${JSON.stringify(root)},packageRoot:${JSON.stringify(packageRoot)}});if(!cli)process.exit(1);const win=process.platform==='win32',launcher=require('node:path').join(cli.binDir,win?'yzj-cli.cmd':'yzj-cli');const result=require('node:child_process').spawnSync(win?process.env.ComSpec:launcher,win?['/d','/s','/c','\"\"'+launcher+'\" --version\"']:['--version'],{encoding:'utf8',windowsVerbatimArguments:win,windowsHide:true,timeout:20000});if(result.error)throw result.error;if(result.status!==0)throw Error(result.stderr);console.log(result.stdout);`;
   const child=await new Promise<{code:number|null;stdout:string;stderr:string}>(async(resolve,reject)=>{const previous=process.env.KTEAM_DESKTOP_RESOURCES;process.env.KTEAM_DESKTOP_RESOURCES=process.cwd()+'/desktop';try{resolve(await connectorCommand(process.execPath,['-e',script]));}catch(e){reject(e);}finally{if(previous===undefined)delete process.env.KTEAM_DESKTOP_RESOURCES;else process.env.KTEAM_DESKTOP_RESOURCES=previous;}});
   assert.equal(child.code,0,child.stderr);assert.match(child.stdout,/yzj-cli 0.1.8/);
- }finally{rmSync(root,{recursive:true,force:true});}
+ }finally{await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
