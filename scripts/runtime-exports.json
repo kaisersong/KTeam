@@ -1,4 +1,7 @@
 {
+  "src/shared/media/conversation-image.ts": [
+    "prepareConversationImage"
+  ],
   "src/ai/tools/read.ts": [
     "createReadTool"
   ],

@@ -82,6 +82,7 @@
     "noise-handshake": "4.2.1",
     "openai": "7.52.0",
     "pdfjs-dist": "6.0.227",
+    "sharp": "0.35.6",
     "smol-toml": "1.9.1",
     "sodium-javascript": "0.8.0",
     "zod": "4.6.7",

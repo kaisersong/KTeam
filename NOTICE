@@ -48,3 +48,7 @@ Splash validation runtime: source snapshot 0689d4ad59aa59529d434e526d1d04231dd7d
 Bundled parse5/entities notices are included in vendor/splash/THIRD-PARTY-NOTICES.txt.
 
 KTeam control-plane adaptations (2026-11-15) add host-owned physical request accounting at adapter and connector transports and exact captured-input restoration after compaction. These are maintained KTeam changes to runtime-core, not claims of upstream or LoopX conformance.
+
+Conversation attachment previews for model input use sharp (Apache-2.0, Lovell Fuller).
+Platform builds link the libvips binaries distributed by the corresponding @img/sharp-libvips package (LGPL-3.0-or-later).
+The packaged third-party-notices directory includes the dependency license and platform READMEs with the bundled libraries, their terms and source locations. The pinned binary build and sources are available at https://github.com/lovell/sharp-libvips/tree/v1.3.5.
