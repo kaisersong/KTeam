@@ -3,9 +3,10 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync,readFileSync,symlinkSync,unlinkSync} from 'node:fs';
+import {mkdirSync,rmSync,writeFileSync,readFileSync,symlinkSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {privateTempDir} from './helpers/private-temp.js';
 import {ensureBundledYzjCli,configureBundledYzjCli} from '../src/runtime/bundled-yzj-cli.js';
 import {ENTERPRISE_CLI_COMMANDS,getEnterpriseCliArtifact} from '../src/runtime/enterprise-cli-catalog.js';
 import {connectorCommand} from '../src/runtime/connector-command.js';
@@ -22,7 +23,7 @@ test('Windows Arm64 can install the pinned Windows WeCom helper',()=>{
 });
 
 test('renewing the same Yunzhijia account retains its daily source identity across restart',async()=>{
- const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-yzj-reauth-')));
+ const root=privateTempDir(join(tmpdir(),'kteam-yzj-reauth-'));
  const historyPath=join(root,'history.json');
  let now=Date.parse('2026-11-24T07:00:00Z'),user='owner',signedIn=false;
  const orgId='fixture-org';
@@ -69,7 +70,7 @@ test('renewing the same Yunzhijia account retains its daily source identity acro
 });
 
 test('bundled native CLI and process-local launcher execute; existing updated copy survives; symlinks fail closed',async()=>{
- const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-bundle-')));
+ const root=privateTempDir(join(tmpdir(),'kteam-cli-bundle-'));
  try{
   const cli=ensureBundledYzjCli({configDir:root});assert.equal((await connectorCommand(cli.binaryPath,['--version'])).stdout.trim(),'yzj-cli 0.1.8');
   const env:NodeJS.ProcessEnv={PATH:'/usr/bin:/bin'};const configured=configureBundledYzjCli({configDir:root,env})!;assert.ok(configured);assert.equal((process.platform==='win32'?spawnSync(process.env.ComSpec??'C:\\Windows\\System32\\cmd.exe',['/d','/s','/c','""'+join(configured.binDir,'yzj-cli.cmd')+'" --version"'],{encoding:'utf8',windowsVerbatimArguments:true,windowsHide:true,timeout:20000}).stdout.trim():(await connectorCommand(join(configured.binDir,'yzj-cli'),['--version'])).stdout.trim()),'yzj-cli 0.1.8');assert.ok(env.PATH!.startsWith(configured.binDir));
@@ -85,7 +86,7 @@ test('owned subprocess timeout, cancellation and oversized output reach physical
 });
 
 test('connector mutations fence stale/forged inputs, cancel duplicate and recover across owners without logging in',async()=>{
- const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-owner-')));let owner=new EnterpriseConnectors({configRoot:root});
+ const root=privateTempDir(join(tmpdir(),'kteam-cli-owner-'));let owner=new EnterpriseConnectors({configRoot:root});
  try{
   const view=await owner.view();assert.deepEqual(new Set(view.connectors.map(c=>c.provider)),new Set(['yzj','dingtalk','feishu','wecom']));const cloud=view.connectors[0]!;assert.equal(cloud.installed,true);
   await assert.rejects(owner.control({provider:'yzj',action:'login',expectedRevision:'stale'}),/connector_changed/);
@@ -98,7 +99,7 @@ test('connector mutations fence stale/forged inputs, cancel duplicate and recove
 });
 
 test('opening settings restores all existing CLI logins after each host restart without initiating login', {skip:process.platform==='win32'}, async()=>{
- const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-restore-')));
+ const root=privateTempDir(join(tmpdir(),'kteam-cli-restore-'));
  const savedPath=process.env.PATH;
  const marker=join(root,'status-checks');
  const installed=[['yzj','authenticated'],['dingtalk','connected'],['feishu','connected']];
@@ -151,7 +152,7 @@ STATUS
 });
 
 test('real host exposes connector semantic routes only to authenticated main client',async()=>{
- const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-host-')));initConfig(root,{version:1,brokerUrl:'http://127.0.0.1:1',kswarmUrl:'http://127.0.0.1:1'});const host=await startHost({root,upstream:{brokerUrl:'http://127.0.0.1:1',kswarmUrl:'http://127.0.0.1:1'}});
+ const root=privateTempDir(join(tmpdir(),'kteam-cli-host-'));initConfig(root,{version:1,brokerUrl:'http://127.0.0.1:1',kswarmUrl:'http://127.0.0.1:1'});const host=await startHost({root,upstream:{brokerUrl:'http://127.0.0.1:1',kswarmUrl:'http://127.0.0.1:1'}});
  try{
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/enterprise-connectors'),/app_settings_forbidden/);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/enterprise-connectors',{provider:'yzj',action:'login',expectedRevision:'forged'}),/app_settings_forbidden/);
@@ -162,7 +163,7 @@ test('real host exposes connector semantic routes only to authenticated main cli
 
 test('updater verifies native candidates, rejects duplicate owners, preserves working version on failure and reclaims dead-owner lock',async()=>{
  const {createRequire}=await import('node:module');const {mkdirSync,copyFileSync,existsSync}=await import('node:fs');
- const {updateCli}=createRequire(import.meta.url)('../../desktop/yzj-cli/runner.cjs');const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-update-')));
+ const {updateCli}=createRequire(import.meta.url)('../../desktop/yzj-cli/runner.cjs');const root=privateTempDir(join(tmpdir(),'kteam-cli-update-'));
  try{
   const cli=ensureBundledYzjCli({configDir:root});const original=readFileSync(cli.binaryPath);const input={binaryPath:cli.binaryPath,force:true};
   const deps={fetchMetadata:async()=>({version:'0.1.8'}),log:()=>{},install:async({destination}:{destination:string})=>copyFileSync(cli.binaryPath,destination)};
@@ -174,7 +175,7 @@ test('updater verifies native candidates, rejects duplicate owners, preserves wo
 });
 
 test('desktop CommonJS bundle launches the packaged runner with Electron-compatible Node arguments',async()=>{
- const {build}=await import('esbuild');const {createRequire}=await import('node:module');const {dirname,resolve}=await import('node:path');const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-cli-cjs-')));
+ const {build}=await import('esbuild');const {createRequire}=await import('node:module');const {dirname,resolve}=await import('node:path');const root=privateTempDir(join(tmpdir(),'kteam-cli-cjs-'));
  try{
   const entry=resolve('src/runtime/bundled-yzj-cli.ts'),bundle=join(root,'bundled.cjs'),packageRoot=dirname(createRequire(import.meta.url).resolve('@yunzhijia/cli/package.json'));
   await build({entryPoints:[entry],outfile:bundle,bundle:true,platform:'node',format:'cjs',logLevel:'silent'});

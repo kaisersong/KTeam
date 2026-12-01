@@ -156,7 +156,7 @@ describe('KTeam update feed', () => {
     assert.equal(updater.allowDowngrade, false);
     assert.equal(updater.autoDownload, false);
     assert.equal(updater.autoInstallOnAppQuit, true);
-    assert.equal(updater.channel, 'latest');
+    assert.equal(updater.channel, process.platform === 'win32' && process.arch === 'arm64' ? 'latest-arm64' : 'latest');
   });
 
   it('pins electron-updater to an exact version as a runtime dependency', () => {
