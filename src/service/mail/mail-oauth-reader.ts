@@ -1,8 +1,9 @@
+import type { ResolvedMailOAuthInput } from './mail-oauth-apps.js';
 import { MailSubmissionRejected } from './mail-send-errors.js';
 import { composeMail } from './mail-smtp-sender.js';
 import { simpleParser } from 'mailparser';
 import type { MailAccountRecord } from './mail-account-store.js';
-import type { MailOAuthInput,MailMessageDto,MailSearchInput,MailSearchResult,MailReadInput,MailReadResult,MailSendInput,MailSendResult } from '../shared/mail-connectors-ipc-contract.js';
+import type { MailMessageDto,MailSearchInput,MailSearchResult,MailReadInput,MailReadResult,MailSendInput,MailSendResult } from '../shared/mail-connectors-ipc-contract.js';
 import type { MailReader } from './mail-imap-reader.js';
 const GMAIL='https://gmail.googleapis.com/gmail/v1/users/me',GRAPH='https://graph.microsoft.com/v1.0';
 const cap=(s:unknown,n=1000)=>typeof s==='string'?s.slice(0,n):'';
@@ -22,7 +23,7 @@ export class OAuthMailReader implements MailReader {
    const data=JSON.parse(Buffer.concat(chunks).toString());if(!data||typeof data!=='object'||Array.isArray(data)||data.error)throw Error('mail_authorization_failed');return data;
   }finally{this.requests.delete(abort);}
  }
- async authorize(input:MailOAuthInput,code:string,verifier:string,redirectUri:string,signal:AbortSignal):Promise<{email:string;refreshToken:string;sendAuthorized:boolean}>{
+ async authorize(input:ResolvedMailOAuthInput,code:string,verifier:string,redirectUri:string,signal:AbortSignal):Promise<{email:string;refreshToken:string;sendAuthorized:boolean}>{
   const google=input.provider==='gmail';const body=new URLSearchParams({client_id:input.clientId,code,code_verifier:verifier,redirect_uri:redirectUri,grant_type:'authorization_code',...(input.clientSecret?{client_secret:input.clientSecret}:{})});
   const token=await this.request(google?'https://oauth2.googleapis.com/token':'https://login.microsoftonline.com/common/oauth2/v2.0/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body},signal);
   if(typeof token.scope!=='string'||!(google?token.scope.split(/\s+/).includes('https://www.googleapis.com/auth/gmail.readonly'):token.scope.split(/\s+/).some((s:string)=>s==='Mail.Read'||s==='https://graph.microsoft.com/Mail.Read'))||typeof token.access_token!=='string'||typeof token.refresh_token!=='string'||token.refresh_token.length>16384)throw Error('mail_authorization_failed');
