@@ -14,23 +14,24 @@ import {windowsPowerShell} from './windows-security.js';
 // even though Node/OpenSSL also accepts the old self-signed leaf as an explicit CA.
 const certificateScript=String.raw`
 $ErrorActionPreference='Stop'
-[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$rsa=New-Object System.Security.Cryptography.RSACryptoServiceProvider(2048)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$rsa=[System.Security.Cryptography.RSACryptoServiceProvider]::new(2048)
 $rsa.PersistKeyInCsp=$false
 try {
- $request=New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=localhost',$rsa,[System.Security.Cryptography.HashAlgorithmName]::SHA256,[System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
- $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($true,$true,0,$true)))
- $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509KeyUsageExtension(([System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign -bor [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature -bor [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyEncipherment),$true)))
- $eku=New-Object System.Security.Cryptography.OidCollection
- [void]$eku.Add((New-Object System.Security.Cryptography.Oid('1.3.6.1.5.5.7.3.1')))
- $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($eku,$false)))
+ $request=[System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=localhost',$rsa,[System.Security.Cryptography.HashAlgorithmName]::SHA256,[System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+ $request.CertificateExtensions.Add(([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$true,0,$true)))
+ $request.CertificateExtensions.Add(([System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(([System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign -bor [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature -bor [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyEncipherment),$true)))
+ $eku=[System.Security.Cryptography.OidCollection]::new()
+ [void]$eku.Add(([System.Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1')))
+ $request.CertificateExtensions.Add(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku,$false)))
  [byte[]]$san=0x30,0x11,0x82,0x09,0x6c,0x6f,0x63,0x61,0x6c,0x68,0x6f,0x73,0x74,0x87,0x04,0x7f,0,0,1
- $request.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509Extension('2.5.29.17',$san,$false)))
+ $request.CertificateExtensions.Add(([System.Security.Cryptography.X509Certificates.X509Extension]::new('2.5.29.17',$san,$false)))
  $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddDays(30))
  try {
   $password=[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')
-  $result=@{pfx=[Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$password));password=$password;certificate=[Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))}
-  [Console]::Write(($result|ConvertTo-Json -Compress))
+  $pfx=[Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$password))
+  $der=[Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+  [Console]::Write(('{{"pfx":"{0}","password":"{1}","certificate":"{2}"}}' -f $pfx,$password,$der))
  } finally {$cert.Dispose()}
 } finally {$rsa.Dispose()}
 `;
