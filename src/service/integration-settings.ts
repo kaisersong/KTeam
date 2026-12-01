@@ -1,8 +1,8 @@
 import {installCuaDriver} from './cua-installer.js';
+import {findCuaDriver,inspectCuaDriver,type CuaControlAction} from './cua-driver.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,readFileSync,accessSync,constants} from 'node:fs';
-import {homedir} from 'node:os';
-import {join,delimiter} from 'node:path';
+import {existsSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {sharedRuntime} from '../runtime/native.js';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {verifyMail} from '../runtime/mail-connector.js';
@@ -35,9 +35,47 @@ function safeView(value:any,paths:string[][]){const out=structuredClone(value),h
 export class IntegrationSettings{
  private busy=false;private disposed=false;private installer?:AbortController;private installation?:Promise<void>;
  private checks=new Map<string,any>();
- async view(){const snap=await snapshot();let cuaDriver='';for(const dir of [join(homedir(),'.local/bin'),...(process.env.PATH??'').split(delimiter)]){const candidate=join(dir,'cua-driver');try{accessSync(candidate,constants.X_OK);cuaDriver=candidate;break;}catch{}}return {ok:true,cuaSupported:process.platform==='darwin',cuaDriver,platform:process.platform,checks:Object.fromEntries([...this.checks].filter(([,v])=>v.revision===snap.digest)),revision:snap.digest,settings:safeView(snap.config,snap.credentialPaths)};}
+ async view(){const snap=await snapshot();return {ok:true,cuaSupported:process.platform==='darwin',cuaDriver:findCuaDriver(),platform:process.platform,checks:Object.fromEntries([...this.checks].filter(([,v])=>v.revision===snap.digest)),revision:snap.digest,settings:safeView(snap.config,snap.credentialPaths)};}
  async close(){this.disposed=true;this.installer?.abort();await this.installation?.catch(()=>{});}
- async controlCua(value:unknown){const input=record(value);fields(input,['expectedRevision','action']);if(input.action!=='install')fail();if(this.busy||this.disposed)throw new KTeamError('integration_busy',409);if(input.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);if(this.disposed)throw new KTeamError('integration_busy',409);this.busy=true;this.installer=new AbortController();try{this.installation=installCuaDriver(this.installer.signal);await this.installation;const snap=await snapshot();if(snap.digest!==input.expectedRevision)throw new KTeamError('integration_changed',409);const core=await sharedRuntime();new core.ProtectedJsonFile(snap.file).saveKTeamPublic({...snap.config,cuaInstallation:{id:randomUUID(),installedAt:new Date().toISOString()}},input.expectedRevision);return await this.view();}finally{this.installer=undefined;this.installation=undefined;this.busy=false;}}
+ async controlCua(value:unknown){
+  const input=record(value);fields(input,['expectedRevision','action']);
+  const action:unknown=input.action;
+  if(action!=='inspect'&&action!=='enable'&&action!=='disable'&&action!=='install')return fail();
+  return this.applyCuaControl(action,input.expectedRevision);
+ }
+
+ private async applyCuaControl(action:CuaControlAction,expectedRevision:unknown){
+  if(this.busy||this.disposed)throw new KTeamError('integration_busy',409);
+  this.busy=true;
+  try{
+   const snap=await snapshot();
+   if(snap.digest!==expectedRevision)throw new KTeamError('integration_changed',409);
+   if(action!=='disable'&&process.platform!=='darwin')throw new KTeamError('cua_macos_required');
+   let driver=findCuaDriver();
+   const prior=snap.config.cua;
+   const selected=prior.command?prior:{...prior,args:['mcp']};
+   const install=action==='install'||(action==='enable'&&!driver&&!prior.command);
+   if(install){
+    if(this.disposed)throw new KTeamError('integration_busy',409);
+    this.installer=new AbortController();
+    this.installation=installCuaDriver(this.installer.signal);
+    await this.installation;
+    driver=findCuaDriver();
+    if(!driver)throw new KTeamError('cua_install_failed',502);
+   }
+   const cuaStatus=action==='disable'?null:await inspectCuaDriver(driver,selected);
+   const next=action==='disable'&&prior.enabled?{...prior,enabled:false}
+    :action==='enable'&&cuaStatus?.readiness==='ready'&&!prior.enabled?{...selected,enabled:true,command:selected.command||driver}:prior;
+   if(this.disposed)throw new KTeamError('integration_busy',409);
+   if(await integrationRevision()!==expectedRevision)throw new KTeamError('integration_changed',409);
+   if(install||next!==prior){
+    const core=await sharedRuntime();
+    const config={...snap.config,cua:next,...(install?{cuaInstallation:{id:randomUUID(),installedAt:new Date().toISOString()}}:{})};
+    new core.ProtectedJsonFile(snap.file).saveKTeamPublic(config,snap.digest);
+   }
+   return {...await this.view(),cuaStatus};
+  }finally{this.installer=undefined;this.installation=undefined;this.busy=false;}
+ }
 
  async save(value:unknown){if(this.busy)throw new KTeamError('integration_busy',409);this.busy=true;try{const input=record(value);fields(input,['expectedRevision','section','value','id','remove']);const core=await sharedRuntime(),file=join(core.getConfigDir(),'integrations.json');if(input.expectedRevision!==digest(file))throw new KTeamError('integration_changed',409);const snap=await snapshot(),config=snap.config,section=String(input.section);if(!['web','memory','voice','mcp','cua','mail','tools'].includes(section))fail();
   if(input.remove!==undefined){if(input.remove!==true||!['mcp','mail'].includes(section))fail();const id=required(input.id,80);if(!Object.hasOwn((config as any)[section],id))throw new KTeamError('integration_not_found',404);delete (config as any)[section][id];}

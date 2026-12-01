@@ -72,6 +72,14 @@
 /* Integration toggles are block rows so a following button never sits flush against them. */
 .integration-panel .model-default{display:flex;align-items:center;gap:9px}
 .integration-panel .model-default input{flex:none}
+.computer-control-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:16px;border:1px solid var(--line);border-radius:12px}
+.computer-control-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:9px;background:var(--surface-panel);color:var(--green)}
+.computer-control-label h3{margin:0 0 4px;font-size:14px;font-weight:600}
+.computer-control-label p{margin:0;color:var(--text-secondary);font-size:12px}
+.computer-control-label p[data-ready=true]{color:var(--green)}
+.computer-control-actions{display:flex;justify-content:flex-end;align-items:center;gap:12px}
+.computer-control-actions .text-link{padding:8px 4px;font-size:12px}
+@media(max-width:540px){.computer-control-row{grid-template-columns:auto minmax(0,1fr)}.computer-control-actions{grid-column:1/-1}}
 .update-check{align-items:flex-start}.update-check-actions{display:flex;flex-direction:column;gap:8px;align-items:flex-end}.update-check .settings-description a{color:var(--green);text-decoration:underline;overflow-wrap:anywhere}
 /* Settings use the existing KTeam surfaces, typography and accent tokens. */
 .settings-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px}.settings-section-heading>div{min-width:0}.settings-section-heading h2{margin-bottom:9px}.settings-section-heading .settings-description{margin-bottom:20px}

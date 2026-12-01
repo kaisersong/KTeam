@@ -1,7 +1,7 @@
 import {useRef,useState} from 'react';
 import {Check,Plus,RefreshCw,Trash2,Upload,Server} from 'lucide-react';
 import {api} from './api';
-import {CUASettings} from './integration-settings';
+import {CUASettings} from './computer-control-settings';
 import {SettingsSection,SettingsFeedback,SettingsLoading,SettingsSearch,SettingsTabs,SettingField as Field,SettingToggle,ConfirmRemove,useIntegrationSettings} from './settings-shared';
 const empty={name:'',type:'stdio',command:'',url:'',args:[],enabled:true};
 export function MCPSettings(){

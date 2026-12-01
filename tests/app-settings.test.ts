@@ -12,6 +12,15 @@ import {startHost} from '../src/service/server.js';
 import {initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
+import {parseCuaPermissions} from '../src/service/cua-driver.js';
+
+test('computer permissions use only verified driver reports and preserve unknown values',()=>{
+ const source={bundle_id:'com.trycua.driver',disclaim_env:false};
+ assert.deepEqual(parseCuaPermissions(JSON.stringify({source,accessibility:true,screen_recording:false})),{accessibility:true,screenRecording:false});
+ assert.deepEqual(parseCuaPermissions(JSON.stringify({source,accessibility:'true',screen_recording:true})),{accessibility:null,screenRecording:true});
+ assert.deepEqual(parseCuaPermissions(JSON.stringify({source:{...source,disclaim_env:true},accessibility:true,screen_recording:true})),{accessibility:null,screenRecording:null});
+ assert.deepEqual(parseCuaPermissions('invalid'),{accessibility:null,screenRecording:null});
+});
 
 test('preferences are bounded, versioned and durable; duplicate and stale writes do not override newer settings',()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-settings-')));let store=new TeamStore(root);
@@ -51,6 +60,21 @@ test('real host binds settings to KTeam client and semantic API; model failure l
   try{mkdirSync(process.env.KTEAM_MODEL_CONFIG_DIR);writeFileSync(join(process.env.KTEAM_MODEL_CONFIG_DIR,'config.json'),'{invalid');await assert.rejects(api.modelSettings());assert.equal((await api.appPreferences()).preferences.fontSize,16);}finally{if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;}
   assert.equal((await api.appPreferences()).preferences.revision,2);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/integrations'),/app_settings_forbidden/);
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/integrations/cua',{action:'inspect',expectedRevision:'missing'}),/app_settings_forbidden/);
+  const priorRuntime=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=join(root,'computer-control');
+  try{
+   mkdirSync(process.env.KTEAM_MODEL_CONFIG_DIR);
+   const cua={enabled:true,command:'/configured/driver',args:['mcp','--custom']};
+   writeFileSync(join(process.env.KTEAM_MODEL_CONFIG_DIR,'integrations.json'),JSON.stringify({cua}),{mode:0o600});
+   const before=await api.integrationSettings();
+   await assert.rejects(api.controlCua({action:'disable',expectedRevision:'stale'}),/integration_changed/);
+   await assert.rejects(api.controlCua({action:'disable',expectedRevision:before.revision,command:'/forged'}),/unknown_field/);
+   assert.deepEqual((await api.integrationSettings()).settings.cua,cua);
+   const disabled=await api.controlCua({action:'disable',expectedRevision:before.revision});
+   assert.deepEqual(disabled.settings.cua,{...cua,enabled:false});
+   assert.equal(disabled.cuaStatus,null);
+   assert.equal((await api.controlCua({action:'disable',expectedRevision:disabled.revision})).revision,disabled.revision);
+  }finally{if(priorRuntime===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=priorRuntime;}
   assert.deepEqual((await hostRequest(root,'kteam-main','/v1/app/tool-permissions')).permissions,[]);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/tool-permissions'),/app_settings_forbidden/);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/tool-permissions/revoke',{id:'forged'}),/app_settings_forbidden/);
