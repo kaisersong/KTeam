@@ -378,7 +378,7 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .conversation-work-disclosure summary>span,.conversation-stop-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conversation-stop-status{flex:1;min-width:0}
 .conversation-work-disclosure+.conversation-stop-status{border-left:1px solid var(--line);padding-left:10px}
-.conversation-work-controls .conversation-stop-action{flex-shrink:0;padding:2px 0;color:var(--text-primary);font-size:12px}
+.conversation-work-controls .conversation-stop-action{flex-shrink:0;width:auto;padding:2px 0;color:var(--text-primary);font-size:12px}
 .conversation-work-controls ul{position:absolute;left:0;top:calc(100% + 4px);width:min(100%,640px);max-height:min(240px,45vh);overflow:auto;list-style:none;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-panel,var(--rail));box-shadow:0 8px 28px #0002}
 .reference-picker ul{list-style:none;margin:6px 0;padding:0;max-height:240px;overflow:auto}
 .conversation-work-controls li{padding:5px 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
