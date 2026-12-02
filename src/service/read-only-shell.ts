@@ -2,12 +2,14 @@ import {readOnlyGh} from './gh-query.js';
 import {localGitWorkflow} from './git-local-workflow.js';
 import {gitMetadataQuery} from './git-command-risk.js';
 import {bindProbeAddress,networkProbe,probeWithinRequest,type NetworkProbe} from './network-probe-shell.js';
-import {existsSync,readdirSync,statSync} from 'node:fs';
-import {basename,dirname,isAbsolute,matchesGlob,resolve} from 'node:path';
+import {existsSync,readdirSync,realpathSync,statSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {basename,dirname,isAbsolute,join,matchesGlob,resolve} from 'node:path';
 import {canonicalFile,insideDirectory} from './directory-access.js';
+import {SENSITIVE_BASENAMES,SENSITIVE_GLOB_EXTENSIONS} from '../../runtime-core/src/ai/permissions/sensitive-paths.js';
 /** A bounded recognizer for local read-only shell checks, not a general shell parser.
  * Unknown grammar stays on the ordinary approval path. No shell is run to classify it. */
-type Word={kind:'word';value:string;raw:string;start:number;unquotedGlob:boolean;refs:string[];subs:Token[][]};
+type Word={kind:'word';value:string;raw:string;start:number;unquotedGlob:boolean;statusRef?:boolean;refs:string[];subs:Token[][]};
 type Token=Word|{kind:'op';value:string};
 const reserved=/^(?:PATH|IFS|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|CDPATH|HOME|PWD|OLDPWD|GLOBIGNORE|GREP_OPTIONS|ZDOTDIR|LD_.*|DYLD_.*|BASH_.*|ZSH_.*|PS[0-9]|PROMPT_COMMAND|HIST.*)$/;
 const digestExecutors:Record<string,string>=process.platform==='win32'?{}:{
@@ -22,8 +24,8 @@ function checksumOperands(name:string,words:Word[]){
  if(args[0]?.value==='--')args.shift();
  if(args.length&&args.every(word=>word.value&&!word.value.startsWith('-')&&!word.value.startsWith('~')))return args;
 }
-function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
- if(!command.trim()||command.length>8192||command.includes('\0'))return false;
+function scanShell(command:string,literalAllowed:(word:string)=>boolean):Token[]{
+ if(!command.trim()||command.length>8192||command.includes('\0'))throw Error('unsupported_shell');
  let index=0,count=0;
  const fail=()=>{throw Error('unsupported_shell');};
  function scan(depth=0,sub=false):Token[]{
@@ -46,7 +48,7 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
     if(c==='\\'&&quote==='"'){const next=command[index+1];if(!next||next==='\n')fail();word.value+=['$','"','\\'].includes(next!)?next:'\\'+next;index+=2;continue;}
     if(quote!=="'"&&c==='$'){
      if(command[index+1]==='('){index+=2;word.subs.push(scan(depth+1,true));word.value+='@sub';continue;}
-     if(command[index+1]==='?'){word.value+='0';index+=2;continue;}
+     if(command[index+1]==='?'){word.statusRef=true;word.value+='0';index+=2;continue;}
      const match=command.slice(index+1).match(/^[A-Za-z_][A-Za-z0-9_]*/);if(!match)fail();word.refs.push(match![0]);word.value+='@var';index+=match![0].length+1;continue;
     }
     if(index===start&&command.startsWith('@{u}',index)&&/^[\s;&|<>)]|^$/.test(command.slice(index+4))){word.value+='@{u}';index+=4;continue;}
@@ -58,6 +60,9 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
   }
   if(sub)fail();return tokens;
  }
+ return scan();
+}
+function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
  function inspect(tokens:Token[],variables=new Set<string>(),depth=0,safeGitVariables=new Set<string>()):boolean{
   if(depth>4||!tokens.length)return false;
   const blocks:('test'|'body'|'else'|'loop-await'|'loop')[]=[];let segment:Token[]=[];let good=true,seen=false;
@@ -143,10 +148,96 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
   for(const token of tokens){if(token.kind==='op'&&[';','&&','||','|'].includes(token.value)){check(token.value==='|');if(!good)return false;}else segment.push(token);}
   check();return good&&seen&&!blocks.length;
  }
- try{return inspect(scan());}catch{return false;}
+ try{return inspect(scanShell(command,literalAllowed));}catch{return false;}
 }
 
-export const readOnlyShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,false);
+const literalWord=(token:Token|undefined):token is Word=>token?.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!token.unquotedGlob&&!/[\x00-\x1f\x7f]/.test(token.value);
+const quoteShell=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
+const directoryPattern=(path:string)=>path.replace(/[\\*?\[]/g,'\\$&');
+
+/** Dated file searches have a bounded traversal and may only filter their own stdout. */
+export function datedFindQuery(command:string,literalAllowed:(word:string)=>boolean=()=>true){
+ if(process.platform==='win32'||!/^\s*find[ \t]/.test(command)||!command.includes('-newermt'))return;
+ let tokens:Token[];
+ try{tokens=scanShell(command.trim(),literalAllowed);}catch{return;}
+ const stages:Token[][]=[[]];
+ for(const token of tokens){
+  if(token.kind==='op'&&token.value==='|')stages.push([]);
+  else stages.at(-1)!.push(token);
+ }
+ if(stages.length>3)return;
+ const [find,...filters]=stages,raw=find!.slice(),redirect=raw.slice(-3);
+ const [fd,op,device]=redirect;
+ const quiet=literalWord(fd)&&fd.raw==='2'&&op?.kind==='op'&&op.value==='>'&&literalWord(device)&&device.value==='/dev/null'&&command.trim()[fd.start+1]==='>';
+ if(quiet)raw.splice(-3);
+ if(!raw.every(literalWord))return;
+ const [program,root,...args]=raw;
+ if(program?.value!=='find'||!root?.value||root.value.startsWith('-')||
+    root.value.startsWith('~')&&(root.raw[0]!=='~'||!/^~(?:\/|$)/.test(root.value)))return;
+ const predicates:string[]=[];
+ const options=new Set<string>();
+ let maxDepth:number|undefined;
+ for(let i=0;i<args.length;i++){
+  const flag=args[i]!.value;
+  if(options.has(flag))return;
+  options.add(flag);
+  if(flag==='-print'&&i===args.length-1)break;
+  const value=args[++i]?.value;
+  if(!value)return;
+  if(flag==='-maxdepth'){
+   if(!/^\d{1,2}$/.test(value)||Number(value)>8)return;
+   maxDepth=Number(value);
+   continue;
+  }
+  if(flag==='-newermt'){
+   const date=new Date(value);
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==value)return;
+  }else if(flag==='-type'?value!=='f':!['-name','-iname'].includes(flag))return;
+  predicates.push(flag,value);
+ }
+ if(maxDepth===undefined||!options.has('-type')||!options.has('-newermt'))return;
+ let grep:{flag:string;pattern:string}|undefined,head:number|undefined;
+ for(const stage of filters){
+  if(!stage.every(literalWord))return;
+  const [name,...words]=stage.map(word=>word.value);
+  if(name==='grep'&&!grep&&head===undefined&&words.length===2&&['-v','-Fv','-vF'].includes(words[0]!)){
+   grep={flag:words[0]!,pattern:words[1]!};
+  }else if(name==='head'&&head===undefined){
+   const count=words.length===1&&words[0]?.startsWith('-')?words[0].slice(1):words.length===2&&words[0]==='-n'?words[1]:undefined;
+   if(!count||!/^\d{1,4}$/.test(count)||Number(count)>1000)return;
+   head=Number(count);
+  }else return;
+ }
+ const commands=stages.map(stage=>stage.map(token=>token.kind==='word'?token.raw:token.value).join(' '));
+ return {root:root.value,quiet,maxDepth,predicates,grep,head,commands};
+}
+
+export function datedFindExecution(query:NonNullable<ReturnType<typeof datedFindQuery>>,cwd:string,workspace:string,permits:(path:string)=>boolean,privateRoot?:string){
+ const home=realpathSync(homedir());
+ const requested=query.root==='~'?home:query.root.startsWith('~/')?join(home,query.root.slice(2)):resolve(cwd,query.root);
+ const root=canonicalFile(requested);
+ if(!root||root!==requested||!permits(root)||!insideDirectory(home,root)&&!insideDirectory(workspace,root))return;
+ try{if(!statSync(root).isDirectory())return;}catch{return;}
+ const excluded=['-name',quoteShell('.*')];
+ for(const name of SENSITIVE_BASENAMES)if(!name.startsWith('.'))excluded.push('-o','-name',quoteShell(name));
+ for(const extension of SENSITIVE_GLOB_EXTENSIONS)excluded.push('-o','-iname',quoteShell('*'+extension));
+ const hiddenPaths=[join(home,'Library'),...(privateRoot?[privateRoot,canonicalFile(privateRoot)]:[])];
+ for(const path of new Set(hiddenPaths)){
+  if(path&&insideDirectory(path,root))return;
+  if(path&&insideDirectory(root,path))excluded.push('-o','-path',quoteShell(directoryPattern(path)));
+ }
+ const command=['/usr/bin/find','-P',quoteShell(root),'-xdev','-maxdepth',String(query.maxDepth),'\\(',...excluded,'\\)','-prune','-o',...query.predicates.map(quoteShell),'-print'].join(' ')+
+  (query.quiet?' 2>/dev/null':'')+(query.grep?' | /usr/bin/grep '+query.grep.flag+' -e '+quoteShell(query.grep.pattern):'')+
+  (query.head===undefined?'':' | /usr/bin/head -n '+query.head);
+ return {root,command};
+}
+
+export function readOnlyShell(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{}){
+ const query=datedFindQuery(command,literalAllowed);
+ if(!query)return inspectShell(command,literalAllowed,onCommand,false);
+ query.commands.forEach(onCommand);
+ return true;
+}
 const metadataCommands:Record<string,string>={
  date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head',...digestExecutors,
  // The system shasum entry point is a Perl script. Do not load modules or
