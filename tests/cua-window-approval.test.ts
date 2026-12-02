@@ -190,7 +190,8 @@ test('one durable CUA decision covers window-local operations by this task and m
   const oldCard=prompted;
   assert.equal(approvals.list(roomId).find(item=>item.id===oldCard.id)?.canAllowWindow,false);
   approvals.close();
-  const appIdentity=(pid:number)=>pid===target.pid?{bundleId:egoLiteBundleId,name:'ego lite'}:computerWindowApplication(pid);
+  let isEgoLite=true;
+  const appIdentity=(pid:number)=>pid===target.pid&&isEgoLite?{bundleId:egoLiteBundleId,name:'ego lite'}:computerWindowApplication(pid);
   approvals=new ToolApprovals(store,appIdentity);
   approvals.setDurableGuard(guard);
   store.save({...job,state:'waiting'});
@@ -212,6 +213,40 @@ test('one durable CUA decision covers window-local operations by this task and m
    {...address,action:'click',element_token:'s00000038:2'},
   ].entries())assert.equal(await approvalFor('ego-repeat-'+index,input),true);
 
+  const sessionCapture={...captureWithApp,query:'地址和搜索栏',session:'kteam-sys-1'};
+  const sessionField={...field,session:'different-session'};
+  assert.equal(await harness.registryOptions.permissionManager.check(computerUseTool,{
+   action:'list_windows',pid:address.pid,session:'kteam-sys-1',
+  }),'allow');
+  for(const [index,input] of [sessionCapture,sessionField].entries()){
+   await registry.executeTool(computerUseTool,input,{
+    signal:AbortSignal.timeout(10000),
+    prepareToolApproval:({input,decision,permission}:any)=>approvals.prepareDurable(scope,computerUseTool,input,{...facts,batchId:'session-dispatch-'+index},decision,permission,onWait,guard),
+   });
+  }
+  assert.deepEqual(dispatches.slice(1),[
+   {...capture,query:'地址和搜索栏'},
+   {...address,action:'set_value',element_index:'371',snapshot_id:'s00000036',value:'fixture'},
+  ]);
+
+  // Restore a capture the old policy parked for an already-authorized app.
+  isEgoLite=false;
+  await assert.rejects(approvalFor('session-pending',sessionCapture),core.isToolApprovalPause);
+  const sessionPending=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
+  await assert.rejects(approvalFor('session-revoked',sessionCapture),core.isToolApprovalPause);
+  const sessionRevoked=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
+  isEgoLite=true;
+  store.save({...job,state:'waiting'});
+  await approvals.reconcilePendingPolicy();
+  assert.equal(store.operation(sessionPending.id).decision,'policy_cua_grant');
+  assert.equal(store.operation(sessionPending.id).status,'allowed');
+  assert.equal(store.operation(sessionPending.id).decidedAt,undefined);
+  assert.equal(approvals.list(roomId).some(item=>item.id===sessionPending.id),false);
+  store.save(job);
+  assert.equal(await approvalFor('session-pending',sessionCapture),true);
+  approvals.finishDurable(jobId,'session-pending',0,true);
+  await assert.rejects(approvalFor('session-pending',sessionCapture),/tool_approval_result_unknown/);
+
   for(const [index,input] of [
    {...field,pid:process.pid},{...field,element_token:'s00000036:371'},
    {...field,snapshot_id:'bad'}, {...address,action:'key',key:'Return',scope:'desktop'},
@@ -223,6 +258,8 @@ test('one durable CUA decision covers window-local operations by this task and m
   await assert.rejects(approvalFor('ego-other-job',field,{jobId:other}),core.isToolApprovalPause);
   const appGrant=store.operation(oldCard.id);
   store.saveOperation({...appGrant,expiresAt:Date.now()-1},appGrant.revision);
+  await assert.rejects(approvalFor('session-revoked',sessionCapture),/tool_approval_changed/);
+  assert.equal(store.operation(sessionRevoked.id).status,'allowed','the expired grant did not claim execution');
   approvals.close();
   approvals=new ToolApprovals(store);
   approvals.setDurableGuard(guard);

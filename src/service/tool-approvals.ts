@@ -254,6 +254,11 @@ export class ToolApprovals{
     this.assertFileVersion(prior);
     if(prior.decision==='allow_window'&&(!prior.windowApproval||
        this.windowApproval(scope,input,facts,'running',!prior.windowApproval.egoLite)?.id!==prior.windowApproval.id))throw new KTeamError('tool_approval_changed',409);
+    if(prior.decision==='policy_cua_grant'){
+     const window=toolName===computerUseTool&&this.windowApproval(scope,input,facts);
+     if(!window||!window.egoLite||window.id!==prior.reusedWindowGrant||!this.windowApprovalGranted(window))
+      throw new KTeamError('tool_approval_changed',409);
+    }
     if(prior.approvalDevice){
      if(!this.assertApprovalDevice)throw new KTeamError('tool_approval_changed',409);
      this.assertApprovalDevice(prior.approvalDevice);
@@ -286,11 +291,12 @@ export class ToolApprovals{
     const context=await this.policyScope?.(row);
     const readOnly=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
-    const window=row.toolName===computerUseTool&&!row.windowApproval?.egoLite&&!row.requireFreshApproval&&
+    const window=row.toolName===computerUseTool&&!row.requireFreshApproval&&
      !access.riskTags.includes('sensitive-access')?this.windowApproval(row,row.input??{},row,'waiting'):undefined;
-    const refreshWindow=window&&(window.egoLite||!row.windowApproval);
+    const refreshWindow=window&&(!row.windowApproval||window.egoLite&&!row.windowApproval.egoLite);
+    const reuseWindow=window?.egoLite&&this.windowApprovalGranted(window);
     const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
-    if(!readOnly&&!refreshWindow&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
+    if(!readOnly&&!refreshWindow&&!reuseWindow&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
     const guard=async()=>{await this.validateDurablePolicy(row,readOnlyRuntimeUpgrade&&readOnly);await this.durableGuard!(row);};
     await guard();
     if(invalidTarget){
@@ -309,6 +315,10 @@ export class ToolApprovals{
     const current=this.store.operation(row.id);
     if(this.closed||this.store.workPaused()||current?.status!=='pending'||current.revision!==row.revision||
      current.expiresAt<=Date.now()||this.store.job(row.jobId)?.state!=='waiting')continue;
+    if(decision==='prompt'&&window?.egoLite&&this.windowApprovalGranted(window)){
+     this.store.saveOperation({...current,status:'allowed',decision:'policy_cua_grant',reusedWindowGrant:window.id},current.revision);
+     continue;
+    }
     if(refreshWindow&&decision==='prompt'){
      const details=this.windowApprovalDetails(core,window);
      if(details){

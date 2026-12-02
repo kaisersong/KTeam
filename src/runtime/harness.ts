@@ -147,6 +147,9 @@ export async function createHarness(input:HarnessContext){
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
   // Keep approved window actions on the driver's explicit window route.
   if(name===computerUseTool){
+   // The MCP connection owns the driver session for both capture and input.
+   // A caller-supplied label would route input away from its capture.
+   if(process.platform==='darwin')delete args.session;
    const target=computerWindowTarget(args);
    if(target?.forceWindowScope)args.scope='window';
    if(target)delete args.app;

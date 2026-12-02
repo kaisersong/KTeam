@@ -7,7 +7,7 @@ export const egoLiteBundleId='com.citrolabs.ego.lite';
 const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
 
 export function computerInventoryQuery(input:Record<string,unknown>):boolean{
- const fields=Object.keys(input);
+ const fields=Object.keys(input).filter(field=>process.platform!=='darwin'||field!=='session');
  if(input.action==='list_apps')return fields.length===1;
  return input.action==='list_windows'&&fields.every(field=>field==='action'||
   (field==='pid'&&typeof input.pid==='number'&&Number.isSafeInteger(input.pid)&&input.pid>0)||
@@ -23,7 +23,8 @@ export function computerWindowTarget(input:Record<string,unknown>){
  // Once both IDs are present, the application name is only a hint. It is
  // omitted from the dispatched pointer arguments and cannot select a fallback.
  if(Object.hasOwn(input,'app')&&!appHint(input.app))return;
- const fields=Object.keys(input).filter(field=>!['action','pid','window_id','app'].includes(field));
+ // The harness drops the caller's session label before invoking the driver.
+ const fields=Object.keys(input).filter(field=>!['action','pid','window_id','app','session'].includes(field));
  const pixel=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=0x7fffffff;
  const point=pixel(x)&&pixel(y);
  const observation=(action==='capture'||action==='screenshot')&&
