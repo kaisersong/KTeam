@@ -32,7 +32,7 @@ import {LegacySharedNotice,legacyNoticeActions} from './legacy-notice';
 import type {PeerExchange} from '../../../src/service/peer-exchanges';
 import './styles.css';
 import {LocalAgentSelect,BUILTIN,localDriver,ensureLocalAgent,ensureBuiltinAgent} from './local-agents';
-import {recoveredConnectionError,preserveActionError,rejectedConversationRead,isConnectionError,upstreamRejectionMessage} from './connection-state';
+import {recoveredConnectionError,preserveActionError,rejectedConversationRead,conversationScopeNotice,clearAfterConversationRead,isConnectionError,upstreamRejectionMessage} from './connection-state';
 import {createSendRecheck,isUnknownSendReceipt} from './send-recheck';
 import {ConversationWorkspace,type WorkspaceTab} from './conversation-workspace';
 import {Markdown,type MessageFile} from './Markdown';
@@ -140,13 +140,13 @@ function App(){
    if(result.work){const w=result.work;setWorkingBotIds(previous=>JSON.stringify(previous)===JSON.stringify(w.workingBotIds??[])?previous:w.workingBotIds??[]);setPending(w.pendingSubmissions?.length??0);setWorkRecovery(w.recovery);setInputReceipts(w.inputReceipts??[]);setInputCapabilities(w.inputCapabilities??[]);setJobs(w.jobs??[]);setTasks(w.tasks??[]);setToolApprovals(w.approvals??[]);setRecentApprovals(w.recentApprovals??[]);setBotQuestions(w.questions??[]);}
    if(result.roles!==undefined)setGroupRoles(result.roles);if(result.proposals!==undefined)setProposals(result.proposals);
    if(result.shared)setConversationData((previous:any)=>({...previous,...result.shared}));
-   setError(previous=>(previous===rejectedConversationRead||recoveredConnectionError(previous,{broker:{available:true}},explain))?'':previous);
+   setError(previous=>clearAfterConversationRead(previous,explain));
    if(result.messages.messages.length)void loadPeers(roomId,result.messages.messages.filter((message:Message)=>message.sender.kind==='user').map((message:Message)=>message.messageId)).catch(()=>{});
    if(follow.current&&!readingRecords.current.size&&!cache.hasNewer&&!peerReturn.current)requestAnimationFrame(()=>{if(current()&&!peerReturn.current)scroll.current?.scrollTo({top:scroll.current.scrollHeight});});
   }catch(error){
    if(!current())return;const code=error instanceof Error?error.message:String(error);
    if(['team_scope_changed','conversation_not_managed','room_not_found','room_actor_forbidden','conversation_identity_changed'].includes(code)){navigation.current++;peerCache.current.delete(roomId);setPeerView(undefined);setPeerExchanges([]);roomCache.current.delete(roomId);setMessages([]);setJobs([]);setTasks([]);setToolApprovals([]);setRecentApprovals([]);setBotQuestions([]);setConversationData(undefined);setPanel(undefined);setRaw(undefined);setMemberProfile(undefined);}
-   setError(previous=>preserveActionError(previous,['team_scope_changed','conversation_not_managed','room_not_found','room_actor_forbidden','conversation_identity_changed'].includes(code)?'会话范围已变化，旧内容已隐藏，请重新选择会话。':upstreamRejectionMessage(error,'read')??explain(error),explain));
+   setError(previous=>preserveActionError(previous,['team_scope_changed','conversation_not_managed','room_not_found','room_actor_forbidden','conversation_identity_changed'].includes(code)?conversationScopeNotice:upstreamRejectionMessage(error,'read')??explain(error),explain));
   }finally{if(refreshing.current===request)refreshing.current=undefined;}
  },[roomId,loadPeers]);
  useEffect(()=>{setSharedSource(undefined);},[roomId]);
