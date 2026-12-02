@@ -660,7 +660,7 @@ export class AgentRuntime {
             endedAt: new Date().toISOString(),
             ok,
           });
-          if(this.toolApprovalPort){const batch=this.session.getToolBatch()!,index=toolBatchCompletedCount(batch);this.session.setToolBatch({...batch,results:[...toolResults],state:'preparing',approvalId:undefined});await checkpointBatch();try{await this.toolApprovalPort.finished?.({batchId:batch.id,index});}catch(error){batchGuardFailure=true;throw error;}}
+          if(this.toolApprovalPort){const batch=this.session.getToolBatch()!,index=toolBatchCompletedCount(batch);this.session.setToolBatch({...batch,results:[...toolResults],state:'preparing',approvalId:undefined});await checkpointBatch();try{await this.toolApprovalPort.finished?.({batchId:batch.id,index,ok});}catch(error){batchGuardFailure=true;throw error;}}
           codeMutatingToolSeen = codeMutatingToolSeen || isCodeMutatingToolCall(toolCall.name, toolCall.input);
           onEvent({
             type: 'tool_finished',
