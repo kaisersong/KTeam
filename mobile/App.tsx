@@ -119,7 +119,7 @@ import {
 } from "../src/protocol/mobile-message-cache";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
-import { approvalChangeText,approvalReceiptSummary,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
+import { approvalChangeText,approvalReceiptSummary,egoLiteApprovalLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
 import { acceptPairing } from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
@@ -2333,7 +2333,7 @@ function AppBody() {
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}
                 {allowDecision && button(
-                  allowDecision === "allow_window" ? "允许本次工作操作此窗口" : "仅本次允许",
+                  allowDecision === "allow_window" ? (a.windowAppScope ? egoLiteApprovalLabel : "允许本次工作操作此窗口") : "仅本次允许",
                   () => void decide({ ...a, hash: card.hash }, allowDecision),
                   <Check size={16} color={colors.green} />,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),

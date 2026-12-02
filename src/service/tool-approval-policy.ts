@@ -3,6 +3,7 @@ import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
 
 export const computerUseTool='kteam_computer_use';
+export const egoLiteBundleId='com.citrolabs.ego.lite';
 const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
 
 export function computerInventoryQuery(input:Record<string,unknown>):boolean{
@@ -27,16 +28,37 @@ export function computerWindowTarget(input:Record<string,unknown>){
  const point=pixel(x)&&pixel(y);
  const observation=(action==='capture'||action==='screenshot')&&
   fields.every(field=>field==='query'&&typeof query==='string');
- const pointerFields=(extra:string[])=>fields.every(field=>['x','y','scope','capture_after','delivery_mode',...extra].includes(field))&&
+ const windowInput=(extra:string[])=>fields.every(field=>['x','y','scope','capture_after','delivery_mode',...extra].includes(field))&&
   (scope===undefined||scope==='window')&&(capture_after===undefined||typeof capture_after==='boolean')&&
-  (delivery_mode===undefined||delivery_mode==='background');
+  (delivery_mode===undefined||delivery_mode==='background'||delivery_mode==='foreground');
+ const pointerFields=(extra:string[])=>windowInput(extra)&&delivery_mode!=='foreground';
  const click=action==='click'&&point&&(button===undefined||button==='left')&&
   (count===undefined||count===1)&&pointerFields(['button','count']);
  const scroll=action==='scroll'&&point&&
   typeof direction==='string'&&['up','down','left','right'].includes(direction)&&
   (pages===undefined||typeof pages==='number'&&Number.isInteger(pages)&&pages>0&&pages<=50)&&
   (by===undefined||by==='line'||by==='page')&&pointerFields(['direction','pages','by']);
- if(observation||click||scroll)return {pid,windowId:window_id,pointer:click||scroll};
+ if(observation||click||scroll)return {pid,windowId:window_id,forceWindowScope:click||scroll,egoOnly:false};
+
+ const {element_index,element_token,snapshot_id,text,key,value,to_x,to_y}=input;
+ const locatorFields=['element_index','element_token','snapshot_id'];
+ const element=element_token===undefined
+  ? typeof element_index==='string'&&/^\d+$/.test(element_index)&&typeof snapshot_id==='string'&&/^s[0-9a-f]{8}$/.test(snapshot_id)
+  : typeof element_token==='string'&&/^s[0-9a-f]{8}:\d+$/.test(element_token)&&element_index===undefined&&snapshot_id===undefined;
+ const locatorAbsent=locatorFields.every(field=>!Object.hasOwn(input,field));
+ const noPixels=!Object.hasOwn(input,'x')&&!Object.hasOwn(input,'y');
+ const exactTarget=element?noPixels:locatorAbsent&&point;
+ const fieldWrite=action==='set_value'&&element&&typeof value==='string'&&
+  fields.every(field=>['value','capture_after',...locatorFields].includes(field));
+ const keyboard=(action==='type'&&typeof text==='string'||action==='key'&&typeof key==='string')&&
+  (exactTarget||locatorAbsent&&noPixels)&&windowInput([...locatorFields,action==='key'?'key':'text',action==='key'?'modifiers':'delay_ms']);
+ const windowPointer=(action==='click'||action==='double_click'||action==='right_click'||action==='middle_click')&&
+  exactTarget&&windowInput([...locatorFields,'button','count','modifier'])||
+  action==='scroll'&&exactTarget&&windowInput([...locatorFields,'direction','pages','by'])||
+  action==='drag'&&point&&pixel(to_x)&&pixel(to_y)&&windowInput(['to_x','to_y','button','modifier','duration_ms','steps']);
+ if(fieldWrite||keyboard||windowPointer)return {
+  pid,windowId:window_id,forceWindowScope:keyboard||windowPointer&&action!=='double_click'&&action!=='right_click',egoOnly:true,
+ };
 }
 
 /** Approval buttons and system permission panels cannot be operated by a task-wide grant. */
@@ -44,8 +66,9 @@ export function computerWindowApplication(pid:number){
  try{
   const args=['info','-only','name','-only','bundleID','-app',String(pid)];
   const info=execFileSync('/usr/bin/lsappinfo',args,{encoding:'utf8',timeout:2000,stdio:['ignore','pipe','ignore']});
-  if(/bundleID="(?:com\.kteam\.desktop(?:\.[^"]+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))"/i.test(info))return;
-  return {name:/^"([^"\r\n]+)"\s+ASN:/m.exec(info)?.[1]};
+  const bundleId=/^\s*bundleID="([^"\r\n]+)"/m.exec(info)?.[1];
+  if(bundleId&&/^(?:com\.kteam\.desktop(?:\..+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))$/i.test(bundleId))return;
+  return {bundleId,name:/^"([^"\r\n]+)"\s+ASN:/m.exec(info)?.[1]};
  }catch{return;}
 }
 

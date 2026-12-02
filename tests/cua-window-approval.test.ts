@@ -11,7 +11,7 @@ import {createHarness} from '../src/runtime/harness.js';
 import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtime/native.js';
 import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {computerUseTool} from '../src/service/tool-approval-policy.js';
+import {computerUseTool,computerWindowApplication,egoLiteBundleId} from '../src/service/tool-approval-policy.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
@@ -181,6 +181,51 @@ test('one durable CUA decision covers window-local operations by this task and m
   const expired=store.operation(row.id);
   store.saveOperation({...expired,expiresAt:Date.now()-1},expired.revision);
   await assert.rejects(approvalFor('expired-window',click),core.isToolApprovalPause);
+
+  // A pending field write written by the former policy must ask for the new
+  // app scope. Its old single-step card and the earlier narrow consent cannot grant it.
+  const field={...captureWithApp,action:'set_value',element_index:'371',snapshot_id:'s00000036',value:'fixture'};
+  delete (field as Partial<typeof captureWithApp>).query;
+  await assert.rejects(approvalFor('ego-field',field),core.isToolApprovalPause);
+  const oldCard=prompted;
+  assert.equal(approvals.list(roomId).find(item=>item.id===oldCard.id)?.canAllowWindow,false);
+  approvals.close();
+  const appIdentity=(pid:number)=>pid===target.pid?{bundleId:egoLiteBundleId,name:'ego lite'}:computerWindowApplication(pid);
+  approvals=new ToolApprovals(store,appIdentity);
+  approvals.setDurableGuard(guard);
+  store.save({...job,state:'waiting'});
+  await approvals.reconcilePendingPolicy();
+  prompted=store.operation(oldCard.id);
+  assert.notEqual(prompted.hash,oldCard.hash);
+  assert.equal(prompted.status,'pending');
+  assert.equal(approvals.list(roomId).find(item=>item.id===oldCard.id)?.windowAppScope,true);
+  await assert.rejects(approvals.decide({id:oldCard.id,expectedHash:oldCard.hash,decision:'allow_window'}),/tool_approval_changed/);
+  await decide('allow_window');
+  store.save(job);
+  assert.equal(await approvalFor('ego-field',field),true);
+  approvals.finishDurable(jobId,'ego-field',0,false); // e.g. a stale snapshot after Host restart
+  for(const [index,input] of [
+   capture,click,scroll,{...address,action:'type',text:'fixture'},
+   {...address,action:'key',key:'Return'},{...address,action:'key',key:'Return',delivery_mode:'foreground'},
+   {...field,window_id:'22547',snapshot_id:'s00000037'},
+   {...address,action:'set_value',element_token:'s00000038:2',value:'fixture'},
+   {...address,action:'click',element_token:'s00000038:2'},
+  ].entries())assert.equal(await approvalFor('ego-repeat-'+index,input),true);
+
+  for(const [index,input] of [
+   {...field,pid:process.pid},{...field,element_token:'s00000036:371'},
+   {...field,snapshot_id:'bad'}, {...address,action:'key',key:'Return',scope:'desktop'},
+   {...address,action:'key',key:'Return',target:{kind:'desktop'}},
+  ].entries()){
+   await assert.rejects(approvalFor('ego-unscoped-'+index,input),core.isToolApprovalPause);
+   assert.equal(approvals.list(roomId).find(item=>item.id===prompted.id)?.canAllowWindow,false);
+  }
+  await assert.rejects(approvalFor('ego-other-job',field,{jobId:other}),core.isToolApprovalPause);
+  const appGrant=store.operation(oldCard.id);
+  store.saveOperation({...appGrant,expiresAt:Date.now()-1},appGrant.revision);
+  approvals.close();
+  approvals=new ToolApprovals(store);
+  approvals.setDurableGuard(guard);
 
   const stale={...capture,window_id:'22549'};
   await assert.rejects(approvalFor('stale',stale),core.isToolApprovalPause);

@@ -1,17 +1,18 @@
 /** Presentation only. Never used to grant permission or classify a command as safe. */
 export interface ApprovalSummary {summary:string;target?:string}
 export const mixedInspectionWarning = '这条命令包含检查和删除。允许本次将执行完整命令，请先核对命令及删除目标。';
-export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean}){
+export const egoLiteApprovalLabel='允许本次工作操作 ego lite';
+export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean;windowAppScope?:boolean}){
  if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};
  if(approval.status==='expired')return {title:'确认已过期',detail:'可以从工作记录查看当前状态。'};
  if(approval.cancelledBeforeExecution||approval.status==='cancelled')return {title:'操作已取消',detail:'原请求已关闭。'};
  if(approval.status!=='allowed')return;
- if(approval.execution==='completed')return {title:'已完成',detail:approval.windowScope?'已授权本次工作查看、点击和滚动此窗口。':'执行结果已记录。'};
+ if(approval.execution==='completed')return {title:'已完成',detail:approval.windowAppScope?'已允许本次工作操作 ego lite。':approval.windowScope?'已授权本次工作查看、点击和滚动此窗口。':'执行结果已记录。'};
  if(approval.execution==='failed')return {title:'执行失败',detail:'请在工作记录查看结果。'};
  if(approval.execution==='unknown')return {title:'正在核对结果',detail:'先核对原操作的结果，再决定如何继续。'};
  if(approval.execution==='executing')return {title:'执行中',detail:'已认领这项操作。'};
  if(approval.execution==='recorded')return {title:'执行已结束',detail:'请在工作记录查看结果。'};
- if(approval.windowScope)return {title:'已允许本次工作操作此窗口',detail:'正在等待第一步执行。'};
+ if(approval.windowScope)return {title:approval.windowAppScope?'已允许本次工作操作 ego lite':'已允许本次工作操作此窗口',detail:'正在等待第一步执行。'};
  return {title:approval.policyAllowed?'已自动核对，等待执行':'已允许，等待执行',detail:'结果会更新在原操作记录。'};
 }
 export function approvalChangeText(value:unknown):string|undefined {

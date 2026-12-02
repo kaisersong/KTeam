@@ -145,10 +145,11 @@ export async function createHarness(input:HarnessContext){
  const wrapped={...tool,definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(integrations.tools.descriptions[name]?{description:integrations.tools.descriptions[name]}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
   input.signal.throwIfAborted();await guard();if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
-  // The driver also supports desktop coordinates. Always dispatch a window-scoped pointer call here.
-  if(name===computerUseTool&&computerWindowTarget(args)?.pointer){
-   args.scope='window';
-   delete args.app;
+  // Keep approved window actions on the driver's explicit window route.
+  if(name===computerUseTool){
+   const target=computerWindowTarget(args);
+   if(target?.forceWindowScope)args.scope='window';
+   if(target)delete args.app;
   }
   if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)&&privateFence&&!privateFence.checkPath(String(args.output_path)).allowed)throw new KTeamError('harness_private_path_denied',403);
   if(privateFence){
