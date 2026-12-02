@@ -1,5 +1,6 @@
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
 import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
+import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
@@ -81,6 +82,8 @@ export interface KTeamAPI {
  changePlugin(input:{id:string;action:'enable'|'disable'|'remove';expectedRevision:number}):Promise<PluginRegistryView>;
  pluginCommands():Promise<{ok:true;commands:PluginCommandChoice[]}>;
  pluginDraft(input:{pluginId:string;commandId:string;revision:number}):Promise<{ok:true;draft:string}>;
+ spaceSettings():Promise<{ok:true;space:SpaceSettings}>;
+ saveSpaceSettings(input:{path:string;expectedRevision:number}):Promise<{ok:true;space:SpaceSettings}>;
  appPreferences():Promise<any>;saveAppPreferences(input:any):Promise<any>;appResources():Promise<any>;openSettingsLocation(input:any):Promise<any>;updateStatus():Promise<any>;checkForUpdates():Promise<any>;downloadUpdate():Promise<any>;installUpdate():Promise<any>;openKTeamReleases():Promise<any>;
  reconnectServices():Promise<any>;modelSettings():Promise<any>;importXiaokModels(input:any):Promise<any>;saveModel(input:any):Promise<any>;setCredentialStorage(input:any):Promise<any>;saveDecisionModels(input:any):Promise<any>;
  pinConversation(input:{roomId:string;pinned:boolean}):Promise<{ok:boolean;pinnedAt:string|null}>;
@@ -130,6 +133,10 @@ async function dev(method:string,args:unknown[]){
 }
 export const api:KTeamAPI=window.kteam??new Proxy({} as KTeamAPI,{get:(_target,key:string)=>(...args:unknown[])=>dev(key,args)});
 const reasons:Record<string,string>={
+ space_path_invalid:'请选择单独的工作资料目录。',
+ space_unavailable:'KTeam Space 当前不可用，请检查目录或存储设备。',
+ space_directory_changed:'工作目录已变化，请核对目录后再试。',
+ space_settings_changed:'默认目录已在其他窗口更新，请重新读取后保存。',
  obsidian_denied:'当前没有这篇 Obsidian 笔记的授权。',
  obsidian_invalid_input:'请核对笔记路径和正文。正文最大为 128 KB。',
  obsidian_invalid_path:'请选择仓库中的普通 Markdown 文件，并使用仓库内的相对路径。',

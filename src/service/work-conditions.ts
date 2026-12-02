@@ -3,7 +3,7 @@ import {constants,openSync,closeSync,fstatSync,readSync,lstatSync,realpathSync} 
 import {resolve,relative,join,sep} from 'node:path';
 import {KTeamError,record,fields,text} from '../errors.js';
 import {sharedRuntime} from '../runtime/native.js';
-import {harnessWorkspace} from '../runtime/harness.js';
+import {resumeWorkspace} from './kteam-space.js';
 import {runtimeIntegrationRevision} from './integration-settings.js';
 import {ToolPermissions} from './tool-permissions.js';
 import {profile} from './bot-profile.js';
@@ -15,9 +15,9 @@ const missing=(error:unknown)=>(error as NodeJS.ErrnoException)?.code==='ENOENT'
 /** Bounded observations, under the original read permission contract. No model or timer. */
 export class WorkConditions {
  constructor(private upstream:Upstreams,private store:TeamStore){}
- private async fileScope(botId:string,path:string){
+ private async fileScope(botId:string,roomId:string,path:string,priorCwd?:unknown){
   const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId&&!bot.archivedAt);if(!bot)throw new KTeamError('condition_scope_changed',409);
-  const cwd=harnessWorkspace(profile(bot).workspace),binding=this.store.binding(botId);if(!binding||!within(cwd,path)||path===cwd)throw new KTeamError('condition_path_denied',403);
+  const cwd=resumeWorkspace(this.store,botId,roomId,profile(bot).workspace,priorCwd),binding=this.store.binding(botId);if(!binding||!within(cwd,path)||path===cwd)throw new KTeamError('condition_path_denied',403);
   const core=await sharedRuntime(),rules=core.mergeRules(await core.loadSettings(cwd)),permissions=new core.PermissionManager({mode:'default',cwd,...rules});
   if(await permissions.check('read',{file_path:path})!=='allow'||!core.createSandboxPolicy({pathAllowlist:[cwd],pathDenylist:[this.store.root],network:'deny'}).checkPath(path).allowed)throw new KTeamError('condition_path_denied',403);
   return {cwd,authorization:hash([cwd,rules,new ToolPermissions(this.store).revision({botId,bindingRevision:binding.revision,cwd}),await runtimeIntegrationRevision()])};
@@ -39,7 +39,7 @@ export class WorkConditions {
  async capture(job:any,botId:string,value:unknown){
   const input=record(value);fields(input,['kind','path','jobId']);
   if(input.kind==='file_exists'||input.kind==='file_changed'){
-   if(input.jobId!==undefined)throw new KTeamError('condition_input_invalid');const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId),cwd=harnessWorkspace(profile(bot??{}).workspace),path=resolve(cwd,text(input.path,'condition_path',4096)),scope=await this.fileScope(botId,path),baseline=this.snapshot(scope.cwd,path,input.kind==='file_changed');
+   if(input.jobId!==undefined)throw new KTeamError('condition_input_invalid');const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId),cwd=resumeWorkspace(this.store,botId,job.roomId,profile(bot??{}).workspace,job.harness?.cwd),path=resolve(cwd,text(input.path,'condition_path',4096)),scope=await this.fileScope(botId,job.roomId,path,job.harness?.cwd),baseline=this.snapshot(scope.cwd,path,input.kind==='file_changed');
    return {kind:input.kind,path,...scope,baseline};
   }
   if(input.kind==='work_result'){
@@ -48,7 +48,7 @@ export class WorkConditions {
    return {kind:input.kind,jobId,roomId:target.roomId,originId:target.originId,createdAt:target.createdAt};
   }throw new KTeamError('condition_input_invalid');
  }
- async assertScope(op:any){if(!op.condition||op.condition.kind==='work_result')return;const scope=await this.fileScope(op.botId,op.condition.path);if(scope.authorization!==op.condition.authorization||scope.cwd!==op.condition.cwd)throw new KTeamError('condition_scope_changed',409);}
+ async assertScope(op:any){if(!op.condition||op.condition.kind==='work_result')return;const scope=await this.fileScope(op.botId,op.roomId,op.condition.path,op.condition.cwd);if(scope.authorization!==op.condition.authorization||scope.cwd!==op.condition.cwd)throw new KTeamError('condition_scope_changed',409);}
  async observe(job:any,op:any):Promise<{ready:boolean;results?:any[]}>{
   const condition=op.condition;
   if(condition.kind==='work_result'){
@@ -61,7 +61,7 @@ export class WorkConditions {
     results.push({state:'delivered',jobId:target.id,botId:receipt.botId,roomId:job.roomId,messageId:message.messageId,text:String(message.text).slice(0,12000)});
    }return {ready:true,results};
   }
-  const scope=await this.fileScope(op.botId,condition.path);if(scope.authorization!==condition.authorization||scope.cwd!==condition.cwd)throw new KTeamError('condition_scope_changed',409);
+  const scope=await this.fileScope(op.botId,op.roomId,condition.path,condition.cwd);if(scope.authorization!==condition.authorization||scope.cwd!==condition.cwd)throw new KTeamError('condition_scope_changed',409);
   const current=this.snapshot(scope.cwd,condition.path,condition.kind==='file_changed');
   const ready=current.present&&(condition.kind==='file_exists'||(current as any).sha256!==condition.baseline.sha256);
   return {ready,results:ready?[{state:'delivered',condition:condition.kind,path:condition.path,...current,observedAt:Date.now(),meaning:'仅证明本次观察时条件满足；继续执行前仍须按原权限读取当前文件。'}]:undefined};

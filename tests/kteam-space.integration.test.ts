@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
+import {harnessLocation} from '../src/runtime/harness-storage.js';
+import {sharedRuntime} from '../src/runtime/native.js';
+import {hostRequest} from '../src/service/client.js';
+import {initConfig} from '../src/service/config.js';
+import {TeamCoordinator} from '../src/service/coordination.js';
+import {effectiveWorkspace} from '../src/service/kteam-space.js';
+import {startHost} from '../src/service/server.js';
+import {TeamStore} from '../src/service/team-store.js';
+import {realUpstreams} from './helpers/real-upstreams.js';
+import {fixtureLink} from './helpers/fixture-link.js';
+
+test('KTeam Space initializes, serves real work, and preserves allocated workspaces and explicit overrides after restart',async()=>{
+ const fixture=await realUpstreams(),root=join(fixture.root,'host'),models=join(fixture.root,'models');
+ mkdirSync(root,{mode:0o700});mkdirSync(models,{mode:0o700});
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ process.env.KTEAM_MODEL_CONFIG_DIR=models;
+ let legacyMemoryRead=false;
+ const provider=createServer(async(request,response)=>{
+  let raw='';for await(const chunk of request)raw+=chunk;
+  const input=JSON.parse(raw);
+  if(input.messages.some((message:any)=>message.role==='system'&&String(message.content).includes('spacelegacyfixture')))legacyMemoryRead=true;
+  const willWrite=input.tools?.some((tool:any)=>tool.function?.name==='write')&&!input.messages.some((message:any)=>message.role==='tool');
+  const delta=willWrite?{role:'assistant',tool_calls:[{index:0,id:'space-write',type:'function',function:{name:'write',
+   arguments:JSON.stringify({file_path:'space-proof.md',content:'isolated workspace proof'})}}]}:{role:'assistant',content:'工作目录已核对。'};
+  response.writeHead(200,{'content-type':'text/event-stream'});
+  for(const [data,finish] of [[delta,null],[{},willWrite?'tool_calls':'stop']]){
+   response.write('data: '+JSON.stringify({id:'space-fixture',object:'chat.completion.chunk',model:'space-fixture',choices:[{index:0,delta:data,finish_reason:finish}]})+'\n\n');
+  }
+  response.end('data: [DONE]\n\n');
+ });
+ provider.listen(0,'127.0.0.1');await once(provider,'listening');
+ let host:Awaited<ReturnType<typeof startHost>>|undefined;
+ let store:TeamStore|undefined;
+ try{
+  const options=fixture.upstream.options;
+  initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});
+  const core=await sharedRuntime(),configuration=await core.loadConfig();
+  configuration.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as {port:number}).port+'/v1'};
+  configuration.models.fixture={provider:'openai',model:'space-fixture'};
+  configuration.defaultModelId='fixture';
+  writeFileSync(join(models,'config.json'),JSON.stringify(configuration),{mode:0o600});
+  host=await startHost({root,upstream:options});
+  const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+  const initial=(await dispatchDesktop(api,'spaceSettings',[]) as any).space;
+  assert.deepEqual(initial,{path:root+'-space',defaultPath:root+'-space',revision:0,available:true});
+  assert.ok(existsSync(initial.path));
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/space'),/app_settings_forbidden/);
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/space',{path:join(fixture.root,'denied'),expectedRevision:0}),/app_settings_forbidden/);
+  assert.equal(existsSync(join(fixture.root,'denied')),false);
+  for(const path of [root,join(root,'credential'),fixture.root,'workspace-relative']){
+   await assert.rejects(api.saveSpaceSettings({path,expectedRevision:0}),/space_path_invalid/);
+  }
+  const assistant=await api.ensureAssistant();
+  store=new TeamStore(root);
+  const binding=store.binding(assistant.botId)!;
+  const legacy=harnessLocation({root,botId:assistant.botId,roomId:assistant.roomId,bindingRevision:binding.revision,fingerprint:binding.fingerprint},realpathSync(homedir()));
+  mkdirSync(legacy.directory,{recursive:true,mode:0o700});
+  const memory=new core.LayeredMemoryStore(core.resolveLayeredConfig({dbPath:join(legacy.directory,'memory.sqlite'),compaction:{autoCompact:false}}));
+  await memory.save({id:'spacelegacyfixture',scope:'global',title:'spacelegacyfixture',summary:'A synthetic memory from the original workspace.',tags:[],updatedAt:Date.now()});
+  await memory.close();
+  const view=await api.memberWorkspace({roomId:assistant.roomId,botId:assistant.botId});
+  const botPath=join(initial.path,'bots',assistant.botId);
+  assert.equal(view.workspace.path,botPath);
+  assert.equal(view.workspace.configured,false);
+  await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
+  const deadline=Date.now()+30000;
+  let completed=false;
+  while(Date.now()<deadline){
+   const {approvals}=await api.toolApprovals();
+   for(const pending of approvals){
+    assert.equal(pending.cwd,botPath);
+    await api.decideToolApproval({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});
+   }
+   const {messages}=await api.conversationHistory({roomId:assistant.roomId,tail:true});
+   if(messages.some((message:any)=>message.sender.kind==='agent'&&message.text==='工作目录已核对。')){completed=true;break;}
+   await delay(70);
+  }
+  const jobs=(await api.work(assistant.roomId)).jobs;
+  assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
+  assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
+  assert.equal(legacyMemoryRead,true);
+
+  const nextRoot=join(fixture.root,'custom','Space');
+  const saved=(await dispatchDesktop(api,'saveSpaceSettings',[{path:nextRoot,expectedRevision:0}]) as any).space;
+  assert.deepEqual(saved,{...initial,path:nextRoot,revision:1});
+  assert.equal((await api.saveSpaceSettings({path:nextRoot,expectedRevision:1})).space.revision,1);
+  await assert.rejects(api.saveSpaceSettings({path:join(fixture.root,'stale'),expectedRevision:0}),/space_settings_changed/);
+  assert.equal(existsSync(join(fixture.root,'stale')),false);
+
+  const coordinator=new TeamCoordinator(fixture.upstream,store,host.epoch);
+  const member=await coordinator.createMember({name:'新成员',modelId:'fixture',requestId:'space-member'},{requestSource:'user'});
+  const created=await coordinator.createGroup({title:'验收群',memberAgentIds:[member.bot.id],requestId:'space-group'},{requestSource:'user'});
+  const group=created.room.roomId,memberId=member.bot.id;
+  const newBot=join(nextRoot,'bots',memberId),newGroup=join(nextRoot,'groups',group,memberId);
+  assert.equal((await api.memberWorkspace({roomId:member.roomId,botId:memberId})).workspace.path,newBot);
+  assert.equal((await api.memberWorkspace({roomId:group,botId:memberId})).workspace.path,newGroup);
+  assert.equal((await api.memberWorkspace({roomId:assistant.roomId,botId:assistant.botId})).workspace.path,botPath);
+  const project=join(fixture.root,'existing-project');mkdirSync(project);
+  assert.equal(effectiveWorkspace(store,memberId,group,project),project);
+  assert.equal(effectiveWorkspace(store,memberId,group),newGroup);
+  const oldGroup=newGroup+'-old';renameSync(newGroup,oldGroup);
+  fixtureLink(project,newGroup);
+  assert.throws(()=>effectiveWorkspace(store!,memberId,group),/space_directory_changed/);
+
+  store.close();store=undefined;
+  await host.close();
+  host=await startHost({root,upstream:options});
+  assert.equal((await api.spaceSettings()).space.path,nextRoot);
+  assert.equal((await api.memberWorkspace({roomId:member.roomId,botId:memberId})).workspace.path,newBot);
+  const reset=await api.saveSpaceSettings({path:'',expectedRevision:1});
+  assert.equal(reset.space.path,initial.path);
+  assert.equal((await api.memberWorkspace({roomId:member.roomId,botId:memberId})).workspace.path,newBot);
+  assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
+ }finally{
+  store?.close();await host?.close();
+  provider.closeAllConnections();await new Promise<void>(done=>provider.close(()=>done()));
+  await fixture.close();
+ }
+});

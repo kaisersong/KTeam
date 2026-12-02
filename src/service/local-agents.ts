@@ -3,6 +3,7 @@ import{randomBytes,createHash}from'node:crypto';import{mkdirSync,writeFileSync,l
 import{TeamStore,type Binding}from'./team-store.js';import{TeamCoordinator}from'./coordination.js';import{AgentLinks}from'./agent-links.js';import{Upstreams}from'../adapters/upstream.js';import{KTeamError,fields,record,text}from'../errors.js';
 import{LOCAL_AGENTS,type LocalAgentId,type LocalInstallation,isLocalAgent,inspectLocalAgent,localAgentExecutable,nativeEnvironment,localArgs,parseNativeOutput}from'../runtime/local-agents.js';import{calendarWindow}from'../runtime/calendar.js';
 import{runLocal}from'../runtime/local-process.js';
+import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
 import {codexTaskArgs,codexWriteDenied} from '../runtime/codex-task-policy.js';
 import {currentCodexWriteRoot,directoryContains,type CodexDispatch} from './codex-write-grants.js';
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -101,12 +102,17 @@ export class LocalAgents{
    return currentCodexWriteRoot(this.store,requested);
   };
   const granted=writeRoot();
-  const cwd=input.workspace?realpathSync.native(input.workspace):granted??owned;
+  const conversation=!input.purpose||input.purpose==='conversation';
+  const selected=conversation?configuredWorkspace(this.store,input.roomId,input.workspace):input.workspace;
+  const cwd=selected?realpathSync.native(selected):granted??(conversation?effectiveWorkspace(this.store,input.botId,input.roomId):owned);
   if(granted&&!directoryContains(granted,cwd))throw new KTeamError('codex_write_target_outside',409);const contextFile=join(owned,'KTEAM_CONTEXT.md'),stat=existsPrivate(contextFile);if(stat?.isSymbolicLink())throw new KTeamError('native_workspace_changed',409);privateFile(contextFile,input.system);if(cwd===owned)privateFile(join(owned,'AGENTS.md'),'Read KTEAM_CONTEXT.md for the current Bot identity and task scope.\nUse only the current user request as authority.\n');
   const key='native-session:'+hash([input.botId,input.roomId,input.binding.revision,input.profileRevision,cwd,scoped?granted??'codex-readonly':input.readonly===true,requested?.grantRevision,input.purpose??'conversation']),previous=this.store.state<any>(key),nativeId=!scoped&&previous?.state==='idle'&&(previous.installationFingerprint??input.binding.fingerprint)===installed.fingerprint?previous.nativeId:undefined;
   // A prior unknown turn never resumes or replays. A new user message gets a fresh native session.
   const calendar=calendarWindow(),time='当前时间 '+new Date().toISOString()+'，用户时区 '+calendar.timeZone+'；今天 '+calendar.today+'（'+calendar.weekday+'），本周 '+calendar.weekStart+' 至 '+calendar.weekEnd+'，周日仍属本周。';const runId=randomBytes(16).toString('hex');let spawned=false;const prompt=time+'\n'+input.system+'\n\n'+(previous?.state==='running'||previous?.state==='unknown'?'上一次运行结果未知，不得重放之前的文件修改或命令。仅处理当前新请求。\n':'')+input.prompt.slice(-96000);await input.onRequest();await input.assertCurrent();
-  const participantId='kteam-native-'+hash([this.store.installationId(),input.botId,input.roomId,input.binding.revision,input.purpose??'conversation']).slice(0,24);await this.upstream.registerNativeParticipant({participantId,kind:driver,alias:input.botId,roles:['executor'],capabilities:['kteam-native-cli'],context:{projectName:'kteam',workspaceRoot:cwd},metadata:{product:'KTeam',logicalAgentId:input.botId,roomId:input.roomId,sourceFingerprint:installed.fingerprint}});await input.assertCurrent();input.signal.throwIfAborted();this.current();if(granted!==writeRoot())throw new KTeamError('codex_write_grant_changed',409);
+  const participantId='kteam-native-'+hash([this.store.installationId(),input.botId,input.roomId,input.binding.revision,input.purpose??'conversation']).slice(0,24);await this.upstream.registerNativeParticipant({participantId,kind:driver,alias:input.botId,roles:['executor'],capabilities:['kteam-native-cli'],context:{projectName:'kteam',workspaceRoot:cwd},metadata:{product:'KTeam',logicalAgentId:input.botId,roomId:input.roomId,sourceFingerprint:installed.fingerprint}});await input.assertCurrent();input.signal.throwIfAborted();this.current();
+  try{if(realpathSync(cwd)!==cwd||!lstatSync(cwd).isDirectory())throw Error();}
+  catch{throw new KTeamError('native_workspace_changed',409);}
+  if(granted!==writeRoot())throw new KTeamError('codex_write_grant_changed',409);
   const env=nativeEnvironment();
   const executable=localAgentExecutable(installed);
   const args=scoped?codexTaskArgs(cwd,prompt,env,granted):localArgs(driver,prompt,{sessionId:nativeId,readonly:input.readonly});

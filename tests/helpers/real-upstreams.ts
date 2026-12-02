@@ -21,7 +21,8 @@ export async function realUpstreams(options:{agentClis?:string[]}={}){
  let childClosed=false;child.once('close',()=>{childClosed=true;});child.stdout!.resume();child.stderr!.resume();
  let closing:Promise<void>|undefined;const close=()=>closing??=Promise.resolve().then(async()=>{try{await new Promise<void>(resolve=>{if(childClosed){resolve();return;}const timer=setTimeout(()=>child.kill('SIGKILL'),3000);child.once('close',()=>{clearTimeout(timer);resolve();});child.kill('SIGTERM');});broker.close();await server.close();}finally{// Windows can retain a cwd handle briefly after the child and its pipes close.
 // Retry only physical deletion for a bounded interval; an actual leak still fails cleanup.
-rmSync(root,{recursive:true,force:true,...(process.platform==='win32'?{maxRetries:5,retryDelay:200}:{})});remainingFixtures.delete(close);}});remainingFixtures.add(close);
+const cleanup={recursive:true,force:true,...(process.platform==='win32'?{maxRetries:5,retryDelay:200}:{})};
+rmSync(root,cleanup);rmSync(root+'-space',cleanup);remainingFixtures.delete(close);}});remainingFixtures.add(close);
  const port=await new Promise<number>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('upstream_timeout')),10000);child.once('message',(m:any)=>{clearTimeout(timer);resolve(m.address.port);});child.once('error',()=>{clearTimeout(timer);reject(Error('upstream_start_failed'));});child.once('exit',()=>{clearTimeout(timer);reject(Error('upstream_exit'));});}).catch(async(error)=>{await close();throw error;});
  const upstream=new Upstreams({brokerUrl,kswarmUrl:'http://127.0.0.1:'+port,brokerToken:token,kswarmToken:mutation});
 

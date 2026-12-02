@@ -4,6 +4,7 @@ import {KTeamError,record,fields,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {profile,saveBotProfile} from './bot-profile.js';
+import {visibleWorkspace} from './kteam-space.js';
 import {ToolPermissions} from './tool-permissions.js';
 
 /** Desired team configuration plus read projections of owner-held profiles, grants and jobs. */
@@ -16,7 +17,7 @@ export class TeamWorkspace {
   return {settings,bots:((await this.upstream.listBots()).agents as any[]).filter(b=>ids.has(b.id)&&!b.archivedAt)};
  }
  async view(roomId:string){const {bots}=await this.scope(roomId),desired=this.store.state<any>('team-workspace:'+roomId)??{revision:0,path:''},grants=new ToolPermissions(this.store).list();
-  return {ok:true,roomId,...desired,members:bots.map(bot=>({botId:bot.id,name:bot.name,workspace:profile(bot).workspace,synced:!!desired.path&&profile(bot).workspace===desired.path,profileRevision:profile(bot).revision,permissions:grants.filter(g=>g.botId===bot.id).map(g=>({id:g.id,kind:g.kind??'tool',directory:g.directory??g.cwd,operations:g.operations??g.toolName}))})),affectedJobs:this.store.jobs(roomId).filter(j=>['queued','routing','running','waiting','held','unknown'].includes(j.state)).map(j=>({id:j.id,state:j.state,requiresReview:true,reason:'工作目录变更后须核对已有结果与执行计划'}))};
+  return {ok:true,roomId,...desired,members:bots.map(bot=>({botId:bot.id,name:bot.name,workspace:this.store.binding(bot.id)?visibleWorkspace(this.store,bot.id,roomId,profile(bot).workspace)??'':profile(bot).workspace,synced:!!desired.path&&profile(bot).workspace===desired.path,profileRevision:profile(bot).revision,permissions:grants.filter(g=>g.botId===bot.id).map(g=>({id:g.id,kind:g.kind??'tool',directory:g.directory??g.cwd,operations:g.operations??g.toolName}))})),affectedJobs:this.store.jobs(roomId).filter(j=>['queued','routing','running','waiting','held','unknown'].includes(j.state)).map(j=>({id:j.id,state:j.state,requiresReview:true,reason:'工作目录变更后须核对已有结果与执行计划'}))};
  }
  async save(roomId:string,value:unknown){
   const input=record(value);fields(input,['path','expectedRevision']);const current=await this.scope(roomId),previous=this.store.state<any>('team-workspace:'+roomId)??{revision:0};

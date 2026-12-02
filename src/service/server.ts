@@ -74,6 +74,7 @@ import { TeamCoordinator } from './coordination.js';
 import { modelCatalog, modelIdentity } from '../runtime/native.js';
 import { createHash } from 'node:crypto';
 import {appResources} from './app-settings.js';
+import {initializeSpace,saveSpaceSettings,spaceSettings} from './kteam-space.js';
 import {appPreferences,saveAppPreferences} from './app-preferences.js';
 
 import {API_VERSION,SCHEMA_VERSION} from './api-version.js';
@@ -112,6 +113,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const owner = acquireOwner(options.root);
   const collaboration = new CollaborationService(upstream);
   const teamStore = new TeamStore(options.root);
+  initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
   void localAgents.rememberBoundInstallations().catch(()=>{/* An unavailable CLI stays visible through normal diagnostics. */});
   const builtinAgent=new BuiltinAgent(teamStore);
@@ -345,6 +347,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
             case '/v1/app/plugins/change': return send(res,200,plugins.change(await body(req)));
             case '/v1/app/plugins/draft': return send(res,200,plugins.draft(await body(req)));
           }
+        }
+        if(url.pathname==='/v1/app/space'){
+          if(req.method==='GET')return send(res,200,{ok:true,space:spaceSettings(teamStore)});
+          if(req.method==='POST')return send(res,200,{ok:true,space:saveSpaceSettings(teamStore,await body(req))});
         }
         if(url.pathname==='/v1/app/preferences'){
           if(req.method==='GET')return send(res,200,{ok:true,preferences:appPreferences(teamStore)});
