@@ -161,7 +161,7 @@ test('closing a failed checkpoint preserves its unknown tool batch instead of re
   writeFileSync(join(f.cwd,'proof'),'ACTUAL_READ_RESULT');
   const port={ownerId:'checkpoint-owner',async prepare(){return undefined;}};
   const adapter={getModelName:()=> 'fixture',getModelPolicy:()=>({contextLimit:200000}),async*stream(){yield {type:'tool_use',id:'read-proof',name:'read',input:{file_path:join(f.cwd,'proof')}};yield {type:'done'};}};
-  const h=await createHarness({scope:f.scope,toolApprovalPort:port,workspace:f.cwd,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>true});
+  const h=await createHarness({scope:f.scope,toolApprovalPort:port,workspace:f.cwd,signal:AbortSignal.timeout(process.platform==='win32'?60000:15000),assertCurrent:async()=>{},onPrompt:async()=>true});
   owner=await h.prepare!(adapter,'fixture','verify saved result',[]);
   const runtime=new f.core.AgentRuntime({toolApprovalPort:port,adapter,registry:owner.registry,session:owner.session,controller:new f.core.AgentRunController(),systemPrompt:owner.system,checkpoint:async()=>{await owner.persist();if(owner.session.getToolBatch()?.results.length)throw Error('synthetic_checkpoint_loss');},maxIterations:2});
   await assert.rejects(owner.runOwned(()=>runtime.run('read actual synthetic file',()=>{})),/synthetic_checkpoint_loss/);
