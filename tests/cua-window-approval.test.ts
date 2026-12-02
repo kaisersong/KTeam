@@ -46,6 +46,7 @@ test('one durable CUA decision covers window-local operations by this task and m
   };
   const address={pid:target.pid!,window_id:'22546'};
   const capture={...address,action:'capture',query:'= "'};
+  const captureWithApp={...capture,app:'ego lite',query:'kdhr'};
   const click={...address,action:'click',x:944,y:560};
   const scroll={...address,action:'scroll',x:100,y:200,direction:'down',pages:2};
   let prompted:any;
@@ -61,25 +62,39 @@ test('one durable CUA decision covers window-local operations by this task and m
   await decide('allow_once');
   assert.equal(await approvalFor('one-shot',capture),true);
   approvals.finishDurable(jobId,'one-shot',0,true);
-  await assert.rejects(approvalFor('window',capture),core.isToolApprovalPause);
+  await assert.rejects(approvalFor('window',captureWithApp),core.isToolApprovalPause);
+  const original=approvals.list(roomId).find(item=>item.id===prompted.id)!;
+  assert.equal(original.canAllowWindow,true);
+  // Recreate the pending card written by the earlier build and verify upgrade
+  // refreshes the offered choice, with no auto-approval and no stale hash.
+  store.saveOperation({...prompted,windowApproval:undefined,highRisk:true,hash:'legacy-hash'},prompted.revision);
+  store.save({...job,state:'waiting'});
+  await approvals.reconcilePendingPolicy();
+  prompted=store.operation(original.id);
   const row=approvals.list(roomId).find(item=>item.id===prompted.id)!;
+  assert.equal(row.status,'pending');
+  assert.notEqual(row.hash,'legacy-hash');
   assert.equal(row.canAllowWindow,true);
   assert.equal(row.canAlways,false);
+  assert.notEqual(row.windowAppName,captureWithApp.app,'the model supplied label is not trusted');
   assert.deepEqual(mobileApprovalCard(row).decisions,['deny','allow_window']);
+  await assert.rejects(approvals.decide({id:row.id,expectedHash:'legacy-hash',decision:'allow_once'}),/tool_approval_changed/);
   await assert.rejects(decide('allow_always'),/tool_permission_once_required/);
   await decide('allow_window');
   assert.equal((await decide('allow_window')).reused,true);
-  assert.equal(await approvalFor('window',capture),true);
-  await assert.rejects(approvalFor('window',capture),/tool_approval_result_unknown/);
+  store.save(job);
+  assert.equal(await approvalFor('window',captureWithApp),true);
+  await assert.rejects(approvalFor('window',captureWithApp),/tool_approval_result_unknown/);
   approvals.finishDurable(jobId,'window',0,true);
   assert.equal(approvals.permissions.list().length,0);
 
   approvals.close();
   approvals=new ToolApprovals(store);
   approvals.setDurableGuard(guard);
-  for(const input of [capture,click,scroll,{...address,action:'screenshot'}]){
+  for(const input of [capture,click,scroll,{...address,action:'screenshot',app:'ego lite'}]){
    assert.equal(await approvalFor('repeat-'+input.action,input),true);
   }
+  assert.equal(await approvalFor('repeat-with-app',captureWithApp),true);
   assert.equal(await approvalFor('explicit-defaults',{...click,delivery_mode:'background',button:'left',count:1}),true);
 
   const dispatches:Record<string,unknown>[]=[];
@@ -89,7 +104,7 @@ test('one durable CUA decision covers window-local operations by this task and m
    execute:async(input:Record<string,unknown>)=>{dispatches.push(input);return 'fixture';},
   }]);
   registry=new core.ToolRegistry(harness.registryOptions,[tool]);
-  await registry.executeTool(computerUseTool,click,{
+  await registry.executeTool(computerUseTool,{...click,app:'ego lite'},{
    signal:AbortSignal.timeout(10000),
    prepareToolApproval:({input,decision,permission}:any)=>approvals.prepareDurable(scope,computerUseTool,input,{...facts,batchId:'registry'},decision,permission,onWait,guard),
   });
@@ -106,7 +121,7 @@ test('one durable CUA decision covers window-local operations by this task and m
   for(const [index,input] of [
    {...click,scope:'desktop'},{...click,delivery_mode:'foreground'},{...click,count:2},{...click,button:'right'},
    {...click,target:{kind:'desktop'}},{...click,element_token:'s00000001:1'},
-   {...click,x:undefined},{...scroll,x:undefined,y:undefined},{...capture,javascript:'return 1'},
+   {action:'capture',app:'ego lite'},{...capture,app:123},{...click,x:undefined},{...scroll,x:undefined,y:undefined},{...capture,javascript:'return 1'},
    {...capture,screenshot_out_file:'output.png'},{...address,action:'type',text:'fixture'},{...address,action:'key',key:'Return'},
   ].entries()){
    await assert.rejects(approvalFor('unscoped-'+index,input),core.isToolApprovalPause);

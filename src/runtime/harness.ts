@@ -146,7 +146,10 @@ export async function createHarness(input:HarnessContext){
   input.signal.throwIfAborted();await guard();if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
   // The driver also supports desktop coordinates. Always dispatch a window-scoped pointer call here.
-  if(name===computerUseTool&&computerWindowTarget(args)?.pointer)args.scope='window';
+  if(name===computerUseTool&&computerWindowTarget(args)?.pointer){
+   args.scope='window';
+   delete args.app;
+  }
   if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)&&privateFence&&!privateFence.checkPath(String(args.output_path)).allowed)throw new KTeamError('harness_private_path_denied',403);
   if(privateFence){
    if(input.transientReadOnly&&['read','glob','grep'].includes(name)&&!privateFence.checkPath(String(name==='read'?args.file_path:args.path)).allowed)throw new KTeamError('harness_private_path_denied',403);

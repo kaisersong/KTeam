@@ -2273,6 +2273,7 @@ function AppBody() {
             const card = mobileApprovalCard(a);
             const allowDecision=card.decisions.find(decision=>decision!=="deny");
             const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
+            const target=a.canAllowWindow===true?a.windowAppName:description.target;
             return (
             <View
               key={a.id}
@@ -2284,7 +2285,7 @@ function AppBody() {
               <Text style={[s.title, { color: colors.text }]}>
                 {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{description.summary}
               </Text>
-              {description.target && <Text style={{color:colors.muted}}>{description.target}</Text>}
+              {target && <Text style={{color:colors.muted}}>{target}</Text>}
               {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{change}</Text>}
               {card.reason ? (
                 <Text style={{ color: colors.text, marginBottom: 8 }}>{card.reason}</Text>

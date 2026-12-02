@@ -22,6 +22,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  const directories:string[]=singleDecision?[]:approval.directories?.length?approval.directories:approval.directory?[approval.directory]:[];
  const groupScope=directories.length?approval.directoryGroupScope:undefined;
  const description=toolApprovalSummary(approval.toolName,approval.display);
+ const target=windowApproval?approval.windowAppName:description.target;
  const change=approvalChangeText(approval.change);
  const facts=approval.operationFacts??[];
  const affected=facts.filter((fact:any)=>fact.kind==='delete'||fact.kind==='unknown'||fact.kind==='overwrite');
@@ -48,7 +49,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window'}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
   <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{description.summary}</h3>
-  {description.target&&<p><code>{description.target}</code></p>}
+  {target&&<p><code>{target}</code></p>}
   {change&&<p>{change}</p>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
    approval.reason&&<p className="approval-reason">{approval.reason}</p>}

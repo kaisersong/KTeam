@@ -3,13 +3,15 @@ import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
 
 export const computerUseTool='kteam_computer_use';
+const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
 
 export function computerInventoryQuery(input:Record<string,unknown>):boolean{
  const fields=Object.keys(input);
  if(input.action==='list_apps')return fields.length===1;
  return input.action==='list_windows'&&fields.every(field=>field==='action'||
   (field==='pid'&&typeof input.pid==='number'&&Number.isSafeInteger(input.pid)&&input.pid>0)||
-  (field==='on_screen_only'&&typeof input.on_screen_only==='boolean'));
+  (field==='on_screen_only'&&typeof input.on_screen_only==='boolean')||
+  (field==='app'&&appHint(input.app)));
 }
 
 export function computerWindowTarget(input:Record<string,unknown>){
@@ -17,7 +19,10 @@ export function computerWindowTarget(input:Record<string,unknown>){
  const {action,pid,window_id,query,x,y,direction,pages,scope,capture_after,delivery_mode,button,count,by}=input;
  if(typeof pid!=='number'||!Number.isInteger(pid)||pid<1||pid>0x7fffffff||
     typeof window_id!=='string'||!/^[1-9][0-9]{0,9}$/.test(window_id)||Number(window_id)>0xffffffff)return;
- const fields=Object.keys(input).filter(field=>!['action','pid','window_id'].includes(field));
+ // Once both IDs are present, the application name is only a hint. It is
+ // omitted from the dispatched pointer arguments and cannot select a fallback.
+ if(Object.hasOwn(input,'app')&&!appHint(input.app))return;
+ const fields=Object.keys(input).filter(field=>!['action','pid','window_id','app'].includes(field));
  const pixel=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=0x7fffffff;
  const point=pixel(x)&&pixel(y);
  const observation=(action==='capture'||action==='screenshot')&&
@@ -35,12 +40,13 @@ export function computerWindowTarget(input:Record<string,unknown>){
 }
 
 /** Approval buttons and system permission panels cannot be operated by a task-wide grant. */
-export function canReuseComputerWindow(pid:number){
+export function computerWindowApplication(pid:number){
  try{
-  const args=['info','-only','bundleID','-app',String(pid)];
+  const args=['info','-only','name','-only','bundleID','-app',String(pid)];
   const info=execFileSync('/usr/bin/lsappinfo',args,{encoding:'utf8',timeout:2000,stdio:['ignore','pipe','ignore']});
-  return !/bundleID="(?:com\.kteam\.desktop(?:\.[^"]+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))"/i.test(info);
- }catch{return false;}
+  if(/bundleID="(?:com\.kteam\.desktop(?:\.[^"]+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))"/i.test(info))return;
+  return {name:/^"([^"\r\n]+)"\s+ASN:/m.exec(info)?.[1]};
+ }catch{return;}
 }
 
 /** Eligibility for policy review. The current Host must still authorize the actual call. */
