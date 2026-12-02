@@ -49,6 +49,28 @@ export function computerWindowApplication(pid:number){
  }catch{return;}
 }
 
+// The driver accepts a row index only with its exact snapshot and window.
+const indexedActions=['click','double_click','right_click','middle_click','scroll','type','key','set_value'];
+const indexedTargetFields=['snapshot_id','window_id'] as const;
+const indexedTargetCondition={required:['action','element_index'],properties:{action:{enum:indexedActions}}};
+
+export function invalidIndexedComputerTarget(input:Record<string,unknown>){
+ return process.platform==='darwin'&&typeof input.action==='string'&&indexedActions.includes(input.action)&&
+  Object.hasOwn(input,'element_index')&&indexedTargetFields.some(field=>!Object.hasOwn(input,field));
+}
+
+export function computerUseInputSchema(schema:Record<string,unknown>){
+ if(process.platform!=='darwin')return schema;
+ return {...schema,properties:{
+  ...((schema.properties??{}) as Record<string,unknown>),
+  snapshot_id:{type:'string',description:'Snapshot identity returned by capture of the same window. Required with element_index.'},
+  element_token:{type:'string',description:'Element handle from the latest capture of this window. Use instead of element_index and snapshot_id.'},
+ },allOf:[
+  ...(Array.isArray(schema.allOf)?schema.allOf:[]),
+  {if:indexedTargetCondition,then:{required:indexedTargetFields}},
+ ]};
+}
+
 /** Eligibility for policy review. The current Host must still authorize the actual call. */
 export function verifiableApprovalQuery(core:any,name:string,input:Record<string,unknown>,probeUrls:readonly string[]=[]){
  if(name===computerUseTool)return computerInventoryQuery(input);

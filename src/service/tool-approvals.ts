@@ -1,5 +1,5 @@
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
-import {computerUseTool,computerWindowApplication,computerWindowTarget,verifiableApprovalQuery} from './tool-approval-policy.js';
+import {computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {createHarness} from '../runtime/harness.js';
@@ -278,9 +278,18 @@ export class ToolApprovals{
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const refreshWindow=row.toolName===computerUseTool&&!row.windowApproval&&!row.requireFreshApproval&&
      typeof row.input?.app==='string'&&!access.riskTags.includes('sensitive-access')&&!!computerWindowTarget(row.input);
-    if(!readOnly&&!refreshWindow&&(!access.canAlways||row.requireFreshApproval))continue;
+    const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
+    if(!readOnly&&!refreshWindow&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
     const guard=async()=>{await this.validateDurablePolicy(row,readOnlyRuntimeUpgrade&&readOnly);await this.durableGuard!(row);};
     await guard();
+    if(invalidTarget){
+     const current=this.store.operation(row.id);
+     if(!this.closed&&!this.store.workPaused()&&current?.status==='pending'&&current.revision===row.revision&&
+        current.expiresAt>Date.now()&&this.store.job(row.jobId)?.state==='waiting'){
+      this.store.saveOperation({...current,status:'denied',decision:'policy_invalid_input'},current.revision);
+     }
+     continue;
+    }
     const harness=await createHarness({...context,recoveryReview:row.requireFreshApproval===true,workspace:row.sessionCwd??row.cwd,
      permissions:{store:this.permissions,botId:row.botId,bindingRevision:row.bindingRevision},signal:AbortSignal.timeout(10000),assertCurrent:guard});
     const decision=await harness.registryOptions.permissionManager.check(row.toolName,row.input);

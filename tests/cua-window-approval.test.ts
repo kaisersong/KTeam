@@ -110,6 +110,32 @@ test('one durable CUA decision covers window-local operations by this task and m
   });
   assert.deepEqual(dispatches,[{...click,scope:'window'}]);
 
+  const incompleteField={...address,action:'set_value',app:'browser fixture',element_index:'371',value:'https://example.test/course'};
+  // An index without its snapshot can never dispatch to the native driver.
+  const invalidResult=await registry.executeTool(computerUseTool,incompleteField);
+  assert.match(invalidResult,/missing required field: snapshot_id/);
+  assert.match(await registry.executeTool(computerUseTool,{...address,action:'click',element_index:'1'}),/snapshot_id/);
+  assert.equal(dispatches.length,1);
+  assert.equal(await harness.registryOptions.permissionManager.check(computerUseTool,{
+   ...incompleteField,snapshot_id:'s00000001',
+  }),'prompt');
+  // An older host parked this malformed call before the registry could reject it.
+  await assert.rejects(approvalFor('legacy-field',incompleteField),core.isToolApprovalPause);
+  const legacyFieldId=prompted.id;
+  store.save({...job,state:'waiting'});
+  await approvals.reconcilePendingPolicy();
+  const retiredField=store.operation(legacyFieldId);
+  assert.equal(retiredField.status,'denied');
+  assert.equal(retiredField.decision,'policy_invalid_input');
+  assert.equal(approvals.list(roomId).some(item=>item.id===legacyFieldId),false);
+  store.save(job);
+  const resumed=await registry.executeTool(computerUseTool,incompleteField,{
+   signal:AbortSignal.timeout(10000),
+   prepareToolApproval:()=>assert.fail('an invalid field request must never run through approval'),
+  });
+  assert.match(resumed,/snapshot_id/);
+  assert.equal(dispatches.length,1);
+
   const other='other-job';
   store.enqueue(other,roomId,'other-origin');
   store.save({...store.job(other),activeBotId:botId,task,state:'running'});
