@@ -10,7 +10,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本：0.10.5。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）和 Windows（x64）；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
+**当前版本：0.10.6。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）、Windows x64 和 Windows ARM64；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
 
 ---
 
@@ -37,6 +37,22 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 **KTeam 目前不声明完整兼容 AIMP v3.2，也不声明通过 Core-L2 认证。** 生产身份根、收据激活和完整状态迁移等仍未完成。本版新增限作用域的 effect 只读核对及 HTML/邮件宿主回执，不代表所有工具已认证，也不代替业务验收。规范里提到的复验脚本 `verify_v31_vectors.py` 没有随本仓库提供。后续实现按 v3.2 规范逐条核对。标准契约握手、Templates 和 FastJoin 当前明确不可用。
 
 ---
+
+## 0.10.6 有什么
+
+- Gmail OAuth 内置公开 Client ID。Outlook OAuth 需配置 Client ID；部署端未配置时，需手填自有 OAuth 应用的 Client ID。两者均使用固定本机回调地址和 PKCE。
+- 新增 Telegram 官方 Bot API 长轮询连接；发送前须逐次审阅并批准。
+- GitHub 配置官方应用的 Client ID 后支持 OAuth 2.0 设备码授权，未配置时「授权连接」不可用；成员可只读查看已选仓库的 issue、PR 和代码，评论和写入须逐次审阅并批准。
+- Obsidian 通过系统目录选择器授权本机 Markdown 仓库，读写限制在真实路径内；写入须逐次审阅并批准。
+- Mac 日历、提醒事项和地点仅支持 Apple 芯片 Mac，走 EventKit 与官方定位、地图接口；写入须逐次审阅并批准，不含「查找」中的他人位置。
+- 电脑操作入口集中到工具管理，可在设置中更新驱动；会话附件直接读取，消除读图绕路审批。
+- 新增原生 Windows ARM64 安装版、便携版及该架构自动更新；原有 x64 安装包和更新地址继续可用。
+- 降低后台任务宿主在空闲时的 CPU 占用。
+- 聊天中可生成并展示会话卡片；简报直接呈现日程和待处理事项，支持展开、标记已处理和撤销。
+- 按实际动作判定工具权限，减少恢复时的重复确认。
+- 会话读取恢复通过后，自动清除范围提示。
+- 统一 KTeam Space 默认工作目录；可在通用设置中查看、修改和恢复默认根目录。
+- 已知限制：本机「邮件」和「备忘录」因没有与 EventKit 同等、可供第三方 Mac 应用申请系统权限后读写的完整官方接口，本版不交付，也不走脚本化系统应用或非官方接口；仓库中没有 WhatsApp 实现，本版不交付 WhatsApp；iMessage 本版不交付，也不作为发版门槛。详见 [0.10.6 发布说明](release-notes/0.10.6.md)。
 
 ## 0.10.5 有什么
 
@@ -241,6 +257,10 @@ node dist/src/cli.js teams
 正式版本由 GitHub Actions 在 Mac、Windows 构建、跨平台检查和安装包校验全部通过后自动发布；失败时保留草稿。
 
 ## 版本日志
+
+### v0.10.6
+
+Gmail 内置 OAuth、Outlook 和 GitHub 授权配置、Telegram Bot 连接、Obsidian 本地仓库授权、Mac 日历/提醒事项/地点、原生 Windows ARM64 安装包、后台任务宿主空闲占用、会话卡片与可操作简报、工具权限与恢复确认、会话读取范围提示与默认工作目录的改动，见 [0.10.6 发布说明](release-notes/0.10.6.md) 和上方[0.10.6 有什么](#0106-有什么)。
 
 ### v0.10.5
 
