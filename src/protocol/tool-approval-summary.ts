@@ -1,5 +1,22 @@
 /** Presentation only. Never used to grant permission or classify a command as safe. */
 export interface ApprovalSummary {summary:string;target?:string}
+const approvalDecisions=['allow_once','allow_window','allow_always','allow_directory','allow_directory_routine','deny'] as const;
+export type ApprovalDecision=typeof approvalDecisions[number];
+export function isApprovalDecision(value:unknown):value is ApprovalDecision{
+ return approvalDecisions.some(decision=>decision===value);
+}
+export function approvalDecisionLabel(decision:ApprovalDecision,approval:{
+ canAllowWindow?:boolean;commandScoped?:boolean;toolName?:string;directories?:unknown[];
+}){
+ switch(decision){
+  case 'allow_once':return approval.canAllowWindow?'仅允许这一步':'仅本次允许';
+  case 'allow_window':return '允许本次工作操作此窗口';
+  case 'allow_always':return approval.commandScoped?'长期允许此命令':approval.toolName==='bash'?'长期允许此目录常规命令':'长期允许此类操作';
+  case 'allow_directory':return '长期允许此目录读写';
+  case 'allow_directory_routine':return (approval.directories?.length??0)>1?'长期允许所列目录':'长期允许此目录';
+  case 'deny':return '拒绝';
+ }
+}
 export const mixedInspectionWarning = '这条命令包含检查和删除。允许本次将执行完整命令，请先核对命令及删除目标。';
 export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean}){
  if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};

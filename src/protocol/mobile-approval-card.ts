@@ -1,3 +1,5 @@
+import {isApprovalDecision,type ApprovalDecision} from './tool-approval-summary.js';
+
 /** Presentation of a host approval record. The hash is the host's expectedHash and is not recomputed here. */
 export type MobileApprovalView = {
   toolName: string;
@@ -8,7 +10,8 @@ export type MobileApprovalView = {
   parameters: string;
   directories: string[];
   expiresAt?: number;
-  decisions: Array<"deny" | "allow_once" | "allow_window">;
+  decisions: ApprovalDecision[];
+  selectedDecision?: ApprovalDecision;
   hash: string;
 };
 
@@ -20,6 +23,7 @@ export function mobileApprovalCard(approval: {
   reason?: unknown;
   highRisk?: unknown;
   canAllowWindow?: unknown;
+  decision?: unknown;
   riskTags?: unknown;
   inspectionRequired?: unknown;
   operationFacts?: unknown;
@@ -38,6 +42,10 @@ export function mobileApprovalCard(approval: {
   const tags = Array.isArray(approval.riskTags)
     ? approval.riskTags.filter((value): value is string => typeof value === "string")
     : [];
+  const selectedDecision=isApprovalDecision(approval.decision)?approval.decision:undefined;
+  const decisions:ApprovalDecision[]=approval.canAllowWindow===true?["allow_window","allow_once"]:["allow_once"];
+  if(selectedDecision&&selectedDecision!=="deny"&&!decisions.includes(selectedDecision))decisions.push(selectedDecision);
+  decisions.push("deny");
   return {
     toolName: typeof approval.toolName === "string" && approval.toolName ? approval.toolName : "操作",
     reason: typeof approval.reason === "string" ? approval.reason : undefined,
@@ -54,7 +62,8 @@ export function mobileApprovalCard(approval: {
     expiresAt: typeof approval.expiresAt === "number" && Number.isFinite(approval.expiresAt)
       ? approval.expiresAt
       : undefined,
-    decisions: ["deny", approval.canAllowWindow === true ? "allow_window" : "allow_once"],
+    decisions,
+    selectedDecision,
     hash: typeof approval.hash === "string" ? approval.hash : "",
   };
 }

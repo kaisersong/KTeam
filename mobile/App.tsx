@@ -119,7 +119,7 @@ import {
 } from "../src/protocol/mobile-message-cache";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
-import { approvalChangeText,approvalReceiptSummary,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
+import { approvalChangeText,approvalDecisionLabel,approvalReceiptSummary,isApprovalDecision,mixedInspectionWarning,toolApprovalSummary,type ApprovalDecision } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
 import { acceptPairing } from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
@@ -360,6 +360,7 @@ function AppBody() {
     [permission, requestPermission] = useCameraPermissions();
   const [attentionSelection, setAttentionSelection] = useState<{id:string; kind:"approval"|"question"}>();
   const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
+  const [acknowledgedApproval,setAcknowledgedApproval] = useState<{credentialId:string;item:any}>();
   const [attentionRoom, setAttentionRoom] = useState(false);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
@@ -386,6 +387,7 @@ function AppBody() {
   const closeAttention = () => {
     if (attentionSelection || tab !== "收件箱") restoreInbox.current = inboxOffset.current > 0;
     setAttentionSelection(undefined);
+    setAcknowledgedApproval(undefined);
   };
   const finishAttention = (id:string) => {
     restoreInbox.current = inboxOffset.current > 0;
@@ -1383,7 +1385,7 @@ function AppBody() {
       tell(e);
     }
   };
-  const decide = async (a: any, decision: string) => {
+  const decide = async (a: any, decision: ApprovalDecision) => {
     if (!computer) return;
     const current = () => computerRef.current?.credentialId === computer.credentialId;
     if (writeGate.current.locked) {
@@ -1413,14 +1415,17 @@ function AppBody() {
       };
       await savePending(computer, operationId, item);
       if (!current()) return;
-      await call("approvals.decide", { ...item.input, operationId });
+      const result=await call("approvals.decide", { ...item.input, operationId });
       if (!current()) return;
+      const selected=isApprovalDecision(result?.decision)?result.decision:decision;
+      setAcknowledgedApproval({credentialId:computer.credentialId,item:{
+        ...a,decision:selected,status:selected==="deny"?"denied":"allowed",windowScope:selected==="allow_window",
+      }});
       await clearPending(computer, operationId);
       if (!current()) return;
       const next = await call("inbox.read");
       if (!current()) return;
       updateInbox(next);
-      if (!next.approvals?.some((item:any) => item.id === a.id) && !next.recentApprovals?.some((item:any) => item.id === a.id)) finishAttention(a.id);
     } catch (e) {
       if (e instanceof MobileWriteRefused && !e.sent && operationId)
         await clearPending(computer, operationId).catch(() => {});
@@ -1475,9 +1480,14 @@ function AppBody() {
   const newAttention = attentionItems.filter(({item}) => item.inbox?.read !== true).length;
   const attentionItem = attentionItems.find(({item,kind}) =>
     item.id === attentionSelection?.id && kind === attentionSelection?.kind);
-  const selectedReceipt=attentionSelection?.kind==="approval"&&!attentionItem
-    ? inbox?.recentApprovals?.find((item:any)=>item.id===attentionSelection.id) : undefined;
+  const selectedReceipt=attentionSelection?.kind==="approval"?(
+    inbox?.recentApprovals?.find((item:any)=>item.id===attentionSelection.id) ??
+    (acknowledgedApproval?.credentialId===computer?.credentialId&&acknowledgedApproval?.item.id===attentionSelection.id?
+      acknowledgedApproval.item:undefined)
+  ):undefined;
   const receipt=selectedReceipt?approvalReceiptSummary(selectedReceipt):undefined;
+  const displayedApproval=isApprovalDecision(selectedReceipt?.decision)?selectedReceipt:
+    attentionItem?.kind==="approval"&&!selectedReceipt?attentionItem.item:undefined;
   const approvalDescription=(item:any)=>{
     const card=mobileApprovalCard(item);
     return toolApprovalSummary(card.toolName,card.parameters);
@@ -2261,17 +2271,17 @@ function AppBody() {
         <ScrollView key={attentionSelection.kind+":"+attentionSelection.id} contentContainerStyle={s.page}
           keyboardShouldPersistTaps="handled">
           {button("返回待办列表",closeAttention,<ArrowLeft size={18} color={colors.green}/>)}
-          {!attentionItem && !receipt && <Text accessibilityRole="header" style={{color:colors.text}}>此事项已处理或已失效。</Text>}
-          {receipt && <View style={[s.card,{backgroundColor:colors.panel,borderColor:colors.line}]}>
+          {!attentionItem && !receipt && !displayedApproval && <Text accessibilityRole="header" style={{color:colors.text}}>此事项已处理或已失效。</Text>}
+          {receipt && !displayedApproval && <View style={[s.card,{backgroundColor:colors.panel,borderColor:colors.line}]}>
             <Text accessibilityRole="header" style={[s.title,{color:colors.text}]}>{receipt.title}</Text>
             <Text style={{color:colors.text}}>{approvalDescription(selectedReceipt).summary}</Text>
             <Text style={{color:colors.muted}}>{receipt.detail}</Text>
           </View>}
-          {attentionItem && <Text style={{color:colors.muted}}>{attentionSource(attentionItem.item)}</Text>}
-          {offline && attentionItem && <Text style={{color:colors.muted}}>离线 · 待电脑连接后可操作</Text>}
-          {(attentionItem?.kind === "approval" ? [attentionItem.item] : []).map((a: any) => {
+          {(displayedApproval||attentionItem) && <Text style={{color:colors.muted}}>{attentionSource(displayedApproval??attentionItem?.item)}</Text>}
+          {offline && attentionItem && !selectedReceipt && <Text style={{color:colors.muted}}>离线 · 待电脑连接后可操作</Text>}
+          {(displayedApproval?[displayedApproval]:[]).map((a: any) => {
             const card = mobileApprovalCard(a);
-            const allowDecision=card.decisions.find(decision=>decision!=="deny");
+            const disabled=!!card.selectedDecision||mobileActionDisabled("approval", { locked: writesLocked, busy, offline });
             const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
             return (
             <View
@@ -2324,20 +2334,25 @@ function AppBody() {
                 </Text>
               ) : null}
               {(a.sourceRoomId || a.roomId) && button("原会话", () => void openInboxRoom(a.sourceRoomId ?? a.roomId), undefined, offline)}
-              <View style={s.actions}>
-                {card.decisions.includes("deny") && button(
-                  "拒绝",
-                  () => void decide({ ...a, hash: card.hash }, "deny"),
-                  undefined,
-                  mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
-                )}
-                {allowDecision && button(
-                  allowDecision === "allow_window" ? "允许本次工作操作此窗口" : "仅本次允许",
-                  () => void decide({ ...a, hash: card.hash }, allowDecision),
-                  <Check size={16} color={colors.green} />,
-                  mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
-                )}
+              <View style={s.approvalChoices} accessibilityLabel="确认选项">
+                {card.decisions.map(decision=>{
+                  const selected=decision===card.selectedDecision,label=approvalDecisionLabel(decision,a);
+                  return <Pressable key={decision} accessibilityRole="button" accessibilityLabel={label}
+                    accessibilityState={{disabled,selected}} disabled={disabled}
+                    onPress={()=>void decide({ ...a, hash: card.hash },decision)}
+                    style={[s.button,s.approvalChoice,{
+                      borderColor:selected?colors.green:colors.line,
+                      opacity:disabled&&!selected?0.45:1,
+                    }]}>
+                    {selected&&<Check size={16} color={colors.green}/>}
+                    <Text style={[s.approvalChoiceLabel,{color:colors.text}]}>{label}</Text>
+                    {selected&&<Text style={{color:colors.green}}>已选择</Text>}
+                  </Pressable>;
+                })}
               </View>
+              {receipt&&<Text accessibilityLiveRegion="polite" style={[s.caption,{color:colors.muted,marginTop:8}]}>
+                {receipt.title} {receipt.detail}
+              </Text>}
             </View>
             );
           })}
@@ -3391,6 +3406,9 @@ const s = StyleSheet.create({
     borderRadius: 18,
     marginBottom: 14,
   },
+  approvalChoices: { gap: 8, marginTop: 16 },
+  approvalChoice: { alignSelf: "stretch", justifyContent: "flex-start" },
+  approvalChoiceLabel: { flex: 1, fontSize: 14 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 16 },
   tabs: {
     position: "absolute",

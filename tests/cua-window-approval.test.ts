@@ -65,7 +65,7 @@ test('one durable CUA decision covers window-local operations by this task and m
   const row=approvals.list(roomId).find(item=>item.id===prompted.id)!;
   assert.equal(row.canAllowWindow,true);
   assert.equal(row.canAlways,false);
-  assert.deepEqual(mobileApprovalCard(row).decisions,['deny','allow_window']);
+  assert.deepEqual(mobileApprovalCard(row).decisions,['allow_window','allow_once','deny']);
   await assert.rejects(decide('allow_always'),/tool_permission_once_required/);
   await decide('allow_window');
   assert.equal((await decide('allow_window')).reused,true);

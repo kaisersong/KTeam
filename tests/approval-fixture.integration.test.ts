@@ -70,12 +70,23 @@ test('loopback fixture creates a real read-only approval, allow once leaves the 
     assert.ok(beforePhone.approvals.some((row:any)=>row.id===first.id));
     const card=mobileApprovalCard(visible);
     assert.equal(card.hash,first.hash);
-    assert.deepEqual(card.decisions,['deny','allow_once']);
+    assert.deepEqual(card.decisions,['allow_once','deny']);
     assert.equal(readFileSync(fixture.file,'utf8'),FIXTURE_TEXT);
     await api.decideToolApproval({id:first.id,expectedHash:first.hash,decision:'allow_once'});
     const afterPhone=await phone.call('inbox.read');
     assert.ok(afterPhone.attentionCursor.sequence>beforePhone.attentionCursor.sequence);
     assert.ok(!afterPhone.approvals.some((row:any)=>row.id===first.id));
+    const desktopReceipt=(await api.work(member.roomId)).recentApprovals.find((row:any)=>row.id===first.id);
+    const phoneReceipt=afterPhone.recentApprovals.find((row:any)=>row.id===first.id);
+    for(const receipt of [desktopReceipt,phoneReceipt]){
+      assert.ok(receipt);
+      assert.equal(receipt.decision,'allow_once');
+      assert.equal(receipt.display,first.display);
+      assert.equal(receipt.hash,undefined);
+      const history=mobileApprovalCard(receipt);
+      assert.equal(history.selectedDecision,'allow_once');
+      assert.deepEqual(history.decisions,card.decisions);
+    }
     assert.equal(latestMobileInbox(afterPhone,beforePhone),afterPhone);
     await until(async()=>fixture.requests()>=2||undefined);
     assert.equal(readFileSync(fixture.file,'utf8'),FIXTURE_TEXT);
