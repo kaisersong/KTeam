@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {homedir} from 'node:os';
 import {extname,isAbsolute,parse,resolve} from 'node:path';
 import {fileTarget,insideDirectory} from './directory-access.js';
@@ -86,6 +86,28 @@ export function computerWindowApplication(pid:number){
   if(bundleId&&/^(?:com\.kteam\.desktop(?:\..+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))$/i.test(bundleId))return;
   return {bundleId,name:/^"([^"\r\n]+)"\s+ASN:/m.exec(info)?.[1]};
  }catch{return;}
+}
+
+export type ApplicationSigningIdentity={bundleId:string;signer:string};
+
+/** Persistent consent follows a verified publisher and bundle, across relaunches. */
+export function computerApplicationSigning(pid:number,bundleId:string,expectedSigner?:string):ApplicationSigningIdentity|undefined{
+ if(process.platform!=='darwin'||!Number.isSafeInteger(pid)||pid<=0||!/^[a-z0-9][a-z0-9.-]{0,199}$/i.test(bundleId))return;
+ try{
+  const options={encoding:'utf8' as const,timeout:2000};
+  const processId='+'+pid;
+  const details=spawnSync('/usr/bin/codesign',['-d','--verbose=4',processId],options);
+  if(details.status!==0||!details.stderr)return;
+  const executable=/^Executable=(.+)$/m.exec(details.stderr)?.[1];
+  const digest=/^CDHash=([a-f0-9]{40})$/im.exec(details.stderr)?.[1];
+  if(!executable||!digest||!isAbsolute(executable)||!/\.app\/Contents\/MacOS\/[^/]+$/i.test(executable))return;
+  if(spawnSync('/usr/bin/codesign',['--verify',processId],{...options,stdio:'ignore'}).status!==0)return;
+  const signer=/^TeamIdentifier=([A-Z0-9]{10})$/m.exec(details.stderr)?.[1]??'apple';
+  if(expectedSigner&&expectedSigner!==signer)return;
+  if(signer!=='apple'&&!/^[A-Z0-9]{10}$/.test(signer))return;
+  const requirement=`cdhash H"${digest}" and identifier "${bundleId}" and ${signer==='apple'?'anchor apple':`anchor apple generic and certificate leaf[subject.OU] = "${signer}"`}`;
+  if(spawnSync('/usr/bin/codesign',['--verify','-R='+requirement,executable],{...options,stdio:'ignore'}).status===0)return {bundleId,signer};
+ }catch{/* Signing could not be verified. */}
 }
 
 // The driver accepts a row index only with its exact snapshot and window.

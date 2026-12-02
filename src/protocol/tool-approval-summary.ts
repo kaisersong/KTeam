@@ -4,11 +4,17 @@ export const mixedInspectionWarning = '这条命令包含检查和删除。允�
 export function applicationApprovalLabel(appName:unknown){
  return '允许本次工作操作'+(typeof appName==='string'&&appName.trim()?' '+appName:'此应用');
 }
-export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean;windowAppScope?:boolean;windowAppName?:unknown}){
+export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean;windowAppScope?:boolean;windowAppName?:unknown;applicationGrant?:boolean}){
  if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};
  if(approval.status==='expired')return {title:'确认已过期',detail:'可以从工作记录查看当前状态。'};
  if(approval.cancelledBeforeExecution||approval.status==='cancelled')return {title:'操作已取消',detail:'原请求已关闭。'};
  if(approval.status!=='allowed')return;
+ const savedApplication='已保存应用的长期授权。可在设置中撤销。';
+ if(approval.applicationGrant){
+  if(approval.execution==='failed')return {title:'执行失败',detail:savedApplication};
+  if(approval.execution==='completed')return {title:'已完成',detail:savedApplication};
+  if(!approval.execution||approval.execution==='allowed')return {title:'已长期允许此应用',detail:'此成员在之后的工作中也可以操作此应用。'};
+ }
  if(approval.execution==='completed')return {title:'已完成',detail:approval.windowAppScope?'已'+applicationApprovalLabel(approval.windowAppName)+'。':approval.windowScope?'已授权本次工作查看、点击和滚动此窗口。':'执行结果已记录。'};
  if(approval.execution==='failed')return {title:'执行失败',detail:'请在工作记录查看结果。'};
  if(approval.execution==='unknown')return {title:'正在核对结果',detail:'先核对原操作的结果，再决定如何继续。'};
@@ -73,6 +79,8 @@ export function toolApprovalSummary(toolName:string,display:string):ApprovalSumm
  }
  if(toolName==='kteam_computer_use'){
   const labels:Record<string,string>={list_apps:'列出应用',list_windows:'列出窗口',capture:'查看窗口内容',screenshot:'截取窗口画面',open_url:'打开网页',click:'点击界面',double_click:'双击界面',right_click:'右键点击界面',middle_click:'中键点击界面',drag:'拖动界面元素',scroll:'滚动窗口',type:'在窗口输入文字',key:'向窗口发送按键',set_value:'修改窗口字段'};
+  if((input.action==='capture'||input.action==='screenshot')&&typeof input.screenshot_out_file==='string'&&input.screenshot_out_file.trim())
+   return {summary:'截取窗口并保存图片',target:name(input.app)};
   const action=typeof input.action==='string'&&Object.hasOwn(labels,input.action)?labels[input.action]:undefined;
   if(action)return {summary:action,target:name(input.app)};
  }

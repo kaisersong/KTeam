@@ -140,7 +140,7 @@ export class MobileFacade {
     if (approval?.hash !== operation.expectedHash) return undefined;
     const decision = approval.decision;
     if (!Number.isFinite(approval.decidedAt) ||
-      !["allow_once", "allow_window", "allow_always", "allow_directory", "allow_directory_routine", "deny"].includes(decision)) {
+      !["allow_once", "allow_window", "allow_application", "allow_always", "allow_directory", "allow_directory_routine", "deny"].includes(decision)) {
       if (approval.status === "cancelled" || (approval.status === "pending" && approval.expiresAt <= Date.now()))
         return {ok:true,status:"rejected",code:"tool_approval_expired",result:undefined};
       return undefined;

@@ -6,7 +6,7 @@ import {Markdown} from './Markdown';
 import React,{useRef,useState}from'react';
 import{Terminal,Check,ShieldCheck,X,FileText}from'lucide-react';
 import{api,explain,type Bot}from'./api';
-type ApprovalDecision='allow_once'|'allow_window'|'allow_always'|'allow_directory'|'allow_directory_routine'|'deny';
+type ApprovalDecision='allow_once'|'allow_window'|'allow_application'|'allow_always'|'allow_directory'|'allow_directory_routine'|'deny';
 export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;onDecide:(decision:ApprovalDecision,applyToGroup?:boolean)=>Promise<void>}){
  const [applyToGroup,setApplyToGroup]=useState(false);
  const [busy,setBusy]=useState<ApprovalDecision>();
@@ -46,7 +46,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   catch(e){setError(explain(e));}
  }
 
- if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window'}} bot={bot}/>;
+ if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window',applicationGrant:settled==='allow_application'}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
   <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{description.summary}</h3>
   {target&&<p><code>{target}</code></p>}
@@ -76,7 +76,9 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
     <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):'仅本次允许'}</button>
+    {approval.canAlwaysApplication===true&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_application')}>{busy==='allow_application'?'正在授权…':'长期允许此应用'}</button>}
    </div>
+   {approval.canAlwaysApplication===true&&<small>长期允许后，此成员在之后的工作中也可操作此应用。可在设置中撤销。</small>}
   </footer>
   {!windowApproval&&<details className="operation-details approval-details">
    <summary>成员授权</summary>
@@ -95,7 +97,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <button type="button" className="text-button approval-manage" aria-expanded={!!grants} onClick={()=>void toggleGrants()}>{grants?'收起已保存授权':'查看已保存授权'}</button>
   {grants&&<div className="approval-grants" aria-label="成员授权">
    {!grants.length&&<p>当前没有长期授权</p>}
-   {grants.map(grant=><p key={grant.id}><span>{grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · {grant.directory??grant.cwd}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
+   {grants.map(grant=><p key={grant.id}><span>{grant.kind==='application'?'电脑操作 · '+(grant.appName??grant.bundleId):`${grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · ${grant.directory??grant.cwd}`}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
   </div>}
    </div>
   </details>}

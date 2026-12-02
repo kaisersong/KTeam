@@ -80,6 +80,7 @@ test('one durable CUA decision covers window-local operations by this task and m
   assert.deepEqual(mobileApprovalCard(row).decisions,['deny','allow_window']);
   await assert.rejects(approvals.decide({id:row.id,expectedHash:'legacy-hash',decision:'allow_once'}),/tool_approval_changed/);
   await assert.rejects(decide('allow_always'),/tool_permission_once_required/);
+  await assert.rejects(decide('allow_application'),/tool_permission_once_required/);
   await decide('allow_window');
   assert.equal((await decide('allow_window')).reused,true);
   store.save(job);
@@ -199,8 +200,11 @@ test('one durable CUA decision covers window-local operations by this task and m
   const egoLite={bundleId:'com.citrolabs.ego.lite',name:'ego lite'};
   const chrome={bundleId:'com.google.Chrome',name:'Google Chrome'};
   let application:typeof egoLite|undefined=egoLite;
-  const appIdentity=(pid:number)=>pid===target.pid?application??{name:'Unbundled fixture',bundleId:undefined}:computerWindowApplication(pid);
-  approvals=new ToolApprovals(store,appIdentity);
+  let restartedPid:number|undefined,signer='FIXTURE001';
+  const appIdentity=(pid:number)=>pid===target.pid||pid===restartedPid?application??{name:'Unbundled fixture',bundleId:undefined}:computerWindowApplication(pid);
+  const appSigning=(pid:number,bundleId:string,expected?:string)=>
+   (pid===target.pid||pid===restartedPid)&&appIdentity(pid)?.bundleId===bundleId&&(!expected||expected===signer)?{bundleId,signer}:undefined;
+  approvals=new ToolApprovals(store,appIdentity,appSigning);
   approvals.setDurableGuard(guard);
   store.save({...job,state:'waiting'});
   await approvals.reconcilePendingPolicy();
@@ -310,6 +314,44 @@ test('one durable CUA decision covers window-local operations by this task and m
   approvals.finishDurable(jobId,'chrome-first',0,true);
   assert.equal(await approvalFor('chrome-next-window',{...sessionCapture,window_id:'22588',max_elements:1200}),true);
   assert.equal(await approvalFor('chrome-next-input',{...field,window_id:'22588'}),true);
+
+  const longJob='long-grant-job';
+  store.enqueue(longJob,roomId,'long-grant-origin');
+  store.save({...store.job(longJob),activeBotId:botId,task,state:'running'});
+  await assert.rejects(approvalFor('persistent-followup',chromeKey,{jobId:other}),core.isToolApprovalPause);
+  const waitingChrome=prompted.id;
+  store.save({...store.job(other),state:'waiting'});
+  await assert.rejects(approvalFor('chrome-long',chromeKey,{jobId:longJob}),core.isToolApprovalPause);
+  const longCard=approvals.list(roomId).find(item=>item.id===prompted.id)!;
+  assert.equal(longCard.canAlwaysApplication,true);
+  await assert.rejects(approvals.decide({id:longCard.id,expectedHash:longCard.hash,decision:'allow_application'},undefined,{id:'approved-device',epoch:1}),/mobile_approval_scope_forbidden/);
+  await decide('allow_application');
+  assert.equal((await decide('allow_application')).reused,true);
+  const permanent=approvals.permissions.list().find(grant=>grant.kind==='application')!;
+  assert.equal(permanent.appName,'Google Chrome');
+  assert.equal(store.operation(waitingChrome).applicationGrantId,permanent.id);
+  assert.equal(store.operation(waitingChrome).status,'allowed');
+  assert.equal(await approvalFor('chrome-long',chromeKey,{jobId:longJob}),true);
+  approvals.finishDurable(longJob,'chrome-long',0,false);
+  approvals.close();
+  approvals=new ToolApprovals(store,appIdentity,appSigning);
+  approvals.setDurableGuard(guard);
+  const restarted=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+  try{
+   await once(restarted,'spawn');
+   restartedPid=restarted.pid!;
+   const restartedChrome={...chromeKey,pid:restartedPid,window_id:'22599'};
+   assert.equal(await approvalFor('chrome-reopened',restartedChrome),true);
+   signer='REPLACED01';
+   await assert.rejects(approvalFor('chrome-different-publisher',restartedChrome),core.isToolApprovalPause);
+   signer='FIXTURE001';
+   store.save({...store.job(other),state:'running'});
+   approvals.permissions.revoke({id:permanent.id});
+   assert.equal(approvals.permissions.list().some(grant=>grant.id===permanent.id),false);
+   assert.ok(approvals.permissions.revision(scope)>0);
+   await assert.rejects(approvalFor('persistent-followup',chromeKey,{jobId:other}),/tool_approval_changed/);
+   await assert.rejects(approvalFor('chrome-revoked',restartedChrome),core.isToolApprovalPause);
+  }finally{const exit=once(restarted,'exit');restarted.kill();await exit;}
   approvals.close();
   approvals=new ToolApprovals(store);
   approvals.setDurableGuard(guard);
