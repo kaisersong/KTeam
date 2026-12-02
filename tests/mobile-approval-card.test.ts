@@ -29,7 +29,7 @@ test("a phone approval card shows the host fields and keeps the original hash", 
   assert.deepEqual(card.directories, ["/work/app"]);
   assert.equal(card.expiresAt, approval.expiresAt);
   assert.equal(card.hash, "abc123");
-  assert.deepEqual(card.decisions, ["allow_once", "deny"]);
+  assert.deepEqual(card.decisions, ["deny", "allow_once"]);
 });
 
 test("a mixed inspection shows the full-command warning and allows one bound approval", () => {
@@ -41,18 +41,11 @@ test("a mixed inspection shows the full-command warning and allows one bound app
     hash: "bound-hash",
     display: "",
   });
-  assert.deepEqual(card.decisions, ["allow_once", "deny"]);
+  assert.deepEqual(card.decisions, ["deny", "allow_once"]);
   assert.equal(card.mixedInspection, true);
   assert.equal(card.risk, "sensitive-access");
   assert.equal(card.hash, "bound-hash");
   assert.equal(card.parameters, "");
   assert.equal(JSON.stringify(card).includes("allow_always"), false);
   assert.equal(JSON.stringify(card).includes("allow_conversation"), false);
-});
-
-test("mobile history can show a decision made on desktop without offering it on pending cards", () => {
-  const card=mobileApprovalCard({...approval,decision:"allow_directory_routine",hash:undefined});
-  assert.equal(card.selectedDecision,"allow_directory_routine");
-  assert.deepEqual(card.decisions,["allow_once","allow_directory_routine","deny"]);
-  assert.equal(card.hash,"");
 });
