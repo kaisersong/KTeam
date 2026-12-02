@@ -1,4 +1,5 @@
 import {previewMessageReference} from './message-references.js';
+import {setAssistantDailyAttention} from './assistant-daily-card-receipts.js';
 import {dailyBriefPublisher} from './assistant-daily-delivery.js';
 import {AssistantDaily} from './assistant-daily.js';
 import {AssistantDailySources} from './assistant-daily-sources.js';
@@ -412,6 +413,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/attention'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,setAssistantDailyAttention(teamStore,automation.assistant.identity()!,input));
+          }
           if(action==='/watch')return send(res,200,await dailyWork.watches.change(await body(req)));
           if(action==='/preset')return send(res,200,await dailyWork.choosePreset(await body(req)));
           if(action==='/confirm')return send(res,200,await dailyWork.confirm(await body(req)));

@@ -31,6 +31,10 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
  let pair:Awaited<ReturnType<typeof mobileClient>>|undefined;
  let phone:Awaited<ReturnType<typeof mobileClient>>|undefined;
+ const analysis={title:'交付概览',sections:[
+  {kind:'metric',label:'已完成',value:3},{kind:'metric',label:'待验收',value:1},
+ ]};
+ let analysisToolCalls=0;
  const calls:{propose:boolean;hasResult:boolean;changingEvening:boolean}[]=[];
  const provider=createServer(async(req,res)=>{
   let raw='';
@@ -38,6 +42,18 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   const request=JSON.parse(raw);
   const propose=request.tools?.some((tool:any)=>tool.function?.name==='propose_daily_work_plan');
   const userIndex=request.messages.findLastIndex((message:any)=>message.role==='user');
+  if(String(request.messages[userIndex]?.content).includes('A2UI 服务验收')){
+   const receipt=request.messages.slice(userIndex+1).some((message:any)=>message.role==='tool'&&String(message.content).includes('交付概览'));
+   const hasCardTool=request.tools?.some((tool:any)=>tool.function?.name==='show_card');
+   if(!receipt&&hasCardTool)analysisToolCalls++;
+   const cardDelta=!receipt&&hasCardTool?{role:'assistant',tool_calls:[{index:0,id:'assistant-card',type:'function',function:{name:'show_card',arguments:JSON.stringify(analysis)}}]}:{role:'assistant',content:'还有一项等待验收。'};
+   res.writeHead(200,{'content-type':'text/event-stream'});
+   for(const [data,finish] of [[cardDelta,null],[{},!receipt&&hasCardTool?'tool_calls':'stop']]){
+    res.write('data: '+JSON.stringify({id:'assistant-card',object:'chat.completion.chunk',model:'daily-fixture',choices:[{index:0,delta:data,finish_reason:finish}]})+'\n\n');
+   }
+   res.end('data: [DONE]\n\n');
+   return;
+  }
   const hasResult=request.messages.slice(userIndex+1).some((message:any)=>message.role==='tool'&&String(message.content).includes('awaitingConfirmation'));
   const call=propose&&!hasResult;
   const changingEvening=String(request.messages[userIndex]?.content).includes('长期把晚报');
@@ -161,6 +177,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   const store=new TeamStore(root);
   let cardMessageId:string|undefined;
   let legacyInvitationId:string|undefined;
+  let reviewAction:import('../src/protocol/assistant-daily-card.js').DailyAttentionAction|undefined;
   try{
    const publish=dailyBriefPublisher(upstream.upstream,store,new TeamCoordinator(upstream.upstream,store,host.epoch),()=>({roomId:assistant.roomId,botId:assistant.botId}),host.epoch);
    const body=dailyBriefMessage('2026-11-23','morning',[{
@@ -210,6 +227,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.match(noticeCard.calendarCheckDraft??'',/核对日历.*验收群/);
    assert.doesNotMatch(noticeCard.content,/private (title|content)/);
    const uncertain=dailyBriefCard({...noticeInput,items:[{...noticeItem,messageAttention:{...attention,text:'如果已取消会议，请说一声'}}],evidence:new Map()});
+   assert.notEqual(uncertain?.brief?.attention[0]?.id,noticeCard.brief?.attention[0]?.id);
    assert.ok(uncertain?.content.includes('有变更通知'));
    assert.ok(uncertain?.content.includes('日历尚未核对'));
    const noticeId=await publish({...input,kind:'message-notice',id:noticeInput.id,body:noticeBody,card:noticeCard});
@@ -222,6 +240,17 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.doesNotMatch(notice.text,/我可以/);
    assert.doesNotMatch(notice.text,/private (title|content)/);
    assert.deepEqual(projectMessage(notice,store).assistantDailyCard,noticeCard);
+   reviewAction={messageId:noticeId,itemId:noticeCard.brief!.attention[0]!.id,handled:true,expectedRevision:0};
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/attention',reviewAction),/assistant_scope_required/);
+   await assert.rejects(api.setDailyAttention({...reviewAction,messageId:cardMessageId}),/daily_attention_not_found/);
+   await assert.rejects(api.setDailyAttention({...reviewAction,itemId:'a'.repeat(64)}),/daily_attention_not_found/);
+   const both=await Promise.all([
+    dispatchDesktop(api,'setDailyAttention',[reviewAction]),dispatchDesktop(api,'setDailyAttention',[reviewAction]),
+   ]);
+   assert.deepEqual(both.map((result:any)=>result.state),[{handled:true,revision:1},{handled:true,revision:1}]);
+   assert.deepEqual((await api.setDailyAttention({...reviewAction,handled:false})).state,{handled:true,revision:1});
+   assert.equal((await api.setDailyAttention({...reviewAction,handled:false})).conflict,true);
+   assert.deepEqual(projectMessage(notice,store).assistantDailyCard.brief.attention[0].state,{handled:true,revision:1});
    const invitationText='2026年12月评审会议计划于12月2日（下周三）下午2:30 - 4:00召开。 一、会议时间 2026年12月2日14:30-16:00 二、会议地点 A栋802会议室 三、会议议题';
    const invitation={...noticeItem,messageAttention:{...attention,kind:'invitation' as const,text:invitationText}};
    const invitationId='assistant-daily-message-'+'b'.repeat(64);
@@ -258,6 +287,38 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   const history=await api.conversationHistory({roomId:assistant.roomId,tail:true});
   assert.match(history.messages.find((row:any)=>row.messageId===cardMessageId)?.assistantDailyCard.content,/样例交付会议/);
   assert.equal(history.messages.find((row:any)=>row.messageId===legacyInvitationId)?.assistantDailyCard.kind,'meeting-invitation');
+  assert.ok(reviewAction);
+  assert.deepEqual(history.messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:true,revision:1});
+  const undone=await api.setDailyAttention({...reviewAction,handled:false,expectedRevision:1});
+  assert.deepEqual(undone.state,{handled:false,revision:2});
+  assert.deepEqual((await api.conversationHistory({roomId:assistant.roomId,tail:true})).messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:false,revision:2});
+
+  const analysisMessage=await api.send({roomId:assistant.roomId,text:'A2UI 服务验收，用指标卡显示已完成 3 项，待验收 1 项。',id:'msg_'+'9'.repeat(32)});
+  assert.ok(analysisMessage);
+  const finishBy=Date.now()+30000;
+  let analysisJob:any;
+  while(Date.now()<finishBy){
+   const pulse=new TeamStore(root);
+   try{analysisJob=pulse.jobs(assistant.roomId).find(row=>row.originId===analysisMessage.messageId&&row.state==='delivered');}
+   finally{pulse.close();}
+   if(analysisJob)break;
+   await new Promise(done=>setTimeout(done,100));
+  }
+  assert.ok(analysisJob,'the card turn must be delivered');
+  assert.equal(analysisToolCalls,1);
+  assert.equal(analysisJob.cards?.length,1);
+  assert.equal(analysisJob.cards[0].title,analysis.title);
+  assert.equal(validateA2uiMessages(JSON.parse(analysisJob.cards[0].content)).ok,true);
+  const responseId=analysisJob.results[0].messageId;
+  const response=(await api.conversationHistory({roomId:assistant.roomId,tail:true})).messages.find((row:any)=>row.messageId===responseId);
+  assert.equal(response?.text,'还有一项等待验收。');
+  assert.equal(response?.inlineCard?.content,analysisJob.cards[0].content);
+  const raw=(await upstream.upstream.conversationMessage(assistant.roomId,responseId)).message;
+  const cardStore=new TeamStore(root);
+  try{
+   assert.equal(projectMessage({...raw,text:'Edited response'},cardStore).inlineCard,undefined);
+   assert.equal(projectMessage({...raw,roomId:'foreign-room'},cardStore).inlineCard,undefined);
+  }finally{cardStore.close();}
 
  }finally{
   pair?.close();

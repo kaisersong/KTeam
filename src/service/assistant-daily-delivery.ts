@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Upstreams} from '../adapters/upstream.js';
 import {KTeamError} from '../errors.js';
 import {dailySlotLabels,dailyEnterpriseLabels,isDailyCalendar,isDailyDirectChats,isDailyMessage,type DailyMessageAttention,type DailyItem,type DailyCoverage,type DailySlot} from '../protocol/assistant-daily-types.js';
-import type {AssistantDailyCard} from '../protocol/assistant-daily-card.js';
+import type {AssistantDailyCard,DailyBriefSurface} from '../protocol/assistant-daily-card.js';
 import type {RenderUISection} from '../../runtime-core/src/a2ui/protocol.js';
 import {agentAddress,LOCAL_HUMAN} from './collaboration.js';
 import type {TeamCoordinator} from './coordination.js';
@@ -10,7 +10,7 @@ import type {CalendarContext} from './assistant-calendar-context.js';
 import {transcriptExcerpt} from './assistant-message-attention.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
-import {rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
+import {dailyAttentionId,rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
 import {invitationCalendarPending,invitationCardContent} from './assistant-invitation-card.js';
 
@@ -114,6 +114,7 @@ export function dailyBriefCard(input:{
 }):AssistantDailyCard|undefined{
  const {id,title,items,timeZone,redact,evidence,coverage}=input;
  const times=dateAndTime(timeZone),sections:RenderUISection[]=[{kind:'heading',text:title,level:2}];
+ const brief:DailyBriefSurface={title,agenda:[],attention:[],notes:[],coverage:[]};
  const singleKind=items.length===1?items[0]?.messageAttention?.kind:undefined;
  const scheduleGroups=new Set<string>();
  const invitationDrafts=new Set<string>();
@@ -123,6 +124,9 @@ export function dailyBriefCard(input:{
    const title=transcriptExcerpt(item.title,redact,90);
    if(!title)return [];
    const detail=transcriptExcerpt(item.detail,redact,120);
+   brief.agenda.push({id:item.id,start:times.format(item.deadline!),
+    ...(Number.isFinite(item.calendarEnd)?{end:times.format(item.calendarEnd!)}:{}),
+    title,...(detail?{detail}:{}),conflict:detail?.includes('冲突')===true});
    return [[times.format(item.deadline!),title+(detail?.includes('冲突')?' · '+detail.slice(detail.indexOf('冲突')):'')]];
   });
  if(calendarRows.length)sections.push({kind:'heading',text:'日程安排',level:3},{kind:'table',columns:['时间','事项'],rows:calendarRows});
@@ -132,6 +136,10 @@ export function dailyBriefCard(input:{
    if(!snippet)continue;
    const safeGroup=transcriptExcerpt(item.messageAttention.group,redact,70);
    const group=safeGroup??'原会话';
+   const attention=describeAttention({...item,messageAttention:{...item.messageAttention,text:snippet,group}},times,evidence.get(item.id),value=>value);
+   brief.attention.push({id:dailyAttentionId(item),label:attentionLabels[item.messageAttention.kind].label,title:group,
+    detail:attention.source+' · '+snippet,next:attention.followUp.map(value=>redact(value).slice(0,240)),
+    urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){
     const {at}=item.messageAttention;
     const date=new Intl.DateTimeFormat('zh-CN',{timeZone,month:'long',day:'numeric'}).format(at);
@@ -151,7 +159,7 @@ export function dailyBriefCard(input:{
     if(safeGroup)scheduleGroups.add(safeGroup);
     continue;
    }
-   const row=describeAttention({...item,messageAttention:{...item.messageAttention,text:snippet,group}},times,evidence.get(item.id),text=>text);
+   const row=attention;
    if(item.messageAttention.kind==='invitation'){
     const invitation=invitationCardContent({group,text:snippet,source:singleKind==='invitation'?row.source:undefined,
      observation:transcriptExcerpt(row.followUp[0],redact,180)??invitationCalendarPending,at:item.messageAttention.at,timeZone});
@@ -167,7 +175,10 @@ export function dailyBriefCard(input:{
   }else{
    const title=transcriptExcerpt(item.title,redact,90);
    const label=item.source.kind in itemLabels?itemLabels[item.source.kind as keyof typeof itemLabels]:undefined;
-   if(title&&label)sections.push({kind:'text',content:label+' · '+title});
+   if(title&&label){
+    brief.notes.push({label,title});
+    sections.push({kind:'text',content:label+' · '+title});
+   }
   }
  }
  if(sections.length===1)return;
@@ -175,13 +186,14 @@ export function dailyBriefCard(input:{
   const label=coverageLabel(row.source);
   return row.state==='ok'||!label?[]:[label+(row.state==='partial'?'未查全':'暂不可用')];
  });
- if(gaps.length)sections.push({kind:'divider'},{kind:'text',content:[...new Set(gaps)].slice(0,4).join(' · ')});
+ brief.coverage=[...new Set(gaps)].slice(0,4);
+ if(brief.coverage.length)sections.push({kind:'divider'},{kind:'text',content:brief.coverage.join(' · ')});
  try {
   const card=compileDailyCardSurface(id,title,sections);
   const kind=singleKind==='schedule'?'schedule-change':singleKind==='invitation'?'meeting-invitation':undefined;
   const subjects=[...scheduleGroups].map(group=>'「'+group+'」').join('、');
   const calendarCheckDraft=[...invitationDrafts,...(subjects?['请核对日历里是否仍有 '+subjects+' 对应的安排。如仍保留，请列出时间范围和来源供我确认。']:[])].join('\n');
-  return {...card,...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),...(calendarCheckDraft?{calendarCheckDraft}:{})};
+  return {...card,brief,...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),...(calendarCheckDraft?{calendarCheckDraft}:{})};
  }catch{
   // The original Markdown remains available even if the card fails validation.
   return undefined;
