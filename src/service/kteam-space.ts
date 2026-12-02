@@ -118,6 +118,16 @@ export function configuredWorkspace(store:TeamStore,roomId:string|undefined,expl
  return explicit||(roomId&&store.settings(roomId)?.kind==='group'?store.state<{path:string}>('team-workspace:'+roomId)?.path:undefined);
 }
 
+/** Resolve the already assigned member directory without creating or rebinding it. */
+export function assignedManagedWorkspace(store:TeamStore,botId:string,roomId:string,explicit?:string){
+ if(configuredWorkspace(store,roomId,explicit))return;
+ const group=store.settings(roomId)?.kind==='group'?roomId:undefined;
+ const assigned=store.state<SavedSpace>('kteam-space-workspace:'+JSON.stringify([group??null,botId]));
+ if(!assigned)return;
+ const path=group?join(assigned.path,'groups',component(group),component(botId)):join(assigned.path,'bots',component(botId));
+ try{if(realpathSync(path)===path&&lstatSync(path).isDirectory())return path;}catch{/* The workspace is unavailable. */}
+}
+
 /** Keep existing assignments and recover an intact workspace after the default directory rename. */
 export function effectiveWorkspace(store:TeamStore,botId:string,roomId?:string,explicit?:string){
  const configured=configuredWorkspace(store,roomId,explicit);

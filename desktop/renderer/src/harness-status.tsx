@@ -17,10 +17,12 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  const mixedInspection=approval.inspectionRequired===true;
  const windowApproval=approval.canAllowWindow===true;
  const fileApproval=approval.fileMutation;
- const primaryDecision=windowApproval?'allow_window':'allow_once';
+ const createFile=approval.change?.kind==='create';
  const singleDecision=mixedInspection||approval.highRisk===true||windowApproval||!!fileApproval;
  const directoryDecision=approval.directoryOperations==='routine'?'allow_directory_routine':'allow_directory';
  const directories:string[]=singleDecision?[]:approval.directories?.length?approval.directories:approval.directory?[approval.directory]:[];
+ const primaryDecision=windowApproval?'allow_window':directories.length?directoryDecision:'allow_once';
+ const directoryLabel=directories.length>1?'长期允许所列目录':'长期允许此目录';
  const groupScope=directories.length?approval.directoryGroupScope:undefined;
  const description=toolApprovalSummary(approval.toolName,approval.display);
  const target=fileApproval?.path??(windowApproval?approval.windowAppName:description.target);
@@ -49,12 +51,12 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
 
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window',applicationGrant:settled==='allow_application',fileGrant:settled==='allow_file'?fileApproval?.operation:undefined}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
-  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{fileApproval?fileOperationLabel(fileApproval.operation):description.summary}</h3>
+  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
   {target&&<p><code>{target}</code></p>}
   {!fileApproval&&change&&<p>{change}</p>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
    !fileApproval&&approval.reason&&<p className="approval-reason">{approval.reason}</p>}
-  {!fileApproval&&relevant.length>0&&<ul className="approval-targets" aria-label="修改目标">{relevant.map((fact:any)=><li key={fact.kind+':'+fact.target}><span>{fact.kind==='delete'?'删除或清空':fact.kind==='overwrite'?'写入或覆盖':'目标待核对'}</span><code>{fact.target}</code></li>)}</ul>}
+  {!fileApproval&&relevant.length>0&&<ul className="approval-targets" aria-label="修改目标">{relevant.map((fact:any)=><li key={fact.kind+':'+fact.target}><span>{fact.kind==='delete'?'删除或清空':fact.kind==='overwrite'?(createFile?'新建':'写入或覆盖'):'目标待核对'}</span><code>{fact.target}</code></li>)}</ul>}
   <details className="operation-details approval-details">
    <summary>技术详情</summary>
    <div className="approval-details-body">
@@ -76,13 +78,14 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   <footer className="approval-footer">
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
-    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):'仅本次允许'}</button>
+    {directories.length>0&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_once')}>{busy==='allow_once'?'正在确认…':'仅本次允许'}</button>}
+    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):directories.length?directoryLabel:'仅本次允许'}</button>
     {approval.canAlwaysApplication===true&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_application')}>{busy==='allow_application'?'正在授权…':'长期允许此应用'}</button>}
     {fileApproval&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_file')}>{busy==='allow_file'?'正在授权…':fileApproval.operation==='delete'?'长期允许删除此文件':'长期允许覆盖此文件'}</button>}
    </div>
    {approval.canAlwaysApplication===true&&<small>长期允许后，此成员在之后的工作中也可操作此应用。可在设置中撤销。</small>}
   </footer>
-  {!windowApproval&&!fileApproval&&<details className="operation-details approval-details">
+  {!windowApproval&&!fileApproval&&<details className="operation-details approval-details" open={directories.length>0||undefined}>
    <summary>成员授权</summary>
    <div className="approval-details-body">
   {directories.length>0&&<div className="approval-scope">
@@ -92,9 +95,8 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    {approval.pendingOperationCount>1&&<small>还有 {approval.pendingOperationCount-1} 项待处理操作。</small>}
   </div>}
   {!directories.length&&approval.canAlways&&!singleDecision&&<small>{approval.commandScoped?'长期允许此成员在当前目录执行这条完整命令。':approval.toolName==='bash'?'长期允许此成员在该目录下执行常规命令。':'长期允许此成员在该目录下执行同类操作。'}</small>}
-   {!singleDecision&&<div className="approval-actions">
-     {directories.length?<button className="secondary" disabled={!!busy} onClick={()=>void decide(directoryDecision)}>{busy===directoryDecision?'正在授权…':approval.directoryOperations==='routine'?(directories.length>1?'长期允许所列目录':'长期允许此目录'):'长期允许此目录读写'}</button>:
-      approval.canAlways&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_always')}>{busy==='allow_always'?'正在授权…':approval.commandScoped?'长期允许此命令':approval.toolName==='bash'?'长期允许此目录常规命令':'长期允许此类操作'}</button>}
+   {!singleDecision&&!directories.length&&approval.canAlways&&<div className="approval-actions">
+    <button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_always')}>{busy==='allow_always'?'正在授权…':approval.commandScoped?'长期允许此命令':approval.toolName==='bash'?'长期允许此目录常规操作':'长期允许此类操作'}</button>
    </div>}
    <button type="button" className="text-button approval-manage" aria-expanded={!!grants} onClick={()=>void toggleGrants()}>{grants?'收起已保存授权':'查看已保存授权'}</button>
   {grants&&<div className="approval-grants" aria-label="成员授权">

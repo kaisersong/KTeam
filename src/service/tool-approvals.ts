@@ -3,6 +3,7 @@ import {computerApplicationSigning,computerUseTool,computerWindowApplication,com
 import {postWriteVerification} from './post-write-verification.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
+import {managedFileCreation} from './managed-file-creation.js';
 import {createHarness} from '../runtime/harness.js';
 import {terminalConfirmation} from './terminal-permissions.js';
 import {toolDirectoryAccesses} from './tool-access.js';
@@ -49,7 +50,7 @@ export class ToolApprovals{
  private async groupScope(scope:any,access:any){if(!access.directory||access.highRisk||access.riskTags.includes('sensitive-access'))return undefined;return this.directoryGroupProvider?.(scope);}
  private async assertGroup(prior:any){const actual=await this.directoryGroupProvider?.(prior);if(!actual||JSON.stringify(actual)!==JSON.stringify(prior.directoryGroupScope))throw new KTeamError('tool_approval_group_changed',409);return actual.members;}
  private durableGuard?: (approval:any)=>Promise<void>;
- private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;approvedProbeUrls?:readonly string[]}>;
+ private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
  setPolicyScope(scope:NonNullable<ToolApprovals['policyScope']>){this.policyScope=scope;}
  private assertApprovalDevice?:(device:ApprovalDevice)=>void;
  private mailAuthority?:(id:string)=>Promise<{revision:number;verifiedAt?:number;email:string}|undefined>;
@@ -338,6 +339,9 @@ export class ToolApprovals{
     if(!reviewed||decision!=='allow')throw new KTeamError('tool_approval_changed',409);
     await this.validateDurablePolicy({...prior,runtimeRevision:prior.policyReviewRevision});
    }
+   if(prior.decision==='policy_managed_create'&&
+      (decision!=='prompt'||!managedFileCreation(core,toolName,input,scope.cwd,scope.managedCreateWorkspace)))
+    throw new KTeamError('tool_file_changed',409);
    await this.durableGuard(prior);await assertCurrent();
    if(prior.status==='allowed')await this.assertMailAuthority(prior);
    const current=this.store.operation(id);if(current.revision!==prior.revision||Date.now()>=prior.expiresAt)throw new KTeamError('tool_approval_changed',409);
@@ -365,9 +369,10 @@ export class ToolApprovals{
     }
    }
    this.store.saveOperation({...prior,status:'executing'},prior.revision);
-   return prior.status==='allowed';
+   return prior.decision==='policy_managed_create'?undefined:prior.status==='allowed';
   }
   if(decision!=='prompt'||permission==='safe')return undefined;
+  if(managedFileCreation(core,toolName,input,scope.cwd,scope.managedCreateWorkspace))return undefined;
   const expiresAt=Math.min(Date.now()+3600000,scope.deadline??Infinity);
   const access=this.access(core,scope,toolName,input,facts.requireFreshApproval===true);
   const directoryGroupScope=await this.groupScope(scope,access),mail=await this.mailChange(toolName,input);await assertCurrent();
@@ -391,6 +396,7 @@ export class ToolApprovals{
     const context=await this.policyScope?.(row);
     const readOnly=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
+    const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;
     const fileGrant=access.fileMutation&&this.permissions.findFile(row.botId,access.fileMutation);
     const window=row.toolName===computerUseTool&&!row.requireFreshApproval&&
@@ -400,7 +406,7 @@ export class ToolApprovals{
     const reuseWindow=window&&approvedApplication(window)&&this.windowApprovalGranted(window);
     const addApplicationOption=window&&!row.applicationSigning&&row.windowApproval?.id===window.id?this.signingIdentity(window):undefined;
     const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
-    if(!readOnly&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
+    if(!readOnly&&!creation&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
     const guard=async()=>{await this.validateDurablePolicy(row,readOnlyRuntimeUpgrade&&readOnly);await this.durableGuard!(row);};
     await guard();
     if(invalidTarget){
@@ -419,6 +425,10 @@ export class ToolApprovals{
     const current=this.store.operation(row.id);
     if(this.closed||this.store.workPaused()||current?.status!=='pending'||current.revision!==row.revision||
      current.expiresAt<=Date.now()||this.store.job(row.jobId)?.state!=='waiting')continue;
+    if(creation&&decision==='prompt'&&harness.canCreateManagedFile(row.toolName,row.input)){
+     this.store.saveOperation({...current,status:'allowed',decision:'policy_managed_create'},current.revision);
+     continue;
+    }
     const activeApplication=reusedApplication&&this.applicationGrant(row.botId,window,reusedApplication.id);
     if(decision==='prompt'&&window&&approvedApplication(window)&&(activeApplication||this.windowApprovalGranted(window))){
      this.store.saveOperation({...current,status:'allowed',decision:'policy_cua_grant',reusedWindowGrant:window.id,applicationGrantId:activeApplication?activeApplication.id:undefined},current.revision);
