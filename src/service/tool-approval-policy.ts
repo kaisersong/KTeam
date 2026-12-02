@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
 
@@ -9,6 +10,37 @@ export function computerInventoryQuery(input:Record<string,unknown>):boolean{
  return input.action==='list_windows'&&fields.every(field=>field==='action'||
   (field==='pid'&&typeof input.pid==='number'&&Number.isSafeInteger(input.pid)&&input.pid>0)||
   (field==='on_screen_only'&&typeof input.on_screen_only==='boolean'));
+}
+
+export function computerWindowTarget(input:Record<string,unknown>){
+ if(process.platform!=='darwin')return;
+ const {action,pid,window_id,query,x,y,direction,pages,scope,capture_after,delivery_mode,button,count,by}=input;
+ if(typeof pid!=='number'||!Number.isInteger(pid)||pid<1||pid>0x7fffffff||
+    typeof window_id!=='string'||!/^[1-9][0-9]{0,9}$/.test(window_id)||Number(window_id)>0xffffffff)return;
+ const fields=Object.keys(input).filter(field=>!['action','pid','window_id'].includes(field));
+ const pixel=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=0x7fffffff;
+ const point=pixel(x)&&pixel(y);
+ const observation=(action==='capture'||action==='screenshot')&&
+  fields.every(field=>field==='query'&&typeof query==='string');
+ const pointerFields=(extra:string[])=>fields.every(field=>['x','y','scope','capture_after','delivery_mode',...extra].includes(field))&&
+  (scope===undefined||scope==='window')&&(capture_after===undefined||typeof capture_after==='boolean')&&
+  (delivery_mode===undefined||delivery_mode==='background');
+ const click=action==='click'&&point&&(button===undefined||button==='left')&&
+  (count===undefined||count===1)&&pointerFields(['button','count']);
+ const scroll=action==='scroll'&&point&&
+  typeof direction==='string'&&['up','down','left','right'].includes(direction)&&
+  (pages===undefined||typeof pages==='number'&&Number.isInteger(pages)&&pages>0&&pages<=50)&&
+  (by===undefined||by==='line'||by==='page')&&pointerFields(['direction','pages','by']);
+ if(observation||click||scroll)return {pid,windowId:window_id,pointer:click||scroll};
+}
+
+/** Approval buttons and system permission panels cannot be operated by a task-wide grant. */
+export function canReuseComputerWindow(pid:number){
+ try{
+  const args=['info','-only','bundleID','-app',String(pid)];
+  const info=execFileSync('/usr/bin/lsappinfo',args,{encoding:'utf8',timeout:2000,stdio:['ignore','pipe','ignore']});
+  return !/bundleID="(?:com\.kteam\.desktop(?:\.[^"]+)?|com\.apple\.(?:systempreferences|SecurityAgent|UserNotificationCenter))"/i.test(info);
+ }catch{return false;}
 }
 
 /** Eligibility for policy review. The current Host must still authorize the actual call. */

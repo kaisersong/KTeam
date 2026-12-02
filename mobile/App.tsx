@@ -2271,6 +2271,7 @@ function AppBody() {
           {offline && attentionItem && <Text style={{color:colors.muted}}>离线 · 待电脑连接后可操作</Text>}
           {(attentionItem?.kind === "approval" ? [attentionItem.item] : []).map((a: any) => {
             const card = mobileApprovalCard(a);
+            const allowDecision=card.decisions.find(decision=>decision!=="deny");
             const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
             return (
             <View
@@ -2330,9 +2331,9 @@ function AppBody() {
                   undefined,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}
-                {card.decisions.includes("allow_once") && button(
-                  "仅本次允许",
-                  () => void decide({ ...a, hash: card.hash }, "allow_once"),
+                {allowDecision && button(
+                  allowDecision === "allow_window" ? "允许本次工作操作此窗口" : "仅本次允许",
+                  () => void decide({ ...a, hash: card.hash }, allowDecision),
                   <Check size={16} color={colors.green} />,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}

@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {test} from 'node:test';
+import {mobileApprovalCard} from '../src/protocol/mobile-approval-card.js';
+import {createHarness} from '../src/runtime/harness.js';
+import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtime/native.js';
+import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
+import {TeamStore} from '../src/service/team-store.js';
+import {computerUseTool} from '../src/service/tool-approval-policy.js';
+import {ToolApprovals} from '../src/service/tool-approvals.js';
+import {privateTempDir} from './helpers/private-temp.js';
+
+test('one durable CUA decision covers window-local operations by this task and member', {skip:process.platform!=='darwin'},async()=>{
+ const root=privateTempDir(join(tmpdir(),'kteam-cua-approval-')),config=join(root,'config');
+ mkdirSync(config,{mode:0o700});
+ process.env.KTEAM_MODEL_CONFIG_DIR=config;
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ writeFileSync(join(config,'integrations.json'),JSON.stringify({cua:{enabled:true,command:'cua-driver',args:['mcp']}}));
+ const store=new TeamStore(root);
+ let approvals=new ToolApprovals(store),registry:any;
+ const target=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ try{
+  await once(target,'spawn');
+  const core=await sharedRuntime(),modelId='window-fixture';
+  const models=await core.loadConfig();
+  models.providers.fixture={protocol:'openai_legacy',baseUrl:'http://127.0.0.1:1/v1',apiKey:'fixture'};
+  models.models[modelId]={provider:'fixture',model:modelId};
+  await core.saveConfig(models);
+  const {fingerprint:modelFingerprint}=await modelIdentity(modelId);
+  const roomId='room',botId='bot',jobId='job';
+  const scope={roomId,botId,jobId,cwd:root,bindingRevision:1,profileRevision:1,permissionEpoch:0,modelId,modelFingerprint,deadline:Date.now()+60000};
+  const task={taskRef:'task'};
+  store.enqueue(jobId,roomId,'origin');
+  const job={...store.job(jobId),activeBotId:botId,task,state:'running'};
+  store.save(job);
+  const guard=async()=>{};
+  approvals.setDurableGuard(guard);
+  const facts={
+   index:0,permissionFingerprint:createHash('sha256').update(JSON.stringify(core.mergeRules(await core.loadSettings(root)))).digest('hex'),
+   settingsRevision:await runtimeIntegrationRevision(),runtimeRevision:await runtimeArtifactRevision(),
+  };
+  const address={pid:target.pid!,window_id:'22546'};
+  const capture={...address,action:'capture',query:'= "'};
+  const click={...address,action:'click',x:944,y:560};
+  const scroll={...address,action:'scroll',x:100,y:200,direction:'down',pages:2};
+  let prompted:any;
+  const onWait=async(row:any)=>{
+   const saved=store.operation(row.id);
+   prompted=store.saveOperation({...saved,handoffId:'fixture:'+row.id},saved.revision);
+  };
+  const approvalFor=(batchId:string,input:Record<string,unknown>,variant:Partial<typeof scope>={},policy:Partial<typeof facts>={})=>
+   approvals.prepareDurable({...scope,...variant},computerUseTool,input,{...facts,...policy,batchId},'prompt','write',onWait,guard);
+  const decide=(decision:string)=>approvals.decide({id:prompted.id,expectedHash:prompted.hash,decision});
+
+  await assert.rejects(approvalFor('one-shot',capture),core.isToolApprovalPause);
+  await decide('allow_once');
+  assert.equal(await approvalFor('one-shot',capture),true);
+  approvals.finishDurable(jobId,'one-shot',0,true);
+  await assert.rejects(approvalFor('window',capture),core.isToolApprovalPause);
+  const row=approvals.list(roomId).find(item=>item.id===prompted.id)!;
+  assert.equal(row.canAllowWindow,true);
+  assert.equal(row.canAlways,false);
+  assert.deepEqual(mobileApprovalCard(row).decisions,['deny','allow_window']);
+  await assert.rejects(decide('allow_always'),/tool_permission_once_required/);
+  await decide('allow_window');
+  assert.equal((await decide('allow_window')).reused,true);
+  assert.equal(await approvalFor('window',capture),true);
+  await assert.rejects(approvalFor('window',capture),/tool_approval_result_unknown/);
+  approvals.finishDurable(jobId,'window',0,true);
+  assert.equal(approvals.permissions.list().length,0);
+
+  approvals.close();
+  approvals=new ToolApprovals(store);
+  approvals.setDurableGuard(guard);
+  for(const input of [capture,click,scroll,{...address,action:'screenshot'}]){
+   assert.equal(await approvalFor('repeat-'+input.action,input),true);
+  }
+  assert.equal(await approvalFor('explicit-defaults',{...click,delivery_mode:'background',button:'left',count:1}),true);
+
+  const dispatches:Record<string,unknown>[]=[];
+  const harness=await createHarness({workspace:root,signal:AbortSignal.timeout(10000),assertCurrent:guard,onPrompt:async()=>assert.fail('unexpected interactive prompt')});
+  const [tool]=harness.wrapTools([{
+   permission:'write',definition:{name:computerUseTool,description:'isolated dispatch fixture',inputSchema:{type:'object'}},
+   execute:async(input:Record<string,unknown>)=>{dispatches.push(input);return 'fixture';},
+  }]);
+  registry=new core.ToolRegistry(harness.registryOptions,[tool]);
+  await registry.executeTool(computerUseTool,click,{
+   signal:AbortSignal.timeout(10000),
+   prepareToolApproval:({input,decision,permission}:any)=>approvals.prepareDurable(scope,computerUseTool,input,{...facts,batchId:'registry'},decision,permission,onWait,guard),
+  });
+  assert.deepEqual(dispatches,[{...click,scope:'window'}]);
+
+  const other='other-job';
+  store.enqueue(other,roomId,'other-origin');
+  store.save({...store.job(other),activeBotId:botId,task,state:'running'});
+  for(const [index,variant] of [{jobId:other},{botId:'other-bot'},{profileRevision:2},{bindingRevision:2}].entries()){
+   await assert.rejects(approvalFor('scope-'+index,click,variant),core.isToolApprovalPause);
+  }
+  await assert.rejects(approvalFor('policy-change',click,{}, {settingsRevision:'changed'}),core.isToolApprovalPause);
+  await assert.rejects(approvalFor('other-window',{...click,window_id:'22547'}),core.isToolApprovalPause);
+  for(const [index,input] of [
+   {...click,scope:'desktop'},{...click,delivery_mode:'foreground'},{...click,count:2},{...click,button:'right'},
+   {...click,target:{kind:'desktop'}},{...click,element_token:'s00000001:1'},
+   {...click,x:undefined},{...scroll,x:undefined,y:undefined},{...capture,javascript:'return 1'},
+   {...capture,screenshot_out_file:'output.png'},{...address,action:'type',text:'fixture'},{...address,action:'key',key:'Return'},
+  ].entries()){
+   await assert.rejects(approvalFor('unscoped-'+index,input),core.isToolApprovalPause);
+   assert.equal(approvals.list(roomId).find(item=>item.id===prompted.id)?.canAllowWindow,false);
+   await assert.rejects(decide('allow_window'),/tool_permission_once_required/);
+  }
+  assert.equal(await approvals.prepareDurable(scope,computerUseTool,click,{...facts,batchId:'denied'},'deny','write',onWait,guard),undefined);
+
+  const replacement={...click,window_id:'22548'};
+  await assert.rejects(approvalFor('failed-first',replacement),core.isToolApprovalPause);
+  await decide('allow_window');
+  assert.equal(await approvalFor('failed-first',replacement),true);
+  approvals.finishDurable(jobId,'failed-first',0,false);
+  await assert.rejects(approvalFor('after-failure',replacement),core.isToolApprovalPause);
+  let trustedDevice=true;
+  approvals.setApprovalDeviceGuard(()=>{if(!trustedDevice)throw Error('device_revoked');});
+  const deviceTarget={...capture,window_id:'22550'};
+  await assert.rejects(approvalFor('device-first',deviceTarget),core.isToolApprovalPause);
+  await approvals.decide({id:prompted.id,expectedHash:prompted.hash,decision:'allow_window'},undefined,{id:'approved-device',epoch:1});
+  assert.equal(await approvalFor('device-first',deviceTarget),true);
+  approvals.finishDurable(jobId,'device-first',0,true);
+  assert.equal(await approvalFor('device-repeat',deviceTarget),true);
+  trustedDevice=false;
+  await assert.rejects(approvalFor('device-revoked',deviceTarget),core.isToolApprovalPause);
+
+  store.save({...job,task:{taskRef:'replaced-task'}});
+  await assert.rejects(approvalFor('changed-task',click),core.isToolApprovalPause);
+  store.save({...job,state:'stopped'});
+  await assert.rejects(approvalFor('stopped-task',click),core.isToolApprovalPause);
+  store.save(job);
+  const expired=store.operation(row.id);
+  store.saveOperation({...expired,expiresAt:Date.now()-1},expired.revision);
+  await assert.rejects(approvalFor('expired-window',click),core.isToolApprovalPause);
+
+  const stale={...capture,window_id:'22549'};
+  await assert.rejects(approvalFor('stale',stale),core.isToolApprovalPause);
+  const exit=once(target,'exit');target.kill();await exit;
+  await assert.rejects(decide('allow_window'),/tool_approval_changed/);
+  await assert.rejects(approvalFor('after-exit',click),core.isToolApprovalPause);
+ }finally{
+  if(target.exitCode===null&&target.signalCode===null){const exit=once(target,'exit');target.kill();await exit;}
+  registry?.dispose();approvals.close();store.close();rmSync(root,{recursive:true,force:true});
+ }
+});

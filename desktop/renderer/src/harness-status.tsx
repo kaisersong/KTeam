@@ -6,16 +6,18 @@ import {Markdown} from './Markdown';
 import React,{useRef,useState}from'react';
 import{Terminal,Check,ShieldCheck,X,FileText}from'lucide-react';
 import{api,explain,type Bot}from'./api';
-type ApprovalDecision='allow_once'|'allow_always'|'allow_directory'|'allow_directory_routine'|'deny';
+type ApprovalDecision='allow_once'|'allow_window'|'allow_always'|'allow_directory'|'allow_directory_routine'|'deny';
 export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;onDecide:(decision:ApprovalDecision,applyToGroup?:boolean)=>Promise<void>}){
  const [applyToGroup,setApplyToGroup]=useState(false);
  const [busy,setBusy]=useState<ApprovalDecision>();
- const [settled,setSettled]=useState<"allowed"|"denied">();
+ const [settled,setSettled]=useState<ApprovalDecision>();
  const deciding=useRef(false);
  const [error,setError]=useState('');
  const [grants,setGrants]=useState<any[]>();
  const mixedInspection=approval.inspectionRequired===true;
- const singleDecision=mixedInspection||approval.highRisk===true;
+ const windowApproval=approval.canAllowWindow===true;
+ const primaryDecision=windowApproval?'allow_window':'allow_once';
+ const singleDecision=mixedInspection||approval.highRisk===true||windowApproval;
  const directoryDecision=approval.directoryOperations==='routine'?'allow_directory_routine':'allow_directory';
  const directories:string[]=singleDecision?[]:approval.directories?.length?approval.directories:approval.directory?[approval.directory]:[];
  const groupScope=directories.length?approval.directoryGroupScope:undefined;
@@ -28,7 +30,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  async function decide(decision:ApprovalDecision){
   if(deciding.current)return;
   deciding.current=true;setBusy(decision);setError('');
-  try{await onDecide(decision,groupScope&&decision===directoryDecision?applyToGroup:undefined);setSettled(decision==='deny'?'denied':'allowed');}
+  try{await onDecide(decision,groupScope&&decision===directoryDecision?applyToGroup:undefined);setSettled(decision);}
   catch(e){setError(explain(e));}
   finally{deciding.current=false;setBusy(undefined);}
  }
@@ -43,7 +45,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   catch(e){setError(explain(e));}
  }
 
- if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled}} bot={bot}/>;
+ if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window'}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
   <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{description.summary}</h3>
   {description.target&&<p><code>{description.target}</code></p>}
@@ -56,7 +58,8 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <div className="approval-details-body">
     {approval.terminalTrigger&&<p className="approval-trigger"><span>触发确认的命令段</span><code>{approval.terminalTrigger}</code></p>}
     <pre tabIndex={0} aria-label="完整工具参数">{approval.display}</pre>
-    <button type="button" className="text-button" onClick={()=>void navigator.clipboard.writeText(approval.display).catch(e=>setError(explain(e)))}>复制完整命令</button>
+    <button type="button" className="text-button" onClick={()=>void navigator.clipboard.writeText(approval.display).catch(e=>setError(explain(e)))}>{approval.toolName==='kteam_computer_use'?'复制操作参数':'复制完整命令'}</button>
+    {windowApproval&&<button type="button" className="text-button" disabled={!!busy} onClick={()=>void decide('allow_once')}>仅允许这一步</button>}
     <dl>
      <dt>工具</dt><dd>{approval.toolName}</dd>
      {approval.cwd&&<><dt>工作目录</dt><dd>{approval.cwd}</dd></>}
@@ -71,10 +74,10 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   <footer className="approval-footer">
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
-    <button className="primary" disabled={!!busy} onClick={()=>void decide('allow_once')}><Check size={14}/>{busy==='allow_once'?'正在确认…':'仅本次允许'}</button>
+    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?'允许本次工作操作此窗口':'仅本次允许'}</button>
    </div>
   </footer>
-  <details className="operation-details approval-details">
+  {!windowApproval&&<details className="operation-details approval-details">
    <summary>成员授权</summary>
    <div className="approval-details-body">
   {directories.length>0&&<div className="approval-scope">
@@ -94,7 +97,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    {grants.map(grant=><p key={grant.id}><span>{grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · {grant.directory??grant.cwd}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
   </div>}
    </div>
-  </details>
+  </details>}
  </section>;
 }
 export function ApprovalReceiptNotice({approval,bot,onWork}:{approval:any;bot?:Bot;onWork?:()=>void}){
