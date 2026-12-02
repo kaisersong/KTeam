@@ -97,20 +97,33 @@ export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job
  };
 }
 
+type ReadJobs=TeamStore['jobs'];
+
 /** Link a user-requested continuation to preserved evidence. Old runs stay immutable. */
 export class WorkRecovery {
  constructor(private upstream: Upstreams, private store: TeamStore, private coordinator: TeamCoordinator) {}
  async wakeSafe(){
-  await this.wakeRoutingRecovery();
-  await this.wakeModelRecovery();
-  await this.wakeCheckpointRecovery();
-  await this.wakeUnknownBatch();
+  // The passes are ordered and may await I/O or enqueue recovery. Reuse only
+  // reads made before the next database change, within this wake.
+  const history=new Map<string|undefined,any[]>();
+  let revision:number|undefined;
+  const readJobs:ReadJobs=roomId=>{
+   const current=this.store.viewRevision();
+   if(current!==revision){history.clear();revision=current;}
+   let jobs=history.get(roomId);
+   if(!jobs){jobs=this.store.jobs(roomId);history.set(roomId,jobs);}
+   return jobs;
+  };
+  await this.wakeRoutingRecovery(readJobs);
+  await this.wakeModelRecovery(readJobs);
+  await this.wakeCheckpointRecovery(readJobs);
+  await this.wakeUnknownBatch(readJobs);
   // Only stale approval waits / busy recovery chains are eligible. No unknown runs.
-  const rooms=new Set(this.store.jobs().map(job=>job.roomId));
+  const rooms=new Set(readJobs().map(job=>job.roomId));
   for(const roomId of rooms){
-   const job=latestWork(this.store.jobs(roomId));
+   const jobs=readJobs(roomId),job=latestWork(jobs);
    if(memoryReviewRooms(this.store.root).includes(roomId))continue;
-   if(job?.state!=='blocked'||!['harness_session_busy','handoff_wait_expired','tool_approval_result_unknown'].includes(job.reason)||this.store.settings(roomId)?.paused||this.store.jobs(roomId).some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id))continue;
+   if(job?.state!=='blocked'||!['harness_session_busy','handoff_wait_expired','tool_approval_result_unknown'].includes(job.reason)||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id))continue;
    const approvals=this.store.operationsWithPrefix('tool-approval:').filter(a=>a.roomId===roomId&&a.durable&&a.botId===job.activeBotId);
    for(const approval of approvals){
     if(job.reason==='tool_approval_result_unknown'&&approval.reason!=='runtime_changed_before_execution')continue;
@@ -138,17 +151,17 @@ export class WorkRecovery {
  }
  /** A lost transport observation is recoverable only after the old run is proved inert.
   * Re-enter normal admission with saved receipts, never replay a tool invocation. */
- private async wakeRoutingRecovery(){
-  for(const roomId of new Set(this.store.jobs().map(job=>job.roomId))){
-   const job=latestWork(this.store.jobs(roomId)),failure=job&&executionFailure(job),team=this.store.settings(roomId);
-   if(!job||job.trigger||job.recoveryOf||job.routingRepair?.attempted||!job.groupPlanPending||team?.kind!=='group'||team.mode!=='auto'||team.paused||team.quiet||job.state!=='blocked'||failure?.code!=='group_plan_invalid'||failure.phase!=='routing'||failure.evidence!=='captured'||job.stopResultUnknown||job.task||job.harness||job.executionScope||job.results?.length||(job.toolTrace??[]).some((event:any)=>!event.type||event.type.startsWith('tool_'))||this.store.jobs(roomId).some(active)||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+ private async wakeRoutingRecovery(readJobs:ReadJobs){
+  for(const roomId of new Set(readJobs().map(job=>job.roomId))){
+   const jobs=readJobs(roomId),job=latestWork(jobs),failure=job&&executionFailure(job),team=this.store.settings(roomId);
+   if(!job||job.trigger||job.recoveryOf||job.routingRepair?.attempted||!job.groupPlanPending||team?.kind!=='group'||team.mode!=='auto'||team.paused||team.quiet||job.state!=='blocked'||failure?.code!=='group_plan_invalid'||failure.phase!=='routing'||failure.evidence!=='captured'||job.stopResultUnknown||job.task||job.harness||job.executionScope||job.results?.length||(job.toolTrace??[]).some((event:any)=>!event.type||event.type.startsWith('tool_'))||jobs.some(active)||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
    const at=Date.parse(job.createdAt);if(!Number.isFinite(at)||Date.now()-at<0||Date.now()-at>86400000)continue;
    try{const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];if(!this.view(roomId,tasks)?.canContinue)continue;await this.continue(roomId,{jobId:job.id,requestId:'auto-routing-format:'+job.id},'auto-routing-format:'+job.id);}catch{/* Unverified scope and active work remain stopped; no tools are replayed. */}
   }
  }
- private async wakeModelRecovery(){
-  for(const roomId of new Set(this.store.jobs().map(job=>job.roomId))){
-   const jobs=this.store.jobs(roomId),job=latestWork(jobs),failure=job&&executionFailure(job);
+ private async wakeModelRecovery(readJobs:ReadJobs){
+  for(const roomId of new Set(readJobs().map(job=>job.roomId))){
+   const jobs=readJobs(roomId),job=latestWork(jobs),failure=job&&executionFailure(job);
    if(job)await this.retryGroupReplyFormat(job,jobs);
    if(!job||job.state!=='blocked'||failure?.phase!=='model'||job.stopResultUnknown||!job.finishedAt||Date.now()-Date.parse(job.finishedAt)<5000||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
    const groupReview=failure.code==='model_connection_failed'&&failure.evidence==='captured'
@@ -284,10 +297,10 @@ export class WorkRecovery {
    this.store.setState('harness-fence:'+botId,null);return true;
   }catch{return false;}finally{release?.();}
  }
- private async wakeCheckpointRecovery(){
-  for(const roomId of new Set(this.store.jobs().map(job=>job.roomId))){
-   const job=latestWork(this.store.jobs(roomId));
-   if(!job||job.state!=='blocked'||!['harness_runtime_close_failed','harness_session_persist_failed','handoff_budget_exhausted'].includes(job.reason)||this.store.settings(roomId)?.paused||this.store.jobs(roomId).some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+ private async wakeCheckpointRecovery(readJobs:ReadJobs){
+  for(const roomId of new Set(readJobs().map(job=>job.roomId))){
+   const jobs=readJobs(roomId),job=latestWork(jobs);
+   if(!job||job.state!=='blocked'||!['harness_runtime_close_failed','harness_session_persist_failed','handoff_budget_exhausted'].includes(job.reason)||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
    if(job.reason==='harness_runtime_close_failed'&&!this.store.state('harness-fence:'+job.activeBotId))continue;
    try{
     if(!await this.reconcileCheckpointFence(roomId,job.activeBotId))continue;
@@ -297,10 +310,10 @@ export class WorkRecovery {
    }catch{/* Retry observations on the next tick; no old model/tool action is replayed here. */}
   }
  }
- private async wakeUnknownBatch(){
-  for(const roomId of new Set(this.store.jobs().map(job=>job.roomId))){
-   const job=latestWork(this.store.jobs(roomId));
-   if(!job||!interrupted(job)||!(job.reason==='tool_batch_execution_unknown'||executionFailure(job)?.code==='host_restarted_result_unknown')||this.store.settings(roomId)?.paused||this.store.jobs(roomId).some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+ private async wakeUnknownBatch(readJobs:ReadJobs){
+  for(const roomId of new Set(readJobs().map(job=>job.roomId))){
+   const jobs=readJobs(roomId),job=latestWork(jobs);
+   if(!job||!interrupted(job)||!(job.reason==='tool_batch_execution_unknown'||executionFailure(job)?.code==='host_restarted_result_unknown')||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
    const botId=job.activeBotId,binding=this.store.binding(botId);if(!binding||binding.kind!=='xiaok-hosted'||job.stopResultUnknown||this.store.state('harness-fence:'+botId))continue;
    let release:(()=>void)|undefined;
    try{
