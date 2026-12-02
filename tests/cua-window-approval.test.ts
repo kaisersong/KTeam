@@ -214,11 +214,12 @@ test('one durable CUA decision covers window-local operations by this task and m
   ].entries())assert.equal(await approvalFor('ego-repeat-'+index,input),true);
 
   const sessionCapture={...captureWithApp,query:'地址和搜索栏',session:'kteam-sys-1'};
+  const largerCapture={...sessionCapture,max_elements:1200,max_depth:15};
   const sessionField={...field,session:'different-session'};
   assert.equal(await harness.registryOptions.permissionManager.check(computerUseTool,{
    action:'list_windows',pid:address.pid,session:'kteam-sys-1',
   }),'allow');
-  for(const [index,input] of [sessionCapture,sessionField].entries()){
+  for(const [index,input] of [sessionCapture,sessionField,largerCapture].entries()){
    await registry.executeTool(computerUseTool,input,{
     signal:AbortSignal.timeout(10000),
     prepareToolApproval:({input,decision,permission}:any)=>approvals.prepareDurable(scope,computerUseTool,input,{...facts,batchId:'session-dispatch-'+index},decision,permission,onWait,guard),
@@ -227,11 +228,12 @@ test('one durable CUA decision covers window-local operations by this task and m
   assert.deepEqual(dispatches.slice(1),[
    {...capture,query:'地址和搜索栏'},
    {...address,action:'set_value',element_index:'371',snapshot_id:'s00000036',value:'fixture'},
+   {...capture,query:'地址和搜索栏',max_elements:1200,max_depth:15},
   ]);
 
   // Restore a capture the old policy parked for an already-authorized app.
   isEgoLite=false;
-  await assert.rejects(approvalFor('session-pending',sessionCapture),core.isToolApprovalPause);
+  await assert.rejects(approvalFor('session-pending',largerCapture),core.isToolApprovalPause);
   const sessionPending=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
   await assert.rejects(approvalFor('session-revoked',sessionCapture),core.isToolApprovalPause);
   const sessionRevoked=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
@@ -243,14 +245,16 @@ test('one durable CUA decision covers window-local operations by this task and m
   assert.equal(store.operation(sessionPending.id).decidedAt,undefined);
   assert.equal(approvals.list(roomId).some(item=>item.id===sessionPending.id),false);
   store.save(job);
-  assert.equal(await approvalFor('session-pending',sessionCapture),true);
+  assert.equal(await approvalFor('session-pending',largerCapture),true);
   approvals.finishDurable(jobId,'session-pending',0,true);
-  await assert.rejects(approvalFor('session-pending',sessionCapture),/tool_approval_result_unknown/);
+  await assert.rejects(approvalFor('session-pending',largerCapture),/tool_approval_result_unknown/);
 
   for(const [index,input] of [
    {...field,pid:process.pid},{...field,element_token:'s00000036:371'},
    {...field,snapshot_id:'bad'}, {...address,action:'key',key:'Return',scope:'desktop'},
    {...address,action:'key',key:'Return',target:{kind:'desktop'}},
+   {...largerCapture,screenshot_out_file:'outside.png'},{...largerCapture,javascript:'return 1'},
+   {...click,debug_image_out:'outside.png'},
   ].entries()){
    await assert.rejects(approvalFor('ego-unscoped-'+index,input),core.isToolApprovalPause);
    assert.equal(approvals.list(roomId).find(item=>item.id===prompted.id)?.canAllowWindow,false);

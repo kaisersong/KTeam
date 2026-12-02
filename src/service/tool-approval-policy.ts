@@ -27,20 +27,25 @@ export function computerWindowTarget(input:Record<string,unknown>){
  const fields=Object.keys(input).filter(field=>!['action','pid','window_id','app','session'].includes(field));
  const pixel=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=0x7fffffff;
  const point=pixel(x)&&pixel(y);
- const observation=(action==='capture'||action==='screenshot')&&
-  fields.every(field=>field==='query'&&typeof query==='string');
- const windowInput=(extra:string[])=>fields.every(field=>['x','y','scope','capture_after','delivery_mode',...extra].includes(field))&&
-  (scope===undefined||scope==='window')&&(capture_after===undefined||typeof capture_after==='boolean')&&
-  (delivery_mode===undefined||delivery_mode==='background'||delivery_mode==='foreground');
- const pointerFields=(extra:string[])=>windowInput(extra)&&delivery_mode!=='foreground';
+ const observation=action==='capture'||action==='screenshot';
+ const narrowObservation=observation&&fields.every(field=>field==='query'&&typeof query==='string');
+ const windowScope=scope===undefined||scope==='window';
+ const pointerFields=(extra:string[])=>fields.every(field=>['x','y','scope','capture_after','delivery_mode',...extra].includes(field))&&
+  windowScope&&(capture_after===undefined||typeof capture_after==='boolean')&&
+  (delivery_mode===undefined||delivery_mode==='background');
  const click=action==='click'&&point&&(button===undefined||button==='left')&&
   (count===undefined||count===1)&&pointerFields(['button','count']);
  const scroll=action==='scroll'&&point&&
   typeof direction==='string'&&['up','down','left','right'].includes(direction)&&
   (pages===undefined||typeof pages==='number'&&Number.isInteger(pages)&&pages>0&&pages<=50)&&
   (by===undefined||by==='line'||by==='page')&&pointerFields(['direction','pages','by']);
- if(observation||click||scroll)return {pid,windowId:window_id,forceWindowScope:click||scroll,egoOnly:false};
+ if(narrowObservation||click||scroll)return {pid,windowId:window_id,forceWindowScope:click||scroll,egoOnly:false};
 
+ // The app grant follows the explicit window route. The curated driver
+ // contract validates the action and its display options. Alternate routing
+ // and parameters that can write to disk or execute scripts stay outside it.
+ if(!windowScope||(delivery_mode!==undefined&&delivery_mode!=='background'&&delivery_mode!=='foreground')||
+    fields.some(field=>['target','javascript','screenshot_out_file','debug_image_out'].includes(field)))return;
  const {element_index,element_token,snapshot_id,text,key,value,to_x,to_y}=input;
  const locatorFields=['element_index','element_token','snapshot_id'];
  const element=element_token===undefined
@@ -49,15 +54,13 @@ export function computerWindowTarget(input:Record<string,unknown>){
  const locatorAbsent=locatorFields.every(field=>!Object.hasOwn(input,field));
  const noPixels=!Object.hasOwn(input,'x')&&!Object.hasOwn(input,'y');
  const exactTarget=element?noPixels:locatorAbsent&&point;
- const fieldWrite=action==='set_value'&&element&&typeof value==='string'&&
-  fields.every(field=>['value','capture_after',...locatorFields].includes(field));
+ const fieldWrite=action==='set_value'&&element&&noPixels&&typeof value==='string';
  const keyboard=(action==='type'&&typeof text==='string'||action==='key'&&typeof key==='string')&&
-  (exactTarget||locatorAbsent&&noPixels)&&windowInput([...locatorFields,action==='key'?'key':'text',action==='key'?'modifiers':'delay_ms']);
- const windowPointer=(action==='click'||action==='double_click'||action==='right_click'||action==='middle_click')&&
-  exactTarget&&windowInput([...locatorFields,'button','count','modifier'])||
-  action==='scroll'&&exactTarget&&windowInput([...locatorFields,'direction','pages','by'])||
-  action==='drag'&&point&&pixel(to_x)&&pixel(to_y)&&windowInput(['to_x','to_y','button','modifier','duration_ms','steps']);
- if(fieldWrite||keyboard||windowPointer)return {
+  (exactTarget||locatorAbsent&&noPixels);
+ const pointerAction=['click','double_click','right_click','middle_click','scroll'].includes(String(action));
+ const drag=action==='drag'&&point&&pixel(to_x)&&pixel(to_y)&&locatorAbsent;
+ const windowPointer=pointerAction&&exactTarget||drag;
+ if(observation||fieldWrite||keyboard||windowPointer)return {
   pid,windowId:window_id,forceWindowScope:keyboard||windowPointer&&action!=='double_click'&&action!=='right_click',egoOnly:true,
  };
 }
