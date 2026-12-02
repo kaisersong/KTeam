@@ -18,6 +18,48 @@ import {sharedRuntime} from '../src/runtime/native.js';
 
 const models={catalog:async()=>({defaultModelId:'fixture'}),identity:async(modelId:string)=>({modelId,model:'fixture-model',fingerprint:'frozen'})};
 const user={requestSource:'user' as const};
+test('background maintenance reuses history, wakes on a database change and retries when idle',async t=>{
+ const f=await realUpstreams(),store=new TeamStore(f.root);
+ const coordinator=new TeamCoordinator(f.upstream,store,1,models);
+ const recovery=new WorkRecovery(f.upstream,store,coordinator);
+ const roomId='maintenance-fixture';
+ const automation=new TeamAutomation(f.upstream,store,1,undefined,coordinator);
+ const flush=()=>new Promise<void>(done=>setImmediate(done));
+ let other:TeamStore|undefined;
+ try{
+  store.enqueue('completed-fixture',roomId,'fixture-origin');
+  const job=store.job('completed-fixture');job.state='delivered';store.save(job);
+  const reads=t.mock.method(store,'jobs');
+  await recovery.wakeSafe();
+  assert.deepEqual(reads.mock.calls.map(call=>call.arguments),[[undefined],[roomId]]);
+  other=new TeamStore(f.root);
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.timers.enable({apis:['setInterval']});
+  const sweeps=t.mock.method(WorkRecovery.prototype,'wakeSafe');
+  const dueChecks=t.mock.method(automation.routines,'wake');
+  let notifyStarted!:()=>void;
+  const started=new Promise<void>(done=>{notifyStarted=done;});
+  const startAssistant=automation.assistant.start.bind(automation.assistant);
+  t.mock.method(automation.assistant,'start',()=>{startAssistant();notifyStarted();});
+  automation.start();await started;await flush();
+  assert.equal(sweeps.mock.callCount(),1);
+  const pulse=async(ms:number)=>{now+=ms;t.mock.timers.tick(ms);await flush();};
+  await pulse(750);
+  assert.equal(sweeps.mock.callCount(),1);
+  assert.equal(dueChecks.mock.callCount(),2,'routine deadlines still get checked during an idle poll');
+  other.setState('maintenance-fixture-change',true);
+  await pulse(750);
+  assert.equal(sweeps.mock.callCount(),2);
+  await automation.tick();
+  assert.equal(sweeps.mock.callCount(),3,'an explicit wake runs maintenance immediately');
+  await pulse(4500);
+  assert.equal(sweeps.mock.callCount(),3);
+  await pulse(750);
+  assert.equal(sweeps.mock.callCount(),4,'unchanged local data still gets a bounded external recheck');
+ }finally{await automation.close();other?.close();store.close();await f.close();}
+});
+
 test('real host shutdown and restart expose recovery and complete one linked run through the original streaming model adapter',{timeout:process.platform==='win32'?120000:30000},async()=>{
  const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'model-config'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;
  mkdirSync(config);process.env.KTEAM_MODEL_CONFIG_DIR=config;process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');

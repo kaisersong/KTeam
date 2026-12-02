@@ -70,6 +70,7 @@ export function parseRouting(text:string,allowed:string[]){
  return {members:value.members as string[],reason:value.reason.slice(0,512)};
 }
 const reason=executionFailureCode;
+const IDLE_MAINTENANCE_MS=5000;
 
 export class TeamAutomation {
  readonly githubReads = new GitHubMemberReads();
@@ -78,6 +79,8 @@ export class TeamAutomation {
  private fleetStop?:Promise<{ok:true;paused:true}>;
  private active=new Map<string,{job:any;controller:AbortController;completion:Promise<void>}>();
  private timer:NodeJS.Timeout|undefined;
+ private maintenanceRequested=true;
+ private lastMaintenance?:{revision:number;nextAt:number};
  readonly automatic?:AutomaticInputs;readonly inputs?:WorkInputs;readonly handoffs?:WorkHandoffs;readonly routines:Routines;readonly assistant:TeamAssistant;readonly privateChats?:PrivateConversations;
  private accepting=true;
  private recovering:Promise<void>|undefined;
@@ -98,7 +101,7 @@ export class TeamAutomation {
  start(){
   if(this.recovering)return;this.starting=true;
   this.recovering=(async()=>{await recoverHarnessProcesses(this.store);await this.automatic?.recover();await this.reconcileSubmissions();await this.inputs?.recover();await this.retirePriorClaims();await this.approvals?.reconcileRuntimeVersion();await this.approvals?.reconcilePendingPolicy();})();
-  void this.recovering.then(()=>{this.starting=false;if(!this.accepting)return;this.assistant.start();this.timer=setInterval(()=>void this.tick(),750);this.timer.unref();void this.tick();},()=>{this.starting=false;this.accepting=false;});
+  void this.recovering.then(()=>{this.starting=false;if(!this.accepting)return;this.assistant.start();this.timer=setInterval(()=>void this.dispatch(),750);this.timer.unref();void this.tick();},()=>{this.starting=false;this.accepting=false;});
  }
  async retirePriorClaims(roomId?:string){
   const jobs=this.store.jobs(roomId).filter(job=>['unknown','stopped','blocked'].includes(job.state));
@@ -139,6 +142,10 @@ export class TeamAutomation {
   await Promise.all([...this.active.values()].map(async active=>{active.job.interruption={reason:'host_shutdown',at:new Date().toISOString()};this.store.save(active.job);try{if(active.job.task)await this.stopTask(active.job.roomId,active.job.task,'执行主机关闭');}catch{active.job.stopResultUnknown=true;this.store.save(active.job);}finally{active.controller.abort(new Error('host_shutdown'));await active.completion;}}));
  }
  tick():Promise<void>{
+  this.maintenanceRequested=true;
+  return this.dispatch();
+ }
+ private dispatch():Promise<void>{
   if(this.dispatching)return this.dispatching;
   let completions:Promise<void>[]=[];
   const dispatch=this.tickBody().then(work=>{completions=work;});
@@ -147,12 +154,32 @@ export class TeamAutomation {
  }
  private async tickBody():Promise<Promise<void>[]>{
   if(!this.accepting||this.starting||this.polling||this.store.workPaused())return [];this.polling=true;const completions:Promise<void>[]=[];
-  try{if(this.coordinator)await new WorkRecovery(this.upstream,this.store,this.coordinator).wakeSafe();this.automatic?.wakePending();await this.routines.wake();await this.handoffs?.wake();await this.wakeFollowups();reviewUnansweredGroupTurns(this.store);reviewFailedGroupRouting(this.store);reviewExhaustedResearch(this.store);while(this.accepting&&!this.store.workPaused()&&this.active.size<6){
-   const ordinary=[...this.active.values()].filter(v=>!v.job.groupPlanPending&&!['peer','assistant-relay','group-response','group-discussion'].includes(v.job.trigger)).length;
-   const job=this.store.claim([...new Set([...this.active.values()].filter(v=>!['group-response','group-discussion'].includes(v.job.trigger)).map(v=>v.job.roomId).concat(memoryReviewRooms(this.store.root),this.automatic?.busyRooms()??[]))],ordinary>=3,{bots:[...this.active.values()].filter(v=>v.job.trigger!=='group-discussion'&&!v.job.groupPlanPending).map(v=>v.job.groupResponse?.botId??v.job.peer?.toBotId??v.job.groupPlan?.ownerId??v.job.execution?.botId??v.job.activeBotId).filter(Boolean)});if(!job)break;
-   const controller=new AbortController();const completion=this.run(job,controller.signal).finally(()=>{this.active.delete(job.id);});
-   this.active.set(job.id,{job,controller,completion});completions.push(completion);
-  }}finally{this.polling=false;}
+  try{
+   const revision=this.store.viewRevision();
+   // Recent jobs only need another sweep after a change, an explicit wake, or
+   // the fallback deadline for changes in other processes and services.
+   const maintain=this.maintenanceRequested||this.lastMaintenance?.revision!==revision||performance.now()>=this.lastMaintenance.nextAt;
+   if(maintain){
+    this.maintenanceRequested=false;
+    if(this.coordinator)await new WorkRecovery(this.upstream,this.store,this.coordinator).wakeSafe();
+   }
+   this.automatic?.wakePending();
+   await this.routines.wake();
+   await this.handoffs?.wake();
+   await this.wakeFollowups();
+   if(maintain){
+    reviewUnansweredGroupTurns(this.store);
+    reviewFailedGroupRouting(this.store);
+    reviewExhaustedResearch(this.store);
+    this.lastMaintenance={revision,nextAt:performance.now()+IDLE_MAINTENANCE_MS};
+   }
+   while(this.accepting&&!this.store.workPaused()&&this.active.size<6){
+    const ordinary=[...this.active.values()].filter(v=>!v.job.groupPlanPending&&!['peer','assistant-relay','group-response','group-discussion'].includes(v.job.trigger)).length;
+    const job=this.store.claim([...new Set([...this.active.values()].filter(v=>!['group-response','group-discussion'].includes(v.job.trigger)).map(v=>v.job.roomId).concat(memoryReviewRooms(this.store.root),this.automatic?.busyRooms()??[]))],ordinary>=3,{bots:[...this.active.values()].filter(v=>v.job.trigger!=='group-discussion'&&!v.job.groupPlanPending).map(v=>v.job.groupResponse?.botId??v.job.peer?.toBotId??v.job.groupPlan?.ownerId??v.job.execution?.botId??v.job.activeBotId).filter(Boolean)});if(!job)break;
+    const controller=new AbortController();const completion=this.run(job,controller.signal).finally(()=>{this.active.delete(job.id);});
+    this.active.set(job.id,{job,controller,completion});completions.push(completion);
+   }
+  }finally{this.polling=false;}
   return completions;
  }
  private invalidateHandoffChildren(rootId:string){for(const active of this.active.values())if(active.job.peer?.rootJobId===rootId){active.job.state='stopping';this.store.save(active.job);active.controller.abort(new KTeamError('handoff_scope_changed',409));}}
