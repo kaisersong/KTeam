@@ -68,6 +68,13 @@ export async function createHarness(input:HarnessContext){
    const normalized=normalize(name,args,this.base);if(input.transientReadOnly&&!observationToolAllowed(name))return 'deny';if(input.discussionOnly&&(name==='bash'?!readOnlyTerminalCommands(core,String(normalized.command??'')):!discussionToolAllowed(name)))return 'deny';if(!toolPolicy.permits(name,normalized,this.base))return 'deny';
    const decision=await super.check(name,normalized);if(decision==='deny')return 'deny';
    if(name==='read_connected_github'||name==='render_ui'&&!normalized.output_path)return 'allow';
+   if(name==='kteam_computer_use'&&integrations.cua.enabled){
+    const fields=Object.keys(normalized);
+    if(normalized.action==='list_apps'&&fields.length===1)return 'allow';
+    if(normalized.action==='list_windows'&&fields.every(field=>field==='action'||
+     field==='pid'&&typeof normalized.pid==='number'&&Number.isSafeInteger(normalized.pid)&&normalized.pid>0||
+     field==='on_screen_only'&&typeof normalized.on_screen_only==='boolean'))return 'allow';
+   }
    if(decision!=='allow'&&sensitiveFileInvocation(core,name,normalized,this.base))return 'prompt';
    if(['send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name))return 'prompt';
    const effective=name==='bash'?harnessWorkspace(String(normalized.workdir)):this.base,scope=permissionScope(effective);
