@@ -1,4 +1,7 @@
 import {execFileSync} from 'node:child_process';
+import {homedir} from 'node:os';
+import {extname,isAbsolute,parse,resolve} from 'node:path';
+import {fileTarget,insideDirectory} from './directory-access.js';
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
 
@@ -14,7 +17,16 @@ export function computerInventoryQuery(input:Record<string,unknown>):boolean{
   (field==='app'&&appHint(input.app)));
 }
 
-export function computerWindowTarget(input:Record<string,unknown>){
+/** A workspace PNG is the only file output covered by the application grant. */
+export function computerScreenshotDestination(input:Record<string,unknown>,cwd:unknown){
+ if(process.platform!=='darwin'||(input.action!=='capture'&&input.action!=='screenshot')||
+    typeof cwd!=='string'||!isAbsolute(cwd)||cwd===parse(cwd).root||cwd===resolve(homedir())||
+    typeof input.screenshot_out_file!=='string'||input.screenshot_out_file.includes('\0'))return;
+ const path=fileTarget('write',{file_path:input.screenshot_out_file},cwd);
+ if(path&&path!==cwd&&insideDirectory(cwd,path)&&extname(path).toLowerCase()==='.png')return path;
+}
+
+export function computerWindowTarget(input:Record<string,unknown>,cwd?:unknown){
  if(process.platform!=='darwin')return;
  const {action,pid,window_id,query,x,y,direction,pages,scope,capture_after,delivery_mode,button,count,by}=input;
  if(typeof pid!=='number'||!Number.isInteger(pid)||pid<1||pid>0x7fffffff||
@@ -42,9 +54,10 @@ export function computerWindowTarget(input:Record<string,unknown>){
 
  // The app grant follows the explicit window route. The curated driver
  // contract validates the action and its display options. Alternate routing
- // and parameters that can write to disk or execute scripts stay outside it.
+ // or scripts stay outside it. Workspace PNGs use the host's file publisher.
  if(!windowScope||(delivery_mode!==undefined&&delivery_mode!=='background'&&delivery_mode!=='foreground')||
-    fields.some(field=>['target','javascript','screenshot_out_file','debug_image_out'].includes(field)))return;
+    fields.some(field=>['target','javascript','debug_image_out'].includes(field))||
+    fields.includes('screenshot_out_file')&&!computerScreenshotDestination(input,cwd))return;
  const {element_index,element_token,snapshot_id,text,key,value,to_x,to_y}=input;
  const locatorFields=['element_index','element_token','snapshot_id'];
  const element=element_token===undefined

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
@@ -98,10 +98,16 @@ test('one durable CUA decision covers window-local operations by this task and m
   assert.equal(await approvalFor('explicit-defaults',{...click,delivery_mode:'background',button:'left',count:1}),true);
 
   const dispatches:Record<string,unknown>[]=[];
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=','base64');
   const harness=await createHarness({workspace:root,signal:AbortSignal.timeout(10000),assertCurrent:guard,onPrompt:async()=>assert.fail('unexpected interactive prompt')});
   const [tool]=harness.wrapTools([{
    permission:'write',definition:{name:computerUseTool,description:'isolated dispatch fixture',inputSchema:{type:'object'}},
-   execute:async(input:Record<string,unknown>)=>{dispatches.push(input);return 'fixture';},
+   execute:async(input:Record<string,unknown>)=>{
+    dispatches.push(input);
+    if(typeof input.screenshot_out_file!=='string')return 'fixture';
+    writeFileSync(input.screenshot_out_file,png);
+    return JSON.stringify({ok:true,result:{images:[{filePath:input.screenshot_out_file}]}});
+   },
   }]);
   registry=new core.ToolRegistry(harness.registryOptions,[tool]);
   await registry.executeTool(computerUseTool,{...click,app:'ego lite'},{
@@ -257,13 +263,36 @@ test('one durable CUA decision covers window-local operations by this task and m
    {...field,pid:process.pid},{...field,element_token:'s00000036:371'},
    {...field,snapshot_id:'bad'}, {...address,action:'key',key:'Return',scope:'desktop'},
    {...address,action:'key',key:'Return',target:{kind:'desktop'}},
-   {...largerCapture,screenshot_out_file:'outside.png'},{...largerCapture,javascript:'return 1'},
+   {...largerCapture,screenshot_out_file:'../outside.png'},{...largerCapture,javascript:'return 1'},
    {...click,debug_image_out:'outside.png'},
   ].entries()){
    await assert.rejects(approvalFor('ego-unscoped-'+index,input),core.isToolApprovalPause);
    assert.equal(approvals.list(roomId).find(item=>item.id===prompted.id)?.canAllowWindow,false);
   }
   await assert.rejects(approvalFor('ego-other-job',field,{jobId:other}),core.isToolApprovalPause);
+
+  const pngPath=join(root,'exact-window.png');
+  const outputRequest={...sessionCapture,action:'screenshot',screenshot_out_file:pngPath};
+  const exportThroughRegistry=(input:Record<string,unknown>,batchId:string)=>registry.executeTool(computerUseTool,input,{
+   signal:AbortSignal.timeout(10000),
+   prepareToolApproval:({input,decision,permission}:any)=>approvals.prepareDurable(scope,computerUseTool,input,{...facts,batchId},decision,permission,onWait,guard),
+  });
+  const saved=JSON.parse(await exportThroughRegistry(outputRequest,'screenshot-export'));
+  assert.equal(saved.screenshotPath,pngPath);
+  assert.equal(saved.result.images[0].filePath,pngPath);
+  assert.deepEqual(readFileSync(pngPath),png);
+  const staged=String((dispatches.at(-1) as Record<string,unknown>).screenshot_out_file);
+  assert.notEqual(staged,pngPath);
+  assert.equal(existsSync(staged),false);
+  assert.match(await exportThroughRegistry(outputRequest,'screenshot-existing'),/已存在/);
+  const sibling=privateTempDir(join(tmpdir(),'kteam-cua-export-fence-'));
+  try{
+   symlinkSync(sibling,join(root,'linked'));
+   const request={...outputRequest,screenshot_out_file:join(root,'linked','outside.png')};
+   assert.match(await exportThroughRegistry(request,'screenshot-linked'),/forbidden|denied|directory_changed|权限不足/i);
+   assert.equal(existsSync(join(sibling,'outside.png')),false);
+  }finally{rmSync(sibling,{recursive:true,force:true});}
+
   const appGrant=store.operation(oldCard.id);
   store.saveOperation({...appGrant,expiresAt:Date.now()-1},appGrant.revision);
   await assert.rejects(approvalFor('session-revoked',sessionCapture),/tool_approval_changed/);
