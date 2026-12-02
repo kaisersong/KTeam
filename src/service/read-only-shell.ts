@@ -1,12 +1,13 @@
 import {readOnlyGh} from './gh-query.js';
 import {localGitWorkflow} from './git-local-workflow.js';
 import {gitMetadataQuery} from './git-command-risk.js';
+import {networkProbeExecutable} from './network-probe-shell.js';
 /** A bounded recognizer for local read-only shell checks, not a general shell parser.
  * Unknown grammar stays on the ordinary approval path. No shell is run to classify it. */
-type Word={kind:'word';value:string;raw:string;refs:string[];subs:Token[][]};
+type Word={kind:'word';value:string;raw:string;start:number;unquotedGlob:boolean;refs:string[];subs:Token[][]};
 type Token=Word|{kind:'op';value:string};
 const reserved=/^(?:PATH|IFS|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|CDPATH|HOME|PWD|OLDPWD|GLOBIGNORE|GREP_OPTIONS|ZDOTDIR|LD_.*|DYLD_.*|BASH_.*|ZSH_.*|PS[0-9]|PROMPT_COMMAND|HIST.*)$/;
-function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean):boolean{
+function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,executable:string)=>void):boolean{
  if(!command.trim()||command.length>8192||command.includes('\0'))return false;
  let index=0,count=0;
  const fail=()=>{throw Error('unsupported_shell');};
@@ -20,7 +21,7 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
    if(command.startsWith('>&1',index)||command.startsWith('>&2',index)){tokens.push({kind:'op',value:command.slice(index,index+3)});index+=3;continue;}
    if(/[;&|<>]/.test(char)){let value=char;index++;if(command[index]===char){value+=char;index++;}if(![';','&&','||','|','>'].includes(value))fail();tokens.push({kind:'op',value});continue;}
    if(/[(){}#`]/.test(char))fail();
-   const start=index,word:Word={kind:'word',value:'',raw:'',refs:[],subs:[]};let quote='';
+   const start=index,word:Word={kind:'word',value:'',raw:'',start,unquotedGlob:false,refs:[],subs:[]};let quote='';
    while(index<command.length){
     const c=command[index]!;
     if(!quote&&(/[\s;&|<>()]/.test(c)))break;
@@ -34,7 +35,9 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
      const match=command.slice(index+1).match(/^[A-Za-z_][A-Za-z0-9_]*/);if(!match)fail();word.refs.push(match![0]);word.value+='@var';index+=match![0].length+1;continue;
     }
     if(index===start&&command.startsWith('@{u}',index)&&/^[\s;&|<>)]|^$/.test(command.slice(index+4))){word.value+='@{u}';index+=4;continue;}
-    if(quote!=="'"&&(/[{}#`\\]/.test(c)))fail();word.value+=c;index++;
+    if((!quote&&/[{}]/.test(c))||(quote!=="'"&&/[#`\\]/.test(c)))fail();
+    if(!quote&&/[?*\[]/.test(c))word.unquotedGlob=true;
+    word.value+=c;index++;
    }
    word.raw=command.slice(start,index);if(quote||++count>512||!literalAllowed(word.value.replace(/^[A-Za-z_][A-Za-z0-9_]*=/,'')))fail();tokens.push(word);
   }
@@ -74,7 +77,20 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
    if(head==='['){onCommand(words.map(word=>word.raw).join(' '));if(words.length!==4||!['-n','-z','-d','-f','-e','-r','-s','-L','-h'].includes(fixed(words[1])??'')||fixed(words[3])!==']')good=false;return;}
    const assignment=words[0]?.value.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
    if(assignment){if(words.length!==1||(reserved.test(assignment[1]!)||Object.hasOwn(process.env,assignment[1]!))){good=false;return;}variables.add(assignment[1]!);const value=words[0]!.value.slice(assignment[0].length);if(!words[0]!.refs.length&&!words[0]!.subs.length&&/^[A-Za-z0-9_./:@~+-]+$/.test(value)&&!value.startsWith('-'))safeGitVariables.add(assignment[1]!);else safeGitVariables.delete(assignment[1]!);return;}
-   if(!head||!['find','ls','pwd','echo','head','grep','cd','cat','printf','tail','stat','du','true','false','which','gh','git','cut','wc','sed',...(allowLocalChanges?['mkdir','cp','mv','ln','touch','tee','npm','pnpm','yarn','make','cmake','swift','xcodebuild','cargo','go']:[])].includes(head)){good=false;return;}
+   if(head&&['curl','dscacheutil','nslookup'].includes(head)){
+    const args=words.slice(1).map(word=>word.unquotedGlob?undefined:fixed(word));
+    const executable=!allowLocalChanges&&args.every((arg):arg is string=>arg!==undefined)?networkProbeExecutable(head,args):undefined;
+    if(!executable){good=false;return;}
+    onCommand(words.map(word=>word.raw).join(' '));
+    onProbe?.(words[0]!,executable);
+    return;
+   }
+   if(!head||!['find','ls','pwd','echo','head','grep','cd','cat','printf','tail','stat','du','date','true','false','which','gh','git','cut','wc','sed',...(allowLocalChanges?['mkdir','cp','mv','ln','touch','tee','npm','pnpm','yarn','make','cmake','swift','xcodebuild','cargo','go']:[])].includes(head)){good=false;return;}
+   if(head==='date'){
+    // A numeric operand can set the clock on BSD. Only accept the clock display and its literal format.
+    const args=words.slice(fixed(words[1])==='-u'?2:1);
+    if(args.length>1||args.length===1&&!fixed(args[0])?.startsWith('+')){good=false;return;}
+   }
    if(head==='gh'&&!readOnlyGh(words.slice(1).map(word=>({value:word.value,dynamic:!!word.refs.length||!!word.subs.length,quoted:word.raw.startsWith('\"')&&word.raw.endsWith('\"')})))){good=false;return;}
    if(head==='which'&&words.slice(1).some(word=>word.refs.length||word.subs.length)){good=false;return;}
    if(head==='find'){
@@ -109,5 +125,14 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
 }
 
 export const readOnlyShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,false);
+export function hardenReadOnlyNetworkProbes(command:string){
+ if(process.platform==='win32'||!/curl|dscacheutil|nslookup/.test(command))return command;
+ const probes:{word:Word;executable:string}[]=[];
+ if(!inspectShell(command,()=>true,()=>{},false,(word,executable)=>probes.push({word,executable})))return command;
+ for(const {word,executable} of probes.sort((a,b)=>b.word.start-a.word.start)){
+  command=command.slice(0,word.start)+executable+command.slice(word.start+word.raw.length);
+ }
+ return command;
+}
 /** Eligibility for a scoped human grant, never automatic permission for local writes. */
 export const routineShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,true);
