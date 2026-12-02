@@ -1,3 +1,4 @@
+import {computerUseTool} from './tool-approval-policy.js';
 import {toolDirectoryAccesses} from './tool-access.js';
 import {commandAccess,commandAccessCurrent,type CommandAccess} from './terminal-access.js';
 import {terminalRequiresConfirmation} from './terminal-permissions.js';
@@ -7,7 +8,7 @@ import {realpathSync} from 'node:fs';
 import {TeamStore} from './team-store.js';
 import {KTeamError,record,fields,text} from '../errors.js';
 export type PermissionScope={botId:string;cwd:string;bindingRevision?:number};
-export function persistentToolEligible(core:any,name:string,input:Record<string,unknown>){return !sensitiveFileInvocation(core,name,input,String(input.workdir??process.cwd()))&&!['export_redacted_evidence','backup_database','send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name)&&!core.isSensitiveToolInvocation(name,input)&&!(name==='bash'&&terminalRequiresConfirmation(core,String(input.command??'')));}
+export function persistentToolEligible(core:any,name:string,input:Record<string,unknown>){return name!==computerUseTool&&!sensitiveFileInvocation(core,name,input,String(input.workdir??process.cwd()))&&!['export_redacted_evidence','backup_database','send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name)&&!core.isSensitiveToolInvocation(name,input)&&!(name==='bash'&&terminalRequiresConfirmation(core,String(input.command??'')));}
 /** Human grants only: creation is private to the live approval decision path. */
 export class ToolPermissions{
  constructor(private store:TeamStore){this.restoreTerminalDirectories();}

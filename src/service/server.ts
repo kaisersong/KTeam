@@ -1,4 +1,5 @@
 import {previewMessageReference} from './message-references.js';
+import {setAssistantDailyAttention} from './assistant-daily-card-receipts.js';
 import {dailyBriefPublisher} from './assistant-daily-delivery.js';
 import {AssistantDaily} from './assistant-daily.js';
 import {AssistantDailySources} from './assistant-daily-sources.js';
@@ -73,6 +74,7 @@ import { TeamCoordinator } from './coordination.js';
 import { modelCatalog, modelIdentity } from '../runtime/native.js';
 import { createHash } from 'node:crypto';
 import {appResources} from './app-settings.js';
+import {initializeSpace,saveSpaceSettings,spaceSettings} from './kteam-space.js';
 import {appPreferences,saveAppPreferences} from './app-preferences.js';
 
 import {API_VERSION,SCHEMA_VERSION} from './api-version.js';
@@ -111,6 +113,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const owner = acquireOwner(options.root);
   const collaboration = new CollaborationService(upstream);
   const teamStore = new TeamStore(options.root);
+  initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
   void localAgents.rememberBoundInstallations().catch(()=>{/* An unavailable CLI stays visible through normal diagnostics. */});
   const builtinAgent=new BuiltinAgent(teamStore);
@@ -135,7 +138,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const onboarding=new OnboardingService(teamStore,coordinator,upstream);
   const inboxState=new InboxState(teamStore);
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
-  const inboxSource=()=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent().map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId))});
+  const inboxSource=()=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId))});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{
         const input=validateL0(value);
         const dispatchId='codex-dispatch:'+input.id;
@@ -345,6 +348,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
             case '/v1/app/plugins/draft': return send(res,200,plugins.draft(await body(req)));
           }
         }
+        if(url.pathname==='/v1/app/space'){
+          if(req.method==='GET')return send(res,200,{ok:true,space:spaceSettings(teamStore)});
+          if(req.method==='POST')return send(res,200,{ok:true,space:saveSpaceSettings(teamStore,await body(req))});
+        }
         if(url.pathname==='/v1/app/preferences'){
           if(req.method==='GET')return send(res,200,{ok:true,preferences:appPreferences(teamStore)});
           if(req.method==='POST')return send(res,200,{ok:true,preferences:saveAppPreferences(teamStore,await body(req))});
@@ -394,7 +401,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(linkRoute){const id=linkRoute[1]!,action=linkRoute[2];if(action==='status'&&req.method==='GET')return send(res,200,{ok:true,connection:links.view(id),dataRoot:options.root});if(action==='approve'&&req.method==='POST'){const value=record(await body(req));if(Object.keys(value).some(k=>k!=='expectedHash'))throw new KTeamError('unknown_field');const current=links.view(id) as any;const op=teamStore.operation('agent-link:'+id);const activate=()=>links.approve({id,expectedHash:value.expectedHash});return send(res,200,{ok:true,connection:op.existingBotId?await changeSource(op.existingBotId,activate):await activate()});}if(action==='revoke'&&req.method==='POST')return send(res,200,{ok:true,connection:await links.revoke(id)});}
       if(url.pathname==='/v1/bot-profile'&&req.method==='POST'){const value=record(await body(req));if(typeof value.botId!=='string')throw new KTeamError('invalid_bot_id');return send(res,200,await changeSource(value.botId,()=>saveBotProfile(upstream,teamStore,value)));}
       if(url.pathname==='/v1/bot-source'&&req.method==='POST'){const value=record(await body(req));if(typeof value.botId!=='string')throw new KTeamError('invalid_bot_id');return send(res,200,await changeSource(value.botId,()=>links.useSystem(value)));}
-      if(url.pathname==='/v1/tool-approvals'&&req.method==='GET')return send(res,200,{ok:true,approvals:approvals.list(),recent:approvals.recent()});
+      if(url.pathname==='/v1/tool-approvals'&&req.method==='GET')return send(res,200,{ok:true,approvals:approvals.list(),recent:approvals.recent(),...(client.id==='kteam-main'?{statistics:approvals.statistics()}:{})});
       if(url.pathname==='/v1/tool-approvals/decide'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);return send(res,200,await approvals.decide(await body(req)));}
       if(url.pathname==='/v1/decision-models'&&req.method==='GET')return send(res,200,{ok:true,...await decisionModels()});
       if(url.pathname.startsWith('/v1/desktop-notifications')){if(client.id!=='kteam-main')throw new KTeamError('notification_client_forbidden',403);if(url.pathname==='/v1/desktop-notifications/settings'){if(req.method==='GET')return send(res,200,notifications.settings());if(req.method==='POST')return send(res,200,saveNotificationPreferences(teamStore,await body(req)));}if(req.method==='GET'&&url.pathname==='/v1/desktop-notifications/pending')return send(res,200,await notifications.pending());if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/test')return send(res,200,notifications.test());if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/claim')return send(res,200,await notifications.claim(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/receipt')return send(res,200,notifications.acknowledge(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/locate')return send(res,200,await notifications.locate(await body(req)));throw new KTeamError('route_not_found',404);}
@@ -412,6 +419,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/attention'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,setAssistantDailyAttention(teamStore,automation.assistant.identity()!,input));
+          }
           if(action==='/watch')return send(res,200,await dailyWork.watches.change(await body(req)));
           if(action==='/preset')return send(res,200,await dailyWork.choosePreset(await body(req)));
           if(action==='/confirm')return send(res,200,await dailyWork.confirm(await body(req)));

@@ -1,12 +1,16 @@
 import {readOnlyGh} from './gh-query.js';
 import {localGitWorkflow} from './git-local-workflow.js';
 import {gitMetadataQuery} from './git-command-risk.js';
+import {bindProbeAddress,networkProbe,probeWithinRequest,type NetworkProbe} from './network-probe-shell.js';
+import {readdirSync} from 'node:fs';
+import {basename,dirname,isAbsolute,matchesGlob,resolve} from 'node:path';
+import {canonicalFile,insideDirectory} from './directory-access.js';
 /** A bounded recognizer for local read-only shell checks, not a general shell parser.
  * Unknown grammar stays on the ordinary approval path. No shell is run to classify it. */
-type Word={kind:'word';value:string;raw:string;refs:string[];subs:Token[][]};
+type Word={kind:'word';value:string;raw:string;start:number;unquotedGlob:boolean;refs:string[];subs:Token[][]};
 type Token=Word|{kind:'op';value:string};
 const reserved=/^(?:PATH|IFS|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|CDPATH|HOME|PWD|OLDPWD|GLOBIGNORE|GREP_OPTIONS|ZDOTDIR|LD_.*|DYLD_.*|BASH_.*|ZSH_.*|PS[0-9]|PROMPT_COMMAND|HIST.*)$/;
-function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean):boolean{
+function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
  if(!command.trim()||command.length>8192||command.includes('\0'))return false;
  let index=0,count=0;
  const fail=()=>{throw Error('unsupported_shell');};
@@ -20,7 +24,7 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
    if(command.startsWith('>&1',index)||command.startsWith('>&2',index)){tokens.push({kind:'op',value:command.slice(index,index+3)});index+=3;continue;}
    if(/[;&|<>]/.test(char)){let value=char;index++;if(command[index]===char){value+=char;index++;}if(![';','&&','||','|','>'].includes(value))fail();tokens.push({kind:'op',value});continue;}
    if(/[(){}#`]/.test(char))fail();
-   const start=index,word:Word={kind:'word',value:'',raw:'',refs:[],subs:[]};let quote='';
+   const start=index,word:Word={kind:'word',value:'',raw:'',start,unquotedGlob:false,refs:[],subs:[]};let quote='';
    while(index<command.length){
     const c=command[index]!;
     if(!quote&&(/[\s;&|<>()]/.test(c)))break;
@@ -34,7 +38,9 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
      const match=command.slice(index+1).match(/^[A-Za-z_][A-Za-z0-9_]*/);if(!match)fail();word.refs.push(match![0]);word.value+='@var';index+=match![0].length+1;continue;
     }
     if(index===start&&command.startsWith('@{u}',index)&&/^[\s;&|<>)]|^$/.test(command.slice(index+4))){word.value+='@{u}';index+=4;continue;}
-    if(quote!=="'"&&(/[{}#`\\]/.test(c)))fail();word.value+=c;index++;
+    if((!quote&&/[{}]/.test(c))||(quote!=="'"&&/[#`\\]/.test(c)))fail();
+    if(!quote&&/[?*\[]/.test(c))word.unquotedGlob=true;
+    word.value+=c;index++;
    }
    word.raw=command.slice(start,index);if(quote||++count>512||!literalAllowed(word.value.replace(/^[A-Za-z_][A-Za-z0-9_]*=/,'')))fail();tokens.push(word);
   }
@@ -74,7 +80,20 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
    if(head==='['){onCommand(words.map(word=>word.raw).join(' '));if(words.length!==4||!['-n','-z','-d','-f','-e','-r','-s','-L','-h'].includes(fixed(words[1])??'')||fixed(words[3])!==']')good=false;return;}
    const assignment=words[0]?.value.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
    if(assignment){if(words.length!==1||(reserved.test(assignment[1]!)||Object.hasOwn(process.env,assignment[1]!))){good=false;return;}variables.add(assignment[1]!);const value=words[0]!.value.slice(assignment[0].length);if(!words[0]!.refs.length&&!words[0]!.subs.length&&/^[A-Za-z0-9_./:@~+-]+$/.test(value)&&!value.startsWith('-'))safeGitVariables.add(assignment[1]!);else safeGitVariables.delete(assignment[1]!);return;}
-   if(!head||!['find','ls','pwd','echo','head','grep','cd','cat','printf','tail','stat','du','true','false','which','gh','git','cut','wc','sed',...(allowLocalChanges?['mkdir','cp','mv','ln','touch','tee','npm','pnpm','yarn','make','cmake','swift','xcodebuild','cargo','go']:[])].includes(head)){good=false;return;}
+   if(head&&['curl','dscacheutil','nslookup'].includes(head)){
+    const args=words.slice(1).map(word=>word.unquotedGlob?undefined:fixed(word));
+    const probe=!allowLocalChanges&&args.every((arg):arg is string=>arg!==undefined)?networkProbe(head,args):undefined;
+    if(!probe){good=false;return;}
+    onCommand(words.map(word=>word.raw).join(' '));
+    onProbe?.(words[0]!,probe);
+    return;
+   }
+   if(!head||!['find','ls','pwd','echo','head','grep','cd','cat','printf','tail','stat','du','date','true','false','which','gh','git','cut','wc','sed',...(allowLocalChanges?['mkdir','cp','mv','ln','touch','tee','npm','pnpm','yarn','make','cmake','swift','xcodebuild','cargo','go']:[])].includes(head)){good=false;return;}
+   if(head==='date'){
+    // A numeric operand can set the clock on BSD. Only accept the clock display and its literal format.
+    const args=words.slice(fixed(words[1])==='-u'?2:1);
+    if(args.length>1||args.length===1&&!fixed(args[0])?.startsWith('+')){good=false;return;}
+   }
    if(head==='gh'&&!readOnlyGh(words.slice(1).map(word=>({value:word.value,dynamic:!!word.refs.length||!!word.subs.length,quoted:word.raw.startsWith('\"')&&word.raw.endsWith('\"')})))){good=false;return;}
    if(head==='which'&&words.slice(1).some(word=>word.refs.length||word.subs.length)){good=false;return;}
    if(head==='find'){
@@ -98,6 +117,7 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
     if(verb==='worktree'&&(fixed(args[0])!=='add'||!args.some(word=>fixed(word)==='--detach'))){good=false;return;}
     if(args.some(word=>word.subs.length||word.refs.some(name=>!safeGitVariables.has(name))||/[*?\[]/.test(word.value)||word.value==='-o'||['--output','--ext-diff','--textconv','--filters','--open-files-in-pager','--exec','--upload-pack','--receive-pack'].some(option=>{const name=word.value.split('=')[0]!;return name.startsWith('--')&&name!=='--'&&option.startsWith(name);}))){good=false;return;}
    }
+   onLocal?.(head,words);
    onCommand(words.map(word=>word.raw).join(' '));
    if(head==='printf'){const format=fixed(words[1]);if(!format||format.startsWith('-')||/%(?:[-+ #0]*[0-9]*(?:\.[0-9]+)?)n/.test(format.replaceAll('%%','')))good=false;}
    if(head==='cd'&&(words.length!==2||!words[1]!.value||words[1]!.value.startsWith('-')))good=false;
@@ -109,5 +129,74 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
 }
 
 export const readOnlyShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,false);
+const metadataCommands:Record<string,string>={date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head'};
+function readOnlyExecutors(command:string){
+ const probes:{word:Word;probe:NetworkProbe}[]=[];
+ const metadata:{word:Word;executable:string}[]=[];
+ if(process.platform==='win32'||!/curl|dscacheutil|nslookup|\b(?:date|ls|head)\b/.test(command))return;
+ if(inspectShell(command,()=>true,()=>{},false,(word,probe)=>probes.push({word,probe}),(name,words)=>{
+  if(Object.hasOwn(metadataCommands,name))metadata.push({word:words[0]!,executable:metadataCommands[name]!});
+ }))return {probes,metadata};
+}
+function rewriteExecutors(command:string,executors:{word:Word;executable:string}[]){
+ for(const {word,executable} of executors.sort((a,b)=>b.word.start-a.word.start)){
+  command=command.slice(0,word.start)+executable+command.slice(word.start+word.raw.length);
+ }
+ return command;
+}
+export function fixedReadOnlyShellExecutors(command:string){
+ const plan=readOnlyExecutors(command);
+ return plan?rewriteExecutors(command,[...plan.metadata,...plan.probes.map(({word,probe})=>({word,executable:probe.executable}))]):command;
+}
+export function readOnlyNetworkAllowed(command:string,urls:readonly string[]){
+ if(!/curl|dscacheutil|nslookup/.test(command))return true;
+ return readOnlyExecutors(command)?.probes.every(({probe})=>probeWithinRequest(probe,urls))??true;
+}
+export function readOnlyDirectoryListingsAllowed(command:string,cwd:string,permits:(target:string)=>boolean=()=>true){
+ const listings:Word[][]=[],directories:Word[][]=[];
+ if(process.platform==='win32'||!/\bls\b/.test(command)||!inspectShell(command,()=>true,()=>{},false,undefined,(name,words)=>{
+  if(name==='ls')listings.push(words.slice(1));
+  if(name==='cd')directories.push(words.slice(1));
+ })||!listings.length)return true;
+ const scoped=(path:string)=>{
+  const target=canonicalFile(path);
+  return target&&insideDirectory(cwd,target)&&permits(target)?target:undefined;
+ };
+ const bases=new Set([cwd]);
+ for(const [word] of directories){
+  if(!word||word.refs.length||word.subs.length||word.unquotedGlob||!isAbsolute(word.value))return false;
+  const target=scoped(word.value);if(!target)return false;
+  bases.add(target);
+ }
+ return listings.every(words=>{
+  let flags=true;
+  for(const word of words){
+   if(word.value==='--')break;
+   if(word.value.startsWith('--')&&/^--(?:recursive|dereference)/.test(word.value)||/^-[^-]*[RLH]/.test(word.value))return false;
+  }
+  const targets=words.filter(word=>{
+   if(flags&&word.value==='--'){flags=false;return false;}
+   return !flags||!word.value.startsWith('-');
+  });
+  return targets.every(word=>{
+   if(word.refs.length||word.subs.length||word.value.startsWith('~'))return false;
+   return [...bases].every(base=>{
+    const path=resolve(base,word.value);
+    if(!word.unquotedGlob)return !!scoped(path);
+    const parent=dirname(path);
+    if(/[?*\[]/.test(parent)||!scoped(parent))return false;
+    try{return readdirSync(parent).filter(name=>matchesGlob(name,basename(path))).every(name=>!!scoped(resolve(parent,name)));}
+    catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT';}
+   });
+  });
+ });
+}
+export async function prepareReadOnlyShellExecution(command:string,urls:readonly string[]){
+ const plan=readOnlyExecutors(command);
+ if(!plan)return command;
+ const reviewed=plan.probes.every(({probe})=>probeWithinRequest(probe,urls));
+ const probes=await Promise.all(plan.probes.map(async({word,probe})=>({word,executable:reviewed?await bindProbeAddress(probe):probe.executable})));
+ return rewriteExecutors(command,[...plan.metadata,...probes]);
+}
 /** Eligibility for a scoped human grant, never automatic permission for local writes. */
 export const routineShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,true);

@@ -1,3 +1,4 @@
+import {approvalReceiptSummary} from '../src/protocol/tool-approval-summary.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {toolApprovalSummary} from '../src/protocol/tool-approval-summary.js';
@@ -17,4 +18,12 @@ test('file, web and unknown approvals remain understandable and do not expose co
  assert.deepEqual(toolApprovalSummary('web_fetch',JSON.stringify({url:'https://fictional:secret@example.com/private?q=secret'})),{summary:'读取网页内容',target:'example.com'});
  assert.equal(toolApprovalSummary('unknown_tool','{}').summary,'执行一项需要你确认的操作');
  for(const display of ['not json','null','[]'])assert.equal(toolApprovalSummary('bash',display).summary,'执行一项需要你确认的操作');
+});
+
+test('shared approval copy distinguishes permission from the execution result',()=>{
+ assert.equal(approvalReceiptSummary({status:'allowed'})?.title,'已允许，等待执行');
+ assert.equal(approvalReceiptSummary({status:'allowed',execution:'completed'})?.title,'已完成');
+ assert.equal(approvalReceiptSummary({status:'allowed',execution:'failed'})?.title,'执行失败');
+ assert.equal(approvalReceiptSummary({status:'allowed',execution:'unknown'})?.title,'正在核对结果');
+ assert.equal(toolApprovalSummary('kteam_computer_use',JSON.stringify({action:'list_windows'})).summary,'列出窗口');
 });

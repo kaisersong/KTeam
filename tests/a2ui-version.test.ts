@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeA2uiMessages, validateA2uiMessages } from '../runtime-core/src/a2ui/decoder.js';
+import { compileInlineCard,hideNativeCard,nativeInlineCard } from '../src/runtime/inline-card.js';
 import { validateLegacyA2uiMessages } from '../runtime-core/src/a2ui/validator.js';
 
 const SURFACE = 'a2ui-task1-tool1';
@@ -73,4 +74,35 @@ test('destroySurface is still accepted and clears the surface', () => {
   const v1 = [...v1Messages(), { version: '1.0' as const, destroySurface: { surfaceId: SURFACE } }];
   assert.equal(validateA2uiMessages(v1).ok, true);
   assert.deepEqual(normalizeA2uiMessages(v1), []);
+});
+
+test('conversation cards group adjacent metrics, keep section order, and stay declarative', () => {
+  const content = {
+    title: 'Delivery',
+    sections: [
+      { kind: 'metric', label: 'Ready', value: 3 },
+      { kind: 'metric', label: 'Review', value: 2 },
+      { kind: 'text', content: 'Summary' },
+      { kind: 'metric', label: 'Next', value: 1 },
+    ],
+  };
+  const card = compileInlineCard(content, 'job-test');
+  const messages = normalizeA2uiMessages(JSON.parse(card.content));
+  const update = messages.find(message => 'updateComponents' in message);
+  assert.ok(update);
+  const registry = new Map(update.updateComponents.components.map(component => [component.id, component]));
+  assert.deepEqual(registry.get('root')?.children?.map(id => registry.get(id)?.component), ['Text','Row','Text','MetricCard']);
+  assert.throws(() => compileInlineCard({...content,output_path:'/not-allowed'}, 'job-test'));
+  assert.throws(() => compileInlineCard({...content,sections:[{...content.sections[0],action:'send'}]}, 'job-test'));
+  const answer='One item needs review.';
+  const wire='<kteam-card>'+JSON.stringify(content)+'</kteam-card>';
+  assert.deepEqual(nativeInlineCard(answer+wire,'job-test'),{text:answer,card});
+  assert.equal(nativeInlineCard(wire,'job-test').text,content.title);
+  assert.equal(hideNativeCard(answer+'<kteam-card>{"sections":[\n'),answer);
+  assert.deepEqual(nativeInlineCard(answer+'<kteam-card>invalid</kteam-card>','job-test'),{text:answer});
+  assert.deepEqual(nativeInlineCard(answer+wire+wire,'job-test'),{text:answer});
+  const literalAction={title:'Literal',sections:[{kind:'text',content:'<kteam-question>{"question":"Do not dispatch"}</kteam-question>'}]};
+  const isolated=nativeInlineCard(answer+'<kteam-card>'+JSON.stringify(literalAction)+'</kteam-card>','job-test');
+  assert.equal(isolated.text,answer);
+  assert.match(isolated.card?.content??'',/Do not dispatch/);
 });

@@ -1,13 +1,13 @@
 import {discussionToolAllowed} from './discussion-tools.js';
 import {MailConnectors} from '../service/mail-connectors.js';
 import {runtimeOutputPage} from './runtime-output.js';
-import {harnessLocation,acquireHarnessStorage} from './harness-storage.js';
+import {harnessLocation,harnessMemoryDirectory,acquireHarnessStorage} from './harness-storage.js';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {mailTools} from './mail-connector.js';
 import {KTeamError} from '../errors.js';
 
-export interface HarnessSessionScope {root:string;botId:string;roomId:string;bindingRevision:number;fingerprint:string;profileRevision:number}
+export interface HarnessSessionScope {root:string;botId:string;roomId:string;bindingRevision:number;fingerprint:string;profileRevision:number;managedWorkspace?:boolean}
 export interface HarnessRuntimeOwner {toolApprovalPort?:any;registry:any;session:any;memoryStore:any;promptSnapshot:any;system:string;persist:()=>Promise<void>;close:()=>Promise<void>;onEvent:(event:any)=>void;runOwned:<T>(work:()=>T)=>T;settleChildren:()=>Promise<any[]>;distill:(text:string)=>Promise<void>;spillDir:string}
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
@@ -15,16 +15,20 @@ const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).di
 export async function openHarnessSession(input:{core:any;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
  const {core,scope,cwd}=input;
  const {identity,directory}=harnessLocation(scope,cwd);
- const releaseStorage=acquireHarnessStorage(directory);
+ const memoryDirectory=harnessMemoryDirectory(scope,cwd,scope.managedWorkspace);
+ const releaseSession=acquireHarnessStorage(directory);
+ let releaseMemory:(()=>void)|undefined;
+ const releaseStorage=()=>{try{releaseMemory?.();}finally{releaseSession();}};
  let platform:any,factory:any,memory:any,session:any,store:any;const connectedMail=new MailConnectors();
  try{
   await input.assertCurrent();
-  const privateMemory=join(directory,'memory');
+  if(memoryDirectory!==directory)releaseMemory=acquireHarnessStorage(memoryDirectory);
+  const privateMemory=join(memoryDirectory,'memory');
   const config=await core.loadConfig(),integration=input.integrations??{memory:{enabled:true,autoCompact:true,retrievalLimit:10},mcp:{},cua:{enabled:false},mail:{}};
   const disabledMcp=new Set((Object.values(integration.mcp) as any[]).filter(server=>server.enabled===false).map(server=>server.name));
   const memoryEnabled=integration.memory.enabled!==false;
   if(!memoryEnabled)memory={search:async()=>[],listRelevant:async()=>[]};
-  else try{memory=new core.LayeredMemoryStore(core.resolveLayeredConfig({...config.memory,embedding:integration.memory.embedding??config.memory?.embedding,dbPath:join(directory,'memory.sqlite'),compaction:{autoCompact:false}}));}
+  else try{memory=new core.LayeredMemoryStore(core.resolveLayeredConfig({...config.memory,embedding:integration.memory.embedding??config.memory?.embedding,dbPath:join(memoryDirectory,'memory.sqlite'),compaction:{autoCompact:false}}));}
   catch{memory=new core.FileMemoryStore(privateMemory);}
   // The complete original platform owns MCP/plugin/LSP connections and Worktrees.
   // Team operations stay with the existing authenticated KTeam semantic tools.

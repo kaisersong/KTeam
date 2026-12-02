@@ -1,6 +1,6 @@
 import {unexecutedModelToolOutput} from '../../../src/protocol/model-tool-output';
 import {showGeneratedFile} from './artifact-viewer';
-import {approvalChangeText,mixedInspectionWarning,toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
+import {approvalChangeText,approvalReceiptSummary,mixedInspectionWarning,toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {Markdown} from './Markdown';
 import React,{useRef,useState}from'react';
@@ -8,7 +8,7 @@ import{Terminal,Check,ShieldCheck,X,FileText}from'lucide-react';
 import{api,explain,type Bot}from'./api';
 type ApprovalDecision='allow_once'|'allow_always'|'allow_directory'|'allow_directory_routine'|'deny';
 export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;onDecide:(decision:ApprovalDecision,applyToGroup?:boolean)=>Promise<void>}){
- const [applyToGroup,setApplyToGroup]=useState(true);
+ const [applyToGroup,setApplyToGroup]=useState(false);
  const [busy,setBusy]=useState<ApprovalDecision>();
  const [settled,setSettled]=useState<"allowed"|"denied">();
  const deciding=useRef(false);
@@ -45,23 +45,16 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
 
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
-  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'} 需要你确认</h3>
-  <p>{description.summary}{description.target&&<> · <code>{description.target}</code></>}</p>
+  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{description.summary}</h3>
+  {description.target&&<p><code>{description.target}</code></p>}
   {change&&<p>{change}</p>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
    approval.reason&&<p className="approval-reason">{approval.reason}</p>}
-  {approval.terminalTrigger&&<p className="approval-trigger"><span>触发确认的命令段</span><code>{approval.terminalTrigger}</code></p>}
   {relevant.length>0&&<ul className="approval-targets" aria-label="修改目标">{relevant.map((fact:any)=><li key={fact.kind+':'+fact.target}><span>{fact.kind==='delete'?'删除或清空':fact.kind==='overwrite'?'写入或覆盖':'目标待核对'}</span><code>{fact.target}</code></li>)}</ul>}
-  {directories.length>0&&<div className="approval-scope">
-   <ul aria-label="授权目录">{directories.map(path=><li key={path}><code>{path}</code></li>)}</ul>
-   {groupScope&&<label className="approval-group"><input type="checkbox" checked={applyToGroup} disabled={!!busy} onChange={e=>setApplyToGroup(e.target.checked)}/>给当前群所有 Bot 授权（{groupScope.members.length} 位）</label>}
-   <small>{approval.directoryOperations==='routine'?'覆盖所列目录及子目录的常规读写、Git 和本地命令。删除、推送及敏感操作需单独确认。':'长期允许所列目录及子目录的普通文件读写。'}{groupScope&&' 新成员需另行授权。'}</small>
-   {approval.pendingOperationCount>1&&<small>还有 {approval.pendingOperationCount-1} 项待处理操作。</small>}
-  </div>}
-  {!directories.length&&approval.canAlways&&!singleDecision&&<small>{approval.commandScoped?'长期允许此成员在当前目录执行这条完整命令。':approval.toolName==='bash'?'长期允许此成员在该目录下执行常规命令。':'长期允许此成员在该目录下执行同类操作。'}</small>}
   <details className="operation-details approval-details">
-   <summary>完整命令与技术详情</summary>
+   <summary>技术详情</summary>
    <div className="approval-details-body">
+    {approval.terminalTrigger&&<p className="approval-trigger"><span>触发确认的命令段</span><code>{approval.terminalTrigger}</code></p>}
     <pre tabIndex={0} aria-label="完整工具参数">{approval.display}</pre>
     <button type="button" className="text-button" onClick={()=>void navigator.clipboard.writeText(approval.display).catch(e=>setError(explain(e)))}>复制完整命令</button>
     <dl>
@@ -74,29 +67,39 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
     {facts.length>0&&<ul className="approval-facts" aria-label="实际操作目标">{facts.map((fact:any,index:number)=><li key={index}>{fact.reason} <code>{fact.target}</code></li>)}</ul>}
    </div>
   </details>
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  <footer className="approval-footer">
+   <div className="approval-actions">
+    <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
+    <button className="primary" disabled={!!busy} onClick={()=>void decide('allow_once')}><Check size={14}/>{busy==='allow_once'?'正在确认…':'仅本次允许'}</button>
+   </div>
+  </footer>
+  <details className="operation-details approval-details">
+   <summary>成员授权</summary>
+   <div className="approval-details-body">
+  {directories.length>0&&<div className="approval-scope">
+   <ul aria-label="授权目录">{directories.map(path=><li key={path}><code>{path}</code></li>)}</ul>
+   {groupScope&&<label className="approval-group"><input type="checkbox" checked={applyToGroup} disabled={!!busy} onChange={e=>setApplyToGroup(e.target.checked)}/>给当前群所有 Bot 授权（{groupScope.members.length} 位）</label>}
+   <small>{approval.directoryOperations==='routine'?'覆盖所列目录及子目录的常规读写、Git 和本地命令。删除、推送及敏感操作需单独确认。':'长期允许所列目录及子目录的普通文件读写。'}{groupScope&&' 新成员需另行授权。'}</small>
+   {approval.pendingOperationCount>1&&<small>还有 {approval.pendingOperationCount-1} 项待处理操作。</small>}
+  </div>}
+  {!directories.length&&approval.canAlways&&!singleDecision&&<small>{approval.commandScoped?'长期允许此成员在当前目录执行这条完整命令。':approval.toolName==='bash'?'长期允许此成员在该目录下执行常规命令。':'长期允许此成员在该目录下执行同类操作。'}</small>}
+   {!singleDecision&&<div className="approval-actions">
+     {directories.length?<button className="secondary" disabled={!!busy} onClick={()=>void decide(directoryDecision)}>{busy===directoryDecision?'正在授权…':approval.directoryOperations==='routine'?(directories.length>1?'长期允许所列目录':'长期允许此目录'):'长期允许此目录读写'}</button>:
+      approval.canAlways&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_always')}>{busy==='allow_always'?'正在授权…':approval.commandScoped?'长期允许此命令':approval.toolName==='bash'?'长期允许此目录常规命令':'长期允许此类操作'}</button>}
+   </div>}
+   <button type="button" className="text-button approval-manage" aria-expanded={!!grants} onClick={()=>void toggleGrants()}>{grants?'收起已保存授权':'查看已保存授权'}</button>
   {grants&&<div className="approval-grants" aria-label="成员授权">
    {!grants.length&&<p>当前没有长期授权</p>}
    {grants.map(grant=><p key={grant.id}><span>{grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · {grant.directory??grant.cwd}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
   </div>}
-  {error&&<p className="flow-error" role="alert">{error}</p>}
-  <footer className="approval-footer">
-   <button type="button" className="text-button approval-manage" aria-expanded={!!grants} onClick={()=>void toggleGrants()}>管理此成员已有授权</button>
-   <div className="approval-actions">
-    <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':singleDecision?'拒绝此申请':'拒绝'}</button>
-    <button className={!singleDecision&&(directories.length||approval.commandScoped)?'secondary':'primary'} disabled={!!busy} onClick={()=>void decide('allow_once')}><Check size={14}/>{busy==='allow_once'?'正在确认…':singleDecision?'仅允许这一次':'允许本次'}</button>
-    {!singleDecision&&<>
-     {directories.length?<button className="primary" disabled={!!busy} onClick={()=>void decide(directoryDecision)}>{busy===directoryDecision?'正在授权…':approval.directoryOperations==='routine'?(directories.length>1?'长期允许所列目录':'长期允许此目录'):'长期允许此目录读写'}</button>:
-      approval.canAlways&&<button className={approval.commandScoped?'primary':'secondary'} disabled={!!busy} onClick={()=>void decide('allow_always')}>{busy==='allow_always'?'正在授权…':approval.commandScoped?'长期允许此命令':approval.toolName==='bash'?'长期允许此目录常规命令':'长期允许此类操作'}</button>}
-    </>}
    </div>
-  </footer>
+  </details>
  </section>;
 }
 export function ApprovalReceiptNotice({approval,bot,onWork}:{approval:any;bot?:Bot;onWork?:()=>void}){
  const description=toolApprovalSummary(approval.toolName,approval.display);
- const allowed=approval.status==='allowed',denied=approval.status==='denied',expired=approval.status==='expired';
- const title=allowed?'已批准':denied?'已拒绝':expired?'审批已过期':'审批已取消';
- const detail=allowed&&approval.cancelledBeforeExecution?'决定已保存，原操作在执行前取消。':allowed?'执行结果请查看工作记录。':denied?'已拒绝这项操作。':expired?'工作已暂停，可重新发起。':approval.reason?explain(approval.reason):'这项申请已关闭。';
+ const {title,detail}=approvalReceiptSummary(approval)??{title:'确认已关闭',detail:approval.reason?explain(approval.reason):'可以从工作记录查看当前状态。'};
  return <section className="tool-approval approval-receipt" data-notification-target={approval.id} tabIndex={-1} aria-label={title}>
   <h3><ShieldCheck size={16}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'} · {title}</h3>
   <p>{description.summary}{description.target&&<> · <code>{description.target}</code></>}</p>

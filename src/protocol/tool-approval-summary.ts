@@ -1,6 +1,18 @@
 /** Presentation only. Never used to grant permission or classify a command as safe. */
 export interface ApprovalSummary {summary:string;target?:string}
 export const mixedInspectionWarning = '这条命令包含检查和删除。允许本次将执行完整命令，请先核对命令及删除目标。';
+export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean}){
+ if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};
+ if(approval.status==='expired')return {title:'确认已过期',detail:'可以从工作记录查看当前状态。'};
+ if(approval.cancelledBeforeExecution||approval.status==='cancelled')return {title:'操作已取消',detail:'原请求已关闭。'};
+ if(approval.status!=='allowed')return;
+ if(approval.execution==='completed')return {title:'已完成',detail:'执行结果已记录。'};
+ if(approval.execution==='failed')return {title:'执行失败',detail:'请在工作记录查看结果。'};
+ if(approval.execution==='unknown')return {title:'正在核对结果',detail:'先核对原操作的结果，再决定如何继续。'};
+ if(approval.execution==='executing')return {title:'执行中',detail:'已认领这项操作。'};
+ if(approval.execution==='recorded')return {title:'执行已结束',detail:'请在工作记录查看结果。'};
+ return {title:approval.policyAllowed?'已自动核对，等待执行':'已允许，等待执行',detail:'结果会更新在原操作记录。'};
+}
 export function approvalChangeText(value:unknown):string|undefined {
  if(!value||typeof value!=='object')return;
  const {kind,beforeBytes,afterBytes}=value as Record<string,unknown>;
@@ -54,6 +66,11 @@ export function toolApprovalSummary(toolName:string,display:string):ApprovalSumm
    }
   }
   return {summary:'在电脑上运行终端命令'};
+ }
+ if(toolName==='kteam_computer_use'){
+  const labels:Record<string,string>={list_apps:'列出应用',list_windows:'列出窗口',capture:'查看窗口内容',screenshot:'截取窗口画面',open_url:'打开网页',click:'点击界面',double_click:'双击界面',right_click:'右键点击界面',middle_click:'中键点击界面',drag:'拖动界面元素',scroll:'滚动窗口',type:'在窗口输入文字',key:'向窗口发送按键',set_value:'修改窗口字段'};
+  const action=typeof input.action==='string'&&Object.hasOwn(labels,input.action)?labels[input.action]:undefined;
+  if(action)return {summary:action,target:name(input.app)};
  }
  const files:Record<string,string>={read:'读取文件',write:'保存文件（可能覆盖已有内容）',edit:'修改文件',glob:'查找文件',grep:'搜索文件内容'};
  if(files[toolName])return {summary:files[toolName]!,target:name(input.file_path??input.path)};

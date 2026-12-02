@@ -119,7 +119,7 @@ import {
 } from "../src/protocol/mobile-message-cache";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
-import { approvalChangeText,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
+import { approvalChangeText,approvalReceiptSummary,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
 import { acceptPairing } from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
@@ -359,6 +359,7 @@ function AppBody() {
     [latest, setLatest] = useState(true),
     [permission, requestPermission] = useCameraPermissions();
   const [attentionSelection, setAttentionSelection] = useState<{id:string; kind:"approval"|"question"}>();
+  const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
   const [attentionRoom, setAttentionRoom] = useState(false);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
@@ -1419,7 +1420,7 @@ function AppBody() {
       const next = await call("inbox.read");
       if (!current()) return;
       updateInbox(next);
-      if (!next.approvals?.some((item:any) => item.id === a.id)) finishAttention(a.id);
+      if (!next.approvals?.some((item:any) => item.id === a.id) && !next.recentApprovals?.some((item:any) => item.id === a.id)) finishAttention(a.id);
     } catch (e) {
       if (e instanceof MobileWriteRefused && !e.sent && operationId)
         await clearPending(computer, operationId).catch(() => {});
@@ -1474,8 +1475,15 @@ function AppBody() {
   const newAttention = attentionItems.filter(({item}) => item.inbox?.read !== true).length;
   const attentionItem = attentionItems.find(({item,kind}) =>
     item.id === attentionSelection?.id && kind === attentionSelection?.kind);
+  const selectedReceipt=attentionSelection?.kind==="approval"&&!attentionItem
+    ? inbox?.recentApprovals?.find((item:any)=>item.id===attentionSelection.id) : undefined;
+  const receipt=selectedReceipt?approvalReceiptSummary(selectedReceipt):undefined;
+  const approvalDescription=(item:any)=>{
+    const card=mobileApprovalCard(item);
+    return toolApprovalSummary(card.toolName,card.parameters);
+  };
   const attentionTitle = ({item,kind}:typeof attentionItems[number]) =>
-    kind === "question" ? item.question : "审批 · " + mobileApprovalCard(item).toolName;
+    kind === "question" ? item.question : approvalDescription(item).summary;
   const attentionSource = (item:any) => [
     rooms.find((r) => r.roomId === (item.sourceRoomId ?? item.roomId))?.title,
     bots.find((b) => b.id === item.botId)?.name,
@@ -2236,13 +2244,29 @@ function AppBody() {
               {Number.isFinite(deadline) && <Text style={{color:colors.muted}}>有效期至 {new Date(deadline).toLocaleString()}</Text>}
             </Pressable>;
           })}
+          {!!inbox?.recentApprovals?.length && <Text accessibilityRole="header" style={[s.sectionTitle,{color:colors.text}]}>最近确认记录</Text>}
+          {inbox?.recentApprovals?.map((item:any)=>{
+            const result=approvalReceiptSummary(item);
+            if(!result)return null;
+            return <Pressable key={item.id} accessibilityRole="button"
+              onPress={()=>setAttentionSelection({id:item.id,kind:"approval"})}
+              style={[s.card,{backgroundColor:colors.panel,borderColor:colors.line}]}>
+              <Text style={[s.title,{color:colors.text}]}>{approvalDescription(item).summary}</Text>
+              <Text style={{color:colors.muted}}>{result.title}</Text>
+            </Pressable>;
+          })}
         </ScrollView>
       )}
       {tab === "收件箱" && attentionSelection && (
         <ScrollView key={attentionSelection.kind+":"+attentionSelection.id} contentContainerStyle={s.page}
           keyboardShouldPersistTaps="handled">
           {button("返回待办列表",closeAttention,<ArrowLeft size={18} color={colors.green}/>)}
-          {!attentionItem && <Text accessibilityRole="header" style={{color:colors.text}}>此事项已处理或已失效。</Text>}
+          {!attentionItem && !receipt && <Text accessibilityRole="header" style={{color:colors.text}}>此事项已处理或已失效。</Text>}
+          {receipt && <View style={[s.card,{backgroundColor:colors.panel,borderColor:colors.line}]}>
+            <Text accessibilityRole="header" style={[s.title,{color:colors.text}]}>{receipt.title}</Text>
+            <Text style={{color:colors.text}}>{approvalDescription(selectedReceipt).summary}</Text>
+            <Text style={{color:colors.muted}}>{receipt.detail}</Text>
+          </View>}
           {attentionItem && <Text style={{color:colors.muted}}>{attentionSource(attentionItem.item)}</Text>}
           {offline && attentionItem && <Text style={{color:colors.muted}}>离线 · 待电脑连接后可操作</Text>}
           {(attentionItem?.kind === "approval" ? [attentionItem.item] : []).map((a: any) => {
@@ -2257,12 +2281,9 @@ function AppBody() {
               ]}
             >
               <Text style={[s.title, { color: colors.text }]}>
-                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}{" "}
-                需要确认
+                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{description.summary}
               </Text>
-              <Text style={{ color: colors.muted, marginVertical: 12 }}>
-                {description.summary}{description.target && " · " + description.target}
-              </Text>
+              {description.target && <Text style={{color:colors.muted}}>{description.target}</Text>}
               {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{change}</Text>}
               {card.reason ? (
                 <Text style={{ color: colors.text, marginBottom: 8 }}>{card.reason}</Text>
@@ -2283,7 +2304,9 @@ function AppBody() {
                   涉及目录 {directory}
                 </Text>
               ))}
-              <Text
+              {button(openApprovalDetails===a.id?"收起技术详情":"技术详情",
+                ()=>setOpenApprovalDetails(current=>current===a.id?undefined:a.id))}
+              {openApprovalDetails===a.id && <Text
                 selectable
                 style={{
                   color: colors.text,
@@ -2293,14 +2316,14 @@ function AppBody() {
                 }}
               >
                 {card.parameters}
-              </Text>
+              </Text>}
               {card.expiresAt ? (
                 <Text style={[s.caption, { color: colors.muted, marginBottom: 8 }]}>
                   有效期至 {new Date(card.expiresAt).toLocaleString()}
                 </Text>
               ) : null}
+              {(a.sourceRoomId || a.roomId) && button("原会话", () => void openInboxRoom(a.sourceRoomId ?? a.roomId), undefined, offline)}
               <View style={s.actions}>
-                {(a.sourceRoomId || a.roomId) && button("原会话", () => void openInboxRoom(a.sourceRoomId ?? a.roomId), undefined, offline)}
                 {card.decisions.includes("deny") && button(
                   "拒绝",
                   () => void decide({ ...a, hash: card.hash }, "deny"),
@@ -2308,7 +2331,7 @@ function AppBody() {
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}
                 {card.decisions.includes("allow_once") && button(
-                  "允许一次",
+                  "仅本次允许",
                   () => void decide({ ...a, hash: card.hash }, "allow_once"),
                   <Check size={16} color={colors.green} />,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
