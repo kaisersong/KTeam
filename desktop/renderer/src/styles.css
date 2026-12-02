@@ -368,9 +368,19 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .activity-review .task-row p {overflow-wrap: anywhere}
 .activity-review .task-row button {flex: none}
 
-.conversation-work-controls{margin:0 20px 6px;padding:7px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:13px}
-.conversation-work-controls summary{cursor:pointer}
-.conversation-work-controls ul,.reference-picker ul{list-style:none;margin:6px 0;padding:0;max-height:240px;overflow:auto}
+.conversation-work-controls{position:relative;z-index:13;display:flex;align-items:center;flex-shrink:0;gap:10px;min-width:0;min-height:30px;margin:0 20px 6px;padding:1px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:12px;color:var(--text-secondary)}
+.conversation-work-disclosure{flex:0 1 auto;min-width:0}
+.conversation-work-disclosure:has(+.conversation-stop-status){max-width:50%}
+.conversation-work-disclosure summary{display:flex;align-items:center;gap:6px;min-height:26px;cursor:pointer;list-style:none}
+.conversation-work-disclosure summary::-webkit-details-marker{display:none}
+.conversation-work-disclosure summary::before{content:"";width:5px;height:5px;flex-shrink:0;border:solid currentColor;border-width:0 1px 1px 0;transform:translateY(-1px) rotate(45deg)}
+.conversation-work-disclosure[open] summary::before{transform:translateY(2px) rotate(225deg)}
+.conversation-work-disclosure summary>span,.conversation-stop-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversation-stop-status{flex:1;min-width:0}
+.conversation-work-disclosure+.conversation-stop-status{border-left:1px solid var(--line);padding-left:10px}
+.conversation-work-controls .conversation-stop-action{flex-shrink:0;padding:2px 0;color:var(--text-primary);font-size:12px}
+.conversation-work-controls ul{position:absolute;left:0;top:calc(100% + 4px);width:min(100%,640px);max-height:min(240px,45vh);overflow:auto;list-style:none;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-panel,var(--rail));box-shadow:0 8px 28px #0002}
+.reference-picker ul{list-style:none;margin:6px 0;padding:0;max-height:240px;overflow:auto}
 .conversation-work-controls li{padding:5px 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
 .conversation-work-actions{display:flex;flex-wrap:wrap;gap:6px}
 .reference-picker select{max-width:100%}
@@ -419,5 +429,3 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .brief-notes li>span{flex:none;color:var(--text-secondary,#58665b);font-size:12px}
 .brief-body .brief-coverage{margin-top:10px;color:var(--text-secondary,#58665b);font-size:12px}
 .assistant-digest-card--brief .assistant-invitation-original{font-size:12px}
-
-.conversation-work-statuses>.work-stop-notice{margin:4px 0 0;align-items:center}
