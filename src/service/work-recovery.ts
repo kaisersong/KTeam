@@ -98,6 +98,7 @@ export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job
 }
 
 type ReadJobs=TeamStore['jobs'];
+const MAX_CACHED_HISTORY_ROWS=1000;
 
 /** Link a user-requested continuation to preserved evidence. Old runs stay immutable. */
 export class WorkRecovery {
@@ -107,11 +108,18 @@ export class WorkRecovery {
   // reads made before the next database change, within this wake.
   const history=new Map<string|undefined,any[]>();
   let revision:number|undefined;
+  let cachedRows=0;
   const readJobs:ReadJobs=roomId=>{
    const current=this.store.viewRevision();
-   if(current!==revision){history.clear();revision=current;}
-   let jobs=history.get(roomId);
-   if(!jobs){jobs=this.store.jobs(roomId);history.set(roomId,jobs);}
+   if(current!==revision){history.clear();cachedRows=0;revision=current;}
+   const cached=history.get(roomId);
+   if(cached)return cached;
+   const jobs=this.store.jobs(roomId);
+   // A large number of rooms should not keep every decoded tool trace alive.
+   if(cachedRows+jobs.length<=MAX_CACHED_HISTORY_ROWS){
+    history.set(roomId,jobs);
+    cachedRows+=jobs.length;
+   }
    return jobs;
   };
   await this.wakeRoutingRecovery(readJobs);
