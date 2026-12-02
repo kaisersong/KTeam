@@ -40,9 +40,9 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 
 ## What's in 0.10.6
 
-- Mail connections can use official one-tap app authorization for Gmail and Outlook: the callback stays on a fixed local address and PKCE is retained. The repository and installers contain no secrets.
+- Gmail OAuth includes a public client ID. Outlook OAuth requires a configured client ID; if none is provided by the deployment, enter your own. Both use a fixed local callback address and PKCE.
 - Telegram connects through the official Bot API with long polling. Every send is reviewed and approved one at a time.
-- GitHub connects through the official OAuth 2.0 device flow. Members can view issues, PRs, and code of selected repositories read-only; comments and writes are reviewed and approved one at a time.
+- GitHub connects through the OAuth 2.0 device flow once the official app's client ID is configured. Connect is unavailable until then. Members can view issues, PRs, and code of selected repositories read-only; comments and writes are reviewed and approved one at a time.
 - Obsidian vaults are authorized with the system directory picker, and reads and writes stay inside the real path. Writes are reviewed and approved one at a time.
 - Mac Calendar, Reminders, and locations work on Apple silicon Macs only, through EventKit and the official location and maps interfaces. Writes are reviewed and approved one at a time; other people's locations from Find My are not included.
 - Computer-operation entries are consolidated into tool management, and drivers can be updated from Settings. Session attachments are read directly, removing the roundabout approval for reading images.
@@ -253,7 +253,7 @@ Official releases are published automatically by GitHub Actions after Mac and Wi
 
 ### v0.10.6
 
-See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for official one-tap authorization for Gmail/Outlook, GitHub, and Telegram, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, and native Windows ARM64 builds.
+See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for built-in Gmail OAuth, configurable Outlook and GitHub authorization, the Telegram Bot connection, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, and native Windows ARM64 builds.
 
 ### v0.10.5
 

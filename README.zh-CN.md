@@ -40,9 +40,9 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 ## 0.10.6 有什么
 
-- 邮箱连接提供 Gmail/Outlook 官方应用一点授权：回调固定本机地址并保留 PKCE，仓库和安装包不含密钥。
+- Gmail OAuth 内置公开 Client ID。Outlook OAuth 需配置 Client ID；部署端未配置时，需手填自有 OAuth 应用的 Client ID。两者均使用固定本机回调地址和 PKCE。
 - 新增 Telegram 官方 Bot API 长轮询连接；发送前须逐次审阅并批准。
-- 新增 GitHub 官方一点授权，采用 OAuth 2.0 设备码流程；成员可只读查看已选仓库的 issue、PR 和代码，评论和写入须逐次审阅并批准。
+- GitHub 配置官方应用的 Client ID 后支持 OAuth 2.0 设备码授权，未配置时「授权连接」不可用；成员可只读查看已选仓库的 issue、PR 和代码，评论和写入须逐次审阅并批准。
 - Obsidian 通过系统目录选择器授权本机 Markdown 仓库，读写限制在真实路径内；写入须逐次审阅并批准。
 - Mac 日历、提醒事项和地点仅支持 Apple 芯片 Mac，走 EventKit 与官方定位、地图接口；写入须逐次审阅并批准，不含「查找」中的他人位置。
 - 电脑操作入口集中到工具管理，可在设置中更新驱动；会话附件直接读取，消除读图绕路审批。
@@ -255,7 +255,7 @@ node dist/src/cli.js teams
 
 ### v0.10.6
 
-Gmail/Outlook、GitHub、Telegram 官方授权、Obsidian 本地仓库授权、Mac 日历/提醒事项/地点与原生 Windows ARM64 安装包的改动，见 [0.10.6 发布说明](release-notes/0.10.6.md) 和上方[0.10.6 有什么](#0106-有什么)。
+Gmail 内置 OAuth、Outlook 和 GitHub 授权配置、Telegram Bot 连接、Obsidian 本地仓库授权、Mac 日历/提醒事项/地点与原生 Windows ARM64 安装包的改动，见 [0.10.6 发布说明](release-notes/0.10.6.md) 和上方[0.10.6 有什么](#0106-有什么)。
 
 ### v0.10.5
 
