@@ -30,5 +30,5 @@ export interface ToolApprovalPort {
  /** Trusted host capability; does not grant permission or authorize replay. */
  resumeProfile?:'k3-public-context-v1';
  prepare(value:{batchId:string;index:number;name:string;input:Record<string,unknown>;decision:string;permission:unknown}):Promise<boolean|undefined>;
- finished?(value:{batchId:string;index:number}):Promise<void>;
+ finished?(value:{batchId:string;index:number;ok:boolean}):Promise<void>;
 }

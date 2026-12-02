@@ -1,4 +1,4 @@
-export const HARNESS_PERMISSION_POLICY_VERSION='directory-shell-10';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-11';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -45,6 +45,7 @@ export function terminalConfirmation(core:any,command:string):TerminalConfirmati
   {pattern:/\bfind\b[^;|&\n]*(?:-delete|-exec|-ok|-fprint)/,reason:'搜索命令同时执行其他操作或写入结果',source:inspected},
   {pattern:/\b(?:unlinkSync|rmdirSync|rmSync|rmtree|remove|unlink)\s*\(/,reason:'脚本含文件删除操作',source:inspected},
   {pattern:/\b(?:curl|wget)\b[^;|&\n]*(?:--upload-file|--data|-d\s|-X\s+(?:POST|PUT|PATCH|DELETE))/,reason:'网络请求携带写入方法或上传内容',source:inspected},
+  {pattern:/(?:^|[\s;&|])(?:\/[^\s]+\/)?(?:curl|wget)(?:\s|$)/,reason:'终端网络请求的目标或方法需要核对',source:segments},
  ];
  const plain=(value:string)=>value.replace(/["']/g,'');
  for(const {pattern,source,reason} of checks){

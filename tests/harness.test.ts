@@ -1,6 +1,6 @@
 import {privateTempDir as mkdtempSync} from './helpers/private-temp.js';
 import {tmpdir} from 'node:os';
-import{test}from'node:test';import assert from'node:assert/strict';import {realpathSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';import{resolve,join}from'node:path';import{createServer}from'node:http';import{createHarness,harnessWorkspace}from'../src/runtime/harness.js';import{sharedRuntime}from'../src/runtime/native.js';import{TeamStore}from'../src/service/team-store.js';import{ToolApprovals}from'../src/service/tool-approvals.js';
+import{test}from'node:test';import assert from'node:assert/strict';import {realpathSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,symlinkSync} from 'node:fs';import{resolve,join}from'node:path';import{createServer}from'node:http';import{createHarness,harnessWorkspace}from'../src/runtime/harness.js';import{sharedRuntime}from'../src/runtime/native.js';import{TeamStore}from'../src/service/team-store.js';import{ToolApprovals}from'../src/service/tool-approvals.js';
 async function fixture(){process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-harness-'))),config=join(root,'config'),workspace=join(root,'project');mkdirSync(config);mkdirSync(workspace);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const core=await sharedRuntime();return{root,config,workspace,core,close(){if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;rmSync(root,{recursive:true,force:true});}};}
 const pause=()=>new Promise(r=>setTimeout(r,5));
 test('recovered work runs the local clock and directory query without approval',{skip:process.platform==='win32'},async()=>{
@@ -16,6 +16,11 @@ test('recovered work runs the local clock and directory query without approval',
   assert.match(output,/\d{4}-\d{2}-\d{2} .+ \d{2}:\d{2}/);
   assert.match(output,/clock-proof\.txt/);
   assert.equal(prompts,0);
+  const outside=join(f.root,'other');mkdirSync(outside);
+  symlinkSync(outside,join(f.workspace,'linked-directory'),'dir');
+  for(const command of ['ls -la linked-directory','ls -la ../other','ls -la link*','ls -R .']){
+   assert.equal(await permission.check('bash',{command,workdir:f.workspace}),'deny',command);
+  }
   for(const command of ['date -u 12020956','date --set=2026-12-02','date +%Y; rm clock-proof.txt']){
    assert.notEqual(await permission.check('bash',{command,workdir:f.workspace}),'allow',command);
   }
@@ -36,17 +41,20 @@ test('recovered work probes HTTP without exposing the body or loading curl prefe
   process.env.HOME=home;process.env.PATH=bin+':'+previousPath;
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const address=server.address();assert.ok(address&&typeof address==='object');
-  const url=`http://127.0.0.1:${address.port}/status?formId=fixture`;
+  const url=`http://localhost:${address.port}/status?formId=fixture`;
   const command=String.raw`curl -sS -o /dev/null -w "http_code=%{http_code} time=%{time_total}s\n" -m 12 "${url}" 2>&1; echo "---dns---"`+
    (process.platform==='darwin'?'; dscacheutil -q host -a name localhost 2>/dev/null | head -6 || nslookup localhost 2>&1 | head -8':'');
-  const options={workspace:f.workspace,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}};
+  const options={workspace:f.workspace,approvedProbeUrls:[url],recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}};
   const harness=await createHarness(options);registry=new f.core.ToolRegistry(harness.registryOptions,harness.tools);
   assert.equal(await harness.registryOptions.permissionManager.check('bash',{command}),'allow');
+  const noUserTarget=await createHarness({...options,approvedProbeUrls:[]});
+  assert.equal(await noUserTarget.registryOptions.permissionManager.check('bash',{command}),'prompt');
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',{command:command.replace('formId=fixture','formId=elsewhere')}),'prompt');
   const output=await registry.executeTool('bash',{command});
   assert.match(output,/http_code=200 time=/);
   if(process.platform==='darwin')assert.match(output,/localhost/);
   assert.doesNotMatch(output,/fixture-response|shadow-curl/);
-  assert.deepEqual(received,[{method:'GET',url:'/status?formId=fixture',marker:undefined}]);
+  assert.deepEqual(received,[{method:'HEAD',url:'/status?formId=fixture',marker:undefined}]);
   assert.equal(prompts,0);
   const restricted=await createHarness({...options,toolScope:{version:1,files:{mode:'inherit',paths:[],write:true},terminal:'inherit',network:'off',mcp:{mode:'inherit',servers:[]}}});
   assert.equal(await restricted.registryOptions.permissionManager.check('bash',{command}),'deny');
@@ -76,11 +84,13 @@ test('CUA inventory queries skip approval while computer input, capture and expl
    for(const query of [list,{...list,pid:1,on_screen_only:true},{action:'list_apps'}])assert.equal(await policy.check(name,query),'allow');
    for(const input of [{...list,capture_after:true},{...list,pid:1.5},{action:'capture'},{action:'screenshot'},{action:'click'},{action:'type',text:'text'}])assert.equal(await policy.check(name,input),'prompt');
   }
+  writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{allow:[name+':*']}}));
+  assert.equal(await (await permissions(false)).check(name,{action:'screenshot'}),'prompt');
   writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{deny:[name+':*']}}));
   assert.equal(await (await permissions(false)).check(name,list),'deny');
   writeFileSync(join(f.config,'settings.json'),'{}');
   configure(false);
-  assert.equal(await (await permissions(false)).check(name,list),'prompt');
+  assert.equal(await (await permissions(false)).check(name,list),'deny');
  }finally{f.close();}
 });
 

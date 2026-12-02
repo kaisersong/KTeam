@@ -1,5 +1,6 @@
+import {bindProbeAddress,requestedProbeUrls} from '../src/service/network-probe-shell.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {hardenReadOnlyNetworkProbes,readOnlyShell,routineShell} from '../src/service/read-only-shell.js';
+import {fixedReadOnlyShellExecutors,readOnlyShell,routineShell} from '../src/service/read-only-shell.js';
 test('clock display is read-only in local queries while date operands and other options require review',()=>{
  for(const command of [
   'date','date -u','date "+%Y-%m-%d %A %H:%M %Z"','date -u +%FT%TZ',
@@ -15,9 +16,9 @@ test('literal status and DNS probes receive only their bounded read permissions'
  const curl=String.raw`curl -sS -o /dev/null -w "http_code=%{http_code} time=%{time_total}s\n" -m 12 "https://fixture.invalid/check?formId=status" 2>&1`;
  const compound=curl+'; echo "---dns---"; '+(process.platform==='darwin'?'dscacheutil -q host -a name fixture.invalid 2>/dev/null | head -6 || ':'')+'nslookup fixture.invalid 2>&1 | head -8';
  assert.ok(readOnlyShell(compound));
- assert.match(hardenReadOnlyNetworkProbes(compound),/^\/usr\/bin\/curl -q -sS/);
- assert.match(hardenReadOnlyNetworkProbes(compound),/\/usr\/bin\/nslookup fixture\.invalid/);
- if(process.platform==='darwin')assert.match(hardenReadOnlyNetworkProbes(compound),/\/usr\/bin\/dscacheutil -q host -a name fixture\.invalid/);
+ assert.match(fixedReadOnlyShellExecutors(compound),/^\/usr\/bin\/curl -q -sS/);
+ assert.match(fixedReadOnlyShellExecutors(compound),/\/usr\/bin\/nslookup fixture\.invalid/);
+ if(process.platform==='darwin')assert.match(fixedReadOnlyShellExecutors(compound),/\/usr\/bin\/dscacheutil -q host -a name fixture\.invalid/);
  assert.equal(routineShell(compound+'; touch out'),false);
  for(const command of [
   curl.replace('curl ','curl -X POST '),curl.replace('curl ','curl --config file '),curl.replace('curl ','curl --location '),
@@ -28,7 +29,7 @@ test('literal status and DNS probes receive only their bounded read permissions'
   curl.replace('"https://fixture.invalid/check?formId=status"','"https://fixture.invalid/check"?"formId=status"'),
   curl.replace('%{http_code}','%{header_json}'),curl+'; rm out','nslookup fixture.invalid resolver.invalid',
   'nslookup -','dscacheutil -flushcache','D=fixture.invalid; nslookup "$D"',
- ]){assert.equal(readOnlyShell(command),false,command);assert.equal(hardenReadOnlyNetworkProbes(command),command);}
+ ]){assert.equal(readOnlyShell(command),false,command);assert.equal(fixedReadOnlyShellExecutors(command),command);}
 });
 test('bounded read-only shell checks support variables, safe substitutions, finite loops and conditional reads',()=>{
  for(const command of [
@@ -106,4 +107,16 @@ test('Git remote listing and literal stdout pipes do not make read-only checks i
  for(const command of ['git remote set-url origin new-url','git branch -D branch','git branch -a --contains HEAD extra','git config remote.origin.fetch changed','git config --get-all remote.origin.fetch extra','git config --get-all http.extraHeader','git config --file /outside/config --get-all remote.origin.fetch','git for-each-ref --output=/outside/result','gh api repos/example/project > result.log | head','gh api repos/example/project > /dev/stdout','gh api repos/example/project >&2 > /dev/stdout | head','ls 2>/dev/stdout | head','ls >> /dev/stdout | head','ls 3>/dev/stdout | head','gh api repos/example/project -X DELETE > /dev/stdout | head']){
   assert.equal(readOnlyShell(command),false,command);
  }
+});
+
+test('automatic network probes require the original user destination and fail closed for protected addresses',async()=>{
+ const sourceRef={kind:'aimp_l0',envelope:{act:'chat'}};
+ const user={kind:'user',userId:'user.local'};
+ const text='请查看 https://fixture.invalid/status?formId=ready 的状态';
+ assert.deepEqual(requestedProbeUrls({sender:user,sourceRef,text}),['https://fixture.invalid/status?formId=ready']);
+ assert.deepEqual(requestedProbeUrls({sender:{kind:'agent'},sourceRef,text}),[]);
+ assert.deepEqual(requestedProbeUrls({sender:user,sourceRef:{kind:'copied'},text}),[]);
+ assert.deepEqual(requestedProbeUrls({sender:user,sourceRef,text:'https://fixture.invalid@different.invalid/'}),[]);
+ const host='169.254.169.254';
+ await assert.rejects(bindProbeAddress({executable:'/usr/bin/curl',host,url:'https://'+host+'/'}),/network_probe_target_unavailable/);
 });
