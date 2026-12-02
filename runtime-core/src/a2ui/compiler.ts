@@ -22,6 +22,7 @@ export function compileRenderUiToA2ui(input: RenderUIInput, context: CompileRend
   const surfaceId = `a2ui-${sanitizeA2UIIdPart(context.taskId)}-${sanitizeA2UIIdPart(context.toolUseId)}`;
   const components: A2UIComponent[] = [];
   const children: string[] = [];
+  let metrics: string[] = [];
   const dataModel: {
     metrics?: Record<string, { value: string | number }>;
     tables?: Record<string, { rows: unknown[][] }>;
@@ -29,7 +30,17 @@ export function compileRenderUiToA2ui(input: RenderUIInput, context: CompileRend
   let counter = 0;
   const nextId = () => `c${++counter}`;
 
+  function flushMetrics() {
+    if (metrics.length > 1) {
+      const id = nextId();
+      components.push({ id, component: 'Row', children: metrics });
+      children.push(id);
+    } else if (metrics[0]) children.push(metrics[0]);
+    metrics = [];
+  }
+
   for (const section of validated.sections) {
+    if (section.kind !== 'metric' || metrics.length === 4) flushMetrics();
     switch (section.kind) {
       case 'heading': {
         const id = nextId();
@@ -59,7 +70,7 @@ export function compileRenderUiToA2ui(input: RenderUIInput, context: CompileRend
           value: { path: `metrics.${id}.value` },
           ...(section.change ? { change: section.change } : {}),
         });
-        children.push(id);
+        metrics.push(id);
         break;
       }
       case 'table': {
@@ -95,6 +106,8 @@ export function compileRenderUiToA2ui(input: RenderUIInput, context: CompileRend
       }
     }
   }
+
+  flushMetrics();
 
   // Keep each container within the catalog child budget, including large reports.
   const rootChildren = children.length <= 20 ? children : [];

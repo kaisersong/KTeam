@@ -192,11 +192,13 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 8,
     background: 'var(--c-bg-card)',
     padding: '12px 14px',
-    minWidth: 140,
+    flex: '1 1 130px',
+    minWidth: 0,
+    overflowWrap: 'anywhere',
   },
   metricLabel: {
     fontSize: 12,
-    color: 'var(--c-text-tertiary)',
+    color: 'var(--c-text-tertiary, var(--c-text-secondary))',
     marginBottom: 4,
   },
   metricValue: {
@@ -207,7 +209,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   metricChange: {
     fontSize: 12,
-    color: 'var(--c-status-success-text, var(--c-accent))',
+    color: 'var(--c-text-secondary)',
     marginTop: 5,
   },
   tableWrap: {
