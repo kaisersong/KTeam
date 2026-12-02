@@ -1,3 +1,4 @@
+import type {TeamRolesState} from '../../../src/service/team-roles';
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
 import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
 import type {SpaceSettings} from '../../../src/service/kteam-space';
@@ -54,7 +55,7 @@ export interface KTeamAPI {
  assistantWorkbench():Promise<any>;locateAttention(input:{id:string;expectedRevision:number;expectedHash?:string}):Promise<any>;
  trialRoutine(input:{roomId:string;id:string;expectedRevision:number;requestId:string;mode?:'read-only'}):Promise<{jobId:string;reused:boolean}>;
  pauseRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;routines(roomId:string):Promise<any>;saveRoutine(input:any):Promise<any>;removeRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;
- teamRoles(roomId:string):Promise<any>;ensureTeamRoles(input:{roomId:string;force?:boolean}):Promise<any>;assignTeamCoordinator(input:{roomId:string;coordinatorBotId:string;expectedRevision:number;requestId:string}):Promise<any>;
+ teamRoles(roomId:string):Promise<{roles:TeamRolesState|null}>;ensureTeamRoles(input:{roomId:string;force?:boolean}):Promise<any>;assignTeamCoordinator(input:{roomId:string;coordinatorBotId:string;expectedRevision:number;requestId:string}):Promise<{roles:TeamRolesState}>;
  skillLearning(input:{botId:string;roomId?:string}):Promise<any>;saveLearnedSkill(input:any):Promise<any>;undoLearnedSkill(input:any):Promise<any>;dismissLearnedSkill(input:any):Promise<any>;
  botCapabilities(input:string|{botId:string;roomId:string}):Promise<any>;previewBotSkill(input:any):Promise<any>;pinBotSkill(input:any):Promise<any>;saveBotSkills(input:{botId:string;expectedRevision:number;disabledSkills:string[]}):Promise<any>;botFollowups(input:string|{botId:string;roomId:string}):Promise<any>;cancelBotFollowup(input:{botId:string;id:string;expectedRevision:number}):Promise<any>;
  recoverWork(input:{roomId:string;jobId:string;requestId:string}):Promise<any>;
