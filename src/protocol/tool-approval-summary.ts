@@ -4,7 +4,10 @@ export const mixedInspectionWarning = '这条命令包含检查和删除。允�
 export function applicationApprovalLabel(appName:unknown){
  return '允许本次工作操作'+(typeof appName==='string'&&appName.trim()?' '+appName:'此应用');
 }
-export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean;windowAppScope?:boolean;windowAppName?:unknown;applicationGrant?:boolean}){
+export function fileOperationLabel(operation:unknown){
+ return operation==='delete'?'删除文件':'覆盖文件';
+}
+export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;windowScope?:boolean;windowAppScope?:boolean;windowAppName?:unknown;applicationGrant?:boolean;fileGrant?:unknown}){
  if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};
  if(approval.status==='expired')return {title:'确认已过期',detail:'可以从工作记录查看当前状态。'};
  if(approval.cancelledBeforeExecution||approval.status==='cancelled')return {title:'操作已取消',detail:'原请求已关闭。'};
@@ -14,6 +17,12 @@ export function approvalReceiptSummary(approval:{status?:string;execution?:strin
   if(approval.execution==='failed')return {title:'执行失败',detail:savedApplication};
   if(approval.execution==='completed')return {title:'已完成',detail:savedApplication};
   if(!approval.execution||approval.execution==='allowed')return {title:'已长期允许此应用',detail:'此成员在之后的工作中也可以操作此应用。'};
+ }
+ if(approval.fileGrant&&(approval.fileGrant==='overwrite'||approval.fileGrant==='delete')){
+  const detail='已保存此文件的'+(approval.fileGrant==='delete'?'删除':'覆盖')+'授权。可在设置中撤销。';
+  if(approval.execution==='failed')return {title:'执行失败',detail};
+  if(approval.execution==='completed')return {title:'已完成',detail};
+  if(!approval.execution||approval.execution==='allowed')return {title:'已长期允许'+fileOperationLabel(approval.fileGrant),detail};
  }
  if(approval.execution==='completed')return {title:'已完成',detail:approval.windowAppScope?'已'+applicationApprovalLabel(approval.windowAppName)+'。':approval.windowScope?'已授权本次工作查看、点击和滚动此窗口。':'执行结果已记录。'};
  if(approval.execution==='failed')return {title:'执行失败',detail:'请在工作记录查看结果。'};

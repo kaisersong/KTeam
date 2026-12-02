@@ -1,5 +1,7 @@
 import {computerInventoryQuery,computerScreenshotDestination,computerUseInputSchema,computerUseTool,computerWindowTarget} from '../service/tool-approval-policy.js';
 import {saveComputerScreenshot} from './computer-screenshot-export.js';
+import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../service/file-mutation-approval.js';
+import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
 import {prepareReadOnlyShellExecution,fixedReadOnlyShellExecutors,readOnlyDirectoryListingsAllowed,readOnlyNetworkAllowed,readOnlyShell} from '../service/read-only-shell.js';
 import {defaultMessageChannelPrompt,prepareYzjCard} from './message-channel.js';
@@ -112,6 +114,15 @@ export async function createHarness(input:HarnessContext){
     if(!readOnlyDirectoryListingsAllowed(command,effective,target=>!sensitiveFileInvocation(core,'read',{file_path:target},effective)))return 'deny';
     if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return 'prompt';
    }
+   if(scope){
+    const mutation=fileMutationTarget(core,name,normalized,effective);
+    if(mutation){
+     const file={file_path:mutation.path};
+     if(!toolPolicy.permits('write',file,effective)||!toolPolicy.sandbox.checkPath(mutation.path).allowed||
+        await super.check('write',file)==='deny')return 'deny';
+     if(input.permissions!.store.findFile(scope.botId,mutation))return 'allow';
+    }
+   }
    if(name==='bash'&&scope&&input.permissions!.store.findCommand(scope,normalized,core))return 'allow';
    if(workspaceAllows(name,normalized,effective))return 'allow';
    if(name==='bash'&&terminalRequiresConfirmation(core,String(normalized.command??'')))return 'prompt';
@@ -154,6 +165,12 @@ export async function createHarness(input:HarnessContext){
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
   // Keep approved window actions on the driver's explicit window route.
   const screenshotDestination=name===computerUseTool?computerScreenshotDestination(args,toolCwd):undefined;
+  const removalCwd=name==='bash'?harnessWorkspace(String(args.workdir)):undefined;
+  const singleRemoval=removalCwd&&singleRemovalInWorkspace(args,removalCwd);
+  const overwrite=name==='write'||name==='edit'?fileMutationTarget(core,name,args,toolCwd):undefined;
+  const assertOverwrite=()=>{
+   if(overwrite&&!sameFileMutation(overwrite,fileMutationTarget(core,name,args,toolCwd)))throw new KTeamError('tool_file_changed',409);
+  };
   const assertScreenshotPath=(destination:string)=>{
    const file={file_path:destination};
    toolPolicy.assertFile('write',file,toolCwd);
@@ -183,7 +200,28 @@ export async function createHarness(input:HarnessContext){
     }
     if(name==='bash'&&fact.toolName==='bash'&&fact.factKind==='command_result')input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(fact.exitCode)?fact.exitCode:null});
     context?.runtimeFactSink?.emit(fact);}}};if((toolPolicy.restricted||input.transientReadOnly)&&['glob','grep'].includes(name))bound=core.withSandboxSearchScope(bound,core.createSandboxEnforcer(toolPolicy.sandbox));if(name==='bash')bound={...bound,compoundPhase:{...context?.compoundPhase,executeIsolatedCommand:async(command:any,assertPermission:()=>void)=>{await guard();assertPermission();let owned:any,result;try{const invocation=shellInvocation(await prepareReadOnlyShellExecution(command.command,input.approvedProbeUrls??[]));await guard();assertPermission();if(!readOnlyDirectoryListingsAllowed(command.command,harnessWorkspace(command.workdir),target=>!sensitiveFileInvocation(core,'read',{file_path:target},command.workdir)))throw new KTeamError('tool_directory_changed',409);result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:nativeEnvironment(),signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
-   let result=input.scope&&['install_skill','uninstall_skill'].includes(name)?await withSkillMutation(input.scope,async()=>{await guard();return tool.execute(args,bound);}):input.sendMailIntent&&['send_mail','send_connected_mail'].includes(name)?await input.sendMailIntent(name,args,normalized=>tool.execute(normalized,bound)):input.deliverArtifact&&['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)?await input.deliverArtifact(name,args,staged=>tool.execute(staged,bound)):screenshotDestination?await saveComputerScreenshot(screenshotDestination,staged=>tool.execute({...args,action:'capture',screenshot_out_file:staged},bound),async()=>{await guard();signal.throwIfAborted();assertScreenshotPath(screenshotDestination);}):await tool.execute(args,bound);if(input.scope&&['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)){const value=JSON.parse(result);if(value.success===true){file=captureGeneratedFile(String(args.output_path),input.scope.root,input.scope.roomId);input.onFileEffect?.({id:eventId,name,state:'committed',file,finishedAt:new Date().toISOString()});}}if(name==='render_ui'){const ack=JSON.parse(result);if(ack.ok)result=JSON.stringify({...ack,delivery:prepareYzjCard(core.assertRenderUiInput(args))});}await guard();signal.throwIfAborted();let card; if(name==='render_ui'&&bindingRoot){const value=JSON.parse(result);if(value.ok&&typeof value.artifactPath==='string'){const size=statSync(value.artifactPath).size;if(size>512*1024)throw new KTeamError('artifact_too_large');card={artifactId:value.artifactId,title:value.title,content:readFileSync(value.artifactPath,'utf8')};}}if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'completed',...(file?{file}:{}),...(card?{card}:{}),...(name==='read_connected_obsidian'?{}:{result:textPrefix(core.redactSecrets(typeof result==='string'?result:JSON.stringify(result)).text,2000)}),finishedAt:new Date().toISOString()});return result;
+   if(overwrite){
+    const assertPermission=bound.assertPermissionApproval;
+    bound={...bound,assertPermissionApproval:()=>{assertPermission?.();assertOverwrite();}};
+   }
+   const execute=async()=>{
+    if(singleRemoval&&removalCwd){
+     await guard();
+     const target=fileMutationTarget(core,name,args,removalCwd);
+     if(!target)throw new KTeamError('tool_file_changed',409);
+     toolPolicy.assertFile('write',{file_path:target.path},removalCwd);
+     signal.throwIfAborted();
+     bound.assertPermissionApproval?.();
+     const removed=removeOneWorkspaceFile(target);
+     input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:removed.code});
+     if(bound.toolInvocationId)bound.runtimeFactSink.emit({factKind:'command_result',toolName:'bash',invocationId:bound.toolInvocationId,exitCode:removed.code});
+     return removed.text;
+    }
+    if(screenshotDestination)return saveComputerScreenshot(screenshotDestination,staged=>tool.execute({...args,action:'capture',screenshot_out_file:staged},bound),async()=>{await guard();signal.throwIfAborted();assertScreenshotPath(screenshotDestination);});
+    assertOverwrite();
+    return tool.execute(args,bound);
+   };
+   let result=input.scope&&['install_skill','uninstall_skill'].includes(name)?await withSkillMutation(input.scope,async()=>{await guard();return execute();}):input.sendMailIntent&&['send_mail','send_connected_mail'].includes(name)?await input.sendMailIntent(name,args,normalized=>tool.execute(normalized,bound)):input.deliverArtifact&&['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)?await input.deliverArtifact(name,args,staged=>tool.execute(staged,bound)):await execute();if(input.scope&&['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)){const value=JSON.parse(result);if(value.success===true){file=captureGeneratedFile(String(args.output_path),input.scope.root,input.scope.roomId);input.onFileEffect?.({id:eventId,name,state:'committed',file,finishedAt:new Date().toISOString()});}}if(name==='render_ui'){const ack=JSON.parse(result);if(ack.ok)result=JSON.stringify({...ack,delivery:prepareYzjCard(core.assertRenderUiInput(args))});}await guard();signal.throwIfAborted();let card; if(name==='render_ui'&&bindingRoot){const value=JSON.parse(result);if(value.ok&&typeof value.artifactPath==='string'){const size=statSync(value.artifactPath).size;if(size>512*1024)throw new KTeamError('artifact_too_large');card={artifactId:value.artifactId,title:value.title,content:readFileSync(value.artifactPath,'utf8')};}}if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'completed',...(file?{file}:{}),...(card?{card}:{}),...(name==='read_connected_obsidian'?{}:{result:textPrefix(core.redactSecrets(typeof result==='string'?result:JSON.stringify(result)).text,2000)}),finishedAt:new Date().toISOString()});return result;
   }catch(error){if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'failed',code:error instanceof KTeamError?error.code:'tool_execution_failed',finishedAt:new Date().toISOString()});throw error;} }};boundSet.add(wrapped);return wrapped;};
  const tools=native.filter((tool:any)=>!integrations.tools.disabled.includes(tool.definition.name)&&(!input.transientReadOnly||observationToolAllowed(tool.definition.name))&&(!input.discussionOnly||discussionToolAllowed(tool.definition.name))).map((tool:any)=>bind(tool)),toolNames=[...new Set<string>(tools.flatMap((t:any)=>[t.definition.name,...(t.companionTools??[]).map((c:any)=>c.definition.name)]).concat('tool_search'))];
  const onPromptForCwd=async(base:string,name:string,args:Record<string,unknown>,meta?:any)=>{await guard();const approved=await input.onPrompt?.(name,normalize(name,args,base),{requireFreshApproval:input.recoveryReview===true,cwd:name==='bash'?harnessWorkspace(String(normalize(name,args,base).workdir)):base,permissionFingerprint,assertCurrent:guard,permissionRevision:permissionManagerForCwd(base).getRevision(),invocationId:meta?.context?.toolInvocationId})??false;await guard();return approved;};

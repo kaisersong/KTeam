@@ -1,4 +1,5 @@
 import {computerUseTool,type ApplicationSigningIdentity} from './tool-approval-policy.js';
+import type {FileMutation,FileOperation} from './file-mutation-approval.js';
 import {toolDirectoryAccesses} from './tool-access.js';
 import {commandAccess,commandAccessCurrent,type CommandAccess} from './terminal-access.js';
 import {terminalRequiresConfirmation} from './terminal-permissions.js';
@@ -9,6 +10,7 @@ import {TeamStore} from './team-store.js';
 import {KTeamError,record,fields,text} from '../errors.js';
 export type PermissionScope={botId:string;cwd:string;bindingRevision?:number};
 type ApplicationGrant=ApplicationSigningIdentity&{id:string;kind:'application';botId:string;appName?:string;toolName:string;createdAt:string;revokedAt?:string};
+type FileGrant={id:string;kind:'file';botId:string;path:string;operation:FileOperation;parent:FileMutation['parent'];toolName:string;createdAt:string;revokedAt?:string};
 export function persistentToolEligible(core:any,name:string,input:Record<string,unknown>){return name!==computerUseTool&&!sensitiveFileInvocation(core,name,input,String(input.workdir??process.cwd()))&&!['export_redacted_evidence','backup_database','send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name)&&!core.isSensitiveToolInvocation(name,input)&&!(name==='bash'&&terminalRequiresConfirmation(core,String(input.command??'')));}
 /** Human grants only: creation is private to the live approval decision path. */
 export class ToolPermissions{
@@ -55,17 +57,38 @@ export class ToolPermissions{
   this.store.setState(this.applicationKey(botId,identity.bundleId),grant);
   return grant;
  }
+ private fileKey(botId:string,operation:FileOperation,path:string){return 'tool-file-permission:'+createHash('sha256').update(JSON.stringify([botId,operation,path])).digest('hex');}
+ findFile(botId:string,file:FileMutation){
+  const grant=this.store.state<FileGrant>(this.fileKey(botId,file.operation,file.path));
+  return grant&&!grant.revokedAt&&grant.parent.path===file.parent.path&&
+   grant.parent.dev===file.parent.dev&&grant.parent.ino===file.parent.ino?grant:undefined;
+ }
+ rememberFile(botId:string,file:FileMutation){
+  const old=this.findFile(botId,file);
+  if(old)return old;
+  const {operation,path,parent}=file;
+  const grant:FileGrant={id:randomUUID(),botId,kind:'file',toolName:'files',operation,path,parent,createdAt:new Date().toISOString()};
+  this.store.setState(this.fileKey(botId,operation,path),grant);
+  return grant;
+ }
 
- list(){return [...this.store.stateEntries('tool-permission:'),...this.store.stateEntries('tool-directory-permission:'),...this.store.stateEntries('tool-command-permission:'),...this.store.stateEntries('tool-application-permission:')].map(row=>row.value).filter(v=>v&&!v.revokedAt);}
+ list(){return [...this.store.stateEntries('tool-permission:'),...this.store.stateEntries('tool-directory-permission:'),...this.store.stateEntries('tool-command-permission:'),...this.store.stateEntries('tool-application-permission:'),...this.store.stateEntries('tool-file-permission:')].map(row=>row.value).filter(v=>v&&!v.revokedAt);}
  revoke(value:unknown){
   const input=record(value);fields(input,['id']);const id=text(input.id,'permission_id');
   const grant=this.list().find(v=>v.id===id);
   if(!grant)throw new KTeamError('tool_permission_changed',409);
   const scope={...grant,bindingRevision:grant.bindingRevision??undefined};
-  const key=grant.kind==='application'?this.applicationKey(scope.botId,grant.bundleId):grant.kind==='directory'?this.directoryKey(scope,grant.directory):grant.kind==='command'?this.commandKey(scope,grant.access):this.key(scope,grant.toolName);
+  let key:string;
+  switch(grant.kind){
+   case 'application':key=this.applicationKey(scope.botId,grant.bundleId);break;
+   case 'file':key=this.fileKey(scope.botId,grant.operation,grant.path);break;
+   case 'directory':key=this.directoryKey(scope,grant.directory);break;
+   case 'command':key=this.commandKey(scope,grant.access);break;
+   default:key=this.key(scope,grant.toolName);
+  }
   this.store.transaction(()=>{
    this.store.setState(key,{...grant,revokedAt:new Date().toISOString()});
-   if(grant.kind!=='application'){
+   if(grant.kind!=='application'&&grant.kind!=='file'){
     const epoch=grant.kind==='directory'?this.directoryEpoch(scope):this.epochKey(scope);
     this.store.setState(epoch,(this.store.state<number>(epoch)??0)+1);
    }

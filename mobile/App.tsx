@@ -119,7 +119,7 @@ import {
 } from "../src/protocol/mobile-message-cache";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
-import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
+import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
 import { acceptPairing } from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
@@ -2273,7 +2273,7 @@ function AppBody() {
             const card = mobileApprovalCard(a);
             const allowDecision=card.decisions.find(decision=>decision!=="deny");
             const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
-            const target=a.canAllowWindow===true?a.windowAppName:description.target;
+            const target=a.fileMutation?.path??(a.canAllowWindow===true?a.windowAppName:description.target);
             return (
             <View
               key={a.id}
@@ -2283,7 +2283,7 @@ function AppBody() {
               ]}
             >
               <Text style={[s.title, { color: colors.text }]}>
-                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{description.summary}
+                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{a.fileMutation?fileOperationLabel(a.fileMutation.operation):description.summary}
               </Text>
               {target && <Text style={{color:colors.muted}}>{target}</Text>}
               {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{change}</Text>}

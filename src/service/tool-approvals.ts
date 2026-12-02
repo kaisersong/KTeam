@@ -2,6 +2,7 @@ import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
+import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {createHarness} from '../runtime/harness.js';
 import {terminalConfirmation} from './terminal-permissions.js';
 import {toolDirectoryAccesses} from './tool-access.js';
@@ -57,10 +58,12 @@ export class ToolApprovals{
  setDurableGuard(guard:(approval:any)=>Promise<void>){this.durableGuard=guard;}
  constructor(private store:TeamStore,private readonly windowApplication=computerWindowApplication,private readonly applicationSigning=computerApplicationSigning){this.permissions=new ToolPermissions(store);for(const old of store.operationsWithPrefix('tool-approval:').filter(v=>v.status==='pending'&&!v.durable))store.saveOperation({...old,status:'cancelled',reason:'host_restarted',cancelledAt:Date.now()},old.revision);}
  private access(core:any,scope:any,name:string,input:Record<string,unknown>,fresh=false){
+  const fileMutation=typeof scope.cwd==='string'&&!core.isSensitiveToolInvocation(name,input)?fileMutationTarget(core,name,input,scope.cwd):undefined;
   const verified=name==='bash'&&process.platform!=='win32'&&typeof input.command==='string'
    ?postWriteVerification(input.command,core.parseCommandSegments):undefined;
   const inspected=verified?{...input,command:verified.join('; ')}:input;
-  const accesses=typeof scope.cwd==='string'?toolDirectoryAccesses(core,name,input,scope.cwd):[],command=typeof scope.cwd==='string'&&name==='bash'&&!accesses.length?commandAccess(core,String(input.command??''),scope.cwd):undefined;const inspection=inspectOperation(name,inspected,String(scope.cwd??''));inspection.facts=inspection.facts.map(f=>({...f,target:core.redactSecrets(f.target).text}));const trigger=name==='bash'?terminalConfirmation(core,String(input.command??'')):undefined,computer=name===computerUseTool,unscopedProbe=name==='bash'&&!readOnlyNetworkAllowed(String(input.command??''),[]),highRisk=computer||unscopedProbe||!!trigger||!!verified||inspection.mixedInspection,terminalTrigger=trigger?.segment?core.redactSecrets(trigger.segment).text.slice(0,600):undefined,sensitive=core.isSensitiveToolInvocation(name,input),riskTags=sensitive?['sensitive-access']:computer?['computer-operation']:unscopedProbe?['network-target']:highRisk?['terminal-confirmation']:accesses.length?['directory-access']:command?['command-access']:['tool-access'];const reason=sensitive?'此操作涉及敏感位置或信息，需要单独确认。':trigger?trigger.reason+'，需要单独确认。':verified?'命令包含文件清理，只能单次确认。':computer?'此动作可能读取窗口内容或改变界面，需要本次确认。':unscopedProbe?'请核对本次网络探测的目标。':fresh?'这次操作需要核对当前目标和权限。':accesses.length?'此成员的长期目录授权尚未覆盖这次操作。':command?'此成员尚未长期获准执行这条完整命令。':'此工具操作尚未获得授权。';return {reason,riskTags,terminalTrigger,operationFacts:inspection.facts,inspectionRequired:!verified&&inspection.mixedInspection,directory:accesses[0]?.directory,directories:accesses.map(access=>access.directory),directoryAccess:accesses[0],directoryAccesses:accesses,directoryOperations:'routine',highRisk,commandAccess:command,canAlways:!highRisk&&!sensitive&&typeof scope.cwd==='string'&&(name==='bash'?!!accesses.length||!!command||(!fresh&&persistentToolEligible(core,name,input)):persistentToolEligible(core,name,input))};}
+  const accesses=typeof scope.cwd==='string'?toolDirectoryAccesses(core,name,input,scope.cwd):[],command=typeof scope.cwd==='string'&&name==='bash'&&!accesses.length?commandAccess(core,String(input.command??''),scope.cwd):undefined;const inspection=inspectOperation(name,inspected,String(scope.cwd??''));inspection.facts=inspection.facts.map(f=>({...f,target:core.redactSecrets(f.target).text}));const trigger=name==='bash'?terminalConfirmation(core,String(input.command??'')):undefined,computer=name===computerUseTool,unscopedProbe=name==='bash'&&!readOnlyNetworkAllowed(String(input.command??''),[]),highRisk=computer||unscopedProbe||!!trigger||!!verified||inspection.mixedInspection,terminalTrigger=trigger?.segment?core.redactSecrets(trigger.segment).text.slice(0,600):undefined,sensitive=core.isSensitiveToolInvocation(name,input),riskTags=sensitive?['sensitive-access']:computer?['computer-operation']:unscopedProbe?['network-target']:highRisk?['terminal-confirmation']:accesses.length?['directory-access']:command?['command-access']:['tool-access'];const reason=sensitive?'此操作涉及敏感位置或信息，需要单独确认。':trigger?trigger.reason+'，需要单独确认。':verified?'命令包含文件清理，只能单次确认。':computer?'此动作可能读取窗口内容或改变界面，需要本次确认。':unscopedProbe?'请核对本次网络探测的目标。':fresh?'这次操作需要核对当前目标和权限。':accesses.length?'此成员的长期目录授权尚未覆盖这次操作。':command?'此成员尚未长期获准执行这条完整命令。':'此工具操作尚未获得授权。';return {reason,riskTags,terminalTrigger,operationFacts:inspection.facts,inspectionRequired:!verified&&inspection.mixedInspection,directory:accesses[0]?.directory,directories:accesses.map(access=>access.directory),directoryAccess:accesses[0],directoryAccesses:accesses,directoryOperations:'routine',highRisk,commandAccess:command,canAlways:!highRisk&&!sensitive&&typeof scope.cwd==='string'&&(name==='bash'?!!accesses.length||!!command||(!fresh&&persistentToolEligible(core,name,input)):persistentToolEligible(core,name,input)),
+   ...(fileMutation?{fileMutation,directory:undefined,directories:undefined,canAlways:false,reason:fileMutation.operation==='delete'?'请确认删除此文件。':'请确认覆盖此文件的内容。'}:{})};}
  private windowApproval(scope:any,input:Record<string,unknown>,facts:any,state='running',legacyWindow=false):WindowApproval|undefined{
   const target=computerWindowTarget(input,scope.cwd);
   if(!target)return;
@@ -146,6 +149,12 @@ export class ToolApprovals{
   if(!prior.directoryAccess||!directoryAccessCurrent(prior.directoryAccess))throw new KTeamError('tool_directory_changed',409);
   if(prior.resource.version!==fileVersion(prior.resource.target)?.version)throw new KTeamError('tool_approval_changed',409);
  }
+ private assertFileMutation(core:any,prior:any){
+  if(!prior.fileMutation)return;
+  const current=fileMutationTarget(core,prior.toolName,prior.input,prior.cwd);
+  if(!sameFileMutation(prior.fileMutation,current))throw new KTeamError('tool_file_changed',409);
+  return current;
+ }
  private async mailChange(name:string,input:Record<string,unknown>){
   if(name!=='send_connected_mail'||!this.mailAuthority)return {};
   const id=input.accountId;
@@ -174,13 +183,13 @@ export class ToolApprovals{
    throw new KTeamError('tool_approval_changed',409);
   if(approval.approvalDevice)this.assertApprovalDevice?.(approval.approvalDevice);
  }
- list(roomId?:string){const rows=[...this.pending.values()].filter(p=>this.store.operation(p.record.id)?.status==='pending').map(p=>p.record).concat(this.store.operationsWithPrefix('tool-approval:').filter(p=>p.durable&&typeof p.handoffId==='string'&&p.status==='pending'&&p.expiresAt>Date.now()&&['waiting','running'].includes(this.store.job(p.jobId)?.state)&&!['cancelled','failed','unknown'].includes(this.store.operation(p.handoffId)?.status))).filter(p=>!roomId||(p.displayRoomId??p.roomId)===roomId).map(({id,roomId,displayRoomId,botId,jobId,toolName,display,hash,expiresAt,status,cwd,canAlways,directory,directories,directoryOperations,highRisk,reason,riskTags,terminalTrigger,commandAccess,bindingRevision,operationFacts,inspectionRequired,directoryGroupScope,change,windowApproval,windowAppName,windowAppScope,applicationSigning})=>({id,roomId:displayRoomId??roomId,sourceRoomId:roomId,botId,jobId,toolName,display,hash,expiresAt,status,cwd,canAlways,directory,directories,directoryOperations,highRisk,reason,riskTags,terminalTrigger,commandScoped:!!commandAccess,bindingRevision,operationFacts:visibleOperationFacts(toolName,display,cwd,inspectionRequired,operationFacts),inspectionRequired,directoryGroupScope,change,canAllowWindow:!!windowApproval,windowAppName,windowAppScope,canAlwaysApplication:!!applicationSigning,pendingOperationCount:1,relatedApprovalIds:[] as string[]}));const groups=new Map<string,typeof rows[number]>();return rows.filter(row=>{if(!row.directory)return true;const key=this.directoryGroup(row),prior=groups.get(key);if(prior){prior.pendingOperationCount++;prior.relatedApprovalIds.push(row.id);return false;}groups.set(key,row);return true;});}
+ list(roomId?:string){const rows=[...this.pending.values()].filter(p=>this.store.operation(p.record.id)?.status==='pending').map(p=>p.record).concat(this.store.operationsWithPrefix('tool-approval:').filter(p=>p.durable&&typeof p.handoffId==='string'&&p.status==='pending'&&p.expiresAt>Date.now()&&['waiting','running'].includes(this.store.job(p.jobId)?.state)&&!['cancelled','failed','unknown'].includes(this.store.operation(p.handoffId)?.status))).filter(p=>!roomId||(p.displayRoomId??p.roomId)===roomId).map(({id,roomId,displayRoomId,botId,jobId,toolName,display,hash,expiresAt,status,cwd,canAlways,directory,directories,directoryOperations,highRisk,reason,riskTags,terminalTrigger,commandAccess,bindingRevision,operationFacts,inspectionRequired,directoryGroupScope,change,windowApproval,windowAppName,windowAppScope,applicationSigning,fileMutation})=>({id,roomId:displayRoomId??roomId,sourceRoomId:roomId,botId,jobId,toolName,display,hash,expiresAt,status,cwd,canAlways,directory,directories,directoryOperations,highRisk,reason,riskTags,terminalTrigger,commandScoped:!!commandAccess,bindingRevision,operationFacts:visibleOperationFacts(toolName,display,cwd,inspectionRequired,operationFacts),inspectionRequired,directoryGroupScope,change,canAllowWindow:!!windowApproval,windowAppName,windowAppScope,canAlwaysApplication:!!applicationSigning,fileMutation:fileMutation?{operation:fileMutation.operation,path:fileMutation.path}:undefined,pendingOperationCount:1,relatedApprovalIds:[] as string[]}));const groups=new Map<string,typeof rows[number]>();return rows.filter(row=>{if(!row.directory)return true;const key=this.directoryGroup(row),prior=groups.get(key);if(prior){prior.pendingOperationCount++;prior.relatedApprovalIds.push(row.id);return false;}groups.set(key,row);return true;});}
  /** Recent cancelled/expired approvals for visibility only; never feeds decisions or reminders. */
  recent(roomId?:string,limit=20,includeDecisions=false){
   const now=Date.now();
   return this.store.operationsWithPrefix('tool-approval:').flatMap(p=>{
    if(roomId&&(p.displayRoomId??p.roomId)!==roomId)return [];
-   const humanDecision=Number.isFinite(p.decidedAt)&&['allow_once','allow_window','allow_application','allow_always','allow_directory','allow_directory_routine','deny'].includes(p.decision);
+   const humanDecision=Number.isFinite(p.decidedAt)&&['allow_once','allow_window','allow_application','allow_file','allow_always','allow_directory','allow_directory_routine','deny'].includes(p.decision);
    const policyDecision=p.decision==='policy_allow'&&typeof p.policyReconciledAt==='string';
    const decided=includeDecisions&&(humanDecision||policyDecision);
    const expired=p.status==='pending'&&p.durable&&p.expiresAt<=now;
@@ -194,7 +203,7 @@ export class ToolApprovals{
     cancelledBeforeExecution:decided&&p.status==='cancelled',
     ...(decided&&p.decision!=='deny'?{execution:p.status==='executing'&&job&&!['running','waiting'].includes(job.state)?'unknown':p.status==='completed'?(p.executionResult??'recorded'):p.status,
      policyAllowed:p.decision==='policy_allow'||undefined,windowScope:p.decision==='allow_window'||undefined,
-     windowAppScope:p.decision==='allow_window'&&!!approvedApplication(p.windowApproval)||undefined,applicationGrant:p.decision==='allow_application'||undefined,windowAppName:p.windowAppName}:{}),reason:p.reason??(expired?'expired':undefined),cwd:p.cwd,
+     windowAppScope:p.decision==='allow_window'&&!!approvedApplication(p.windowApproval)||undefined,applicationGrant:p.decision==='allow_application'||undefined,fileGrant:p.decision==='allow_file'?p.fileMutation?.operation:undefined,windowAppName:p.windowAppName}:{}),reason:p.reason??(expired?'expired':undefined),cwd:p.cwd,
     directory:p.directory,createdAt:p.createdAt,cancelledAt:decided?undefined:time,decidedAt:decided?time:undefined,expiresAt:p.expiresAt}];
   }).sort((a,b)=>(b.decidedAt??b.cancelledAt??0)-(a.decidedAt??a.cancelledAt??0)).slice(0,limit);
  }
@@ -233,10 +242,15 @@ export class ToolApprovals{
  async decide(value:unknown,assertReviewer:()=>void=()=>{},approvalDevice?:ApprovalDevice):Promise<{ok:true;status:string;reused?:boolean}>{
   assertReviewer();
   if(this.store.workPaused())throw new KTeamError('team_paused',409);
-  const input=record(value);fields(input,['id','expectedHash','decision','applyToGroup']);if(input.applyToGroup!==undefined&&typeof input.applyToGroup!=='boolean')throw new KTeamError('invalid_input');const applyToGroup=input.applyToGroup===true;const id=text(input.id,'approval_id'),hash=text(input.expectedHash,'expected_hash');if(!['allow_once','allow_window','allow_application','allow_always','allow_directory','allow_directory_routine','deny'].includes(String(input.decision)))throw new KTeamError('invalid_input');const prior=this.store.operation(id);if(!id.startsWith('tool-approval:')||!prior||prior.hash!==hash)throw new KTeamError('tool_approval_changed',409);if(applyToGroup&&(!prior.directoryGroupScope||!['allow_directory','allow_directory_routine'].includes(String(input.decision))))throw new KTeamError('invalid_input');if(prior.status!=='pending'){const reused=this.reusedDecision(prior,input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}const current=this.pending.get(id)??(prior.durable&&this.durableGuard?{record:prior,assertCurrent:async()=>{await this.validateDurablePolicy(prior);await this.durableGuard!(prior);},resolve:(_allowed:boolean)=>{}}:undefined);if(!current||prior.expiresAt<=Date.now()||this.closed)throw new KTeamError('tool_approval_expired',409);try{await current.assertCurrent();if(input.decision!=='deny')await this.assertMailAuthority(prior);}catch(error){if(error instanceof KTeamError&&[403,409].includes(error.status)){const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason:'scope_changed',cancelledAt:Date.now()},actual.revision);current.resolve(false);}throw error;}if((!prior.durable&&this.pending.get(id)!==current)||this.store.operation(id)?.revision!==prior.revision||this.closed||Date.now()>=prior.expiresAt){const reused=this.reusedDecision(this.store.operation(id),input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}const access=prior.durable?prior.directoryAccess:('directoryAccess' in current?current.directoryAccess:undefined);const accesses=prior.directoryAccesses??(access?[access]:[]);if(input.decision!=='deny'&&prior.commandAccess&&!commandAccessCurrent(prior.commandAccess)){this.store.saveOperation({...prior,status:'cancelled',reason:'tool_command_changed',cancelledAt:Date.now()},prior.revision);current.resolve(false);throw new KTeamError('tool_command_changed',409);}if(input.decision!=='deny'&&input.decision!=='allow_once'&&input.decision!=='allow_window'&&input.decision!=='allow_application'&&(prior.highRisk||prior.inspectionRequired||prior.toolName===computerUseTool||prior.toolName==='bash'&&!readOnlyNetworkAllowed(String(prior.input?.command??''),[])))throw new KTeamError('tool_permission_once_required',409);if(['allow_directory','allow_directory_routine'].includes(String(input.decision))&&(!accesses.length||accesses.some((access:DirectoryAccess)=>!directoryAccessCurrent(access))))throw new KTeamError('tool_directory_changed',409);const targets=applyToGroup?await this.assertGroup(prior):[{botId:prior.botId,bindingRevision:prior.bindingRevision}];if(this.store.operation(id)?.revision!==prior.revision||this.closed||Date.now()>=prior.expiresAt){const reused=this.reusedDecision(this.store.operation(id),input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}
+  const input=record(value);fields(input,['id','expectedHash','decision','applyToGroup']);if(input.applyToGroup!==undefined&&typeof input.applyToGroup!=='boolean')throw new KTeamError('invalid_input');const applyToGroup=input.applyToGroup===true;const id=text(input.id,'approval_id'),hash=text(input.expectedHash,'expected_hash');if(!['allow_once','allow_window','allow_application','allow_file','allow_always','allow_directory','allow_directory_routine','deny'].includes(String(input.decision)))throw new KTeamError('invalid_input');const prior=this.store.operation(id);if(!id.startsWith('tool-approval:')||!prior||prior.hash!==hash)throw new KTeamError('tool_approval_changed',409);if(applyToGroup&&(!prior.directoryGroupScope||!['allow_directory','allow_directory_routine'].includes(String(input.decision))))throw new KTeamError('invalid_input');if(prior.status!=='pending'){const reused=this.reusedDecision(prior,input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}const current=this.pending.get(id)??(prior.durable&&this.durableGuard?{record:prior,assertCurrent:async()=>{await this.validateDurablePolicy(prior);await this.durableGuard!(prior);},resolve:(_allowed:boolean)=>{}}:undefined);if(!current||prior.expiresAt<=Date.now()||this.closed)throw new KTeamError('tool_approval_expired',409);try{await current.assertCurrent();if(input.decision!=='deny')await this.assertMailAuthority(prior);}catch(error){if(error instanceof KTeamError&&[403,409].includes(error.status)){const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason:'scope_changed',cancelledAt:Date.now()},actual.revision);current.resolve(false);}throw error;}if((!prior.durable&&this.pending.get(id)!==current)||this.store.operation(id)?.revision!==prior.revision||this.closed||Date.now()>=prior.expiresAt){const reused=this.reusedDecision(this.store.operation(id),input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}const access=prior.durable?prior.directoryAccess:('directoryAccess' in current?current.directoryAccess:undefined);const accesses=prior.directoryAccesses??(access?[access]:[]);if(input.decision!=='deny'&&prior.commandAccess&&!commandAccessCurrent(prior.commandAccess)){this.store.saveOperation({...prior,status:'cancelled',reason:'tool_command_changed',cancelledAt:Date.now()},prior.revision);current.resolve(false);throw new KTeamError('tool_command_changed',409);}if(input.decision!=='deny'&&input.decision!=='allow_once'&&input.decision!=='allow_window'&&input.decision!=='allow_application'&&input.decision!=='allow_file'&&(prior.highRisk||prior.inspectionRequired||prior.toolName===computerUseTool||prior.toolName==='bash'&&!readOnlyNetworkAllowed(String(prior.input?.command??''),[])))throw new KTeamError('tool_permission_once_required',409);if(['allow_directory','allow_directory_routine'].includes(String(input.decision))&&(prior.fileMutation||!accesses.length||accesses.some((access:DirectoryAccess)=>!directoryAccessCurrent(access))))throw new KTeamError('tool_directory_changed',409);const targets=applyToGroup?await this.assertGroup(prior):[{botId:prior.botId,bindingRevision:prior.bindingRevision}];if(this.store.operation(id)?.revision!==prior.revision||this.closed||Date.now()>=prior.expiresAt){const reused=this.reusedDecision(this.store.operation(id),input.decision,applyToGroup);if(reused)return reused;throw new KTeamError('tool_approval_expired',409);}
   assertReviewer();
   if(this.store.workPaused())throw new KTeamError('team_paused',409);
   if(input.decision!=='deny')this.assertFileVersion(prior);
+  if(input.decision!=='deny'&&prior.fileMutation)this.assertFileMutation(await sharedRuntime(),prior);
+  if(input.decision==='allow_file'){
+   if(approvalDevice)throw new KTeamError('mobile_approval_scope_forbidden',403);
+   if(!prior.fileMutation)throw new KTeamError('tool_permission_once_required',409);
+  }
   if(input.decision==='allow_window'||input.decision==='allow_application'){
    if(!prior.durable||prior.toolName!==computerUseTool||!prior.windowApproval)throw new KTeamError('tool_permission_once_required',409);
    this.assertWindowCurrent(prior.windowApproval);
@@ -251,8 +265,15 @@ export class ToolApprovals{
   }
   const allowed=input.decision!=='deny';
   const grantDirectory=['allow_directory','allow_directory_routine'].includes(String(input.decision));
+  assertReviewer();
+  if(this.store.operation(id)?.revision!==prior.revision||this.closed||this.store.workPaused()||Date.now()>=prior.expiresAt){
+   const reused=this.reusedDecision(this.store.operation(id),input.decision,applyToGroup);
+   if(reused)return reused;
+   throw new KTeamError('tool_approval_changed',409);
+  }
   this.store.transaction(()=>{
    const applicationGrant=applicationSigning?this.permissions.rememberApplication(prior.botId,applicationSigning,prior.windowAppName):undefined;
+   const fileGrant=input.decision==='allow_file'?this.permissions.rememberFile(prior.botId,prior.fileMutation):undefined;
    if(grantDirectory)for(const target of targets)for(const directory of accesses)
     this.permissions.rememberDirectory({botId:target.botId,cwd:prior.cwd,bindingRevision:target.bindingRevision},directory,input.decision==='allow_directory_routine'?'routine':'files');
    if(input.decision==='allow_always'){
@@ -262,12 +283,12 @@ export class ToolApprovals{
     else this.permissions.remember(scope,prior.toolName);
    }
    this.store.saveOperation({...prior,status:allowed?'allowed':'denied',decision:input.decision,decidedAt:Date.now(),approvalDevice,
-    applicationGrantId:applicationGrant?.id,applyToGroup,grantedBotIds:allowed&&grantDirectory?targets.map(target=>target.botId):undefined},prior.revision);
+    applicationGrantId:applicationGrant?.id,fileGrantId:fileGrant?.id,applyToGroup,grantedBotIds:allowed&&grantDirectory?targets.map(target=>target.botId):undefined},prior.revision);
    if(input.decision==='allow_window'&&prior.windowApproval&&approvedApplication(prior.windowApproval))
     this.rememberWindowApproval(prior.windowApproval,id);
   });
   current.resolve(allowed);
-  if(input.decision==='deny'&&access){
+  if(input.decision==='deny'&&access&&!prior.fileMutation){
    for(const other of [...this.pending.values()]){
     if(this.directoryGroup(other.record)!==this.directoryGroup(prior))continue;
     const actual=this.store.operation(other.record.id);
@@ -286,7 +307,7 @@ export class ToolApprovals{
     try{await this.decide({id:other.id,expectedHash:other.hash,decision:'allow_once'});}catch{/* Changed scope, policy or expired calls stay unapproved. */}
    }
   }
-  if(applicationSigning)await this.reconcilePendingPolicy().catch(()=>{/* The grant is already saved. */});
+  if(applicationSigning||input.decision==='allow_file')await this.reconcilePendingPolicy().catch(()=>{/* The grant is already saved. */});
   return {ok:true,status:allowed?'allowed':'denied'};
  }
  private async validateDurablePolicy(approval:any,readOnlyRuntimeUpgrade=false){
@@ -322,6 +343,9 @@ export class ToolApprovals{
    const current=this.store.operation(id);if(current.revision!==prior.revision||Date.now()>=prior.expiresAt)throw new KTeamError('tool_approval_changed',409);
    if(prior.status==='allowed'){
     this.assertFileVersion(prior);
+    const file=this.assertFileMutation(core,prior);
+    if(prior.decision==='allow_file'&&(!file||this.permissions.findFile(scope.botId,file)?.id!==prior.fileGrantId))
+     throw new KTeamError('tool_approval_changed',409);
     if(prior.decision==='allow_window'&&(!prior.windowApproval||
        this.windowApproval(scope,input,facts,'running',!approvedApplication(prior.windowApproval))?.id!==prior.windowApproval.id))throw new KTeamError('tool_approval_changed',409);
     if(prior.decision==='policy_cua_grant'){
@@ -361,12 +385,14 @@ export class ToolApprovals{
   if(!this.durableGuard||this.closed)return;
   const core=await sharedRuntime(),activeRevision=await runtimeArtifactRevision();
   for(const row of this.store.operationsWithPrefix('tool-approval:').filter(row=>row.durable&&row.status==='pending'&&
-   (row.toolName==='bash'||row.toolName===computerUseTool)&&row.expiresAt>Date.now()&&this.store.job(row.jobId)?.state==='waiting')){
+   (['bash','write','edit'].includes(row.toolName)||row.toolName===computerUseTool)&&row.expiresAt>Date.now()&&this.store.job(row.jobId)?.state==='waiting')){
    try{
     await this.durableGuard(row);
     const context=await this.policyScope?.(row);
     const readOnly=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
+    const refreshFile=!!access.fileMutation&&!row.fileMutation;
+    const fileGrant=access.fileMutation&&this.permissions.findFile(row.botId,access.fileMutation);
     const window=row.toolName===computerUseTool&&!row.requireFreshApproval&&
      !access.riskTags.includes('sensitive-access')?this.windowApproval(row,row.input??{},row,'waiting'):undefined;
     const refreshWindow=window&&(!row.windowApproval||approvedApplication(window)&&!approvedApplication(row.windowApproval));
@@ -374,7 +400,7 @@ export class ToolApprovals{
     const reuseWindow=window&&approvedApplication(window)&&this.windowApprovalGranted(window);
     const addApplicationOption=window&&!row.applicationSigning&&row.windowApproval?.id===window.id?this.signingIdentity(window):undefined;
     const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
-    if(!readOnly&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
+    if(!readOnly&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
     const guard=async()=>{await this.validateDurablePolicy(row,readOnlyRuntimeUpgrade&&readOnly);await this.durableGuard!(row);};
     await guard();
     if(invalidTarget){
@@ -406,7 +432,16 @@ export class ToolApprovals{
      }
      continue;
     }
-    if(decision==='allow')this.store.saveOperation({...current,status:'allowed',decision:'policy_allow',policyReviewRevision:activeRevision,policyReconciledAt:new Date().toISOString()},current.revision);
+    if(refreshFile&&decision==='prompt'){
+     const details={...access,...this.fileChange(row.toolName,row.input,access.directoryAccess),directoryGroupScope:undefined};
+     const hash=createHash('sha256').update(JSON.stringify([current.hash,details])).digest('hex');
+     this.store.saveOperation({...current,...details,hash},current.revision);
+     continue;
+    }
+    if(decision==='allow'){
+     const details=fileGrant?{...access,...this.fileChange(row.toolName,row.input,access.directoryAccess),directoryGroupScope:undefined}:{};
+     this.store.saveOperation({...current,...details,status:'allowed',decision:'policy_allow',policyReviewRevision:activeRevision,policyReconciledAt:new Date().toISOString()},current.revision);
+    }
     else if(JSON.stringify([current.canAlways,current.highRisk,current.directoryAccesses,current.commandAccess,current.reason,current.riskTags])!==
      JSON.stringify([access.canAlways,access.highRisk,access.directoryAccesses,access.commandAccess,access.reason,access.riskTags]))
      this.store.saveOperation({...current,...access},current.revision);
