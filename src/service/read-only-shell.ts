@@ -2,7 +2,7 @@ import {readOnlyGh} from './gh-query.js';
 import {localGitWorkflow} from './git-local-workflow.js';
 import {gitMetadataQuery} from './git-command-risk.js';
 import {bindProbeAddress,networkProbe,probeWithinRequest,type NetworkProbe} from './network-probe-shell.js';
-import {readdirSync} from 'node:fs';
+import {existsSync,readdirSync,statSync} from 'node:fs';
 import {basename,dirname,isAbsolute,matchesGlob,resolve} from 'node:path';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 /** A bounded recognizer for local read-only shell checks, not a general shell parser.
@@ -10,6 +10,18 @@ import {canonicalFile,insideDirectory} from './directory-access.js';
 type Word={kind:'word';value:string;raw:string;start:number;unquotedGlob:boolean;refs:string[];subs:Token[][]};
 type Token=Word|{kind:'op';value:string};
 const reserved=/^(?:PATH|IFS|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|CDPATH|HOME|PWD|OLDPWD|GLOBIGNORE|GREP_OPTIONS|ZDOTDIR|LD_.*|DYLD_.*|BASH_.*|ZSH_.*|PS[0-9]|PROMPT_COMMAND|HIST.*)$/;
+const digestExecutors:Record<string,string>=process.platform==='win32'?{}:{
+ shasum:'/usr/bin/shasum',sha256sum:'/usr/bin/sha256sum',
+};
+function checksumOperands(name:string,words:Word[]){
+ const executable=digestExecutors[name];
+ if(!executable||!existsSync(executable))return;
+ const args=words.slice(1);
+ if(args.some(word=>word.refs.length||word.subs.length||word.unquotedGlob))return;
+ if(name==='shasum'&&(args.shift()?.value!=='-a'||args.shift()?.value!=='256'))return;
+ if(args[0]?.value==='--')args.shift();
+ if(args.length&&args.every(word=>word.value&&!word.value.startsWith('-')&&!word.value.startsWith('~')))return args;
+}
 function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
  if(!command.trim()||command.length>8192||command.includes('\0'))return false;
  let index=0,count=0;
@@ -88,6 +100,12 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
     onProbe?.(words[0]!,probe);
     return;
    }
+   if(head&&Object.hasOwn(digestExecutors,head)){
+    if(!checksumOperands(head,words)){good=false;return;}
+    onLocal?.(head,words);
+    onCommand(words.map(word=>word.raw).join(' '));
+    return;
+   }
    if(!head||!['find','ls','pwd','echo','head','grep','cd','cat','printf','tail','stat','du','date','true','false','which','gh','git','cut','wc','sed',...(allowLocalChanges?['mkdir','cp','mv','ln','touch','tee','npm','pnpm','yarn','make','cmake','swift','xcodebuild','cargo','go']:[])].includes(head)){good=false;return;}
    if(head==='date'){
     // A numeric operand can set the clock on BSD. Only accept the clock display and its literal format.
@@ -129,11 +147,16 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
 }
 
 export const readOnlyShell=(command:string,literalAllowed:(word:string)=>boolean=()=>true,onCommand:(command:string)=>void=()=>{})=>inspectShell(command,literalAllowed,onCommand,false);
-const metadataCommands:Record<string,string>={date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head'};
+const metadataCommands:Record<string,string>={
+ date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head',...digestExecutors,
+ // The system shasum entry point is a Perl script. Do not load modules or
+ // startup options from the agent environment for a read-only command.
+ ...(digestExecutors.shasum?{shasum:'/usr/bin/env -i /usr/bin/shasum'}:{}),
+};
 function readOnlyExecutors(command:string){
  const probes:{word:Word;probe:NetworkProbe}[]=[];
  const metadata:{word:Word;executable:string}[]=[];
- if(process.platform==='win32'||!/curl|dscacheutil|nslookup|\b(?:date|ls|head)\b/.test(command))return;
+ if(process.platform==='win32'||!/curl|dscacheutil|nslookup|\b(?:date|ls|head|shasum|sha256sum)\b/.test(command))return;
  if(inspectShell(command,()=>true,()=>{},false,(word,probe)=>probes.push({word,probe}),(name,words)=>{
   if(Object.hasOwn(metadataCommands,name))metadata.push({word:words[0]!,executable:metadataCommands[name]!});
  }))return {probes,metadata};
@@ -153,11 +176,12 @@ export function readOnlyNetworkAllowed(command:string,urls:readonly string[]){
  return readOnlyExecutors(command)?.probes.every(({probe})=>probeWithinRequest(probe,urls))??true;
 }
 export function readOnlyDirectoryListingsAllowed(command:string,cwd:string,permits:(target:string)=>boolean=()=>true){
- const listings:Word[][]=[],directories:Word[][]=[];
- if(process.platform==='win32'||!/\bls\b/.test(command)||!inspectShell(command,()=>true,()=>{},false,undefined,(name,words)=>{
+ const listings:Word[][]=[],directories:Word[][]=[],checksums:Word[][]=[];
+ if(process.platform==='win32'||!/\b(?:ls|shasum|sha256sum)\b/.test(command)||!inspectShell(command,()=>true,()=>{},false,undefined,(name,words)=>{
   if(name==='ls')listings.push(words.slice(1));
   if(name==='cd')directories.push(words.slice(1));
- })||!listings.length)return true;
+  if(Object.hasOwn(digestExecutors,name))checksums.push(checksumOperands(name,words)!);
+ })||!listings.length&&!checksums.length)return true;
  const scoped=(path:string)=>{
   const target=canonicalFile(path);
   return target&&insideDirectory(cwd,target)&&permits(target)?target:undefined;
@@ -168,6 +192,11 @@ export function readOnlyDirectoryListingsAllowed(command:string,cwd:string,permi
   const target=scoped(word.value);if(!target)return false;
   bases.add(target);
  }
+ if(!checksums.every(words=>words.every(word=>[...bases].every(base=>{
+  const path=scoped(resolve(base,word.value));if(!path)return false;
+  try{return statSync(path).isFile();}
+  catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT';}
+ }))))return false;
  return listings.every(words=>{
   let flags=true;
   for(const word of words){
