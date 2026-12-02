@@ -3,6 +3,31 @@ import {tmpdir} from 'node:os';
 import{test}from'node:test';import assert from'node:assert/strict';import {realpathSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';import{resolve,join}from'node:path';import{createServer}from'node:http';import{createHarness,harnessWorkspace}from'../src/runtime/harness.js';import{sharedRuntime}from'../src/runtime/native.js';import{TeamStore}from'../src/service/team-store.js';import{ToolApprovals}from'../src/service/tool-approvals.js';
 async function fixture(){process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-harness-'))),config=join(root,'config'),workspace=join(root,'project');mkdirSync(config);mkdirSync(workspace);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const core=await sharedRuntime();return{root,config,workspace,core,close(){if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;rmSync(root,{recursive:true,force:true});}};}
 const pause=()=>new Promise(r=>setTimeout(r,5));
+
+test('CUA inventory queries skip approval while computer input, capture and explicit denials retain their policy',async()=>{
+ const f=await fixture();
+ try{
+  const name='kteam_computer_use',list={action:'list_windows'};
+  const settings=join(f.config,'integrations.json');
+  const configure=(enabled:boolean)=>writeFileSync(settings,JSON.stringify({cua:{enabled,command:'cua-driver',args:['mcp']}}));
+  const permissions=async(recoveryReview:boolean)=>{
+   const harness=await createHarness({workspace:f.workspace,recoveryReview,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{}});
+   return harness.registryOptions.permissionManager;
+  };
+  configure(true);
+  for(const recoveryReview of [false,true]){
+   const policy=await permissions(recoveryReview);
+   for(const query of [list,{...list,pid:1,on_screen_only:true},{action:'list_apps'}])assert.equal(await policy.check(name,query),'allow');
+   for(const input of [{...list,capture_after:true},{...list,pid:1.5},{action:'capture'},{action:'screenshot'},{action:'click'},{action:'type',text:'text'}])assert.equal(await policy.check(name,input),'prompt');
+  }
+  writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{deny:[name+':*']}}));
+  assert.equal(await (await permissions(false)).check(name,list),'deny');
+  writeFileSync(join(f.config,'settings.json'),'{}');
+  configure(false);
+  assert.equal(await (await permissions(false)).check(name,list),'prompt');
+ }finally{f.close();}
+});
+
 test('original registry exposes working filesystem, shell, web and Skill without requiring a configured folder',async()=>{const f=await fixture();let registry:any;try{assert.ok(harnessWorkspace());mkdirSync(f.config+'/skills/proof',{recursive:true});writeFileSync(f.config+'/skills/proof/SKILL.md','---\nname: proof\ndescription: Harness proof skill\n---\nUse HARNESS_SKILL_83.');writeFileSync(f.workspace+'/note.md','HARNESS_READ_27');let prompts=0;const events:any[]=[];const h=await createHarness({workspace:f.workspace,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return true;},onTool:e=>events.push(e)});assert.ok(['read','write','edit','bash','glob','grep','web_fetch','web_search','skill','skillFetchAssets'].every(n=>h.toolNames.includes(n)));assert.ok(!h.toolNames.includes('install_skill'));assert.ok(h.toolNames.includes('render_ui'));registry=new f.core.ToolRegistry(h.registryOptions,h.tools);assert.match(await registry.executeTool('read',{file_path:'note.md'}),/HARNESS_READ_27/);assert.match(await registry.executeTool('bash',{command:process.platform==='win32'?'cd & echo HARNESS_SHELL_19':'pwd; printf HARNESS_SHELL_19'}),/HARNESS_SHELL_19/);await registry.executeTool('write',{file_path:'written.txt',content:'first'});await registry.executeTool('edit',{file_path:'written.txt',old_string:'first',new_string:'second'});assert.equal(readFileSync(f.workspace+'/written.txt','utf8'),'second');assert.match(await registry.executeTool('glob',{pattern:'*.txt'}),/written.txt/);assert.match(await registry.executeTool('grep',{pattern:'HARNESS_READ_27',path:f.workspace}),/note.md/);assert.match(await registry.executeTool('skill',{name:'proof'}),/HARNESS_SKILL_83/);const web=createServer((_q,s)=>{s.writeHead(200,{'content-type':'text/plain'});s.end('HARNESS_WEB_53');});await new Promise<void>(r=>web.listen(0,'127.0.0.1',r));try{const response=await registry.executeTool('web_fetch',{url:'http://127.0.0.1:'+(web.address() as any).port,max_chars:4000});assert.match(response,/HARNESS_WEB_53/);}finally{web.closeAllConnections();await new Promise<void>(r=>web.close(()=>r()));}assert.ok(prompts>=2);assert.ok(events.some(e=>e.name==='bash'&&e.state==='completed'));}finally{registry?.dispose();f.close();}});
 
 test('denial and dangerous command policy create zero effects through the actual ToolRegistry',async()=>{const f=await fixture();let r:any;try{let prompts=0;const h=await createHarness({workspace:f.workspace,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});r=new f.core.ToolRegistry(h.registryOptions,h.tools);assert.match(await r.executeTool('write',{file_path:'denied.txt',content:'no'}),/拒绝|取消|denied|not approved/i);assert.equal(existsSync(f.workspace+'/denied.txt'),false);await r.executeTool('bash',{command:'printf no > denied.txt'});assert.equal(existsSync(f.workspace+'/denied.txt'),false);const before=prompts;await r.executeTool('bash',{command:'rm -rf /'});assert.equal(prompts,before);assert.equal(h.registryOptions.permissionManager.getMode(),'default');}finally{r?.dispose();f.close();}});
