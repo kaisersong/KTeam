@@ -6,7 +6,8 @@ import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {BotCapabilities} from './bot-capabilities.js';
 import {profile} from './bot-profile.js';
-import {harnessWorkspace} from '../runtime/harness.js';
+import {homedir} from 'node:os';
+import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
 import {harnessLocation} from '../runtime/harness-storage.js';
 import {sharedRuntime,modelIdentity} from '../runtime/native.js';
 const MAX_BYTES=32*1024*1024;
@@ -18,7 +19,11 @@ export class ToolOutput {
   const botId=text(event.botId,'bot_id'),selected=await new BotCapabilities(this.upstream,this.store).scope(botId,job.roomId),binding=this.store.binding(botId);
   const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId&&!bot.archivedAt);
   if(!bot||binding?.kind!=='xiaok-hosted')throw new KTeamError('tool_output_scope_changed',409);
-  const p=profile(bot),cwd=harnessWorkspace(p.workspace),location=harnessLocation({...selected.scope,bindingRevision:binding.revision,fingerprint:binding.fingerprint},cwd);
+  const p=profile(bot),scope={...selected.scope,bindingRevision:binding.revision,fingerprint:binding.fingerprint};
+  // Historical home-based spills remain readable by their original receipt.
+  const home=realpathSync(homedir()),legacy=job.harness?.botId===botId&&job.harness.cwd===home&&!configuredWorkspace(this.store,job.roomId,p.workspace);
+  const cwd=legacy&&harnessLocation(scope,home).identity===event.output.scopeId?home:effectiveWorkspace(this.store,botId,job.roomId,p.workspace);
+  const location=harnessLocation(scope,cwd);
   if(location.identity!==event.output.scopeId||p.revision!==event.output.profileRevision||(await modelIdentity(binding.modelId)).fingerprint!==binding.fingerprint)throw new KTeamError('tool_output_scope_changed',409);
   return {...location,basis:JSON.stringify([selected.room.revision,binding.revision,binding.fingerprint,p.revision,cwd])};
  }

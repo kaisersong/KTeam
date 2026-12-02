@@ -23,9 +23,10 @@ import './settings.css';
 import {ModelSettingsPanel,DecisionModelSettings} from './model-settings';
 import {MemorySettings,MailSettings} from './integration-settings';
 import {ProfileSettings} from './profile-settings';
+import type {SpaceSettings} from '../../../src/service/kteam-space';
 import {UpdateCheckSettings} from './update-check';
 
-function useResource<T=any>(method:'appPreferences'|'status'|'modelSettings'|'appResources'|'localAgents'|'assistantState'){
+function useResource<T=any>(method:'spaceSettings'|'appPreferences'|'status'|'modelSettings'|'appResources'|'localAgents'|'assistantState'){
  const [data,setData]=useState<T>(),[error,setError]=useState(''),[loading,setLoading]=useState(true),[generation,setGeneration]=useState(0);
  useEffect(()=>{let current=true;setLoading(true);setError('');void api[method]().then(value=>{if(current)setData(value);}).catch(e=>{if(current)setError(explain(e));}).finally(()=>{if(current)setLoading(false);});return()=>{current=false;};},[method,generation]);
  return {data,setData,error,loading,reload:()=>setGeneration(n=>n+1)};
@@ -41,7 +42,7 @@ export function SettingsWorkspace({initialPage='general',initialConnector,prefer
  useEffect(()=>setPage(initialPage),[initialPage]);
  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.isComposing&&e.keyCode!==229&&!e.defaultPrevented){if(document.activeElement instanceof HTMLElement)document.activeElement.blur();onClose();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[onClose]);
  return <div className="settings-workspace"><aside className="settings-nav"><button className="settings-back" onClick={onClose}><ArrowLeft size={17}/>返回会话</button><h1>设置</h1><nav aria-label="设置分类">{sections.map(([id,label,Icon])=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>setPage(id)}><Icon size={18}/><span>{label}</span></button>)}</nav><p>KTeam<span>你的本地 AI 工作空间</span></p></aside><div className="settings-content" key={page} tabIndex={-1}>
- {page==='general'&&<><ProfileSettings preferences={preferences} onSaved={onPreferences}/><PreferencesPanel kind="general" preferences={preferences} onSaved={onPreferences}/><NotificationSettings/><Services/><Section title="你的 AI 团队" description="创建成员后，在 Bot 设置中选择模型、职责与工作目录。"><button className="secondary" onClick={onCreate}>创建 Bot / 接入 Agent<ArrowRight size={15}/></button></Section></>}
+ {page==='general'&&<><ProfileSettings preferences={preferences} onSaved={onPreferences}/><PreferencesPanel kind="general" preferences={preferences} onSaved={onPreferences}/><SpaceSettingsPanel/><NotificationSettings/><Services/><Section title="你的 AI 团队" description="创建成员后，在 Bot 设置中选择模型、职责与工作目录。"><button className="secondary" onClick={onCreate}>创建 Bot / 接入 Agent<ArrowRight size={15}/></button></Section></>}
  {page==='mobile'&&<MobileSettings/>}
  {page==='shared-groups'&&<SharedGroupsSettings/>}
  {page==='models'&&<ModelsPanel onSaved={onModelsSaved} onFinished={onClose}/>}
@@ -87,6 +88,37 @@ function PreferencesPanel({kind,preferences,onSaved}:{kind:'general'|'appearance
  <label className="settings-field"><span>消息字号</span><select aria-label="消息字号" disabled={busy} value={draft.fontSize} onChange={e=>change({fontSize:Number(e.target.value) as AppPreferences['fontSize']})}><option value="13">小 · 13</option><option value="14">标准 · 14</option><option value="16">大 · 16</option></select></label>
  <label className="settings-field"><span>会话密度</span><select aria-label="会话密度" disabled={busy} value={draft.density} onChange={e=>change({density:e.target.value as AppPreferences['density']})}><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></label><div className="appearance-preview" style={{fontSize:draft.fontSize}}><span className="preview-avatar">K</span><div><strong>小K</strong><p>把想做的事告诉我，我们一起推进。</p></div></div></>}
  {error&&<Failure error={error} retry={resource.reload}/>}</Section></>;
+}
+
+function SpaceSettingsPanel(){
+ const resource=useResource<{space:SpaceSettings}>('spaceSettings');
+ const space=resource.data?.space;
+ const [draft,setDraft]=useState<string>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const value=draft??space?.path??'';
+ async function save(path:string){
+  if(!space)return;
+  setBusy(true);setError('');
+  try{resource.setData(await api.saveSpaceSettings({path,expectedRevision:space.revision}));setDraft(undefined);}
+  catch(error){setError(explain(error));}
+  finally{setBusy(false);}
+ }
+ async function choose(){
+  setError('');
+  try{const selected=await api.chooseWorkspace();if(!selected.cancelled&&selected.path)setDraft(selected.path);}
+  catch(error){setError(explain(error));}
+ }
+ return <Section title="KTeam Space" description="群组和 Bot 的默认工作目录集中在这里。更换根目录后，新分配的工作区使用新位置。">
+  {resource.loading?<Loading/>:resource.error?<Failure error={resource.error} retry={resource.reload}/>:space&&<>
+   <label className="settings-field"><span>默认根目录</span><input type="text" aria-label="KTeam Space 默认根目录" value={value} placeholder={space.defaultPath} disabled={busy} onChange={event=>setDraft(event.target.value)}/></label>
+   {!space.available&&<p className="settings-description" role="status">已配置的目录当前不可用。</p>}
+   <div className="workspace-inline">
+    <button type="button" className="secondary" disabled={busy} onClick={()=>void choose()}><FolderOpen size={15}/>选择目录</button>
+    <button type="button" className="primary" disabled={busy||(space.available&&value.trim()===space.path)} onClick={()=>void save(value)}>{busy?'保存中…':'保存目录'}</button>
+    {space.path!==space.defaultPath&&<button type="button" className="secondary" disabled={busy} onClick={()=>void save('')}>恢复默认</button>}
+   </div>
+  </>}
+  {error&&<Failure error={error} retry={()=>{setError('');setDraft(undefined);resource.reload();}}/>}
+ </Section>;
 }
 
 function Services(){const value=useResource('status');return <Section title="服务状态" description="连接状态来自正在运行的本地服务。">{value.loading?<Loading/>:value.error?<Failure error={value.error} retry={value.reload}/>:<div className="settings-list">{[['broker','消息服务 · Intent Broker'],['kswarm','成员服务 · KSwarm']].map(([key,label])=><div className="settings-row" key={key}><span>{label}</span><span className={'settings-badge '+(value.data?.upstream?.[key]?.available?'ready':'')}>{value.data?.upstream?.[key]?.available?'已连接':'未连接'}</span></div>)}</div>}<button className="secondary" disabled={value.loading} onClick={value.reload}><RefreshCw size={14}/>重新检查</button></Section>;}

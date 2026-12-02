@@ -3,7 +3,7 @@ import {KTeamError,fields,record,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {sharedRuntime} from '../runtime/native.js';
-import {harnessWorkspace} from '../runtime/harness.js';
+import {effectiveWorkspace} from './kteam-space.js';
 import {scopedCatalog,skillSnapshot,skillSource,parseSkillPins} from '../runtime/skill-library.js';
 import type {SkillScope} from '../runtime/skill-library.js';
 import {appPreferences} from './app-preferences.js';
@@ -40,7 +40,7 @@ export class BotCapabilities {
   if((snapshot.room as any)?.status!=='active'||!members.some(member=>member.status==='active'&&member.subject?.kind==='user'&&member.subject.userId==='user.local')||!members.some(member=>member.status==='active'&&member.subject?.kind==='agent'&&member.subject.logicalAgentId===botId))throw new KTeamError('skill_room_denied',403);
   return {scope:{root:this.store.root,botId,roomId:selected} as SkillScope,room:snapshot.room as any};
  }
- async catalog(botId:string,roomId?:string){const bot=await this.bot(botId),selected=await this.scope(botId,roomId),core=await sharedRuntime(),issues:any[]=[],catalog=scopedCatalog(core,harnessWorkspace(profile(bot).workspace),selected.scope,issue=>issues.push(issue));await catalog.reload();if(catalog.list().length>500)throw new KTeamError('skill_catalog_too_large',409);return {...selected,bot,core,catalog,issues};}
+ async catalog(botId:string,roomId?:string){const bot=await this.bot(botId),selected=await this.scope(botId,roomId),core=await sharedRuntime(),issues:any[]=[],catalog=scopedCatalog(core,effectiveWorkspace(this.store,botId,selected.scope.roomId,profile(bot).workspace),selected.scope,issue=>issues.push(issue));await catalog.reload();if(catalog.list().length>500)throw new KTeamError('skill_catalog_too_large',409);return {...selected,bot,core,catalog,issues};}
  async mail(botId:string,roomId:string|undefined,accounts:()=>Promise<MailCapabilityAccount[]>):Promise<MailCapability>{
   const before=await this.scope(botId,roomId),bot=await this.bot(botId),binding=this.store.binding(botId);
   if(binding?.kind!=='xiaok-hosted')return {host:'external',member:'unknown',accounts:[]};
