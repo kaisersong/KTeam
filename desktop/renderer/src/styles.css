@@ -419,3 +419,5 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .brief-notes li>span{flex:none;color:var(--text-secondary,#58665b);font-size:12px}
 .brief-body .brief-coverage{margin-top:10px;color:var(--text-secondary,#58665b);font-size:12px}
 .assistant-digest-card--brief .assistant-invitation-original{font-size:12px}
+
+.conversation-work-statuses>.work-stop-notice{margin:4px 0 0;align-items:center}
