@@ -11,7 +11,7 @@ import {createHarness} from '../src/runtime/harness.js';
 import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtime/native.js';
 import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {computerUseTool,computerWindowApplication,egoLiteBundleId} from '../src/service/tool-approval-policy.js';
+import {computerUseTool,computerWindowApplication} from '../src/service/tool-approval-policy.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
@@ -190,8 +190,10 @@ test('one durable CUA decision covers window-local operations by this task and m
   const oldCard=prompted;
   assert.equal(approvals.list(roomId).find(item=>item.id===oldCard.id)?.canAllowWindow,false);
   approvals.close();
-  let isEgoLite=true;
-  const appIdentity=(pid:number)=>pid===target.pid&&isEgoLite?{bundleId:egoLiteBundleId,name:'ego lite'}:computerWindowApplication(pid);
+  const egoLite={bundleId:'com.citrolabs.ego.lite',name:'ego lite'};
+  const chrome={bundleId:'com.google.Chrome',name:'Google Chrome'};
+  let application:typeof egoLite|undefined=egoLite;
+  const appIdentity=(pid:number)=>pid===target.pid?application??{name:'Unbundled fixture',bundleId:undefined}:computerWindowApplication(pid);
   approvals=new ToolApprovals(store,appIdentity);
   approvals.setDurableGuard(guard);
   store.save({...job,state:'waiting'});
@@ -205,6 +207,8 @@ test('one durable CUA decision covers window-local operations by this task and m
   store.save(job);
   assert.equal(await approvalFor('ego-field',field),true);
   approvals.finishDurable(jobId,'ego-field',0,false); // e.g. a stale snapshot after Host restart
+  const legacyAppGrant=store.operation(oldCard.id);
+  store.saveOperation({...legacyAppGrant,windowApproval:{...legacyAppGrant.windowApproval,appBundleId:undefined,egoLite:true}},legacyAppGrant.revision);
   for(const [index,input] of [
    capture,click,scroll,{...address,action:'type',text:'fixture'},
    {...address,action:'key',key:'Return'},{...address,action:'key',key:'Return',delivery_mode:'foreground'},
@@ -232,12 +236,12 @@ test('one durable CUA decision covers window-local operations by this task and m
   ]);
 
   // Restore a capture the old policy parked for an already-authorized app.
-  isEgoLite=false;
+  application=undefined;
   await assert.rejects(approvalFor('session-pending',largerCapture),core.isToolApprovalPause);
   const sessionPending=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
   await assert.rejects(approvalFor('session-revoked',sessionCapture),core.isToolApprovalPause);
   const sessionRevoked=store.saveOperation({...prompted,windowApproval:undefined},prompted.revision);
-  isEgoLite=true;
+  application=egoLite;
   store.save({...job,state:'waiting'});
   await approvals.reconcilePendingPolicy();
   assert.equal(store.operation(sessionPending.id).decision,'policy_cua_grant');
@@ -264,6 +268,19 @@ test('one durable CUA decision covers window-local operations by this task and m
   store.saveOperation({...appGrant,expiresAt:Date.now()-1},appGrant.revision);
   await assert.rejects(approvalFor('session-revoked',sessionCapture),/tool_approval_changed/);
   assert.equal(store.operation(sessionRevoked.id).status,'allowed','the expired grant did not claim execution');
+  // Another application prompts once under its real name, even with the
+  // same caller-supplied app hint. Opening a different window keeps the grant.
+  application=chrome;
+  const chromeKey={...address,action:'key',app:'ego lite',key:'cmd+t',session:'kteam-sys-2'};
+  await assert.rejects(approvalFor('chrome-first',chromeKey),core.isToolApprovalPause);
+  const chromeCard=approvals.list(roomId).find(item=>item.id===prompted.id)!;
+  assert.equal(chromeCard.windowAppScope,true);
+  assert.equal(chromeCard.windowAppName,'Google Chrome');
+  await decide('allow_window');
+  assert.equal(await approvalFor('chrome-first',chromeKey),true);
+  approvals.finishDurable(jobId,'chrome-first',0,true);
+  assert.equal(await approvalFor('chrome-next-window',{...sessionCapture,window_id:'22588',max_elements:1200}),true);
+  assert.equal(await approvalFor('chrome-next-input',{...field,window_id:'22588'}),true);
   approvals.close();
   approvals=new ToolApprovals(store);
   approvals.setDurableGuard(guard);

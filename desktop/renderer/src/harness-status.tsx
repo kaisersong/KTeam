@@ -1,6 +1,6 @@
 import {unexecutedModelToolOutput} from '../../../src/protocol/model-tool-output';
 import {showGeneratedFile} from './artifact-viewer';
-import {approvalChangeText,approvalReceiptSummary,egoLiteApprovalLabel,mixedInspectionWarning,toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
+import {approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,mixedInspectionWarning,toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {Markdown} from './Markdown';
 import React,{useRef,useState}from'react';
@@ -75,7 +75,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   <footer className="approval-footer">
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
-    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?egoLiteApprovalLabel:'允许本次工作操作此窗口'):'仅本次允许'}</button>
+    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):'仅本次允许'}</button>
    </div>
   </footer>
   {!windowApproval&&<details className="operation-details approval-details">

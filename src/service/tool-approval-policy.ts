@@ -3,7 +3,6 @@ import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
 
 export const computerUseTool='kteam_computer_use';
-export const egoLiteBundleId='com.citrolabs.ego.lite';
 const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
 
 export function computerInventoryQuery(input:Record<string,unknown>):boolean{
@@ -39,7 +38,7 @@ export function computerWindowTarget(input:Record<string,unknown>){
   typeof direction==='string'&&['up','down','left','right'].includes(direction)&&
   (pages===undefined||typeof pages==='number'&&Number.isInteger(pages)&&pages>0&&pages<=50)&&
   (by===undefined||by==='line'||by==='page')&&pointerFields(['direction','pages','by']);
- if(narrowObservation||click||scroll)return {pid,windowId:window_id,forceWindowScope:click||scroll,egoOnly:false};
+ if(narrowObservation||click||scroll)return {pid,windowId:window_id,forceWindowScope:click||scroll,appOnly:false};
 
  // The app grant follows the explicit window route. The curated driver
  // contract validates the action and its display options. Alternate routing
@@ -61,7 +60,7 @@ export function computerWindowTarget(input:Record<string,unknown>){
  const drag=action==='drag'&&point&&pixel(to_x)&&pixel(to_y)&&locatorAbsent;
  const windowPointer=pointerAction&&exactTarget||drag;
  if(observation||fieldWrite||keyboard||windowPointer)return {
-  pid,windowId:window_id,forceWindowScope:keyboard||windowPointer&&action!=='double_click'&&action!=='right_click',egoOnly:true,
+  pid,windowId:window_id,forceWindowScope:keyboard||windowPointer&&action!=='double_click'&&action!=='right_click',appOnly:true,
  };
 }
 
