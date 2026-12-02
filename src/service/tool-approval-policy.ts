@@ -106,7 +106,11 @@ export function computerApplicationSigning(pid:number,bundleId:string,expectedSi
   if(expectedSigner&&expectedSigner!==signer)return;
   if(signer!=='apple'&&!/^[A-Z0-9]{10}$/.test(signer))return;
   const requirement=`cdhash H"${digest}" and identifier "${bundleId}" and ${signer==='apple'?'anchor apple':`anchor apple generic and certificate leaf[subject.OU] = "${signer}"`}`;
-  if(spawnSync('/usr/bin/codesign',['--verify','-R='+requirement,executable],{...options,stdio:'ignore'}).status===0)return {bundleId,signer};
+  // Code-directory hashes are per slice in a universal binary. Match the
+  // running slice without requiring both slices to have its digest.
+  const architectures=process.arch==='arm64'?['arm64','x86_64']:['x86_64','arm64'];
+  for(const arch of architectures)
+   if(spawnSync('/usr/bin/codesign',['--verify','--architecture',arch,'-R='+requirement,executable],{...options,stdio:'ignore'}).status===0)return {bundleId,signer};
  }catch{/* Signing could not be verified. */}
 }
 
