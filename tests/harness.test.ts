@@ -3,6 +3,62 @@ import {tmpdir} from 'node:os';
 import{test}from'node:test';import assert from'node:assert/strict';import {realpathSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';import{resolve,join}from'node:path';import{createServer}from'node:http';import{createHarness,harnessWorkspace}from'../src/runtime/harness.js';import{sharedRuntime}from'../src/runtime/native.js';import{TeamStore}from'../src/service/team-store.js';import{ToolApprovals}from'../src/service/tool-approvals.js';
 async function fixture(){process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-harness-'))),config=join(root,'config'),workspace=join(root,'project');mkdirSync(config);mkdirSync(workspace);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const core=await sharedRuntime();return{root,config,workspace,core,close(){if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;rmSync(root,{recursive:true,force:true});}};}
 const pause=()=>new Promise(r=>setTimeout(r,5));
+test('recovered work runs the local clock and directory query without approval',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();let registry:any,prompts=0;
+ try{
+  writeFileSync(join(f.workspace,'clock-proof.txt'),'fixture');
+  const harness=await createHarness({workspace:f.workspace,recoveryReview:true,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new f.core.ToolRegistry(harness.registryOptions,harness.tools);
+  const command=`date "+%Y-%m-%d %A %H:%M %Z"; echo "---"; ls -la "${f.workspace}" | head -30`;
+  const permission=harness.registryOptions.permissionManager;
+  assert.equal(await permission.check('bash',{command,workdir:f.workspace}),'allow');
+  const output=await registry.executeTool('bash',{command,workdir:f.workspace});
+  assert.match(output,/\d{4}-\d{2}-\d{2} .+ \d{2}:\d{2}/);
+  assert.match(output,/clock-proof\.txt/);
+  assert.equal(prompts,0);
+  for(const command of ['date -u 12020956','date --set=2026-12-02','date +%Y; rm clock-proof.txt']){
+   assert.notEqual(await permission.check('bash',{command,workdir:f.workspace}),'allow',command);
+  }
+ }finally{registry?.dispose();f.close();}
+});
+test('recovered work probes HTTP without exposing the body or loading curl preferences',{skip:process.platform==='win32'||!existsSync('/usr/bin/curl')},async()=>{
+ const f=await fixture(),previousHome=process.env.HOME,previousPath=process.env.PATH;
+ let registry:any,prompts=0;
+ const received:{method?:string;url?:string;marker?:string|string[]}[]=[];
+ const server=createServer((request,response)=>{
+  received.push({method:request.method,url:request.url,marker:request.headers['x-fixture-curlrc']});
+  response.end('fixture-response-should-not-appear');
+ });
+ try{
+  const home=join(f.root,'probe-home'),bin=join(home,'bin');mkdirSync(bin,{recursive:true});
+  writeFileSync(join(home,'.curlrc'),'header = "X-Fixture-Curlrc: inherited"\n');
+  writeFileSync(join(bin,'curl'),'#!/bin/sh\necho shadow-curl\n',{mode:0o700});
+  process.env.HOME=home;process.env.PATH=bin+':'+previousPath;
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();assert.ok(address&&typeof address==='object');
+  const url=`http://127.0.0.1:${address.port}/status?formId=fixture`;
+  const command=String.raw`curl -sS -o /dev/null -w "http_code=%{http_code} time=%{time_total}s\n" -m 12 "${url}" 2>&1; echo "---dns---"`+
+   (process.platform==='darwin'?'; dscacheutil -q host -a name localhost 2>/dev/null | head -6 || nslookup localhost 2>&1 | head -8':'');
+  const options={workspace:f.workspace,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}};
+  const harness=await createHarness(options);registry=new f.core.ToolRegistry(harness.registryOptions,harness.tools);
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',{command}),'allow');
+  const output=await registry.executeTool('bash',{command});
+  assert.match(output,/http_code=200 time=/);
+  if(process.platform==='darwin')assert.match(output,/localhost/);
+  assert.doesNotMatch(output,/fixture-response|shadow-curl/);
+  assert.deepEqual(received,[{method:'GET',url:'/status?formId=fixture',marker:undefined}]);
+  assert.equal(prompts,0);
+  const restricted=await createHarness({...options,toolScope:{version:1,files:{mode:'inherit',paths:[],write:true},terminal:'inherit',network:'off',mcp:{mode:'inherit',servers:[]}}});
+  assert.equal(await restricted.registryOptions.permissionManager.check('bash',{command}),'deny');
+  writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{deny:['bash:curl*']}}));
+  const denied=await createHarness(options);
+  assert.equal(await denied.registryOptions.permissionManager.check('bash',{command}),'deny');
+ }finally{
+  if(previousHome===undefined)delete process.env.HOME;else process.env.HOME=previousHome;
+  if(previousPath===undefined)delete process.env.PATH;else process.env.PATH=previousPath;
+  registry?.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));f.close();
+ }
+});
 test('original registry exposes working filesystem, shell, web and Skill without requiring a configured folder',async()=>{const f=await fixture();let registry:any;try{assert.ok(harnessWorkspace());mkdirSync(f.config+'/skills/proof',{recursive:true});writeFileSync(f.config+'/skills/proof/SKILL.md','---\nname: proof\ndescription: Harness proof skill\n---\nUse HARNESS_SKILL_83.');writeFileSync(f.workspace+'/note.md','HARNESS_READ_27');let prompts=0;const events:any[]=[];const h=await createHarness({workspace:f.workspace,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return true;},onTool:e=>events.push(e)});assert.ok(['read','write','edit','bash','glob','grep','web_fetch','web_search','skill','skillFetchAssets'].every(n=>h.toolNames.includes(n)));assert.ok(!h.toolNames.includes('install_skill'));assert.ok(h.toolNames.includes('render_ui'));registry=new f.core.ToolRegistry(h.registryOptions,h.tools);assert.match(await registry.executeTool('read',{file_path:'note.md'}),/HARNESS_READ_27/);assert.match(await registry.executeTool('bash',{command:process.platform==='win32'?'cd & echo HARNESS_SHELL_19':'pwd; printf HARNESS_SHELL_19'}),/HARNESS_SHELL_19/);await registry.executeTool('write',{file_path:'written.txt',content:'first'});await registry.executeTool('edit',{file_path:'written.txt',old_string:'first',new_string:'second'});assert.equal(readFileSync(f.workspace+'/written.txt','utf8'),'second');assert.match(await registry.executeTool('glob',{pattern:'*.txt'}),/written.txt/);assert.match(await registry.executeTool('grep',{pattern:'HARNESS_READ_27',path:f.workspace}),/note.md/);assert.match(await registry.executeTool('skill',{name:'proof'}),/HARNESS_SKILL_83/);const web=createServer((_q,s)=>{s.writeHead(200,{'content-type':'text/plain'});s.end('HARNESS_WEB_53');});await new Promise<void>(r=>web.listen(0,'127.0.0.1',r));try{const response=await registry.executeTool('web_fetch',{url:'http://127.0.0.1:'+(web.address() as any).port,max_chars:4000});assert.match(response,/HARNESS_WEB_53/);}finally{web.closeAllConnections();await new Promise<void>(r=>web.close(()=>r()));}assert.ok(prompts>=2);assert.ok(events.some(e=>e.name==='bash'&&e.state==='completed'));}finally{registry?.dispose();f.close();}});
 
 test('denial and dangerous command policy create zero effects through the actual ToolRegistry',async()=>{const f=await fixture();let r:any;try{let prompts=0;const h=await createHarness({workspace:f.workspace,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});r=new f.core.ToolRegistry(h.registryOptions,h.tools);assert.match(await r.executeTool('write',{file_path:'denied.txt',content:'no'}),/拒绝|取消|denied|not approved/i);assert.equal(existsSync(f.workspace+'/denied.txt'),false);await r.executeTool('bash',{command:'printf no > denied.txt'});assert.equal(existsSync(f.workspace+'/denied.txt'),false);const before=prompts;await r.executeTool('bash',{command:'rm -rf /'});assert.equal(prompts,before);assert.equal(h.registryOptions.permissionManager.getMode(),'default');}finally{r?.dispose();f.close();}});

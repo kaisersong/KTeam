@@ -1,5 +1,35 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {readOnlyShell,routineShell} from '../src/service/read-only-shell.js';
+import {hardenReadOnlyNetworkProbes,readOnlyShell,routineShell} from '../src/service/read-only-shell.js';
+test('clock display is read-only in local queries while date operands and other options require review',()=>{
+ for(const command of [
+  'date','date -u','date "+%Y-%m-%d %A %H:%M %Z"','date -u +%FT%TZ',
+  'date "+%Y-%m-%d %A %H:%M %Z"; echo "---"; ls -la /workspace | head -30',
+ ])assert.equal(readOnlyShell(command),true,command);
+ for(const command of [
+  'date 12020956','date -u 12020956','date -s "2026-12-02"','date --set=2026-12-02',
+  'date -f dates.txt','date -r dates.txt','date "+%Y" 12020956',
+  'F=+%Y; date "$F"','date "+$(echo %Y)"','date +%Y > out','date +%Y; rm out',
+ ])assert.equal(readOnlyShell(command),false,command);
+});
+test('literal status and DNS probes receive only their bounded read permissions',{skip:process.platform==='win32'},()=>{
+ const curl=String.raw`curl -sS -o /dev/null -w "http_code=%{http_code} time=%{time_total}s\n" -m 12 "https://fixture.invalid/check?formId=status" 2>&1`;
+ const compound=curl+'; echo "---dns---"; '+(process.platform==='darwin'?'dscacheutil -q host -a name fixture.invalid 2>/dev/null | head -6 || ':'')+'nslookup fixture.invalid 2>&1 | head -8';
+ assert.ok(readOnlyShell(compound));
+ assert.match(hardenReadOnlyNetworkProbes(compound),/^\/usr\/bin\/curl -q -sS/);
+ assert.match(hardenReadOnlyNetworkProbes(compound),/\/usr\/bin\/nslookup fixture\.invalid/);
+ if(process.platform==='darwin')assert.match(hardenReadOnlyNetworkProbes(compound),/\/usr\/bin\/dscacheutil -q host -a name fixture\.invalid/);
+ assert.equal(routineShell(compound+'; touch out'),false);
+ for(const command of [
+  curl.replace('curl ','curl -X POST '),curl.replace('curl ','curl --config file '),curl.replace('curl ','curl --location '),
+  curl.replace('curl ','curl -d @credentials '),curl.replace('curl ','curl -H "Authorization: value" '),
+  curl.replace('curl ','curl -T file '),curl.replace('/dev/null','out'),curl.replace('-m 12','-m 120'),
+  curl.replace('formId=status','token=secret'),curl.replace('fixture.invalid','user@fixture.invalid'),
+  curl.replace('"https://fixture.invalid/check?formId=status"','https://fixture.invalid/check?formId=status'),
+  curl.replace('"https://fixture.invalid/check?formId=status"','"https://fixture.invalid/check"?"formId=status"'),
+  curl.replace('%{http_code}','%{header_json}'),curl+'; rm out','nslookup fixture.invalid resolver.invalid',
+  'nslookup -','dscacheutil -flushcache','D=fixture.invalid; nslookup "$D"',
+ ]){assert.equal(readOnlyShell(command),false,command);assert.equal(hardenReadOnlyNetworkProbes(command),command);}
+});
 test('bounded read-only shell checks support variables, safe substitutions, finite loops and conditional reads',()=>{
  for(const command of [
   'cd /work && ls build 2>/dev/null | head; BUNDLE=$(ls build/*.js 2>/dev/null | head -1); echo "BUNDLE=$BUNDLE"; if [ -n "$BUNDLE" ]; then grep -c "attachment-thumb" "$BUNDLE" || echo "none"; fi',
