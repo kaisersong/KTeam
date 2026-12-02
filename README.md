@@ -47,6 +47,7 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 - Mac Calendar, Reminders, and locations work on Apple silicon Macs only, through EventKit and the official location and maps interfaces. Writes are reviewed and approved one at a time; other people's locations from Find My are not included.
 - Computer-operation entries are consolidated into tool management, and drivers can be updated from Settings. Session attachments are read directly, removing the roundabout approval for reading images.
 - Native Windows ARM64 installer and portable builds are available, with auto-update inside that architecture; the existing x64 packages and update URLs keep working.
+- The background task host uses less CPU when idle.
 - Known limits: the local Mail and Notes apps are not delivered because there is no complete official interface equivalent to EventKit that a third-party Mac app can request system permission to read and write, and this version does not use scripted system apps or unofficial interfaces; WhatsApp is not delivered because the repository has no implementation; iMessage is not delivered and is not a release gate. See the [0.10.6 release notes](release-notes/0.10.6.md).
 
 ## What's in 0.10.5
@@ -253,7 +254,7 @@ Official releases are published automatically by GitHub Actions after Mac and Wi
 
 ### v0.10.6
 
-See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for built-in Gmail OAuth, configurable Outlook and GitHub authorization, the Telegram Bot connection, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, and native Windows ARM64 builds.
+See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for built-in Gmail OAuth, configurable Outlook and GitHub authorization, the Telegram Bot connection, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, native Windows ARM64 builds, and lower idle CPU for the background task host.
 
 ### v0.10.5
 

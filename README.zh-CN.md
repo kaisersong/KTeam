@@ -47,6 +47,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 - Mac 日历、提醒事项和地点仅支持 Apple 芯片 Mac，走 EventKit 与官方定位、地图接口；写入须逐次审阅并批准，不含「查找」中的他人位置。
 - 电脑操作入口集中到工具管理，可在设置中更新驱动；会话附件直接读取，消除读图绕路审批。
 - 新增原生 Windows ARM64 安装版、便携版及该架构自动更新；原有 x64 安装包和更新地址继续可用。
+- 降低后台任务宿主在空闲时的 CPU 占用。
 - 已知限制：本机「邮件」和「备忘录」因没有与 EventKit 同等、可供第三方 Mac 应用申请系统权限后读写的完整官方接口，本版不交付，也不走脚本化系统应用或非官方接口；仓库中没有 WhatsApp 实现，本版不交付 WhatsApp；iMessage 本版不交付，也不作为发版门槛。详见 [0.10.6 发布说明](release-notes/0.10.6.md)。
 
 ## 0.10.5 有什么
@@ -255,7 +256,7 @@ node dist/src/cli.js teams
 
 ### v0.10.6
 
-Gmail 内置 OAuth、Outlook 和 GitHub 授权配置、Telegram Bot 连接、Obsidian 本地仓库授权、Mac 日历/提醒事项/地点与原生 Windows ARM64 安装包的改动，见 [0.10.6 发布说明](release-notes/0.10.6.md) 和上方[0.10.6 有什么](#0106-有什么)。
+Gmail 内置 OAuth、Outlook 和 GitHub 授权配置、Telegram Bot 连接、Obsidian 本地仓库授权、Mac 日历/提醒事项/地点、原生 Windows ARM64 安装包与后台任务宿主空闲占用的改动，见 [0.10.6 发布说明](release-notes/0.10.6.md) 和上方[0.10.6 有什么](#0106-有什么)。
 
 ### v0.10.5
 
