@@ -48,6 +48,10 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 - Computer-operation entries are consolidated into tool management, and drivers can be updated from Settings. Session attachments are read directly, removing the roundabout approval for reading images.
 - Native Windows ARM64 installer and portable builds are available, with auto-update inside that architecture; the existing x64 packages and update URLs keep working.
 - The background task host uses less CPU when idle.
+- Hosted models and local agents can generate cards in chat. Briefings show the calendar and pending items, with expand, mark-done, and undo.
+- Tool permission is decided by the actual action, and repeated confirmation during recovery is reduced.
+- After a session read recovers successfully, the scope notice is cleared automatically.
+- KTeam Space default working directories are unified; the root can be viewed, changed, or restored in general settings.
 - Known limits: the local Mail and Notes apps are not delivered because there is no complete official interface equivalent to EventKit that a third-party Mac app can request system permission to read and write, and this version does not use scripted system apps or unofficial interfaces; WhatsApp is not delivered because the repository has no implementation; iMessage is not delivered and is not a release gate. See the [0.10.6 release notes](release-notes/0.10.6.md).
 
 ## What's in 0.10.5
@@ -254,7 +258,7 @@ Official releases are published automatically by GitHub Actions after Mac and Wi
 
 ### v0.10.6
 
-See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for built-in Gmail OAuth, configurable Outlook and GitHub authorization, the Telegram Bot connection, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, native Windows ARM64 builds, and lower idle CPU for the background task host.
+See the [0.10.6 release notes](release-notes/0.10.6.md) and [What's in 0.10.6](#whats-in-0106) for built-in Gmail OAuth, configurable Outlook and GitHub authorization, the Telegram Bot connection, the Obsidian local vault authorization, Mac calendar, reminders, and locations, consolidated computer operations, attachment handling, native Windows ARM64 builds, lower idle CPU for the background task host, session cards and actionable briefings, tool permission and recovery confirmation, session read scope notices, and the unified default workspace directory.
 
 ### v0.10.5
 
