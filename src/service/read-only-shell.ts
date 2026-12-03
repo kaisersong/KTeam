@@ -1,3 +1,4 @@
+import {scanShell,type Token,type Word} from './shell-words.js';
 import {readOnlyGh} from './gh-query.js';
 import {localGitWorkflow} from './git-local-workflow.js';
 import {gitMetadataQuery} from './git-command-risk.js';
@@ -61,8 +62,7 @@ function scanShell(command:string,literalAllowed:(word:string)=>boolean):Token[]
   if(sub)fail();return tokens;
  }
  return scan();
-}
-function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
+}function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCommand:(command:string)=>void,allowLocalChanges:boolean,onProbe?:(word:Word,probe:NetworkProbe)=>void,onLocal?:(name:string,words:Word[])=>void):boolean{
  function inspect(tokens:Token[],variables=new Set<string>(),depth=0,safeGitVariables=new Set<string>()):boolean{
   if(depth>4||!tokens.length)return false;
   const blocks:('test'|'body'|'else'|'loop-await'|'loop')[]=[];let segment:Token[]=[];let good=true,seen=false;

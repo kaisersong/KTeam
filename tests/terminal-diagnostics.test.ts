@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
+import {createHarness} from '../src/runtime/harness.js';
+import {sharedRuntime} from '../src/runtime/native.js';
+
+test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));
+ const oldHome=process.env.HOME,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ const workspace=join(root,'workspace'),config=join(root,'.kteam','runtime');
+ const runtime=join(config,'tools','yzj-cli','darwin-'+process.arch),launcher=join(runtime,'launchers','7ae9d1b6abdeab7d','yzj-cli');
+ const localPkg=join(root,'.local/node/lib/node_modules/@yunzhijia/cli'),local=join(root,'.local/node/bin/yzj-cli');
+ let registry:any;
+ try{
+  process.env.HOME=root;process.env.KTEAM_MODEL_CONFIG_DIR=config;
+  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+  for(const path of [workspace,join(runtime,'backups'),join(launcher,'..'),join(localPkg,'scripts'),join(local,'..')])mkdirSync(path,{recursive:true});
+  writeFileSync(join(runtime,'yzj-cli'),'fixture native CLI');
+  writeFileSync(launcher,'#!/bin/sh\nexec "'+runtime+'/yzj-cli" "$@"\n');
+  writeFileSync(join(localPkg,'package.json'),JSON.stringify({name:'@yunzhijia/cli',version:'0.1.11-beta'}));
+  writeFileSync(join(localPkg,'scripts/run.js'),'#!/bin/sh\nexit 23\n',{mode:0o755});
+  symlinkSync('../lib/node_modules/@yunzhijia/cli/scripts/run.js',local);
+  const tmpManifest=join(root,'update.json');writeFileSync(tmpManifest,'{"version":"fixture"}');
+  const unknown=join(root,'yzj-cli');writeFileSync(unknown,'#!/bin/sh\nexit 97\n',{mode:0o755});
+  let prompts=0;
+  const harness=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  const core=await sharedRuntime();registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const glob=join(runtime,'launchers','*','yzj-cli');
+  const out=await Promise.all([
+   'ls -la "'+runtime+'/backups/"; echo "launchers"; ls -la "'+runtime+'/launchers/"; ls -la "'+local+'"; "'+local+'" --version 2>&1 | head -3',
+   'ls -la "'+join(launcher,'..')+'/"; file "'+join(launcher,'..')+'"/* 2>/dev/null | head; echo; stat -f \'%i %l %N\' "'+runtime+'/yzj-cli" "'+join(launcher,'..')+'"/* 2>/dev/null',
+   'cat "'+launcher+'"; echo; grep -ho \'/[^"]*yzj-cli[^"]*\' '+glob+' 2>/dev/null | sort | uniq -c',
+   'cat "'+tmpManifest+'"; file "'+unknown+'"; shasum -a 256 "'+unknown+'"',
+  ].map(async command=>{
+   const input={command,workdir:workspace};
+   assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow',command);
+   return registry.executeTool('bash',input);
+  }));
+  assert.match(out[0],/yzj-cli 0\.1\.11-beta/);
+  assert.match(out[1],/shell script/i);
+  assert.match(out[2],/1 .*\/yzj-cli/);
+  assert.match(out[3],/{"version":"fixture"}/);
+  assert.match(out[3],/[a-f0-9]{64}.*\/yzj-cli/);
+  assert.equal(prompts,0);
+  const denied=[unknown+' --version 2>&1 | head -5','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
+  for(const command of denied)assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
+ }finally{
+  registry?.dispose();
+  if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
+  rmSync(root,{recursive:true,force:true});
+ }
+});
+
+test('anonymous curl GET is scoped to a new temporary file and excludes other curl modes',{skip:process.platform==='win32'},()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-download-')));
+ try{
+  const command='cd "'+root+'" && curl -sSL -o artifact.pak -w \'http=%{http_code} size=%{size_download} type=%{content_type}\\n\' "https://example.com/artifact.pak" 2>&1 | tail -3; file "'+join(root,'artifact.pak')+'"; ls -l "'+join(root,'artifact.pak')+'"';
+  const plan=diagnosticShell(command)!;
+  assert.equal(plan.download,true);
+  const prepared=prepareDiagnosticShell(plan,root,root,()=>true);
+  assert.equal(prepared?.touched.get(join(root,'artifact.pak')),'write');
+  assert.match(prepared?.command??'',/fs\.link/);
+  for(const invalid of [
+   command.replace('-sSL','-sSL -H "Authorization: fixture"'),
+   command.replace('-sSL','-sSL -X POST'),
+   command.replace('-sSL','-sSL -T file'),
+   command.replace('-sSL','-sSL --config file'),
+   command.replace('artifact.pak" 2>&1','artifact.pak?token=secret" 2>&1'),
+   command.replace('-sSL','-sSL -K file'),
+  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+  writeFileSync(join(root,'artifact.pak'),'preserve');
+  assert.equal(prepareDiagnosticShell(plan,root,root,()=>true),undefined);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

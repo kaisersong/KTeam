@@ -1,3 +1,4 @@
+import {diagnosticShell} from './terminal-diagnostics.js';
 export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-11';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
@@ -72,6 +73,8 @@ export function lowRiskTerminalQuery(core:any,command:string){
 export function readOnlyTerminalCommands(core:any,command:string):string[]|undefined{
  if(core.classifyBashCommand(command).level!=='safe')return;
  if(process.platform==='win32')return readOnlyWindowsShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}))?[command]:undefined;
+ const diagnostic=diagnosticShell(command);
+ if(diagnostic&&!diagnostic.download)return core.parseCommandSegments(command).segments;
  const commands:string[]=[];if(!readOnlyShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}),value=>commands.push(value)))return;return commands;
 }
 

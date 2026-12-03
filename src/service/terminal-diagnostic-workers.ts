@@ -1,0 +1,73 @@
+const requirement='anchor apple generic and identifier "yzj-cli" and certificate leaf[subject.OU] = "Z7QP8TQ4N6"';
+export const yzjVersionRequirement=requirement;
+
+export const signedVersionWorker=String.raw`
+const {copyFileSync,mkdtempSync,rmSync}=require('node:fs');
+const {spawnSync}=require('node:child_process');
+const {join}=require('node:path');
+const {tmpdir}=require('node:os');
+const source=process.argv[1], requirement=process.argv[2];
+const stage=mkdtempSync(join(tmpdir(),'kteam-version-'));
+try {
+ const binary=join(stage,'yzj-cli');
+ copyFileSync(source,binary);
+ const check=spawnSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,binary],{stdio:'ignore',timeout:5000});
+ if(check.status!==0)throw Error('下载文件的签名核验未通过');
+ const result=spawnSync(binary,['--version'],{stdio:['ignore','inherit','inherit'],env:{PATH:'/usr/bin:/bin',HOME:stage},cwd:stage,timeout:4000});
+ process.exitCode=result.status??1;
+}catch(error){console.error(error.message);process.exitCode=1;}
+finally{rmSync(stage,{recursive:true,force:true});}
+`;
+
+export const publicDownloadWorker=String.raw`
+const {lookup}=require('node:dns/promises');
+const {createWriteStream,promises:fs}=require('node:fs');
+const {request:plain}=require('node:http');
+const {request:secure}=require('node:https');
+const {BlockList}=require('node:net');
+const {dirname,basename,join}=require('node:path');
+const {pipeline}=require('node:stream/promises');
+const {Transform}=require('node:stream');
+const {url,destination,redirect,fail,timeout,format}=JSON.parse(process.argv[1]);
+const v4=new BlockList(),v6=new BlockList(),specialV6=new BlockList();
+for(const [address,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]])v4.addSubnet(address,bits);
+v6.addSubnet('2000::',3,'ipv6');
+for(const [address,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]])specialV6.addSubnet(address,bits,'ipv6');
+const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*1024;
+async function open(target){
+ const addresses=await lookup(target.hostname,{all:true});
+ const selected=addresses.find(({address,family})=>family===4?!v4.check(address):family===6&&v6.check(address,'ipv6')&&!specialV6.check(address,'ipv6'));
+ if(!selected)throw Error('下载地址不是公开网络地址');
+ return new Promise((resolve,reject)=>{
+  const request=target.protocol==='https:'?secure:plain;
+  request(target,{signal,autoSelectFamily:false,lookup:(_host,_options,callback)=>callback(null,selected.address,selected.family)},resolve).on('error',reject).end();
+ });
+}
+(async()=>{
+ const original=new URL(url);
+ let target=original,response;
+ for(let hop=0;;hop++){
+  response=await open(target);
+  if(!redirect||![301,302,303,307,308].includes(response.statusCode)||!response.headers.location)break;
+  response.destroy();
+  const next=new URL(response.headers.location,target);
+  if(hop>=4||next.hostname!==original.hostname||next.port||next.username||next.password||!['http:','https:'].includes(next.protocol)||target.protocol==='https:'&&next.protocol!=='https:')throw Error('下载重定向超出允许范围');
+  target=next;
+ }
+ if(fail&&response.statusCode>=400){response.destroy();throw Error('HTTP '+response.statusCode);}
+ if(Number(response.headers['content-length'])>limit){response.destroy();throw Error('下载超过 64 MiB');}
+ const parent=dirname(destination);
+ process.chdir(parent);
+ if(process.cwd()!==parent){response.destroy();throw Error('临时目录已变化');}
+ const stage=await fs.mkdtemp('.kteam-download-');
+ const file=join(stage,'body');
+ let bytes=0;
+ try{
+  const counter=new Transform({transform(chunk,_encoding,done){bytes+=chunk.length;done(bytes>limit?Error('下载超过 64 MiB'):null,chunk);}});
+  await pipeline(response,counter,createWriteStream(file,{mode:0o600,flags:'wx'}),{signal});
+  await fs.link(file,basename(destination));
+  const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
+  process.stdout.write(format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n'));
+ }finally{await fs.rm(stage,{recursive:true,force:true});}
+})().catch(error=>{console.error(error.message);process.exitCode=1;});
+`;

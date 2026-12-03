@@ -1,0 +1,243 @@
+import {execFileSync} from 'node:child_process';
+import {lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {homedir,tmpdir} from 'node:os';
+import {basename,dirname,isAbsolute,join,matchesGlob,relative,resolve} from 'node:path';
+import {getConfigDir} from '../runtime/connector-paths.js';
+import {canonicalFile,insideDirectory} from './directory-access.js';
+import {scanShell,type Token,type Word} from './shell-words.js';
+import {publicDownloadWorker,signedVersionWorker,yzjVersionRequirement} from './terminal-diagnostic-workers.js';
+
+const commands:Record<string,string>={
+ ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
+ head:'/usr/bin/head', tail:'/usr/bin/tail', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
+};
+const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
+const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
+type Stage={words:Word[];redirect:string;next:string};
+const separator=new Set([';','|','&&','||']);
+const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const safeOutputFormat=/^(?:[a-zA-Z0-9 _=.,:/+-]|\\n|%%|%\{(?:http_code|response_code|time_total|size_download|content_type)\}){0,160}$/;
+
+function stagesOf(command:string):Stage[]|undefined{
+ let tokens:Token[];
+ try{tokens=scanShell(command.trim());}catch{return;}
+ const stages:Stage[]=[];
+ let words:Word[]=[],redirect='';
+ for(let i=0;i<tokens.length;i++){
+  const token=tokens[i]!;
+  if(literal(token)){if(redirect)return;words.push(token);continue;}
+  if(token.kind!=='op')return;
+  if(separator.has(token.value)){
+   if(!words.length)return;
+   stages.push({words,redirect,next:token.value});
+   words=[];redirect='';continue;
+  }
+  const descriptor=words.at(-1);
+  if(redirect||descriptor?.raw!=='2'||command.trim()[descriptor.start+1]!=='>')return;
+  if(token.value==='>&1')redirect=' 2>&1';
+  else if(token.value==='>'){
+   const target=tokens[++i];
+   if(!target||!literal(target)||target.value!=='/dev/null')return;
+   redirect=' 2>/dev/null';
+  }else return;
+  words.pop();
+ }
+ if(words.length)stages.push({words,redirect,next:''});
+ else if(stages.at(-1)?.next!==';')return;
+ return stages.length&&stages.length<=32?stages:undefined;
+}
+
+function downloadOptions(words:Word[]){
+ const args=words.map(word=>word.value);
+ if(words.some(word=>word.unquotedGlob))return;
+ const options={url:'',destination:'',redirect:false,fail:false,timeout:30,format:''};
+ for(let i=0;i<args.length;i++){
+  const value=args[i]!;
+  if(/^-[fsSL]+$/.test(value)){options.fail ||= value.includes('f');options.redirect ||= value.includes('L');continue;}
+  if(['--fail','--silent','--show-error','--location'].includes(value)){options.fail ||= value==='--fail';options.redirect ||= value==='--location';continue;}
+  if(['-o','--output'].includes(value)&&!options.destination){options.destination=args[++i]??'';continue;}
+  if(['-w','--write-out'].includes(value)&&!options.format){options.format=args[++i]??'';if(!safeOutputFormat.test(options.format))return;continue;}
+  if(['-m','--max-time'].includes(value)){
+   const time=args[++i]??'';
+   if(!/^(?:[1-9]|[1-5][0-9]|60)$/.test(time))return;
+   options.timeout=Number(time);continue;
+  }
+  if(options.url||!/^https?:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(value))return;
+  try{
+   const url=new URL(value);
+   if(!url.hostname.includes('.')||url.port||url.username||url.password)return;
+   options.url=url.href;
+  }catch{return;}
+ }
+ if(options.url&&options.destination&&options.destination!=='/dev/null'&&options.destination!=='-')return options;
+}
+
+function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[];paths:Word[]}|undefined{
+ const flags:string[]=[];
+ if(name==='ls'){
+  while(args[0]?.value.startsWith('-')&&args[0].value!=='--'){
+   const option=args.shift()!.value;
+   if(!/^-[1aAbcCdfFgGhiklmnopqrsStTuUvwx]+$/.test(option))return;
+   flags.push(option);
+  }
+ }else if(name==='stat'&&args[0]?.value==='-f'){
+  const [option,pattern]=args.splice(0,2);
+  if(process.platform!=='darwin'||!pattern||!/^(?:%[ildNpsz]|\s){1,64}$/.test(pattern.value))return;
+  flags.push(option!.value,pattern.value);
+ }else if(name==='head'||name==='tail'){
+  const first=args[0]?.value;
+  if(first&&/^-[0-9]{1,5}$/.test(first))flags.push(args.shift()!.value);
+  else if(first==='-n'||first==='-c'){
+   const [option,n]=args.splice(0,2);
+   if(!n||!/^\d{1,5}$/.test(n.value))return;
+   flags.push(option!.value,n.value);
+  }
+  if(!args.length&&!piped)return;
+ }else if(name==='grep'){
+  const [mode,pattern]=args.splice(0,2);
+  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF'].includes(mode.value)||(!args.length&&!piped))return;
+  flags.push(mode.value,'-e',pattern.value);
+ }else if(name==='sort'||name==='uniq'){
+  if(!piped||args.length&&!(name==='uniq'&&args.length===1&&args[0]?.value==='-c'))return;
+  return {flags:args.map(word=>word.value),paths:[]};
+ }else if(name==='shasum'){
+  if(args.shift()?.value!=='-a'||args.shift()?.value!=='256')return;
+  flags.push('-a','256');
+ }
+ if(args[0]?.value==='--')args.shift();
+ if(args.some(word=>!word.value||word.value.startsWith('-'))||!args.length&&['file','stat','cat','shasum'].includes(name))return;
+ return {flags,paths:args};
+}
+
+export function diagnosticShell(command:string){
+ if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b)/.test(command))return;
+ const stages=stagesOf(command);
+ if(!stages)return;
+ let download=false,diagnostic=false;
+ for(let i=0;i<stages.length;i++){
+  const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
+  if(!head||head.unquotedGlob)return;
+  const name=head.value;
+  if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
+  else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
+  else if(name==='echo'){if(args.some(word=>word.unquotedGlob))return;}
+  else if(isAbsolute(name)&&basename(name)==='yzj-cli'&&args.length===1&&args[0]?.value==='--version'){diagnostic=true;}
+  else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
+   diagnostic ||= ['ls','file','stat','shasum'].includes(name)||['cat','grep'].includes(name)&&args.some(word=>word.value.includes('/tools/yzj-cli/'));
+  }
+  else return;
+ }
+ if(download||diagnostic)return {stages,download};
+}
+
+type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
+const runtimeLauncher=/^launchers\/[a-f\d]{16}\/yzj-cli$/;
+const visibleRuntimePath=/^(?:yzj-cli(?:\.old)?|backups(?:\/[\w.-]+)?|launchers(?:\/[a-f\d]{16}(?:\/yzj-cli)?)?)?$/;
+function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
+ const characters=/[*?\[]/;
+ if(!characters.test(raw))return [raw];
+ const parent=dirname(raw),pattern=basename(raw);
+ const bases=characters.test(parent)?resolveGlobs(parent,allowed):[parent];
+ const output:string[]=[];
+ for(const base of bases){
+  if(!allowed(base))throw Error('diagnostic_path_denied');
+  const matches=readdirSync(base).filter(name=>!name.startsWith('.')&&matchesGlob(name,pattern)).sort();
+  for(const name of matches)output.push(join(base,name));
+  if(output.length>128)throw Error('diagnostic_glob_limit');
+ }
+ return output.length?output:[raw];
+}
+
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string){
+ try{
+  const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
+  const runtime=resolve(getConfigDir(),'tools','yzj-cli',process.platform+'-'+process.arch);
+  const localPackage=join(home,'.local','node','lib','node_modules','@yunzhijia','cli');
+  const localBin=join(home,'.local','node','bin','yzj-cli');
+  const privatePath=privateRoot&&canonicalFile(privateRoot);
+  const touched=new Map<string,'read'|'write'>();
+  const effective:string[]=[];
+  const outputs=new Set<string>();
+  const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
+  const normalize=(raw:string,base:string)=>{
+   const path=raw==='~'?home:raw.startsWith('~/')?join(home,raw.slice(2)):resolve(base,raw);
+   return path==='/tmp'||path.startsWith('/tmp/')?join(tmpRoots[0]??'/tmp',relative('/tmp',path)):path;
+  };
+  const safePath=(path:string,name:string,kind:'file'|'directory'|'any')=>{
+   const actual=canonicalFile(path);
+   if(!actual)return false;
+   const runtimePath=insideDirectory(runtime,path)&&visibleRuntimePath.test(relative(runtime,path));
+   const localLink=name==='ls'&&path===localBin&&actual===join(localPackage,'scripts','run.js');
+   if(!localLink&&actual!==path)return false;
+   if(!runtimePath&&!localLink){
+    if(!permitted(path)||privatePath&&insideDirectory(privatePath,path))return false;
+    const content=['cat','grep','head','tail'].includes(name);
+    if(!temp(path)&&!insideDirectory(workspace,path)&&(content||!insideDirectory(home,path)))return false;
+   }
+   if(runtimePath&&['cat','grep','head','tail'].includes(name)&&kind!=='directory'&&!runtimeLauncher.test(relative(runtime,path)))return false;
+   try{
+    if(localLink)return kind==='any';
+    const info=lstatSync(path);
+    if(temp(path)&&info.uid!==process.getuid?.()&&kind!=='directory'&&!(info.isDirectory()&&tmpRoots.includes(path)))return false;
+    if(info.isFile()&&['cat','grep','head','tail'].includes(name)&&info.nlink!==1)return false;
+    return kind==='directory'?info.isDirectory():kind==='file'?info.isFile():info.isFile()||info.isDirectory();
+   }catch(error){
+    return (error as NodeJS.ErrnoException).code==='ENOENT'&&kind!=='directory'&&(name==='ls'||outputs.has(path));
+   }
+  };
+  let base=cwd;
+  const node='/usr/bin/env -i ELECTRON_RUN_AS_NODE=1 '+quote(process.execPath)+' -e ';
+  const output:string[]=[];
+  for(let i=0;i<plan.stages.length;i++){
+   const {words,redirect,next}=plan.stages[i]!,{value:name}=words[0]!;
+   const args=words.slice(1),piped=plan.stages[i-1]?.next==='|';
+   let invocation:string;
+   if(name==='cd'){
+    const path=normalize(args[0]!.value,base);
+    if(!safePath(path,'cd','directory'))return;
+    base=path;invocation='cd '+quote(path);
+   }else if(name==='curl'){
+    const options=downloadOptions(args)!;
+    const path=normalize(options.destination,base);
+    if(!temp(dirname(path))||canonicalFile(dirname(path))!==dirname(path)||!permitted(path)||!statSync(dirname(path)).isDirectory())return;
+    try{lstatSync(path);return;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return;}
+    outputs.add(path);touched.set(path,'write');options.destination=path;
+    invocation=node+quote(publicDownloadWorker)+' '+quote(JSON.stringify(options));
+    effective.push('/usr/bin/curl '+args.map(word=>quote(word.value)).join(' '));
+   }else if(name==='echo'){
+    invocation='/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
+   }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
+    const path=normalize(name,base);
+    if(path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){
+     const manifest=join(localPackage,'package.json'),info=lstatSync(manifest);
+     if(!info.isFile()||info.size>65536||realpathSync(manifest)!==manifest)return;
+     const pkg=JSON.parse(readFileSync(manifest,'utf8'));
+     if(pkg.name!=='@yunzhijia/cli'||typeof pkg.version!=='string'||!versionPattern.test(pkg.version))return;
+     touched.set(manifest,'read');
+     invocation='/usr/bin/printf '+quote('yzj-cli %s\n')+' '+quote(pkg.version);
+    }else{
+     if(process.platform!=='darwin'||!temp(path)&&path!==join(runtime,'yzj-cli')||!safePath(path,'version','file'))return;
+     execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjVersionRequirement,path],{stdio:'ignore',timeout:3500});
+     touched.set(path,'read');
+     invocation=node+quote(signedVersionWorker)+' '+quote(path)+' '+quote(yzjVersionRequirement);
+    }
+   }else{
+    const {flags,paths}=metadataArguments(name,args,piped)!;
+    const references=paths.length?paths:[...(name==='ls'?[{value:'.',unquotedGlob:false}]:[])];
+    const files=references.flatMap(word=>{
+     const path=normalize(word.value,base);
+     return word.unquotedGlob?resolveGlobs(path,parent=>safePath(parent,name,'directory')):[path];
+    });
+    const kind=name==='ls'||name==='stat'?'any':'file';
+    if(files.some(path=>!safePath(path,name,kind)))return;
+    for(const path of files)if(!touched.has(path))touched.set(path,'read');
+    const executable=commands[name]!;
+    effective.push(executable+words.slice(1).map(word=>' '+word.raw).join(''));
+    invocation=(name==='file'||name==='shasum'?'/usr/bin/env -i ':'')+executable+[...flags,...files].map(word=>' '+quote(word)).join('');
+   }
+   output.push(invocation+redirect+(next?' '+next:''));
+   effective.push(words.map(word=>word.raw).join(' '));
+  }
+  return {command:output.join(' '),touched,effective};
+ }catch{return;}
+}
