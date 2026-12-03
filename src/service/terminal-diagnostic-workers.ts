@@ -1,19 +1,19 @@
 const requirement='anchor apple generic and identifier "yzj-cli" and certificate leaf[subject.OU] = "Z7QP8TQ4N6"';
-export const yzjVersionRequirement=requirement;
+export const yzjDiagnosticRequirement=requirement;
 
-export const signedVersionWorker=String.raw`
+export const signedCliDiagnosticWorker=String.raw`
 const {copyFileSync,mkdtempSync,rmSync}=require('node:fs');
 const {spawnSync}=require('node:child_process');
 const {join}=require('node:path');
 const {tmpdir}=require('node:os');
-const source=process.argv[1], requirement=process.argv[2];
-const stage=mkdtempSync(join(tmpdir(),'kteam-version-'));
+const {source,requirement,query,home}=JSON.parse(process.argv[1]);
+const stage=mkdtempSync(join(tmpdir(),'kteam-cli-diagnostic-'));
 try {
  const binary=join(stage,'yzj-cli');
  copyFileSync(source,binary);
  const check=spawnSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,binary],{stdio:'ignore',timeout:5000});
- if(check.status!==0)throw Error('下载文件的签名核验未通过');
- const result=spawnSync(binary,['--version'],{stdio:['ignore','inherit','inherit'],env:{PATH:'/usr/bin:/bin',HOME:stage},cwd:stage,timeout:4000});
+ if(check.status!==0)throw Error('云之家 CLI 签名核验未通过');
+ const result=spawnSync(binary,[query],{stdio:['ignore','inherit','inherit'],env:{PATH:'/usr/bin:/bin',HOME:query==='whoami'?home:stage},cwd:stage,timeout:8000});
  process.exitCode=result.status??1;
 }catch(error){console.error(error.message);process.exitCode=1;}
 finally{rmSync(stage,{recursive:true,force:true});}

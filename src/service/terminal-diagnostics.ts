@@ -5,7 +5,7 @@ import {basename,dirname,isAbsolute,join,matchesGlob,relative,resolve} from 'nod
 import {getConfigDir} from '../runtime/connector-paths.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {publicDownloadWorker,signedVersionWorker,yzjVersionRequirement} from './terminal-diagnostic-workers.js';
+import {publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -13,6 +13,10 @@ const commands:Record<string,string>={
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
+const executableReference=(token:Token):token is Word=>token.kind==='word'&&token.refs.length===1&&
+ !token.subs.length&&!token.unquotedGlob&&/^"?(?:\$[A-Za-z_][A-Za-z0-9_]*)"?$/.test(token.raw);
+const connectorQuery=(name:string,args:Word[])=>isAbsolute(name)&&basename(name)==='yzj-cli'&&args.length===1&&
+ ['--version','--help','whoami'].includes(args[0]!.value)?args[0]!.value:undefined;
 type Stage={words:Word[];redirect:string;next:string};
 const separator=new Set([';','|','&&','||']);
 const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -25,7 +29,7 @@ function stagesOf(command:string):Stage[]|undefined{
  let words:Word[]=[],redirect='';
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i]!;
-  if(literal(token)){if(redirect)return;words.push(token);continue;}
+  if(literal(token)||!words.length&&executableReference(token)){if(redirect)return;words.push(token);continue;}
   if(token.kind!=='op')return;
   if(separator.has(token.value)){
    if(!words.length)return;
@@ -44,7 +48,23 @@ function stagesOf(command:string):Stage[]|undefined{
  }
  if(words.length)stages.push({words,redirect,next:''});
  else if(stages.at(-1)?.next!==';')return;
- return stages.length&&stages.length<=32?stages:undefined;
+ if(!stages.length||stages.length>32)return;
+ const first=stages[0]!,assignment=first.words[0];
+ const binding=first.words.length===1&&first.next===';'&&!first.redirect&&assignment&&literal(assignment)&&
+  /^([A-Za-z_][A-Za-z0-9_]*)=(\/.+)$/.exec(assignment.value);
+ if(!binding)return stages;
+ const [,variable,path]=binding;
+ if(!path||basename(path)!=='yzj-cli'||assignment.unquotedGlob||/^(?:PATH|IFS|ENV|SHELL|HOME|BASH_ENV|(?:DY)?LD_.*)$/i.test(variable!))return;
+ stages.shift();
+ let used=false;
+ for(const stage of stages){
+  const [head,...args]=stage.words;
+  if(!head||!executableReference(head))continue;
+  if(head.refs[0]!==variable||!connectorQuery(path,args))return;
+  stage.words[0]={...head,value:path,raw:quote(path),refs:[]};
+  used=true;
+ }
+ return used?stages:undefined;
 }
 
 function downloadOptions(words:Word[]){
@@ -116,12 +136,12 @@ export function diagnosticShell(command:string){
  let download=false,diagnostic=false;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
-  if(!head||head.unquotedGlob)return;
+  if(!head||!literal(head)||head.unquotedGlob)return;
   const name=head.value;
   if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(args.some(word=>word.unquotedGlob))return;}
-  else if(isAbsolute(name)&&basename(name)==='yzj-cli'&&args.length===1&&args[0]?.value==='--version'){diagnostic=true;}
+  else if(connectorQuery(name,args)){diagnostic=true;}
   else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
    diagnostic ||= ['ls','file','stat','shasum'].includes(name)||['cat','grep'].includes(name)&&args.some(word=>word.value.includes('/tools/yzj-cli/'));
   }
@@ -208,8 +228,8 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    }else if(name==='echo'){
     invocation='/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
    }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
-    const path=normalize(name,base);
-    if(path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){
+    const path=normalize(name,base),query=args[0]!.value,version=query==='--version';
+    if(version&&path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){
      const manifest=join(localPackage,'package.json'),info=lstatSync(manifest);
      if(!info.isFile()||info.size>65536||realpathSync(manifest)!==manifest)return;
      const pkg=JSON.parse(readFileSync(manifest,'utf8'));
@@ -217,10 +237,11 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      touched.set(manifest,'read');
      invocation='/usr/bin/printf '+quote('yzj-cli %s\n')+' '+quote(pkg.version);
     }else{
-     if(process.platform!=='darwin'||!temp(path)&&path!==join(runtime,'yzj-cli')||!safePath(path,'version','file'))return;
-     execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjVersionRequirement,path],{stdio:'ignore',timeout:3500});
+     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&temp(path))||!safePath(path,'version','file'))return;
+     execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjDiagnosticRequirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
-     invocation=node+quote(signedVersionWorker)+' '+quote(path)+' '+quote(yzjVersionRequirement);
+     effective.push(path+' '+query);
+     invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement:yzjDiagnosticRequirement,query,home}));
     }
    }else{
     const {flags,paths}=metadataArguments(name,args,piped)!;

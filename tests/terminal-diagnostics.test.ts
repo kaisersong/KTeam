@@ -45,7 +45,7 @@ test('launcher and temporary-file diagnostics use the actual permission manager 
   assert.match(out[3],/{"version":"fixture"}/);
   assert.match(out[3],/[a-f0-9]{64}.*\/yzj-cli/);
   assert.equal(prompts,0);
-  const denied=[unknown+' --version 2>&1 | head -5','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
+  const denied=[unknown+' --version 2>&1 | head -5','Y='+join(runtime,'yzj-cli')+'\n$Y whoami 2>&1 | head -20','Y='+unknown+'\n$Y --help','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
   for(const command of denied)assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
  }finally{
   registry?.dispose();
@@ -75,4 +75,21 @@ test('anonymous curl GET is scoped to a new temporary file and excludes other cu
   writeFileSync(join(root,'artifact.pak'),'preserve');
   assert.equal(prepareDiagnosticShell(plan,root,root,()=>true),undefined);
  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('a literal CLI alias only expands at the command position for fixed diagnostic arguments',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\necho "=== whoami ==="; $Y whoami 2>&1 | head -20\necho; echo "=== help ==="; "$Y" --help 2>&1 | head -25';
+ const plan=diagnosticShell(command);
+ assert.equal(plan?.download,false);
+ assert.deepEqual(plan?.stages.filter(stage=>stage.words[0]?.value===path).map(stage=>stage.words[1]?.value),['whoami','--help']);
+ for(const invalid of [
+  command.replace('$Y whoami','$Y update'),
+  command.replace('$Y whoami','$Y whoami --endpoint https://example.com'),
+  command.replace('$Y whoami','$Q whoami'),
+  command.replace('echo "=== whoami ==="','echo "$Y"'),
+  command.replace('Y='+path,'Y=$(which yzj-cli)'),
+  command.replace('Y='+path,'Y='+path+'; Y=/tmp/yzj-cli'),
+  command.replace('Y='+path,'PATH='+path).replaceAll('$Y','$PATH'),
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });
