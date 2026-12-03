@@ -9,7 +9,7 @@ import {publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement}
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
- head:'/usr/bin/head', tail:'/usr/bin/tail', sed:'/usr/bin/sed', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
+ head:'/usr/bin/head', tail:'/usr/bin/tail', sed:'/usr/bin/sed', tr:'/usr/bin/tr', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
@@ -37,6 +37,7 @@ function connectorQuery(name:string,args:Word[]){
     values.slice(1,-1).every(value=>/^[a-z][a-z0-9.-]{0,31}$/.test(value)))return values;
  if(recentGroupsQuery(values))return values;
 }
+const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
 type Stage={words:Word[];redirect:string;next:string};
 const separator=new Set([';','|','&&','||']);
 const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -151,9 +152,12 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
   if(!args.length&&!piped)return;
  }else if(name==='grep'){
   const [mode,pattern]=args.splice(0,2);
-  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc'].includes(mode.value)||(!args.length&&!piped))return;
-  if(['-c','-Fc'].includes(mode.value)&&(!piped||args.length))return;
+  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc','-n'].includes(mode.value)||(!args.length&&!piped))return;
+  if(['-c','-Fc','-n'].includes(mode.value)&&(!piped||args.length))return;
   flags.push(mode.value,'-e',pattern.value);
+ }else if(name==='tr'){
+  if(!piped||args.length!==2||args.some(word=>!word.value||word.value.startsWith('-')))return;
+  return {flags:args.map(word=>word.value),paths:[]};
  }else if(name==='sed'){
   const [quiet,script]=args;
   if(!piped||args.length!==2||quiet?.value!=='-n'||!script||!/^\d{1,4}(?:,\d{1,4})?p$/.test(script.value))return;
@@ -177,8 +181,9 @@ export function diagnosticShell(command:string){
  let download=false,diagnostic=false;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
-  if(!head||!literal(head)||head.unquotedGlob||args.some(word=>!literal(word)))return;
+  if(!head||!literal(head)||head.unquotedGlob)return;
   const name=head.value;
+  if(!echoPath(name,args)&&args.some(word=>!literal(word)))return;
   if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(args.some(word=>word.unquotedGlob))return;}
@@ -215,7 +220,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
   const runtime=resolve(getConfigDir(),'tools','yzj-cli',process.platform+'-'+process.arch);
   const localPackage=join(home,'.local','node','lib','node_modules','@yunzhijia','cli');
-  const localBin=join(home,'.local','node','bin','yzj-cli');
+  const localBin=join(home,'.local','node','bin','yzj-cli'),npmNative=join(localPackage,'bin','yzj-cli');
   const privatePath=privateRoot&&canonicalFile(privateRoot);
   const touched=new Map<string,'read'|'write'>();
   const effective:string[]=[];
@@ -232,7 +237,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    const runtimePath=insideDirectory(runtime,path)&&visibleRuntimePath.test(relative(runtime,path));
    const localLink=name==='ls'&&path===localBin&&actual===join(localPackage,'scripts','run.js');
    if(!localLink&&actual!==path)return false;
-   if(!runtimePath&&!localLink){
+   if(!runtimePath&&!localLink&&!(path===npmNative&&['version','ls','file','stat','shasum'].includes(name))){
     if(!permitted(path)||privatePath&&insideDirectory(privatePath,path))return false;
     const content=['cat','grep','head','tail'].includes(name);
     if(!temp(path)&&!insideDirectory(workspace,path)&&(content||!insideDirectory(home,path)))return false;
@@ -268,7 +273,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation=node+quote(publicDownloadWorker)+' '+quote(JSON.stringify(options));
     effective.push('/usr/bin/curl '+args.map(word=>quote(word.value)).join(' '));
    }else if(name==='echo'){
-    invocation='/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
+    invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
    }else if(name==='true'){
     invocation='/usr/bin/true';
    }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
@@ -283,7 +288,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      touched.set(manifest,'read');
      invocation='/usr/bin/printf '+quote('yzj-cli %s\n')+' '+quote(pkg.version);
     }else{
-     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&temp(path))||!safePath(path,'version','file'))return;
+     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&(temp(path)||path===npmNative))||!safePath(path,'version','file'))return;
      execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjDiagnosticRequirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
      effective.push(path+' '+query.join(' '));

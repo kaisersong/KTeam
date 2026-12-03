@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
+import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
 
 test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));
@@ -151,4 +152,17 @@ test('recent groups uses the managed CLI read path and accepts only bounded pagi
   command.replace('recent','recent --limit -1'),
   command.replace('recent','recent --page'),
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('PATH diagnostics only expose the effective PATH through a scoped pipeline',{skip:process.platform==='win32'},async()=>{
+ const command='ls -l file; echo "$PATH" | tr \':\' \'\\n\' | grep -n \'kteam\\|node/bin\'';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.deepEqual(plan.stages.map(stage=>stage.words[0]?.value),['ls','echo','tr','grep']);
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const core=await sharedRuntime();
+ assert.equal(core.classifyBashCommand(command).reason,'pipe to interpreter');
+ assert(readOnlyTerminalCommands(core,command));
+ for(const invalid of [command.replace('$PATH','$TOKEN'),command.replace('tr \':\' \'\\n\'','tr "$TOKEN" \'\\n\''),command.replace('grep -n','grep -n -r')])
+  assert.equal(diagnosticShell(invalid),undefined);
 });
