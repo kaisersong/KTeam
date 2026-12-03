@@ -351,9 +351,12 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      touched.set(manifest,'read');
      invocation='/usr/bin/printf '+quote('yzj-cli %s\n')+' '+quote(pkg.version);
     }else{
-     const shipped=version&&bundledBinaries.includes(path);
-     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&(temp(path)||path===npmNative||shipped))||!safePath(path,'version','file'))return;
-     const requirement=shipped?installedConnectorRequirement(bundle!.executable):yzjDiagnosticRequirement;
+     const managed=path===join(runtime,'yzj-cli'),shipped=version&&bundledBinaries.includes(path);
+     if(process.platform!=='darwin'||!managed&&!(version&&(temp(path)||path===npmNative||shipped))||!safePath(path,'version','file'))return;
+     const appRequirement=bundle&&(managed||shipped)&&installedConnectorRequirement(bundle.executable);
+     // First-run copies retain the app's signature; self-updates carry the publisher's signature.
+     const requirement=shipped?appRequirement:appRequirement?
+      `(${yzjDiagnosticRequirement}) or (${appRequirement})`:yzjDiagnosticRequirement;
      if(!requirement)return;
      execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
