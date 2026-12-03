@@ -17,7 +17,7 @@ function within(parent:string,path:string){
 function defaultPath(store:TeamStore){
  const home=realpathSync(homedir());
  const data=realpathSync(store.root);
- return data===join(home,'.kteam')?join(home,'KTeam Space'):join(dirname(data),basename(data)+'-space');
+ return data===join(home,'.kteam')?join(home,'KTeamSpace'):join(dirname(data),basename(data)+'-space');
 }
 
 function checkLocation(store:TeamStore,path:string){
