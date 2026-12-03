@@ -13,8 +13,9 @@ const commands:Record<string,string>={
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
-const executableReference=(token:Token):token is Word=>token.kind==='word'&&token.refs.length===1&&
- !token.subs.length&&!token.unquotedGlob&&/^"?(?:\$[A-Za-z_][A-Za-z0-9_]*)"?$/.test(token.raw);
+const pathReferencePattern=/^(?:\$[A-Za-z_][A-Za-z0-9_]*|"\$[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z0-9_./-]*)?")$/;
+const pathReference=(token:Token):token is Word&{refs:[string]}=>token.kind==='word'&&token.refs.length===1&&
+ !token.subs.length&&!token.unquotedGlob&&pathReferencePattern.test(token.raw);
 const connectorQuery=(name:string,args:Word[])=>isAbsolute(name)&&basename(name)==='yzj-cli'&&args.length===1&&
  ['--version','--help','whoami'].includes(args[0]!.value)?args[0]!.value:undefined;
 type Stage={words:Word[];redirect:string;next:string};
@@ -29,7 +30,7 @@ function stagesOf(command:string):Stage[]|undefined{
  let words:Word[]=[],redirect='';
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i]!;
-  if(literal(token)||!words.length&&executableReference(token)){if(redirect)return;words.push(token);continue;}
+  if(literal(token)||pathReference(token)){if(redirect)return;words.push(token);continue;}
   if(token.kind!=='op')return;
   if(separator.has(token.value)){
    if(!words.length)return;
@@ -54,14 +55,30 @@ function stagesOf(command:string):Stage[]|undefined{
   /^([A-Za-z_][A-Za-z0-9_]*)=(\/.+)$/.exec(assignment.value);
  if(!binding)return stages;
  const [,variable,path]=binding;
- if(!path||basename(path)!=='yzj-cli'||assignment.unquotedGlob||/^(?:PATH|IFS|ENV|SHELL|HOME|BASH_ENV|(?:DY)?LD_.*)$/i.test(variable!))return;
+ if(!path||assignment.unquotedGlob||/^(?:PATH|IFS|ENV|SHELL|HOME|BASH_ENV|(?:DY)?LD_.*)$/i.test(variable!))return;
  stages.shift();
+ // A binding is discarded rather than executed. Only the fixed CLI command
+ // and actual filesystem operands may use its literal path.
  let used=false;
- for(const stage of stages){
-  const [head,...args]=stage.words;
-  if(!head||!executableReference(head))continue;
-  if(head.refs[0]!==variable||!connectorQuery(path,args))return;
-  stage.words[0]={...head,value:path,raw:quote(path),refs:[]};
+ for(let i=0;i<stages.length;i++){
+  const stage=stages[i]!,[head,...args]=stage.words;
+  if(!head)return;
+  const referenced=stage.words.filter(pathReference);
+  if(!referenced.length)continue;
+  if(referenced.some(word=>word.refs[0]!==variable||!word.raw.startsWith('"')&&/\s/.test(path)))return;
+  const resolved=(word:Word)=>{
+   const value=path+(pathReferencePattern.exec(word.raw)?.[1]??'');
+   return {...word,value,raw:quote(value),refs:[]};
+  };
+  if(pathReference(head)){
+   const executable=resolved(head);
+   if(referenced.length!==1||!connectorQuery(executable.value,args))return;
+   stage.words[0]=executable;
+  }else{
+   const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
+   if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
+   stage.words=stage.words.map(word=>pathReference(word)?resolved(word):word);
+  }
   used=true;
  }
  return used?stages:undefined;
@@ -115,7 +132,8 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
   if(!args.length&&!piped)return;
  }else if(name==='grep'){
   const [mode,pattern]=args.splice(0,2);
-  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF'].includes(mode.value)||(!args.length&&!piped))return;
+  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc'].includes(mode.value)||(!args.length&&!piped))return;
+  if(['-c','-Fc'].includes(mode.value)&&(!piped||args.length))return;
   flags.push(mode.value,'-e',pattern.value);
  }else if(name==='sort'||name==='uniq'){
   if(!piped||args.length&&!(name==='uniq'&&args.length===1&&args[0]?.value==='-c'))return;
@@ -136,11 +154,12 @@ export function diagnosticShell(command:string){
  let download=false,diagnostic=false;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
-  if(!head||!literal(head)||head.unquotedGlob)return;
+  if(!head||!literal(head)||head.unquotedGlob||args.some(word=>!literal(word)))return;
   const name=head.value;
   if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(args.some(word=>word.unquotedGlob))return;}
+  else if(name==='true'){if(args.length)return;}
   else if(connectorQuery(name,args)){diagnostic=true;}
   else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
    diagnostic ||= ['ls','file','stat','shasum'].includes(name)||['cat','grep'].includes(name)&&args.some(word=>word.value.includes('/tools/yzj-cli/'));
@@ -227,6 +246,8 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     effective.push('/usr/bin/curl '+args.map(word=>quote(word.value)).join(' '));
    }else if(name==='echo'){
     invocation='/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
+   }else if(name==='true'){
+    invocation='/usr/bin/true';
    }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
     const path=normalize(name,base),query=args[0]!.value,version=query==='--version';
     if(version&&path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){

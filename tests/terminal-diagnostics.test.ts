@@ -34,6 +34,7 @@ test('launcher and temporary-file diagnostics use the actual permission manager 
    'ls -la "'+join(launcher,'..')+'/"; file "'+join(launcher,'..')+'"/* 2>/dev/null | head; echo; stat -f \'%i %l %N\' "'+runtime+'/yzj-cli" "'+join(launcher,'..')+'"/* 2>/dev/null',
    'cat "'+launcher+'"; echo; grep -ho \'/[^"]*yzj-cli[^"]*\' '+glob+' 2>/dev/null | sort | uniq -c',
    'cat "'+tmpManifest+'"; file "'+unknown+'"; shasum -a 256 "'+unknown+'"',
+   'D="'+runtime+'"\nls -l "$D/yzj-cli"; shasum -a 256 "$D/yzj-cli"; ls -l "$D/backups/"; ls -la "$D" | grep -c "yzj-cli.new" || true',
   ].map(async command=>{
    const input={command,workdir:workspace};
    assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow',command);
@@ -44,6 +45,8 @@ test('launcher and temporary-file diagnostics use the actual permission manager 
   assert.match(out[2],/1 .*\/yzj-cli/);
   assert.match(out[3],/{"version":"fixture"}/);
   assert.match(out[3],/[a-f0-9]{64}.*\/yzj-cli/);
+  assert.match(out[4],/[a-f0-9]{64}.*\/yzj-cli/);
+  assert.match(out[4],/\n0$/);
   assert.equal(prompts,0);
   const denied=[unknown+' --version 2>&1 | head -5','Y='+join(runtime,'yzj-cli')+'\n$Y whoami 2>&1 | head -20','Y='+unknown+'\n$Y --help','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
   for(const command of denied)assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
@@ -91,5 +94,22 @@ test('a literal CLI alias only expands at the command position for fixed diagnos
   command.replace('Y='+path,'Y=$(which yzj-cli)'),
   command.replace('Y='+path,'Y='+path+'; Y=/tmp/yzj-cli'),
   command.replace('Y='+path,'PATH='+path).replaceAll('$Y','$PATH'),
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('literal directory aliases expand only as inspected paths and support a count from stdin',{skip:process.platform==='win32'},()=>{
+ const root='/fixture/runtime/tools/yzj-cli/darwin-arm64';
+ const request='D='+root+'\necho "current"; ls -l "$D/yzj-cli"; shasum -a 256 "$D/yzj-cli"\necho "version"; "$D/yzj-cli" --version\necho "backup"; ls -l "$D/backups/"\necho "temporary"; ls -la "$D" | grep -c "yzj-cli.new" || true';
+ const plan=diagnosticShell(request);
+ assert.equal(plan?.download,false);
+ assert.deepEqual(plan?.stages.filter(stage=>stage.words[0]?.value==='ls').map(stage=>stage.words.at(-1)?.value),[root+'/yzj-cli',root+'/backups/',root]);
+ assert(plan?.stages.some(stage=>stage.words[0]?.value===root+'/yzj-cli'&&stage.words[1]?.value==='--version'));
+ for(const invalid of [
+  request.replace('grep -c "yzj-cli.new"','grep -c "$D"'),
+  request.replace('"$D/yzj-cli" --version','"$D/yzj-cli" update'),
+  request.replace('echo "current"','echo "$D"'),
+  request.replace('ls -l "$D/backups/"','ls -l "$X/backups/"'),
+  request.replace('|| true','|| true "$D"'),
+  request.replace('D='+root,'D='+root+'; D=/tmp'),
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });
