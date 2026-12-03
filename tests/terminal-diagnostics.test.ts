@@ -166,3 +166,28 @@ test('PATH diagnostics only expose the effective PATH through a scoped pipeline'
  for(const invalid of [command.replace('$PATH','$TOKEN'),command.replace('tr \':\' \'\\n\'','tr "$TOKEN" \'\\n\''),command.replace('grep -n','grep -n -r')])
   assert.equal(diagnosticShell(invalid),undefined);
 });
+
+test('scheduled clock checks compose with bare managed CLI queries and extended stdout filtering',{skip:process.platform==='win32'},()=>{
+ const command='echo "本机时间: $(date \'+%Y-%m-%d %H:%M:%S %Z (%z)\')"; echo "UTC: $(date -u \'+%H:%M:%S\')"; yzj-cli im group recent 2>&1 | head -6';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.equal(plan.download,false);
+ assert.deepEqual(plan.stages[2]?.words.map(word=>word.value),['yzj-cli','im','group','recent']);
+ assert(diagnosticShell('yzj-cli --version; yzj-cli whoami 2>&1 | grep -E \'"name"|"expiresAt"|"success"\''));
+ for(const unsafe of [
+  command.replace("date -u '+%H:%M:%S'","date -u 12020956"),
+  command.replace("date -u '+%H:%M:%S'","cat /etc/hosts"),
+  command.replace("im group recent","im message send"),
+  'yzj-cli whoami | grep -E "success" /etc/hosts',
+ ])assert.equal(diagnosticShell(unsafe),undefined,unsafe);
+});
+
+test('two fixed aliases and a specific app version plist read keep all operations in one diagnosis',{skip:process.platform==='win32'},()=>{
+ const app='/fixture/KTeam.app/Contents',a=app+'/Resources/yzj-cli/package/bin/yzj-cli',b=app+'/Resources/app.asar.unpacked/node_modules/@yunzhijia/cli/bin/yzj-cli';
+ const command='A='+a+'\nB='+b+'\nfile -b "$A"; shasum -a 256 "$A"; "$A" --version 2>&1 | head -2\nshasum -a 256 "$B"; "$B" --version 2>&1 | head -2\ndefaults read '+app+'/Info.plist CFBundleShortVersionString 2>/dev/null; ls -ld /fixture/KTeam.app';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.deepEqual(plan.stages.filter(stage=>stage.words[1]?.value==='--version').map(stage=>stage.words[0]?.value),[a,b]);
+ assert.equal(diagnosticShell(command.replace('defaults read','defaults write')),undefined);
+ assert.equal(diagnosticShell(command.replace('CFBundleShortVersionString','SecretKey')),undefined);
+});

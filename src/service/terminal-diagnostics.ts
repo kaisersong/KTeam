@@ -1,8 +1,9 @@
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,isAbsolute,join,matchesGlob,relative,resolve} from 'node:path';
 import {getConfigDir} from '../runtime/connector-paths.js';
+import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
 import {publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
@@ -12,7 +13,7 @@ const commands:Record<string,string>={
  head:'/usr/bin/head', tail:'/usr/bin/tail', sed:'/usr/bin/sed', tr:'/usr/bin/tr', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
-const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
+const literal=(token:Token):token is Word&{refs:[];subs:[]}=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
 const pathReferencePattern=/^(?:\$[A-Za-z_][A-Za-z0-9_]*|"\$[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z0-9_./-]*)?")$/;
 const pathReference=(token:Token):token is Word&{refs:[string]}=>token.kind==='word'&&token.refs.length===1&&
  !token.subs.length&&!token.unquotedGlob&&pathReferencePattern.test(token.raw);
@@ -30,7 +31,7 @@ function recentGroupsQuery(values:readonly string[]){
  return true;
 }
 function connectorQuery(name:string,args:Word[]){
- if(!isAbsolute(name)||basename(name)!=='yzj-cli')return;
+ if(name!=='yzj-cli'&&(!isAbsolute(name)||basename(name)!=='yzj-cli'))return;
  const values=args.map(word=>word.value);
  if(values.length===1&&['--version','--help','whoami'].includes(values[0]!))return values;
  if(values.length>=2&&values.length<=4&&values.at(-1)==='--help'&&connectorHelpGroups.has(values[0]!)&&
@@ -38,6 +39,44 @@ function connectorQuery(name:string,args:Word[]){
  if(recentGroupsQuery(values))return values;
 }
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
+function dateArguments(args:Token[]){
+ if(!args.every(literal))return;
+ const values=args.map(word=>word.value),format=values[0]==='-u'?values.slice(1):values;
+ if(format.length<=1&&(!format.length||format[0]!.startsWith('+')))return values;
+}
+function echoArgument(word:Token){
+ if(literal(word)&&!word.unquotedGlob)return quote(word.value);
+ if(word.kind!=='word'||word.refs.length||word.statusRef||word.unquotedGlob||!word.subs.length||
+    !word.raw.startsWith('"')||!word.raw.endsWith('"'))return;
+ const fragments=word.value.split('@sub');
+ if(fragments.length!==word.subs.length+1)return;
+ const substitutions:string[]=[];
+ for(const [tool,...args] of word.subs){
+  if(tool?.kind!=='word'||!literal(tool)||tool.value!=='date')return;
+  const format=dateArguments(args);
+  if(!format)return;
+  substitutions.push('"$(/bin/date'+format.map(arg=>' '+quote(arg)).join('')+')"');
+ }
+ return fragments.map((fragment,index)=>quote(fragment)+(substitutions[index]??'')).join('');
+}
+const bundleMetadataKeys=new Set(['CFBundleShortVersionString','CFBundleVersion','CFBundleIdentifier']);
+function bundleMetadataArguments(args:Word[]){
+ const [action,file,key]=args;
+ return args.length===3&&action?.value==='read'&&file&&isAbsolute(file.value)&&basename(file.value)==='Info.plist'&&
+  key&&bundleMetadataKeys.has(key.value)?{file:file.value,key:key.value}:undefined;
+}
+function activeKTeamBundle(){
+ const executable=process.execPath,contents=dirname(dirname(executable)),app=dirname(contents);
+ if(basename(executable)==='KTeam'&&basename(contents)==='Contents'&&app.endsWith('.app'))return {executable,contents,resources:join(contents,'Resources')};
+}
+function installedConnectorRequirement(executable:string){
+ try{
+  execFileSync('/usr/bin/codesign',['--verify','--strict','--ignore-resources','-R=anchor apple generic and identifier "com.kteam.desktop"',executable],{stdio:'ignore',timeout:3500});
+  const details=spawnSync('/usr/bin/codesign',['--display','--verbose=2',executable],{encoding:'utf8',timeout:3500});
+  const team=details.status===0&&/^TeamIdentifier=([A-Z0-9]{10})$/m.exec(details.stderr??'')?.[1];
+  if(team)return 'anchor apple generic and identifier "yzj-cli" and certificate leaf[subject.OU] = "'+team+'"';
+ }catch{/* An unverified host cannot vouch for its bundled executable. */}
+}
 type Stage={words:Word[];redirect:string;next:string};
 const separator=new Set([';','|','&&','||']);
 const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -50,7 +89,7 @@ function stagesOf(command:string):Stage[]|undefined{
  let words:Word[]=[],redirect='';
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i]!;
-  if(literal(token)||pathReference(token)){if(redirect)return;words.push(token);continue;}
+  if(literal(token)||pathReference(token)||token.kind==='word'&&words[0]?.value==='echo'&&echoArgument(token)!==undefined){if(redirect)return;words.push(token);continue;}
   if(token.kind!=='op')return;
   if(separator.has(token.value)){
    if(!words.length)return;
@@ -70,38 +109,43 @@ function stagesOf(command:string):Stage[]|undefined{
  if(words.length)stages.push({words,redirect,next:''});
  else if(stages.at(-1)?.next!==';')return;
  if(!stages.length||stages.length>32)return;
- const first=stages[0]!,assignment=first.words[0];
- const binding=first.words.length===1&&first.next===';'&&!first.redirect&&assignment&&literal(assignment)&&
-  /^([A-Za-z_][A-Za-z0-9_]*)=(\/.+)$/.exec(assignment.value);
- if(!binding)return stages;
- const [,variable,path]=binding;
- if(!path||assignment.unquotedGlob||/^(?:PATH|IFS|ENV|SHELL|HOME|BASH_ENV|(?:DY)?LD_.*)$/i.test(variable!))return;
- stages.shift();
- // A binding is discarded rather than executed. Only the fixed CLI command
- // and actual filesystem operands may use its literal path.
- let used=false;
+ const bindings=new Map<string,string>();
+ for(const stage of stages){
+  const first=stage.words[0];
+  const binding=stage.words.length===1&&stage.next===';'&&!stage.redirect&&first&&literal(first)&&
+   /^([A-Za-z_][A-Za-z0-9_]*)=(\/.+)$/.exec(first.value);
+  if(!binding)break;
+  const [,name,path]=binding;
+  if(!name||!path||first.unquotedGlob||bindings.has(name)||/^(?:PATH|IFS|ENV|SHELL|HOME|BASH_ENV|(?:DY)?LD_.*)$/i.test(name))return;
+  bindings.set(name,path);
+ }
+ if(!bindings.size)return stages;
+ stages.splice(0,bindings.size);
+ // Resolve literal bindings without running shell assignments or substitutions.
+ const used=new Set<string>();
  for(let i=0;i<stages.length;i++){
   const stage=stages[i]!,[head,...args]=stage.words;
   if(!head)return;
   const referenced=stage.words.filter(pathReference);
-  if(!referenced.length)continue;
-  if(referenced.some(word=>word.refs[0]!==variable||!word.raw.startsWith('"')&&/\s/.test(path)))return;
-  const resolved=(word:Word)=>{
+  if(!referenced.length||echoPath(head.value,args))continue;
+  const resolved=new Map<Word,Word>();
+  for(const word of referenced){
+   const name=word.refs[0],path=bindings.get(name);
+   if(!path||!word.raw.startsWith('"')&&/\s/.test(path))return;
    const value=path+(pathReferencePattern.exec(word.raw)?.[1]??'');
-   return {...word,value,raw:quote(value),refs:[]};
-  };
-  if(pathReference(head)){
-   const executable=resolved(head);
+   resolved.set(word,{...word,value,raw:quote(value),refs:[]});
+   used.add(name);
+  }
+  const executable=resolved.get(head);
+  if(executable){
    if(referenced.length!==1||!connectorQuery(executable.value,args))return;
-   stage.words[0]=executable;
   }else{
    const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
    if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
-   stage.words=stage.words.map(word=>pathReference(word)?resolved(word):word);
   }
-  used=true;
+  stage.words=stage.words.map(word=>resolved.get(word)??word);
  }
- return used?stages:undefined;
+ return used.size===bindings.size?stages:undefined;
 }
 
 function downloadOptions(words:Word[]){
@@ -137,6 +181,12 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
    if(!/^-[1aAbcCdfFgGhiklmnopqrsStTuUvwx]+$/.test(option))return;
    flags.push(option);
   }
+ }else if(name==='file'){
+  while(args[0]?.value.startsWith('-')&&args[0].value!=='--'){
+   const option=args.shift()!.value;
+   if(!/^-[bhi]+$/.test(option)&&!['--brief','--mime-type','--mime','--no-dereference'].includes(option))return;
+   flags.push(option);
+  }
  }else if(name==='stat'&&args[0]?.value==='-f'){
   const [option,pattern]=args.splice(0,2);
   if(process.platform!=='darwin'||!pattern||!/^(?:%[ildNpsz]|\s){1,64}$/.test(pattern.value))return;
@@ -152,8 +202,8 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
   if(!args.length&&!piped)return;
  }else if(name==='grep'){
   const [mode,pattern]=args.splice(0,2);
-  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc','-n'].includes(mode.value)||(!args.length&&!piped))return;
-  if(['-c','-Fc','-n'].includes(mode.value)&&(!piped||args.length))return;
+  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc','-n','-E'].includes(mode.value)||(!args.length&&!piped))return;
+  if(['-c','-Fc','-n','-E'].includes(mode.value)&&(!piped||args.length))return;
   flags.push(mode.value,'-e',pattern.value);
  }else if(name==='tr'){
   if(!piped||args.length!==2||args.some(word=>!word.value||word.value.startsWith('-')))return;
@@ -175,7 +225,7 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 }
 
 export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b)/.test(command))return;
+ if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
  let download=false,diagnostic=false;
@@ -183,10 +233,12 @@ export function diagnosticShell(command:string){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
   if(!head||!literal(head)||head.unquotedGlob)return;
   const name=head.value;
-  if(!echoPath(name,args)&&args.some(word=>!literal(word)))return;
+  if(name!=='echo'&&args.some(word=>!literal(word)))return;
   if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
-  else if(name==='echo'){if(args.some(word=>word.unquotedGlob))return;}
+  else if(name==='echo'){if(!echoPath(name,args)&&args.some(word=>echoArgument(word)===undefined))return;}
+  else if(name==='date'){if(!dateArguments(args))return;}
+  else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
   else if(connectorQuery(name,args)){diagnostic=true;}
   else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
@@ -215,12 +267,15 @@ function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
  return output.length?output:[raw];
 }
 
-export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string){
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath=''){
  try{
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
   const runtime=resolve(getConfigDir(),'tools','yzj-cli',process.platform+'-'+process.arch);
   const localPackage=join(home,'.local','node','lib','node_modules','@yunzhijia','cli');
   const localBin=join(home,'.local','node','bin','yzj-cli'),npmNative=join(localPackage,'bin','yzj-cli');
+  const bundle=activeKTeamBundle();
+  const bundledBinaries=bundle?[join(bundle.resources,'yzj-cli/package/bin/yzj-cli'),
+   join(bundle.resources,'app.asar.unpacked/node_modules/@yunzhijia/cli/bin/yzj-cli')]:[];
   const privatePath=privateRoot&&canonicalFile(privateRoot);
   const touched=new Map<string,'read'|'write'>();
   const effective:string[]=[];
@@ -273,12 +328,20 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation=node+quote(publicDownloadWorker)+' '+quote(JSON.stringify(options));
     effective.push('/usr/bin/curl '+args.map(word=>quote(word.value)).join(' '));
    }else if(name==='echo'){
-    invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+quote(word.value)).join('');
+    invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+echoArgument(word)).join('');
+   }else if(name==='date'){
+    invocation='/bin/date'+dateArguments(args)!.map(arg=>' '+quote(arg)).join('');
+   }else if(name==='defaults'){
+    const metadata=bundleMetadataArguments(args)!;
+    const path=normalize(metadata.file,base);
+    if(process.platform!=='darwin'||!bundle||path!==join(bundle.contents,'Info.plist')||!safePath(path,'stat','file'))return;
+    touched.set(path,'read');
+    invocation='/usr/bin/plutil -extract '+quote(metadata.key)+' raw -o - '+quote(path);
    }else if(name==='true'){
     invocation='/usr/bin/true';
-   }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
-    const path=normalize(name,base),query=connectorQuery(name,args);
-    if(!query)return;
+   }else if(connectorQuery(name,args)){
+    const path=name==='yzj-cli'?verifiedBundledYzjCliOnPath(effectivePath,base):normalize(name,base),query=connectorQuery(name,args)!;
+    if(!path)return;
     const version=query.length===1&&query[0]==='--version';
     if(version&&path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){
      const manifest=join(localPackage,'package.json'),info=lstatSync(manifest);
@@ -288,12 +351,15 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      touched.set(manifest,'read');
      invocation='/usr/bin/printf '+quote('yzj-cli %s\n')+' '+quote(pkg.version);
     }else{
-     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&(temp(path)||path===npmNative))||!safePath(path,'version','file'))return;
-     execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjDiagnosticRequirement,path],{stdio:'ignore',timeout:3500});
+     const shipped=version&&bundledBinaries.includes(path);
+     if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&(temp(path)||path===npmNative||shipped))||!safePath(path,'version','file'))return;
+     const requirement=shipped?installedConnectorRequirement(bundle!.executable):yzjDiagnosticRequirement;
+     if(!requirement)return;
+     execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
      effective.push(path+' '+query.join(' '));
      const usesAccount=query[0]==='whoami'||recentGroupsQuery(query);
-     invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement:yzjDiagnosticRequirement,query,home:usesAccount?home:undefined}));
+     invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement,query,home:usesAccount?home:undefined}));
     }
    }else{
     const {flags,paths}=metadataArguments(name,args,piped)!;

@@ -79,7 +79,7 @@ export async function createHarness(input:HarnessContext){
  const diagnosticsFor=(command:string,base:string)=>{
   const query=diagnosticShell(command);
   return query&&prepareDiagnosticShell(query,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
-   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root);
+   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH);
  };
  const observationFor=(command:string,base:string,query=localTerminalObservation(command))=>{
   return query&&prepareLocalTerminalObservation(query,command,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
