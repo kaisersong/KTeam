@@ -113,3 +113,21 @@ test('literal directory aliases expand only as inspected paths and support a cou
   request.replace('D='+root,'D='+root+'; D=/tmp'),
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });
+
+test('signed connector help accepts documented command groups and a literal sed line range',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\necho "=== whoami ==="; $Y whoami 2>&1 | head -12\necho; echo "=== im ==="; $Y im --help 2>&1 | sed -n \'1,25p\'';
+ const plan=diagnosticShell(command);
+ assert.equal(plan?.download,false);
+ assert(plan?.stages.some(stage=>stage.words.map(word=>word.value).join(' ')===path+' im --help'));
+ assert(plan?.stages.some(stage=>stage.words.map(word=>word.value).join(' ')==='sed -n 1,25p'));
+ assert(diagnosticShell(command.replace('im --help','im group.members --help')));
+ for(const invalid of [
+  command.replace('im --help','im message send'),
+  command.replace('im --help','im --endpoint https://example.com --help'),
+  command.replace('im --help','unknown --help'),
+  command.replace('1,25p','1w result'),
+  command.replace('1,25p','1e touch out'),
+  command+' /etc/hosts',
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});

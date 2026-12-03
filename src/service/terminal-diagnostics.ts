@@ -9,15 +9,21 @@ import {publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement}
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
- head:'/usr/bin/head', tail:'/usr/bin/tail', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
+ head:'/usr/bin/head', tail:'/usr/bin/tail', sed:'/usr/bin/sed', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const literal=(token:Token):token is Word=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
 const pathReferencePattern=/^(?:\$[A-Za-z_][A-Za-z0-9_]*|"\$[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z0-9_./-]*)?")$/;
 const pathReference=(token:Token):token is Word&{refs:[string]}=>token.kind==='word'&&token.refs.length===1&&
  !token.subs.length&&!token.unquotedGlob&&pathReferencePattern.test(token.raw);
-const connectorQuery=(name:string,args:Word[])=>isAbsolute(name)&&basename(name)==='yzj-cli'&&args.length===1&&
- ['--version','--help','whoami'].includes(args[0]!.value)?args[0]!.value:undefined;
+const connectorHelpGroups=new Set(['auth','doc','sheet','calendar','contact','im','chat','file','approval','attendance','lightcloud','workreport']);
+function connectorQuery(name:string,args:Word[]){
+ if(!isAbsolute(name)||basename(name)!=='yzj-cli')return;
+ const values=args.map(word=>word.value);
+ if(values.length===1&&['--version','--help','whoami'].includes(values[0]!))return values;
+ if(values.length>=2&&values.length<=4&&values.at(-1)==='--help'&&connectorHelpGroups.has(values[0]!)&&
+    values.slice(1,-1).every(value=>/^[a-z][a-z0-9.-]{0,31}$/.test(value)))return values;
+}
 type Stage={words:Word[];redirect:string;next:string};
 const separator=new Set([';','|','&&','||']);
 const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -135,6 +141,10 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
   if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc'].includes(mode.value)||(!args.length&&!piped))return;
   if(['-c','-Fc'].includes(mode.value)&&(!piped||args.length))return;
   flags.push(mode.value,'-e',pattern.value);
+ }else if(name==='sed'){
+  const [quiet,script]=args;
+  if(!piped||args.length!==2||quiet?.value!=='-n'||!script||!/^\d{1,4}(?:,\d{1,4})?p$/.test(script.value))return;
+  return {flags:[quiet.value,script.value],paths:[]};
  }else if(name==='sort'||name==='uniq'){
   if(!piped||args.length&&!(name==='uniq'&&args.length===1&&args[0]?.value==='-c'))return;
   return {flags:args.map(word=>word.value),paths:[]};
@@ -249,7 +259,9 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    }else if(name==='true'){
     invocation='/usr/bin/true';
    }else if(isAbsolute(name)&&basename(name)==='yzj-cli'){
-    const path=normalize(name,base),query=args[0]!.value,version=query==='--version';
+    const path=normalize(name,base),query=connectorQuery(name,args);
+    if(!query)return;
+    const version=query.length===1&&query[0]==='--version';
     if(version&&path===localBin&&realpathSync(path)===join(localPackage,'scripts','run.js')){
      const manifest=join(localPackage,'package.json'),info=lstatSync(manifest);
      if(!info.isFile()||info.size>65536||realpathSync(manifest)!==manifest)return;
@@ -261,7 +273,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      if(process.platform!=='darwin'||path!==join(runtime,'yzj-cli')&&!(version&&temp(path))||!safePath(path,'version','file'))return;
      execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjDiagnosticRequirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
-     effective.push(path+' '+query);
+     effective.push(path+' '+query.join(' '));
      invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement:yzjDiagnosticRequirement,query,home}));
     }
    }else{

@@ -13,7 +13,7 @@ try {
  copyFileSync(source,binary);
  const check=spawnSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,binary],{stdio:'ignore',timeout:5000});
  if(check.status!==0)throw Error('云之家 CLI 签名核验未通过');
- const result=spawnSync(binary,[query],{stdio:['ignore','inherit','inherit'],env:{PATH:'/usr/bin:/bin',HOME:query==='whoami'?home:stage},cwd:stage,timeout:8000});
+ const result=spawnSync(binary,query,{stdio:['ignore','inherit','inherit'],env:{PATH:'/usr/bin:/bin',HOME:query[0]==='whoami'?home:stage},cwd:stage,timeout:8000});
  process.exitCode=result.status??1;
 }catch(error){console.error(error.message);process.exitCode=1;}
 finally{rmSync(stage,{recursive:true,force:true});}
