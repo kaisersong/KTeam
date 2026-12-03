@@ -21,6 +21,7 @@ finally{rmSync(stage,{recursive:true,force:true});}
 
 export const publicDownloadWorker=String.raw`
 const {lookup}=require('node:dns/promises');
+const {spawnSync}=require('node:child_process');
 const {createWriteStream,promises:fs}=require('node:fs');
 const {request:plain}=require('node:http');
 const {request:secure}=require('node:https');
@@ -29,14 +30,24 @@ const {dirname,basename,join}=require('node:path');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
 const {url,destination,redirect,fail,timeout,format}=JSON.parse(process.argv[1]);
-const v4=new BlockList(),v6=new BlockList(),specialV6=new BlockList();
+const v4=new BlockList(),v6=new BlockList(),specialV6=new BlockList(),tunnelRange=new BlockList();
 for(const [address,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]])v4.addSubnet(address,bits);
 v6.addSubnet('2000::',3,'ipv6');
+tunnelRange.addSubnet('198.18.0.0',15);
 for(const [address,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]])specialV6.addSubnet(address,bits,'ipv6');
 const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*1024;
+// A macOS tunnel can supply a synthetic address for public sites. Admit it only
+// when routed through a tunnel, keeping HTTPS hostname validation enabled.
+function tunnelAddress(target,addresses){
+ if(process.platform!=='darwin'||target.protocol!=='https:'&&target.hostname!=='res.yunzhijia.com')return;
+ const candidate=addresses.find(({address,family})=>family===4&&tunnelRange.check(address));
+ if(!candidate)return;
+ const route=spawnSync('/sbin/route',['-n','get',candidate.address],{encoding:'utf8',timeout:750});
+ if(route.status===0&&/^\s*interface:\s*utun\d+\s*$/m.test(route.stdout))return candidate;
+}
 async function open(target){
  const addresses=await lookup(target.hostname,{all:true});
- const selected=addresses.find(({address,family})=>family===4?!v4.check(address):family===6&&v6.check(address,'ipv6')&&!specialV6.check(address,'ipv6'));
+ const selected=addresses.find(({address,family})=>family===4?!v4.check(address):family===6&&v6.check(address,'ipv6')&&!specialV6.check(address,'ipv6'))??tunnelAddress(target,addresses);
  if(!selected)throw Error('下载地址不是公开网络地址');
  return new Promise((resolve,reject)=>{
   const request=target.protocol==='https:'?secure:plain;
