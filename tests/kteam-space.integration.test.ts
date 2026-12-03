@@ -8,6 +8,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 import {harnessLocation} from '../src/runtime/harness-storage.js';
+import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
@@ -24,13 +25,19 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  process.env.KTEAM_MODEL_CONFIG_DIR=models;
  let legacyMemoryRead=false;
+ const removal=process.platform==='win32'?'rmdir /s /q protected-directory':'rm -r protected-directory';
  const provider=createServer(async(request,response)=>{
   let raw='';for await(const chunk of request)raw+=chunk;
   const input=JSON.parse(raw);
   if(input.messages.some((message:any)=>message.role==='system'&&String(message.content).includes('spacelegacyfixture')))legacyMemoryRead=true;
   const willWrite=input.tools?.some((tool:any)=>tool.function?.name==='write')&&!input.messages.some((message:any)=>message.role==='tool');
-  const delta=willWrite?{role:'assistant',tool_calls:[{index:0,id:'space-write',type:'function',function:{name:'write',
-   arguments:JSON.stringify({file_path:'space-proof.md',content:'isolated workspace proof'})}}]}:{role:'assistant',content:'工作目录已核对。'};
+  const calls=[
+   {index:0,id:'space-write',type:'function',function:{name:'write',arguments:JSON.stringify({file_path:'space-proof.md',content:'isolated workspace proof'})}},
+   {index:1,id:'space-mkdir',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'mkdir kept'})}},
+   {index:2,id:'space-remove-file',type:'function',function:{name:'bash',arguments:JSON.stringify({command:process.platform==='win32'?'del discarded.txt':'rm discarded.txt'})}},
+   {index:3,id:'space-remove-directory',type:'function',function:{name:'bash',arguments:JSON.stringify({command:removal})}},
+  ];
+  const delta=willWrite?{role:'assistant',tool_calls:calls}:{role:'assistant',content:'工作目录已核对。'};
   response.writeHead(200,{'content-type':'text/event-stream'});
   for(const [data,finish] of [[delta,null],[{},willWrite?'tool_calls':'stop']]){
    response.write('data: '+JSON.stringify({id:'space-fixture',object:'chat.completion.chunk',model:'space-fixture',choices:[{index:0,delta:data,finish_reason:finish}]})+'\n\n');
@@ -71,14 +78,37 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const botPath=join(initial.path,'bots',assistant.botId);
   assert.equal(view.workspace.path,botPath);
   assert.equal(view.workspace.configured,false);
+  writeFileSync(join(botPath,'discarded.txt'),'synthetic file to remove');
+  const oldNotes=join(fixture.root,'outside');mkdirSync(oldNotes);
+  fixtureLink(oldNotes,join(botPath,'linked'));
+  const harness=await createHarness({workspace:botPath,signal:new AbortController().signal,assertCurrent:async()=>{},
+   scope:{root,roomId:assistant.roomId,botId:assistant.botId,bindingRevision:binding.revision,fingerprint:binding.fingerprint,profileRevision:0,managedWorkspace:true}});
+  const permission=harness.registryOptions.permissionManager;
+  for(const path of ['../outside.md','linked/escaped.md','.env'])
+   assert.notEqual(await permission.check('write',{file_path:path,content:'must not be allowed'}),'allow',path);
+  mkdirSync(join(botPath,'protected-directory'));
+  const moving=process.platform==='win32'?'move protected-directory renamed-directory':'mv protected-directory renamed-directory';
+  assert.equal(await permission.check('bash',{command:moving}),'allow');
+  const copying=process.platform==='win32'?'copy discarded.txt protected-directory':'cp discarded.txt protected-directory';
+  assert.equal(await permission.check('bash',{command:copying}),'allow');
+  assert.equal(await permission.check('bash',{command:removal}),'prompt');
+  const symlinkWrite=process.platform==='win32'?'echo value>linked\\escaped.md':'echo value >linked/escaped.md';
+  assert.notEqual(await permission.check('bash',{command:symlinkWrite}),'allow');
+  const dynamic=process.platform==='win32'?'mkdir "%USERPROFILE%\\escaped"':'mkdir "$HOME/escaped"';
+  assert.notEqual(await permission.check('bash',{command:dynamic}),'allow');
   await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
   const deadline=Date.now()+30000;
-  let completed=false;
+  let completed=false,checkedDirectoryApproval=false;
   while(Date.now()<deadline){
    const {approvals}=await api.toolApprovals();
    for(const pending of approvals){
-    assert.equal(pending.cwd,botPath);
-    await api.decideToolApproval({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});
+    assert.equal(checkedDirectoryApproval,false,'only directory removal may ask for approval');
+    assert.equal(pending.toolName,'bash');
+    assert.match(pending.display,/protected-directory/);
+    assert.equal(pending.canAlways,false);
+    assert.equal(existsSync(join(botPath,'protected-directory')),true);
+    await api.decideToolApproval({id:pending.id,expectedHash:pending.hash,decision:'deny'});
+    checkedDirectoryApproval=true;
    }
    const {messages}=await api.conversationHistory({roomId:assistant.roomId,tail:true});
    if(messages.some((message:any)=>message.sender.kind==='agent'&&message.text==='工作目录已核对。')){completed=true;break;}
@@ -87,6 +117,10 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const jobs=(await api.work(assistant.roomId)).jobs;
   assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
   assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
+  assert.equal(existsSync(join(botPath,'discarded.txt')),false);
+  assert.equal(existsSync(join(botPath,'kept')),true);
+  assert.equal(checkedDirectoryApproval,true);
+  assert.equal(existsSync(join(botPath,'protected-directory')),true);
   assert.equal(legacyMemoryRead,true);
 
   const nextRoot=join(fixture.root,'custom','Space');

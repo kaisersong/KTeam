@@ -10,7 +10,8 @@ import {harnessLocation} from './harness-storage.js';
 import {captureGeneratedFile,generatedFileExtension} from './generated-files.js';
 import {parseToolScope,toolScopePolicy} from './tool-scope.js';
 import {scopedCatalog,skillBindingRoot,withSkillMutation,assertSkillPins,parseSkillPins,type SkillPin} from './skill-library.js';
-import {sensitiveFileInvocation} from '../service/directory-access.js';
+import {canonicalFile,directoryGrantAccess,insideDirectory,sensitiveFileInvocation} from '../service/directory-access.js';
+import {managedWorkspaceTerminalPaths} from '../service/terminal-access.js';
 import {configureConnectorClis} from './connector-clis.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {homedir,hostname} from 'node:os';
@@ -42,6 +43,23 @@ export async function createHarness(input:HarnessContext){
  const core=await sharedRuntime(),webRegistry=new core.ConnectorRegistry(integrations.web),cwd=harnessWorkspace(input.workspace),settings=await core.loadSettings(cwd),rules=core.mergeRules(settings);
  const toolPolicy=toolScopePolicy(core,selectedToolScope,input.scope?.root);toolPolicy.validate();
  const normalize=(name:string,raw:Record<string,unknown>,base=cwd)=>normalizeHarnessInput(name,raw,base);
+ const workspaceAccess=input.scope?.managedWorkspace&&!input.recoveryReview?directoryGrantAccess(core,cwd):undefined;
+ const workspaceAllows=(name:string,args:Record<string,unknown>,base:string)=>{
+  if(!workspaceAccess||!insideDirectory(cwd,base))return false;
+  const paths=name==='bash'?managedWorkspaceTerminalPaths(core,String(args.command),base):
+   name==='render_ui'&&typeof args.output_path==='string'&&args.output_path?[expand(args.output_path,base)]:
+   ['write','edit'].includes(name)?[String(args.file_path??'')]:undefined;
+  if(!paths?.length)return false;
+  const now=directoryGrantAccess(core,cwd);
+  if(!now||now.anchor.dev!==workspaceAccess.anchor.dev||now.anchor.ino!==workspaceAccess.anchor.ino)return false;
+  return paths.every(path=>{
+   const actual=canonicalFile(path);
+   if(!path||!isAbsolute(path)||!insideDirectory(cwd,path)||actual!==path||
+    !toolPolicy.sandbox.checkPath(path).allowed||sensitiveFileInvocation(core,'write',{file_path:path},cwd))return false;
+   try{const item=statSync(path);return item.isDirectory()||item.isFile()&&item.nlink===1;}
+   catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT';}
+  });
+ };
  const permissionScope=(base:string)=>input.permissions?{botId:input.permissions.botId,bindingRevision:input.permissions.bindingRevision,cwd:base}:undefined;
  const permissionEpochs=new Map<string,number>();
  class BoundPermissions extends core.PermissionManager{
@@ -88,6 +106,7 @@ export async function createHarness(input:HarnessContext){
     if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return 'prompt';
    }
    if(name==='bash'&&scope&&input.permissions!.store.findCommand(scope,normalized,core))return 'allow';
+   if(workspaceAllows(name,normalized,effective))return 'allow';
    if(name==='bash'&&terminalRequiresConfirmation(core,String(normalized.command??'')))return 'prompt';
    if(scope&&persistentToolEligible(core,name,normalized)){
     const directory=input.permissions!.store.findDirectory(scope,name,normalized,core);
