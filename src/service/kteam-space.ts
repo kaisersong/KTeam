@@ -81,13 +81,13 @@ export function saveSpaceSettings(store:TeamStore,value:unknown):SpaceSettings{
 
 const component=(id:string)=>/^[a-z0-9][a-z0-9_-]{0,100}$/.test(id)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id)?id:'id-'+createHash('sha256').update(id).digest('hex').slice(0,32);
 
-function managedDirectory(store:TeamStore,root:string,parts:string[],createRoot:boolean){
+function managedDirectory(store:TeamStore,root:string,parts:string[],createRoot:boolean,createParts=true){
  try{
   if(spaceDirectory(store,root,createRoot)!==root)throw new KTeamError('space_unavailable',409);
   let path=root;
   for(const part of parts){
    path=join(path,part);
-   try{mkdirSync(path,{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+   if(createParts)try{mkdirSync(path,{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
    const entry=lstatSync(path);
    if(!entry.isDirectory()||entry.isSymbolicLink()||realpathSync(path)!==path)throw new KTeamError('space_directory_changed',409);
   }
@@ -98,11 +98,27 @@ function managedDirectory(store:TeamStore,root:string,parts:string[],createRoot:
  }
 }
 
+function recoverRenamedWorkspace(store:TeamStore,key:string,parts:string[],assigned:SavedSpace){
+ const home=realpathSync(homedir()),replacement=join(home,'KTeamSpace');
+ if(assigned.revision!==0||assigned.path!==join(home,'KTeam Space')||defaultPath(store)!==replacement)return undefined;
+ return store.transaction(()=>{
+  const latest=store.state<SavedSpace>(key),current=settings(store);
+  if(latest?.path!==assigned.path||latest.revision!==assigned.revision||current.path!==replacement)return undefined;
+  try{lstatSync(assigned.path);return undefined;}
+  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return undefined;}
+  let path:string;
+  try{path=managedDirectory(store,replacement,parts,false,false);}
+  catch{return undefined;}
+  store.setState(key,current);
+  return path;
+ });
+}
+
 export function configuredWorkspace(store:TeamStore,roomId:string|undefined,explicit?:string):string|undefined{
  return explicit||(roomId&&store.settings(roomId)?.kind==='group'?store.state<{path:string}>('team-workspace:'+roomId)?.path:undefined);
 }
 
-/** Persist the selected root per workspace so changing the default never rebinds old work or grants. */
+/** Keep existing assignments and recover an intact workspace after the default directory rename. */
 export function effectiveWorkspace(store:TeamStore,botId:string,roomId?:string,explicit?:string){
  const configured=configuredWorkspace(store,roomId,explicit);
  if(configured){
@@ -114,7 +130,15 @@ export function effectiveWorkspace(store:TeamStore,botId:string,roomId?:string,e
  const key='kteam-space-workspace:'+JSON.stringify([group??null,botId]);
  const assigned=store.state<SavedSpace>(key);
  const current=assigned??settings(store);
- const path=managedDirectory(store,current.path,parts,!assigned&&current.revision===0);
+ let path:string;
+ try{path=managedDirectory(store,current.path,parts,!assigned&&current.revision===0);}
+ catch(error){
+  if(assigned&&error instanceof KTeamError&&error.code==='space_unavailable'){
+   const recovered=recoverRenamedWorkspace(store,key,parts,assigned);
+   if(recovered)return recovered;
+  }
+  throw error;
+ }
  if(!assigned)store.stateOnce(key,current);
  return path;
 }

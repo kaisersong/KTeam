@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import os,{homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -18,6 +19,47 @@ import {startHost} from '../src/service/server.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {fixtureLink} from './helpers/fixture-link.js';
+
+test('an intact workspace follows the renamed default while existing and missing roots keep their assignments',t=>{
+ const home=realpathSync(mkdtempSync(join(tmpdir(),'kteam-space-rename-')));
+ t.mock.method(os,'homedir',()=>home);
+ syncBuiltinESMExports();
+ const data=join(home,'.kteam'),before=join(home,'KTeam Space'),after=join(home,'KTeamSpace');
+ mkdirSync(data);
+ const store=new TeamStore(data);
+ try{
+  const room='fixture-group';
+  store.configure({roomId:room,goal:'',mode:'mentions',paused:false,quiet:false,revision:0,maxRuns:8,dailyCalls:20,kind:'group'},0);
+  const assigned=(roomId:string|null,botId:string)=>'kteam-space-workspace:'+JSON.stringify([roomId,botId]);
+  const grouped=assigned(room,'developer'),direct=assigned(null,'quality'),missing=assigned(room,'missing'),custom=assigned(room,'custom');
+  for(const key of [grouped,direct,missing])store.setState(key,{path:before,revision:0});
+  const customRoot=join(home,'Custom Work'),customTarget=join(customRoot,'groups',room,'custom');
+  mkdirSync(customTarget,{recursive:true});
+  store.setState(custom,{path:customRoot,revision:2});
+  const oldGroup=join(before,'groups',room,'developer'),oldBot=join(before,'bots','quality');
+  mkdirSync(oldGroup,{recursive:true});mkdirSync(oldBot,{recursive:true});
+  writeFileSync(join(oldGroup,'draft.md'),'existing draft');
+  assert.equal(effectiveWorkspace(store,'developer',room),oldGroup);
+  renameSync(before,after);
+  store.setState('kteam-space-settings',{path:after,revision:1});
+
+  const newGroup=join(after,'groups',room,'developer');
+  assert.equal(effectiveWorkspace(store,'developer',room),newGroup);
+  assert.equal(effectiveWorkspace(store,'developer',room),newGroup);
+  assert.deepEqual(store.state(grouped),{path:after,revision:1});
+  assert.equal(readFileSync(join(newGroup,'draft.md'),'utf8'),'existing draft');
+  assert.equal(effectiveWorkspace(store,'quality'),join(after,'bots','quality'));
+  assert.equal(effectiveWorkspace(store,'custom',room),customTarget);
+  assert.throws(()=>effectiveWorkspace(store,'missing',room),/space_unavailable/);
+  assert.equal(existsSync(join(after,'groups',room,'missing')),false);
+  fixtureLink(customTarget,join(after,'groups',room,'missing'));
+  assert.throws(()=>effectiveWorkspace(store,'missing',room),/space_unavailable/);
+  assert.deepEqual(store.state(missing),{path:before,revision:0});
+ }finally{
+  store.close();t.mock.restoreAll();syncBuiltinESMExports();
+  rmSync(home,{recursive:true,force:true});
+ }
+});
 
 test('KTeam Space initializes, serves real work, and preserves allocated workspaces and explicit overrides after restart',async()=>{
  const fixture=await realUpstreams(),root=join(fixture.root,'host'),models=join(fixture.root,'models');
