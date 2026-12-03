@@ -160,6 +160,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const outputs=new Set<string>();
   const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
   const normalize=(raw:string,base:string)=>{
+   if(raw.split('/').includes('..'))throw Error('diagnostic_path_traversal');
    const path=raw==='~'?home:raw.startsWith('~/')?join(home,raw.slice(2)):resolve(base,raw);
    return path==='/tmp'||path.startsWith('/tmp/')?join(tmpRoots[0]??'/tmp',relative('/tmp',path)):path;
   };
