@@ -48,7 +48,7 @@ test('launcher and temporary-file diagnostics use the actual permission manager 
   assert.match(out[4],/[a-f0-9]{64}.*\/yzj-cli/);
   assert.match(out[4],/\n0$/);
   assert.equal(prompts,0);
-  const denied=[unknown+' --version 2>&1 | head -5','Y='+join(runtime,'yzj-cli')+'\n$Y whoami 2>&1 | head -20','Y='+unknown+'\n$Y --help','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
+  const denied=[unknown+' --version 2>&1 | head -5','Y='+join(runtime,'yzj-cli')+'\n$Y whoami 2>&1 | head -20','Y='+unknown+'\n$Y --help','Y='+join(runtime,'yzj-cli')+'\n$Y im group recent 2>&1 | head -30','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
   for(const command of denied)assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
  }finally{
   registry?.dispose();
@@ -129,5 +129,26 @@ test('signed connector help accepts documented command groups and a literal sed 
   command.replace('1,25p','1w result'),
   command.replace('1,25p','1e touch out'),
   command+' /etc/hosts',
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('recent groups uses the managed CLI read path and accepts only bounded pagination',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\n$Y im group recent 2>&1 | head -30';
+ const sequence=(request:string)=>diagnosticShell(request)?.stages[0]?.words.map(word=>word.value);
+ assert.deepEqual(sequence(command),[path,'im','group','recent']);
+ assert.deepEqual(sequence(command.replace('im group recent','chat group recent --page 2 --limit 20')),
+  [path,'chat','group','recent','--page','2','--limit','20']);
+ for(const invalid of [
+  command.replace('group recent','group create'),
+  command.replace('group recent','message send'),
+  command.replace('recent','recent --endpoint https://example.com'),
+  command.replace('recent','recent --profile another'),
+  command.replace('recent','recent --jq .'),
+  command.replace('recent','recent --debug'),
+  command.replace('recent','recent --page 1 --page 2'),
+  command.replace('recent','recent --limit 101'),
+  command.replace('recent','recent --limit -1'),
+  command.replace('recent','recent --page'),
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });

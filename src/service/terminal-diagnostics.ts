@@ -17,12 +17,25 @@ const pathReferencePattern=/^(?:\$[A-Za-z_][A-Za-z0-9_]*|"\$[A-Za-z_][A-Za-z0-9_
 const pathReference=(token:Token):token is Word&{refs:[string]}=>token.kind==='word'&&token.refs.length===1&&
  !token.subs.length&&!token.unquotedGlob&&pathReferencePattern.test(token.raw);
 const connectorHelpGroups=new Set(['auth','doc','sheet','calendar','contact','im','chat','file','approval','attendance','lightcloud','workreport']);
+function recentGroupsQuery(values:readonly string[]){
+ const [area,resource,action,...options]=values;
+ if((area!=='im'&&area!=='chat')||resource!=='group'||action!=='recent'||options.length%2!==0||options.length>4)return false;
+ const seen=new Set<string>();
+ for(let i=0;i<options.length;i+=2){
+  const flag=options[i]!,value=options[i+1]!;
+  const max=flag==='--limit'?100:flag==='--page'?10000:0;
+  if(!max||seen.has(flag)||!/^[1-9]\d{0,4}$/.test(value)||Number(value)>max)return false;
+  seen.add(flag);
+ }
+ return true;
+}
 function connectorQuery(name:string,args:Word[]){
  if(!isAbsolute(name)||basename(name)!=='yzj-cli')return;
  const values=args.map(word=>word.value);
  if(values.length===1&&['--version','--help','whoami'].includes(values[0]!))return values;
  if(values.length>=2&&values.length<=4&&values.at(-1)==='--help'&&connectorHelpGroups.has(values[0]!)&&
     values.slice(1,-1).every(value=>/^[a-z][a-z0-9.-]{0,31}$/.test(value)))return values;
+ if(recentGroupsQuery(values))return values;
 }
 type Stage={words:Word[];redirect:string;next:string};
 const separator=new Set([';','|','&&','||']);
@@ -274,7 +287,8 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+yzjDiagnosticRequirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
      effective.push(path+' '+query.join(' '));
-     invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement:yzjDiagnosticRequirement,query,home}));
+     const usesAccount=query[0]==='whoami'||recentGroupsQuery(query);
+     invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement:yzjDiagnosticRequirement,query,home:usesAccount?home:undefined}));
     }
    }else{
     const {flags,paths}=metadataArguments(name,args,piped)!;
