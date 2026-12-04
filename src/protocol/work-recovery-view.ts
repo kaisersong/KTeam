@@ -9,7 +9,7 @@ type RecoveryCandidate = {
  afterJobId?:string;
 };
 
-const background = new Set(['assistant-notice','peer','followup','regenerate']);
+const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
 const dispatchedDiscussion = (job:RecoveryCandidate) => job.state==='noop'&&job.reason==='group_discussion_dispatched';
 
