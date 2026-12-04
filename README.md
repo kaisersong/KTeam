@@ -10,7 +10,7 @@ KTeam's collaboration is built on **AIMP (Agent Intent Messaging Protocol)**. Th
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version: 0.10.6.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
+**Current version: 0.10.7.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
 
 ---
 
@@ -37,6 +37,18 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 **KTeam does not yet claim full AIMP v3.2 compliance or Core-L2 certification.** A production identity root, receipt activation and complete state transitions are still unavailable. This release adds scoped effect observation and verified host receipts for typed HTML and mail paths; these do not certify every tool or replace business acceptance. The verification script `verify_v31_vectors.py` mentioned in the spec is not shipped in this repository. The v3.2 specification is the reference for incremental implementation. Standard session negotiation, Templates and FastJoin are currently unavailable; existing local discussion remains experimental.
 
 ---
+
+## What's in 0.10.7
+
+- First-time setup uses `~/KTeamSpace`. Workspaces already assigned, and any root you set yourself, stay where they are. In KTeam-allocated bot and group workspaces, writing, editing, creating folders, copying, moving, and deleting ordinary files can run without a prompt; deleting a folder still needs one confirmation. If the default root was renamed, the old default root is gone, and the matching workspace already exists complete under the new root, KTeam updates that assignment so tasks are not blocked as unavailable.
+- Clear assignments that start with 确认 or 确定 are accepted in group chat, including messages with @mentions and punctuation. Quoted, interrogative, negative, and vague wording does not change the coordinator. You can also choose the coordinator from the group chat header or session details.
+- On macOS you can authorize an app for the current task, or grant a member long-term app access after signature verification (revocable in Settings). Ordinary new files can be created directly in a system-assigned workspace; workspace file lists and SHA-256 checks can run directly. In-progress work and the latest stop reason are combined into a single status bar at the top of the session. The Codex dispatch entry is in group details.
+- A meeting with the same start and end time and a uniquely matching title is shown as already on the calendar; other overlaps still show as conflicts. Every 5 minutes, Xiao K checks authorized calendars and sends one reminder to the private chat within 15 minutes of the meeting start.
+- If you tell Xiao K “later” or ask for a timed follow-up in the private chat, a draft follow-up is saved first; confirmed items remind you in the same private chat when due. You can record attendance intent, defer, recheck, or close a verified meeting.
+- Meeting invitations use the local date when the notification arrived, then check the nearest month-day and the weekday in the message; if the date is ambiguous, KTeam asks you first. Xiao K’s proactive cards keep their own border and drop the outer ordinary-message bubble’s background, border, and padding.
+- A successful Yunzhijia calendar read is treated as partial coverage; briefings and calendar checks say that Work Assistant or other calendars may be missing.
+- When an authorized terminal command successfully creates or overwrites a readable file in the workspace, KTeam writes an artifact receipt and can deliver the attachment on the existing channel. The sidebar and chat body share receipt-verified attachment presentation, and standalone attachment messages show a single-layer file card.
+- Known limits: structured in-group mentions and draft replies on a chosen email thread are not in this release; outbound actions still need approval; fewer prompts for ordinary files apply only in allocated workspaces and the described read-only diagnostics; the limitations for local Mail and Notes, WhatsApp, and iMessage are unchanged from 0.10.6; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; Gmail one-click authorization is unchanged. See the [0.10.7 release notes](release-notes/0.10.7.md).
 
 ## What's in 0.10.6
 
@@ -255,6 +267,10 @@ Never put credentials in command arguments or commit them to Git.
 Official releases are published automatically by GitHub Actions after Mac and Windows builds, cross-platform checks and artifact verification pass. Failed builds remain drafts.
 
 ## Version History
+
+### v0.10.7
+
+See the [0.10.7 release notes](release-notes/0.10.7.md) and [What's in 0.10.7](#whats-in-0107) for the unified default workspace and ordinary-file confirmation, group coordinator assignment, session authorization and the status bar, and Xiao K meeting reminders and follow-ups.
 
 ### v0.10.6
 
