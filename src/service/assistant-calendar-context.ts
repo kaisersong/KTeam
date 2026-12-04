@@ -22,6 +22,17 @@ export function messageCalendarDate(text:string,stamp:number,timeZone:string):st
 
 export type CalendarContext={observation:string;choices?:string[]};
 
+const normalizeTitle=(text:string)=>text.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+
+export function invitationTitle(text:string,group:string):string {
+ return text.match(/(?:^|[：:。！\s])([^：:。！？、，,\s]{2,48}(?:会议|例会))\s*(?:计划|拟定|拟于|定于|将于)/)?.[1]??group;
+}
+
+function sameTitleWithPrefix(a:string,b:string):boolean {
+ const [short,long]=a.length<=b.length?[a,b]:[b,a];
+ return short.length>=8&&long.endsWith(short)&&/^\p{Script=Han}{1,2}$/u.test(long.slice(0,-short.length));
+}
+
 export function invitationTimeRange(text:string):{start:string;end:string}|undefined{
  const ranges=new Map<string,{start:string;end:string}>();
  for(const match of text.matchAll(/(?:(上午|下午|中午|晚上|凌晨)\s*)?(?<![\d:：])([01]?\d|2[0-3])[:：]([0-5]\d)\s*(?:[–—~～-]|至|到)\s*([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)/g)){
@@ -40,18 +51,20 @@ export function invitationContext(attention:DailyMessageAttention,date:string,en
  if(!range)return {observation:'会议时间范围还需在原消息中确认。',choices:['收到议程','请发会议时间和材料']};
  const start=date+' '+range.start,end=date+' '+range.end;
  const format=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
- const normalize=(text:string)=>text.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
- const context=normalize(attention.text+' '+attention.group);
+ const context=normalizeTitle(attention.text+' '+attention.group);
+ const title=normalizeTitle(invitationTitle(attention.text,attention.group));
  const overlap=entries.filter(entry=>entry.calendarBusy===true&&Number.isFinite(entry.deadline)&&Number.isFinite(entry.calendarEnd)&&
   format.format(entry.deadline!)<end&&format.format(entry.calendarEnd!)>start);
- const exact=overlap.filter(entry=>normalize(entry.title).length>=3&&context.includes(normalize(entry.title))&&
-  format.format(entry.deadline!)===start&&format.format(entry.calendarEnd!)===end);
- const conflicts=overlap.filter(entry=>!exact.includes(entry));
+ const sameTime=overlap.filter(entry=>format.format(entry.deadline!)===start&&format.format(entry.calendarEnd!)===end);
+ const exact=sameTime.filter(entry=>normalizeTitle(entry.title).length>=3&&context.includes(normalizeTitle(entry.title)));
+ const matches=exact.length?exact:sameTime.filter(entry=>sameTitleWithPrefix(normalizeTitle(entry.title),title));
+ const sameMeeting=matches.length===1?matches[0]:undefined;
+ const conflicts=overlap.filter(entry=>entry!==sameMeeting);
  if(conflicts.length)return {
   observation:'已核对 '+date+' 日历，与「'+conflicts.map(entry=>entry.title).slice(0,2).join('、')+'」时间冲突。',
   choices:['收到议程','请先把会议材料发我','时间有冲突，协调后再确认'],
  };
- if(exact.length===1)return {observation:'已核对 '+date+' 日历，这场会议已在日程中。',choices:['收到议程','请先把会议材料发我']};
+ if(sameMeeting)return {observation:'已核对 '+date+' 日历，这场会议已在日程中。',choices:['收到议程','请先把会议材料发我']};
  return {observation:partial?'已查看 '+date+' 日历的可见记录，日历覆盖不完整，参会待确认。':'已核对 '+date+' 日历，未找到可确认是同一场的日程，参会待确认。',
   choices:['收到议程','请先把会议材料发我','我核对安排后再确认']};
 }
