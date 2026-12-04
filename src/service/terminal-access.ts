@@ -17,6 +17,21 @@ function words(segment:string){
  for(let i=0;i<segment.length;i++){const c=segment[i]!;if(!quote&&!started){const fd=/^[12]>&[12](?=\s|$)/.exec(segment.slice(i));if(fd){i+=fd[0].length-1;continue;}}if(quote){if(c===quote)quote='';else if(c==='\\')return;else word+=c;started=true;}else if(c==='"'||c==="'"){quote=c;started=true;}else if(/\s/.test(c)){if(started){result.push(word);word='';started=false;}}else if(c==='>'||c==='<'){if(started){result.push(word);word='';started=false;}const op=segment[i+1]===c?c+c:c;if(op.length===2)i++;result.push(op);}else if(/[\\`$*?{}\[\]()]/.test(c))return;else{word+=c;started=true;}}
  if(quote)return;if(started)result.push(word);return result;
 }
+/** Only a standalone, literal unlink operation can become a file grant. */
+export function literalSingleFileRemoval(command:string){
+ if(!command||command.length>4096||/[\x00\r\n;&|<>`$\\*?\[\]{}()#]/.test(command))return;
+ const args=words(command);
+ if(!args)return;
+ const program=args.shift();
+ if(!program||!['rm','/bin/rm','unlink','/usr/bin/unlink'].includes(program))return;
+ const isRm=program==='rm'||program==='/bin/rm';
+ const force=isRm&&args[0]==='-f';
+ if(force)args.shift();
+ const endOptions=isRm&&args[0]==='--';
+ if(endOptions)args.shift();
+ const file=args[0];
+ if(args.length===1&&file&&(!file.startsWith('-')||endOptions))return {file,force};
+}
 const readGit=new Set(['status','diff','log','show','rev-parse','ls-files','ls-tree','describe','check-ignore','check-attr','version','--version','add','commit','branch']);
 /** Directory references that must ALL be covered, including git -C and explicit path arguments. */
 export function terminalPaths(core:any,command:string,cwd:string):string[]|undefined{

@@ -13,11 +13,12 @@ import {conversationWork} from '../src/protocol/conversation-work.js';
 test('conversation header shows each active job once and prioritizes its existing approval',()=>{
  const rows=conversationWork('one',[
   {id:'running',roomId:'one',state:'running',toolTrace:[{name:'read',state:'completed'}]},
+  {id:'model',roomId:'one',state:'running',toolTrace:[{name:'model_request_started',state:'running'}]},
   {id:'waiting',roomId:'one',state:'waiting'},
   {id:'done',roomId:'one',state:'delivered'},
   {id:'other',roomId:'two',state:'running'},
  ],[{id:'approval',roomId:'peer',rootJobId:'waiting'}]);
- assert.deepEqual(rows.map(row=>[row.job.id,row.attention?.id,row.progress]),[['waiting','approval',undefined],['running',undefined,'read']]);
+ assert.deepEqual(rows.map(row=>[row.job.id,row.attention?.id,row.progress]),[['waiting','approval',undefined],['running',undefined,'read'],['model',undefined,'正在等待模型响应']]);
 });
 
 test('an original message is checked across real rooms at preview and send, preserving idempotency',async()=>{

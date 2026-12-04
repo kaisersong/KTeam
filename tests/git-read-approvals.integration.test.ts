@@ -1,10 +1,41 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync,symlinkSync} from 'node:fs';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {execFileSync} from 'node:child_process';import {createHash} from 'node:crypto';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync,symlinkSync,utimesSync} from 'node:fs';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {execFileSync} from 'node:child_process';import {createHash} from 'node:crypto';
 import {directoryAccess} from '../src/service/directory-access.js';
 import {sharedRuntime,modelIdentity,runtimeArtifactRevision} from '../src/runtime/native.js';import {createHarness} from '../src/runtime/harness.js';import {TeamStore} from '../src/service/team-store.js';import {ToolApprovals} from '../src/service/tool-approvals.js';import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamCoordinator} from '../src/service/coordination.js';import {WorkHandoffs} from '../src/service/work-handoffs.js';import {PrivateConversations} from '../src/service/private-conversations.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
 const pause=()=>new Promise(resolve=>setTimeout(resolve,10));
 const refInspection=(repo:string,ref:string)=>`cd "${repo}" && echo "=== refs ==="; git for-each-ref --format='%(refname) %(committerdate:iso8601)' | head -20; echo "=== remote config ==="; git remote -v; git config --get-all remote.origin.fetch; echo "=== branches containing ${ref} ==="; git branch -a --contains ${ref} 2>/dev/null | head; echo "=== log of ${ref} ==="; git log -3 --format='%h %ci %d %s' ${ref}`;
 async function fixture(){process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const root=mkdtempSync(join(tmpdir(),'kteam-git-reads-')),config=join(root,'config'),repo=join(root,'repo');mkdirSync(config);mkdirSync(repo);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const core=await sharedRuntime(),store=new TeamStore(root),approvals=new ToolApprovals(store);return{root,config,repo,core,store,approvals,close(){approvals.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;rmSync(root,{recursive:true,force:true});}};}
+test('dated find executes without approval and searches ordinary home files without following links',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture(),home=join(realpathSync(f.root),'fixture home'),oldHome=process.env.HOME;
+ let registry:any;
+ try{
+  process.env.HOME=home;
+  mkdirSync(home);
+  for(const directory of ['notes','Library','.hidden'])mkdirSync(join(home,directory));
+  for(const file of ['notes/recent.md','notes/old.md','Library/private.md','.hidden/private.md']){
+   const path=join(home,file);
+   writeFileSync(path,'fixture');
+   const modified=new Date(file.includes('old')?'2026-11-29T12:00:00Z':'2026-12-02T12:00:00Z');
+   utimesSync(path,modified,modified);
+  }
+  writeFileSync(join(f.repo,'external.md'),'outside home');
+  symlinkSync(f.repo,join(home,'linked'));
+  let prompts=0;
+  const harness=await createHarness({workspace:f.repo,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new f.core.ToolRegistry(harness.registryOptions,harness.tools);
+  const command=`find "${home}" -maxdepth 4 -type f -name "*.md" -newermt "2026-12-01" 2>/dev/null | grep -v "/Library/" | head -40`;
+  const input={command,workdir:f.repo};
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow');
+  assert.equal(await registry.executeTool('bash',input),join(home,'notes','recent.md'));
+  assert.equal(await registry.executeTool('bash',{...input,command:command.split(' | ')[0]}),join(home,'notes','recent.md'));
+  assert.equal(prompts,0);
+  for(const root of [join(home,'linked'),join(home,'Library'),realpathSync(f.root)])
+   assert.equal(await harness.registryOptions.permissionManager.check('bash',{...input,command:command.replace(home,root)}),'deny');
+  for(const changed of [command.replace(' | head -40',' | head -40 /etc/hosts'),command.replace(' | grep -v "/Library/"',' | grep -v "/Library/" /etc/hosts'),command.replace(' 2>/dev/null',' > output'),command.replace(' 2>/dev/null',' -delete 2>/dev/null')]){
+   assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{...input,command:changed}),'allow');
+  }
+ }finally{registry?.dispose();if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;f.close();}
+});
 test('both screenshot checks execute through the original registry against real Git history without prompts',{skip:process.platform==='win32'},async()=>{
  const f=await fixture();let registry:any;try{const git=(...args:string[])=>execFileSync('git',args,{cwd:f.repo,encoding:'utf8',env:{...process.env,GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.test',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.test'}}).trim();git('init','-q');mkdirSync(join(f.repo,'desktop/renderer/src'),{recursive:true});mkdirSync(join(f.repo,'scripts'));const file=join(f.repo,'desktop/renderer/src/main.tsx');writeFileSync(file,'<ComposerAttachmentList fixture="first"/>');git('add','.');git('commit','-qm','first');const first=git('rev-parse','HEAD');writeFileSync(file,'<ComposerAttachmentList fixture="second"/>');git('add','.');git('commit','-qm','second');const second=git('rev-parse','HEAD');writeFileSync(join(f.repo,'scripts/verify-sources.mjs'),Array.from({length:35},(_,i)=>'// source '+i).join('\n'));
   let prompts=0;const h=await createHarness({workspace:f.repo,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});registry=new f.core.ToolRegistry(h.registryOptions,h.tools);

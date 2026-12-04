@@ -119,7 +119,7 @@ import {
 } from "../src/protocol/mobile-message-cache";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
-import { approvalChangeText,approvalReceiptSummary,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
+import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
 import { acceptPairing } from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
@@ -2271,7 +2271,9 @@ function AppBody() {
           {offline && attentionItem && <Text style={{color:colors.muted}}>离线 · 待电脑连接后可操作</Text>}
           {(attentionItem?.kind === "approval" ? [attentionItem.item] : []).map((a: any) => {
             const card = mobileApprovalCard(a);
+            const allowDecision=card.decisions.find(decision=>decision!=="deny");
             const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
+            const target=a.fileMutation?.path??(a.canAllowWindow===true?a.windowAppName:description.target);
             return (
             <View
               key={a.id}
@@ -2281,9 +2283,9 @@ function AppBody() {
               ]}
             >
               <Text style={[s.title, { color: colors.text }]}>
-                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{description.summary}
+                {bots.find((b: any) => b.id === a.botId)?.name ?? "成员"}请求{a.fileMutation?fileOperationLabel(a.fileMutation.operation):description.summary}
               </Text>
-              {description.target && <Text style={{color:colors.muted}}>{description.target}</Text>}
+              {target && <Text style={{color:colors.muted}}>{target}</Text>}
               {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{change}</Text>}
               {card.reason ? (
                 <Text style={{ color: colors.text, marginBottom: 8 }}>{card.reason}</Text>
@@ -2330,9 +2332,9 @@ function AppBody() {
                   undefined,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}
-                {card.decisions.includes("allow_once") && button(
-                  "仅本次允许",
-                  () => void decide({ ...a, hash: card.hash }, "allow_once"),
+                {allowDecision && button(
+                  allowDecision === "allow_window" ? (a.windowAppScope ? applicationApprovalLabel(a.windowAppName) : "允许本次工作操作此窗口") : "仅本次允许",
+                  () => void decide({ ...a, hash: card.hash }, allowDecision),
                   <Check size={16} color={colors.green} />,
                   mobileActionDisabled("approval", { locked: writesLocked, busy, offline }),
                 )}

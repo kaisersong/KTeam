@@ -9,10 +9,17 @@ export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,on
  onOpen:(id:string)=>void;onAttention:(roomId:string,id:string)=>void;onAppend:(id:string,independent?:boolean)=>void;onStop:(id:string)=>void;
 }){
  const rows=conversationWork(roomId,jobs,attention);
- if(!rows.length)return null;
+ const stopped=jobs.find(job=>job.roomId===roomId&&job.stopNotice);
+ if(!rows.length&&!stopped)return null;
  const count=rows.filter(row=>row.attention).length;
- return <details className="conversation-work-controls">
-  <summary>{count?count+' 项等待你处理':rows.length+' 项工作进行中'}{rows[0]?.progress?' · '+rows[0].progress:''}</summary>
+ const activeText=(count?count+' 项等待你处理':rows.length+' 项工作进行中')+(rows[0]?.progress?' · '+rows[0].progress:'');
+ const cause:Record<string,string>={manual:'手动暂停',fleet:'全队暂停',timeout:'执行超时',budget:'调用额度耗尽'};
+ const stop=stopped?.stopNotice;
+ const stopText=stop&&[stop.confirmed?'工作已停止':'停止结果待核对',cause[stop.cause],
+  stop.lastProgressAt&&'最后进展 '+new Date(stop.lastProgressAt).toLocaleTimeString()].filter(Boolean).join(' · ');
+ return <div className="conversation-work-controls" aria-label="会话工作状态">
+ {rows.length>0&&<details className="conversation-work-disclosure">
+  <summary title={activeText}><span>{activeText}</span></summary>
   <ul>{rows.map(({job,attention,progress})=><li key={job.id}>
    <span>{bots.find(bot=>bot.id===job.activeBotId)?.name??'会话工作'} · {attention?'等待你处理':activeWorkLabels[job.state]}{progress?' · '+progress:''}</span>
    <div className="conversation-work-actions">
@@ -23,7 +30,10 @@ export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,on
     <button type="button" disabled={disabled} onClick={()=>onStop(job.id)}>停止</button></>}
    </div>
   </li>)}</ul>
- </details>;
+ </details>}
+ {stopText&&<><span className="conversation-stop-status" role="status" title={stopText}>{stopText}</span>
+ <button className="text-button conversation-stop-action" type="button" onClick={()=>onOpen(stopped.id)}>查看工作</button></>}
+ </div>;
 }
 
 export function ReferencePicker({room,rooms,onInsert}:{room:Room;rooms:Room[];onInsert:(reference:MessageReference)=>void}){

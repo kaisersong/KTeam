@@ -81,8 +81,8 @@ test('CUA inventory queries skip approval while computer input, capture and expl
   configure(true);
   for(const recoveryReview of [false,true]){
    const policy=await permissions(recoveryReview);
-   for(const query of [list,{...list,pid:1,on_screen_only:true},{action:'list_apps'}])assert.equal(await policy.check(name,query),'allow');
-   for(const input of [{...list,capture_after:true},{...list,pid:1.5},{action:'capture'},{action:'screenshot'},{action:'click'},{action:'type',text:'text'}])assert.equal(await policy.check(name,input),'prompt');
+   for(const query of [list,{...list,pid:1,on_screen_only:true},{...list,app:'ego lite'},{action:'list_apps'}])assert.equal(await policy.check(name,query),'allow');
+   for(const input of [{...list,capture_after:true},{...list,pid:1.5},{...list,app:['ego lite']},{action:'capture'},{action:'screenshot'},{action:'click'},{action:'type',text:'text'}])assert.equal(await policy.check(name,input),'prompt');
   }
   writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{allow:[name+':*']}}));
   assert.equal(await (await permissions(false)).check(name,{action:'screenshot'}),'prompt');
