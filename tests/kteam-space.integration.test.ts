@@ -3,8 +3,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import os,{homedir,tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import os,{homedir,tmpdir} from 'node:os';import {join,resolve} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
@@ -19,6 +18,55 @@ import {startHost} from '../src/service/server.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {fixtureLink} from './helpers/fixture-link.js';
+import {privateTempDir} from './helpers/private-temp.js';
+
+test('a renamed built-in space recovers existing member folders without moving custom or unverified workspaces',()=>{
+ const home=privateTempDir(join(tmpdir(),'kteam-space-rename-'));
+ const homeKey=process.platform==='win32'?'USERPROFILE':'HOME',previous=process.env[homeKey];
+ process.env[homeKey]=home;
+ const root=join(home,'.kteam'),legacy=join(home,'KTeam Space'),current=join(home,'KTeamSpace');
+ mkdirSync(root,{mode:0o700});
+ const store=new TeamStore(root);
+ const key=(botId:string)=>'kteam-space-workspace:'+JSON.stringify([null,botId]);
+ try{
+  const old={path:legacy,revision:0},next={path:current,revision:1};
+  store.setState('kteam-space-settings',next);
+  for(const botId of ['writer','missing','redirected'])store.setState(key(botId),old);
+  const original=join(legacy,'bots','writer');
+  mkdirSync(original,{recursive:true,mode:0o700});
+  writeFileSync(join(original,'draft.md'),'existing work');
+  mkdirSync(join(current,'bots','writer'),{recursive:true,mode:0o700});
+  assert.equal(effectiveWorkspace(store,'writer'),original);
+  assert.deepEqual(store.state(key('writer')),old);
+
+  renameSync(current,join(home,'separate'));
+  renameSync(legacy,current);
+  const relocated=join(current,'bots','writer');
+  const unrelated=join(home,'unrelated');
+  mkdirSync(unrelated,{mode:0o700});
+  fixtureLink(unrelated,join(current,'bots','redirected'));
+  assert.throws(()=>effectiveWorkspace(store,'redirected'),/space_directory_changed/);
+  assert.throws(()=>effectiveWorkspace(store,'missing'),/space_unavailable/);
+  assert.deepEqual(store.state(key('missing')),old);
+  assert.deepEqual(store.state(key('redirected')),old);
+  assert.equal(existsSync(join(current,'bots','missing')),false);
+
+  const custom={path:join(home,'old-custom'),revision:3};
+  store.setState(key('custom'),custom);
+  mkdirSync(join(current,'bots','custom'),{mode:0o700});
+  assert.throws(()=>effectiveWorkspace(store,'custom'),/space_unavailable/);
+  assert.deepEqual(store.state(key('custom')),custom);
+
+  assert.equal(effectiveWorkspace(store,'writer'),relocated);
+  assert.deepEqual(store.state(key('writer')),next);
+  assert.equal(effectiveWorkspace(store,'writer'),relocated);
+  assert.equal(readFileSync(join(relocated,'draft.md'),'utf8'),'existing work');
+ }finally{
+  store.close();
+  if(previous===undefined)delete process.env[homeKey];else process.env[homeKey]=previous;
+  rmSync(home,{recursive:true,force:true});
+ }
+});
 
 test('an intact workspace follows the renamed default while existing and missing roots keep their assignments',t=>{
  const home=realpathSync(mkdtempSync(join(tmpdir(),'kteam-space-rename-')));
