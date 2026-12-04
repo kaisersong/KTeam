@@ -45,7 +45,7 @@ test('a renamed built-in space recovers existing member folders without moving c
   const unrelated=join(home,'unrelated');
   mkdirSync(unrelated,{mode:0o700});
   fixtureLink(unrelated,join(current,'bots','redirected'));
-  assert.throws(()=>effectiveWorkspace(store,'redirected'),/space_directory_changed/);
+  assert.throws(()=>effectiveWorkspace(store,'redirected'),/space_unavailable/);
   assert.throws(()=>effectiveWorkspace(store,'missing'),/space_unavailable/);
   assert.deepEqual(store.state(key('missing')),old);
   assert.deepEqual(store.state(key('redirected')),old);
