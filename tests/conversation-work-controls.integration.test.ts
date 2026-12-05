@@ -28,13 +28,13 @@ test('the header renders a current timeout only until the conversation work resu
  const {createElement}=await import('react');
  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
  const {pathToFileURL}=await import('node:url');
- const output=await build({stdin:{contents:"export {ConversationWorkControls} from './desktop/renderer/src/conversation-work-controls';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
+ const output=await build({stdin:{contents:"export {ConversationWorkControls} from './desktop/renderer/src/conversation-work-controls';export {WorkRecoveryNotice} from './desktop/renderer/src/work-recovery';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
  const directory=mkdtempSync(join(process.cwd(),'node_modules/.kteam-work-header-')),file=join(directory,'render.mjs');
  const previous=(globalThis as any).window;
  (globalThis as any).window={kteam:{}};
  try{
   writeFileSync(file,output.outputFiles[0]!.text);
-  const {ConversationWorkControls}=await import(pathToFileURL(file).href);
+  const {ConversationWorkControls,WorkRecoveryNotice}=await import(pathToFileURL(file).href);
   const roomId='product',stop={id:'original',roomId,state:'blocked',stopNotice:{confirmed:true,cause:'timeout',lastProgressAt:'2026-12-03T00:59:43Z'}};
   const reply={id:'discussion-reply',roomId,state:'delivered',trigger:'group-response'};
   const recovery={jobId:stop.id};
@@ -48,6 +48,26 @@ test('the header renders a current timeout only until the conversation work resu
   assert.match(running,/1 项工作进行中/);
   assert.doesNotMatch(running,/执行超时/);
   assert.equal(render([reply,{id:'retry',roomId,state:'delivered',trigger:'recovery'},stop]),'');
+  const manual={...stop,state:'stopped',reason:'team_stopped',stopNotice:{...stop.stopNotice,cause:'manual'}};
+  const summary={jobId:manual.id,canContinue:true,hasGeneratedFiles:true};
+  const header=(job:any,disabled=false)=>renderToStaticMarkup(createElement(ConversationWorkControls,{
+   roomId,jobs:[job],attention:[],bots:[],disabled,recoveryJob:job,
+   onOpen(){},onAttention(){},onAppend(){},onStop(){},onContinue(){},onFiles(){},
+  }));
+  const notice=(job:any)=>renderToStaticMarkup(createElement(WorkRecoveryNotice,{
+   recovery:summary,job,bots:[],reconnecting:false,busy:false,onContinue(){},
+  }));
+  assert.match(header(manual),/工作已手动停止/);
+  assert.match(header(manual),/查看工作/);
+  assert.match(header(manual),/继续这项工作/);
+  assert.match(header(manual),/查看已生成的文件/);
+  assert.match(header(manual,true),/disabled="">继续这项工作/);
+  assert.equal(notice(manual),'');
+  const uncertain={...manual,stopNotice:{...manual.stopNotice,confirmed:false}};
+  assert.match(header(uncertain),/停止结果待核对/);
+  assert.doesNotMatch(header(uncertain),/继续这项工作/);
+  assert.match(notice(uncertain),/工作中断了/);
+
  }finally{
   rmSync(directory,{recursive:true,force:true});
   if(previous===undefined)delete (globalThis as any).window;else (globalThis as any).window=previous;

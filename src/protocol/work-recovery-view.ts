@@ -34,6 +34,10 @@ export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|un
  if(job?.id===recovery.jobId&&interrupted.has(job.state))return job;
 }
 
+export function confirmedManualWorkStop(job?:{stopNotice?:{confirmed?:boolean;cause?:string}}){
+ return job?.stopNotice?.confirmed===true&&job.stopNotice.cause==='manual';
+}
+
 /** Phone notice uses the same root as the desktop. The newest job is not the root. */
 export function mobileRecoveryNotice<T extends RecoveryCandidate>(roomId:string|undefined,work?:{jobs?:readonly T[];recovery?:{jobId?:string}|null}|null):T|undefined{
  if(!work?.jobs)return;
