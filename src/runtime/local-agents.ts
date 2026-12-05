@@ -21,7 +21,12 @@ export function findLocalAgent(id:LocalAgentId){const spec=LOCAL_AGENTS.find(a=>
  */
 export const WINDOWS_SYSTEM_ENV=['windir','SystemDrive','ComSpec','PATHEXT','PSModulePath','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432','CommonProgramFiles','CommonProgramFiles(x86)','CommonProgramW6432','ALLUSERSPROFILE','PUBLIC','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','COMPUTERNAME','OS','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS'] as const;
 export function nativeEnvironment(){const env:NodeJS.ProcessEnv=buildHarnessChildEnv({parentEnv:process.env});env.PATH=directories().join(delimiter);for(const name of ['USER','LOGNAME','SHELL','TZ','LANGUAGE','TEMP','TMP','SystemRoot','APPDATA','LOCALAPPDATA','USERPROFILE','CODEX_HOME','KIMI_HOME','KIMI_CODE_HOME','ZCODE_HOME','XIAOK_HOME',...(process.platform==='win32'?WINDOWS_SYSTEM_ENV:[])])if(process.env[name])env[name]=process.env[name];return env;}
-const configPaths=(id:LocalAgentId)=>{const home=homedir();return id==='codex'?[join(process.env.CODEX_HOME??join(home,'.codex'),'config.toml')]:id==='kimi'?[join(home,'.kimi-code/config.toml'),join(home,'.kimi/config.toml')]:id==='zcode'?[join(home,'.zcode/settings.json'),join(home,'.zcode/config.json')]:[];};// xiaok-cli: detected by its command only; KTeam never reads xiaok's files.
+export function localAgentConfigPaths(id:LocalAgentId,home=homedir()){
+ if(id==='codex')return [join(process.env.CODEX_HOME??join(home,'.codex'),'config.toml')];
+ if(id==='kimi')return [join(home,'.kimi-code','config.toml'),join(home,'.kimi','config.toml')];
+ if(id==='zcode')return [join(home,'.zcode','settings.json'),join(home,'.zcode','config.json')];
+ return [];
+}
 
 /** Keep the discovered launcher for binding identity while using its verified Codex executable on macOS. */
 export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'path'|'target'>){
@@ -32,7 +37,7 @@ export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'p
  throw new KTeamError('native_installation_changed',409);
 }
 
-export async function inspectLocalAgent(id:LocalAgentId,signal=AbortSignal.timeout(15000)):Promise<LocalInstallation>{if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const spec=LOCAL_AGENTS.find(a=>a.id===id)!,found=findLocalAgent(id);const result=await runLocal(localAgentExecutable({id,...found}),['--version'],{cwd:homedir(),env:nativeEnvironment(),signal,timeoutMs:10000});if(result.code!==0)throw new KTeamError('native_version_failed',503);const version=(result.stdout||result.stderr).trim().split('\n')[0]!.replace(/\x1b\[[0-9;]*m/g,'').slice(0,160);if(!version)throw new KTeamError('native_version_failed',503);const stat=statSync(found.target),entryHash=await binaryHash(found.target),configs=configPaths(id).map(path=>{try{return {path,hash:createHash('sha256').update(readFileSync(path)).digest('hex')};}catch{return {path,hash:null};}});localAgentExecutable({id,...found});return {id,label:spec.label,...found,version,fingerprint:digest({id,path:found.path,target:found.target,size:stat.size,entryHash,version,configs}),machine:hostname()};}
+export async function inspectLocalAgent(id:LocalAgentId,signal=AbortSignal.timeout(15000)):Promise<LocalInstallation>{if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const spec=LOCAL_AGENTS.find(a=>a.id===id)!,found=findLocalAgent(id);const result=await runLocal(localAgentExecutable({id,...found}),['--version'],{cwd:homedir(),env:nativeEnvironment(),signal,timeoutMs:10000});if(result.code!==0)throw new KTeamError('native_version_failed',503);const version=(result.stdout||result.stderr).trim().split('\n')[0]!.replace(/\x1b\[[0-9;]*m/g,'').slice(0,160);if(!version)throw new KTeamError('native_version_failed',503);const stat=statSync(found.target),entryHash=await binaryHash(found.target),configs=localAgentConfigPaths(id).map(path=>{try{return {path,hash:createHash('sha256').update(readFileSync(path)).digest('hex')};}catch{return {path,hash:null};}});localAgentExecutable({id,...found});return {id,label:spec.label,...found,version,fingerprint:digest({id,path:found.path,target:found.target,size:stat.size,entryHash,version,configs}),machine:hostname()};}
 export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean}={}){
  const {sessionId,readonly,probe}=options;
  if(id==='codex'){

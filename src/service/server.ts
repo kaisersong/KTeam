@@ -71,6 +71,7 @@ import {ConversationService} from './conversation.js';
 import {isNativeModel} from '../runtime/local-agents.js';
 import { AgentLinks,type AgentCredential } from './agent-links.js';
 import { OnboardingService } from './onboarding.js';
+import { LocalDiscovery } from './local-discovery.js';
 import { TeamCoordinator } from './coordination.js';
 import { modelCatalog, modelIdentity } from '../runtime/native.js';
 import { createHash } from 'node:crypto';
@@ -116,6 +117,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const teamStore = new TeamStore(options.root);
   initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
+  const localDiscovery=new LocalDiscovery();
   void localAgents.rememberBoundInstallations().catch(()=>{/* An unavailable CLI stays visible through normal diagnostics. */});
   const builtinAgent=new BuiltinAgent(teamStore);
   const modelSettings=new ModelSettings(undefined,()=>onboarding.ensureConfigured()),integrationSettings=new IntegrationSettings(),enterpriseConnectors=new EnterpriseConnectors({configRoot:process.env.KTEAM_MODEL_CONFIG_DIR??join(options.root,'runtime')}),mailConnectors=new MailConnectors();
@@ -353,6 +355,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname.startsWith('/v1/app/')){
         if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);
+        if(url.pathname==='/v1/app/local-discovery'&&req.method==='GET')return send(res,200,await localDiscovery.catalog());
         if(url.pathname==='/v1/app/github-member/bridge'&&req.method==='POST')return send(res,200,automation.githubReads.exchange(await body(req,128*1024)));
         if(url.pathname==='/v1/app/obsidian-member/bridge'&&req.method==='POST')return send(res,200,automation.obsidianReads.exchange(await body(req,1024*1024)));
         if(url.pathname==='/v1/app/mac-personal/bridge'&&req.method==='POST')return send(res,200,await automation.macPersonal.exchange(await body(req,512*1024)));
@@ -647,6 +650,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     sharedPendingCleanup=setInterval(()=>sharedClient.prune(),60*60_000).unref();
     automation.start();
     dailyWork.start();
+    void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
   } catch (error) { clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();teamStore.close(); owner.release(); throw error; }
   let closePromise: Promise<void> | undefined;
   const host={ epoch: owner.epoch, instanceId, path,

@@ -72,6 +72,11 @@
 /* Integration toggles are block rows so a following button never sits flush against them. */
 .integration-panel .model-default{display:flex;align-items:center;gap:9px}
 .integration-panel .model-default input{flex:none}
+.onboarding-discovery-agents{margin-bottom:18px}
+.onboarding-actions .onboarding-discovery-row{padding:8px 0}
+.onboarding-discovery-row>div{min-width:0}
+.onboarding-discovery-row .form-note{margin:4px 0 0;overflow-wrap:anywhere}
+.onboarding-discovery-row button{flex-shrink:0}
 .computer-control-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;padding:16px;border:1px solid var(--line);border-radius:12px}
 .computer-control-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:9px;background:var(--surface-panel);color:var(--green)}
 .computer-control-label h3{margin:0 0 4px;font-size:14px;font-weight:600}
