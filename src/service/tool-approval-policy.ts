@@ -4,6 +4,7 @@ import {extname,isAbsolute,parse,resolve} from 'node:path';
 import {fileTarget,insideDirectory} from './directory-access.js';
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
+import {diagnosticShell} from './terminal-diagnostics.js';
 
 export const computerUseTool='kteam_computer_use';
 const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
@@ -140,5 +141,10 @@ export function computerUseInputSchema(schema:Record<string,unknown>){
 export function verifiableApprovalQuery(core:any,name:string,input:Record<string,unknown>,probeUrls:readonly string[]=[]){
  if(name===computerUseTool)return computerInventoryQuery(input);
  if(name!=='bash'||typeof input.command!=='string')return false;
- return !!readOnlyTerminalCommands(core,input.command)&&readOnlyNetworkAllowed(input.command,probeUrls);
+ if(!!readOnlyTerminalCommands(core,input.command)&&readOnlyNetworkAllowed(input.command,probeUrls))return true;
+ const diagnostic=diagnosticShell(input.command);
+ // A held probe may be reconsidered before any execution. The current harness
+ // revalidates the configured service and the exact request before it can run.
+ return !!diagnostic?.modelProbeBase&&!diagnostic.download&&diagnostic.stages.every(stage=>
+  ['curl','echo','head'].includes(stage.words[0]!.value));
 }
