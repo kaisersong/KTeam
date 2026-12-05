@@ -80,7 +80,7 @@ export function readOnlyTerminalCommands(core:any,command:string):string[]|undef
  if(process.platform==='win32')return safe&&readOnlyWindowsShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}))?[command]:undefined;
  if(!inspectableTerminalRisk(core,command))return;
  const diagnostic=diagnosticShell(command);
- if(diagnostic&&!diagnostic.download)return core.parseCommandSegments(command).segments;
+ if(diagnostic&&!diagnostic.download&&!diagnostic.modelProbeBase)return core.parseCommandSegments(command).segments;
  const observation=localTerminalObservation(command);
  if(observation&&!terminalRequiresConfirmation(core,command))return observation.segments;
  if(!safe)return;

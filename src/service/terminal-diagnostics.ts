@@ -6,7 +6,8 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbeWorker,publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbe} from './configured-model-probe.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -233,13 +234,20 @@ export function diagnosticShell(command:string){
  if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
- let download=false,diagnostic=false;
+ let download=false,diagnostic=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
   if(!head||!literal(head)||head.unquotedGlob)return;
   const name=head.value;
   if(name!=='echo'&&args.some(word=>!literal(word)))return;
-  if(name==='curl'){if(piped||!downloadOptions(args))return;download=true;}
+  if(name==='curl'){
+   if(piped||args.some(word=>word.unquotedGlob))return;
+   const probe=configuredModelProbe(args.map(word=>word.value));
+   if(probe){
+    if(modelProbeBase&&probe.baseUrl!==modelProbeBase||modelRequested&&probe.body)return;
+    modelProbeBase=probe.baseUrl;modelRequested ||= !!probe.body;
+   }else{if(!downloadOptions(args))return;download=true;}
+  }
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(!echoPath(name,args)&&args.some(word=>echoArgument(word)===undefined))return;}
   else if(name==='date'){if(!dateArguments(args))return;}
@@ -252,7 +260,7 @@ export function diagnosticShell(command:string){
   }
   else return;
  }
- if(download||diagnostic)return {stages,download};
+ if(download||diagnostic||modelProbeBase)return {stages,download,modelProbeBase};
 }
 
 type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
@@ -273,8 +281,9 @@ function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
  return output.length?output:[raw];
 }
 
-export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath=''){
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>){
  try{
+  if(plan.modelProbeBase&&!modelProbeBases?.has(plan.modelProbeBase))return;
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
   const runtime=resolve(getConfigDir(),'tools','yzj-cli',process.platform+'-'+process.arch);
   const localPackage=join(home,'.local','node','lib','node_modules','@yunzhijia','cli');
@@ -287,6 +296,13 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const effective:string[]=[];
   const outputs=new Set<string>();
   const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
+  const claimTemporaryOutput=(path:string)=>{
+   const parent=dirname(path);
+   if(!temp(parent)||canonicalFile(parent)!==parent||!permitted(path)||!statSync(parent).isDirectory())return false;
+   try{lstatSync(path);return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return false;}
+   if(outputs.has(path))return false;
+   outputs.add(path);touched.set(path,'write');return true;
+  };
   const normalize=(raw:string,base:string)=>{
    if(raw.split('/').includes('..'))throw Error('diagnostic_path_traversal');
    const path=raw==='~'?home:raw.startsWith('~/')?join(home,raw.slice(2)):resolve(base,raw);
@@ -326,12 +342,14 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     if(!safePath(path,'cd','directory'))return;
     base=path;invocation='cd '+quote(path);
    }else if(name==='curl'){
-    const options=downloadOptions(args)!;
-    const path=normalize(options.destination,base);
-    if(!temp(dirname(path))||canonicalFile(dirname(path))!==dirname(path)||!permitted(path)||!statSync(dirname(path)).isDirectory())return;
-    try{lstatSync(path);return;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return;}
-    outputs.add(path);touched.set(path,'write');options.destination=path;
-    invocation=node+quote(publicDownloadWorker)+' '+quote(JSON.stringify(options));
+    const probe=configuredModelProbe(args.map(word=>word.value));
+    const options=probe??downloadOptions(args)!;
+    if(options.destination&&options.destination!=='/dev/null'){
+     const path=normalize(options.destination,base);
+     if(!claimTemporaryOutput(path))return;
+     options.destination=path;
+    }
+    invocation=node+quote(probe?configuredModelProbeWorker:publicDownloadWorker)+' '+quote(JSON.stringify(options));
     effective.push('/usr/bin/curl '+args.map(word=>quote(word.value)).join(' '));
    }else if(name==='echo'){
     invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+echoArgument(word)).join('');

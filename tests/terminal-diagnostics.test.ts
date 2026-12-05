@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {createServer} from 'node:http';
+import {randomUUID} from 'node:crypto';
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -7,6 +9,54 @@ import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-di
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
+
+test('the real harness scopes minimal model probes to a configured endpoint and advertised model',{skip:process.platform==='win32'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-model-probe-test-')));
+ const workspace=join(root,'workspace'),destination='/tmp/kteam-model-probe-'+randomUUID()+'.json';
+ const savedConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=root;
+ let posts=0,received:unknown;
+ const server=createServer(async(request,response)=>{
+  response.setHeader('Content-Type','application/json');
+  if(request.url==='/v1/models'&&request.method==='GET'){response.end(JSON.stringify({data:[{id:'fixture'}]}));return;}
+  if(request.url==='/v1/chat/completions'&&request.method==='POST'){
+   posts++;
+   let text='';for await(const chunk of request)text+=chunk;
+   received=JSON.parse(text);
+   response.end(JSON.stringify({choices:[{message:{content:'probe-ok'}}]}));return;
+  }
+  response.writeHead(404).end();
+ });
+ await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+ const url='http://127.0.0.1:'+(server.address() as {port:number}).port+'/v1';
+ let registry:any,prompts=0;
+ try{
+  const core=await sharedRuntime(),config=await core.loadConfig();
+  config.providers.probe={protocol:'openai_legacy',baseUrl:url,apiKey:''};
+  writeFileSync(join(root,'config.json'),JSON.stringify(config));
+  const harness=await createHarness({workspace,signal:AbortSignal.timeout(18000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const body=JSON.stringify({model:'fixture',messages:[{role:'user',content:'hi'}],max_tokens:8});
+  const command=`echo reachability; curl -s -o /dev/null -w "models HTTP %{http_code}\\n" --max-time 8 ${url}/models; curl -s --max-time 8 ${url}/models 2>&1 | head -c 1200; echo; curl -s --max-time 20 -o ${destination} -w "chat HTTP %{http_code}\\n" ${url}/chat/completions -H 'Content-Type: application/json' -d '${body}'; head -c 400 ${destination}`;
+  const policy=(value:string)=>harness.registryOptions.permissionManager.check('bash',{command:value,workdir:workspace});
+  assert.equal(await policy(command),'allow');
+  assert.equal(readOnlyTerminalCommands(core,command),undefined);
+  for(const unsafe of [command.replaceAll('127.0.0.1','127.0.0.2'),command.replace('"hi"','"upload this"'),command.replace('-d ','--upload-file '),command.replace('-H ','-L -H ')])
+   assert.notEqual(await policy(unsafe),'allow');
+  const unknown=await registry.executeTool('bash',{command:command.replace('"fixture"','"missing"'),workdir:workspace});
+  assert.match(unknown,/不在服务列表中/);assert.equal(posts,0);
+  const output=await registry.executeTool('bash',{command,workdir:workspace});
+  assert.match(output,/models HTTP 200/);assert.match(output,/chat HTTP 200/);assert.match(output,/probe-ok/);
+  assert.equal(prompts,0);
+  assert.equal(posts,1);assert.deepEqual(received,JSON.parse(body));
+  assert.notEqual(await policy(command),'allow','a later request may not overwrite a file');
+ }finally{
+  registry?.dispose();
+  server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));
+  if(savedConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=savedConfig;
+  rmSync(destination,{force:true});rmSync(root,{recursive:true,force:true});
+ }
+});
 
 test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));

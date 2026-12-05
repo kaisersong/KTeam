@@ -1,6 +1,56 @@
 const requirement='anchor apple generic and identifier "yzj-cli" and certificate leaf[subject.OU] = "Z7QP8TQ4N6"';
 export const yzjDiagnosticRequirement=requirement;
 
+export const configuredModelProbeWorker=String.raw`
+const {promises:fs}=require('node:fs');
+const {basename,dirname,join}=require('node:path');
+const {url,baseUrl,destination,format,timeout,body}=JSON.parse(process.argv[1]);
+const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=256*1024;
+async function responseBytes(response){
+ const parts=[];
+ let bytes=0;
+ if(Number(response.headers.get('content-length'))>limit)throw Error('模型探测响应超过 256 KiB');
+ for await(const chunk of response.body??[]){
+  bytes+=chunk.length;
+  if(bytes>limit)throw Error('模型探测响应超过 256 KiB');
+  parts.push(chunk);
+ }
+ return Buffer.concat(parts,bytes);
+}
+async function save(bytes){
+ const parent=dirname(destination);
+ process.chdir(parent);
+ if(process.cwd()!==parent)throw Error('临时目录已变化');
+ const stage=await fs.mkdtemp('.kteam-model-probe-');
+ const file=join(stage,'response');
+ try{
+  await fs.writeFile(file,bytes,{mode:0o600,flag:'wx'});
+  await fs.link(file,basename(destination));
+ }finally{await fs.rm(stage,{recursive:true,force:true});}
+}
+(async()=>{
+ if(destination&&destination!=='/dev/null'){
+  try{await fs.lstat(destination);throw Error('探测输出文件已存在');}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+ }
+ const options={signal,redirect:'error'};
+ if(body){
+  const models=await fetch(baseUrl+'/models',options);
+  if(!models.ok){await models.body?.cancel();throw Error('模型列表请求失败，HTTP '+models.status);}
+  const list=JSON.parse((await responseBytes(models)).toString()).data;
+  if(!Array.isArray(list)||!list.some(model=>model?.id===body.model))throw Error('模型探测未发送，所选模型 ID 不在服务列表中');
+ }
+ const response=await fetch(url,body?{...options,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:options);
+ if(destination==='/dev/null')await response.body?.cancel();
+ else{
+  const bytes=await responseBytes(response);
+  if(destination)await save(bytes);else process.stdout.write(bytes);
+ }
+ const values={http_code:response.status,response_code:response.status,time_total:((Date.now()-started)/1000).toFixed(6)};
+ process.stdout.write(format.replace(/%\{(\w+)\}|\\n/g,(match,key)=>key?String(values[key]??''):'\n'));
+})().catch(error=>{console.error(error.message);process.exitCode=1;});
+`;
+
 export const signedCliDiagnosticWorker=String.raw`
 const {copyFileSync,mkdtempSync,rmSync}=require('node:fs');
 const {spawnSync}=require('node:child_process');

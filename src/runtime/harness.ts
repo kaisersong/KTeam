@@ -5,6 +5,7 @@ import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
 import {diagnosticShell,prepareDiagnosticShell} from '../service/terminal-diagnostics.js';
+import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
 import {datedFindExecution,datedFindQuery,prepareReadOnlyShellExecution,fixedReadOnlyShellExecutors,readOnlyDirectoryListingsAllowed,readOnlyNetworkAllowed,readOnlyShell} from '../service/read-only-shell.js';
 import {defaultMessageChannelPrompt,prepareYzjCard} from './message-channel.js';
@@ -76,10 +77,11 @@ export async function createHarness(input:HarnessContext){
  const creationAdmissions=new Map<string,{target:ManagedFileCreation;content:string}>();
  const diagnosticAdmissions=new Set<string>(),observationAdmissions=new Set<string>();
  const diagnosticKey=(command:string,base:string)=>JSON.stringify([command,base]);
- const diagnosticsFor=(command:string,base:string)=>{
+ const diagnosticsFor=async(command:string,base:string)=>{
   const query=diagnosticShell(command);
+  const modelBases=query?.modelProbeBase?configuredModelProbeBases(await core.loadConfig()):undefined;
   return query&&prepareDiagnosticShell(query,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
-   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH);
+   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH,modelBases);
  };
  const observationFor=(command:string,base:string,query=localTerminalObservation(command))=>{
   return query&&prepareLocalTerminalObservation(query,command,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
@@ -128,7 +130,7 @@ export async function createHarness(input:HarnessContext){
    if(scope&&!permissionEpochs.has(effective))permissionEpochs.set(effective,input.permissions!.store.revision(scope));
    if(name==='bash'){
     const command=String(normalized.command??''),query=diagnosticShell(command);
-    const diagnostic=query&&(!query.download||!input.discussionOnly)&&inspectableTerminalRisk(core,command)?diagnosticsFor(command,effective):undefined;
+    const diagnostic=query&&(!(query.download||query.modelProbeBase)||!input.discussionOnly)&&inspectableTerminalRisk(core,command)?await diagnosticsFor(command,effective):undefined;
     if(diagnostic){
      for(const segment of new Set([...core.parseCommandSegments(command).segments,...diagnostic.effective]))
       if(await super.check('bash',{...normalized,command:segment})==='deny')return 'deny';
@@ -263,13 +265,13 @@ export async function createHarness(input:HarnessContext){
     }
     context?.runtimeFactSink?.emit(fact);}}};if((toolPolicy.restricted||input.transientReadOnly)&&['glob','grep'].includes(name))bound=core.withSandboxSearchScope(bound,core.createSandboxEnforcer(toolPolicy.sandbox));if(name==='bash')bound={...bound,compoundPhase:{...context?.compoundPhase,executeIsolatedCommand:async(command:any,assertPermission:()=>void)=>{await guard();assertPermission();let owned:any,result;try{const find=datedFindQuery(command.command),effective=harnessWorkspace(command.workdir),key=diagnosticKey(command.command,effective);
     const automatic=diagnosticAdmissions.has(key),observed=observationAdmissions.has(key);
-    const planned=automatic?diagnosticsFor(command.command,effective):undefined;
+    const planned=automatic?await diagnosticsFor(command.command,effective):undefined;
     const observation=observed?observationFor(command.command,effective):undefined;
     const shell=automatic?planned?.command:observed?undefined:(find?prepareFind(find,effective)?.command:await prepareReadOnlyShellExecution(command.command,input.approvedProbeUrls??[]));
     await guard();assertPermission();
     if(!observation&&(!shell||!automatic&&!readOnlyDirectoryListingsAllowed(command.command,effective,target=>!sensitiveFileInvocation(core,'read',{file_path:target},effective))))throw new KTeamError('tool_directory_changed',409);
     const invocation=observation??shellInvocation(shell!);
-    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:observation?.env??nativeEnvironment(),signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(automatic&&(harnessWorkspace(command.workdir)!==effective||diagnosticsFor(command.command,effective)?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||observationFor(command.command,effective)?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
+    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:observation?.env??nativeEnvironment(),signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(automatic&&(harnessWorkspace(command.workdir)!==effective||(await diagnosticsFor(command.command,effective))?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||observationFor(command.command,effective)?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
    if(overwrite){
     const assertPermission=bound.assertPermissionApproval;
     bound={...bound,assertPermissionApproval:()=>{assertPermission?.();assertOverwrite();}};
