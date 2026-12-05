@@ -8,6 +8,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {Routines} from '../src/service/routines.js';
+import {AgentLinks} from '../src/service/agent-links.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {KTeamError} from '../src/errors.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
@@ -80,6 +81,60 @@ test('named routines persist definitions, deduplicate saves and due keys, and ne
   const listed=(await routines.list(f.member.roomId)).items[0]!;assert.ok(listed.nextAt>now);assert.equal(listed.runCount,1);
   const reopened=new TeamStore(f.store.root);try{assert.equal(new Routines(f.upstream,reopened,()=>now).assertJob({...first,trigger:undefined}),undefined);assert.equal((await new Routines(f.upstream,reopened).list(f.member.roomId)).items[0]!.runs.length,2);}finally{reopened.close();}
  }finally{await f.end();}
+});
+test('a built-in model switch preserves routine schedules and runs queued work once with the new model',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const f=await setup();let now=Date.now(),automation:TeamAutomation|undefined;
+ const identity=async(modelId:string)=>({model:modelId,fingerprint:modelId});
+ const coordinator=new TeamCoordinator(f.upstream,f.store,1,{catalog:models.catalog,identity});
+ const links=new AgentLinks(f.upstream,f.store,coordinator,()=>now,identity);
+ try{
+  const called:string[]=[];
+  automation=new TeamAutomation(f.upstream,f.store,1,async turn=>{
+   await turn.onRequest?.();called.push(turn.modelId);
+   return {text:'新模型已完成例行检查。',model:turn.modelId,fingerprint:turn.modelId,usage:{inputTokens:1,outputTokens:1}};
+  },coordinator,undefined,undefined,undefined,undefined,undefined,()=>now);
+  const request=input(f,now),routines=automation.routines;
+  const {routine}=await routines.save(request);
+  const paused=(await routines.save({...request,enabled:false,requestId:'manually-paused'})).routine;
+  now=routine.nextAt!+1;
+  await routines.wake();
+  const queued=f.store.jobs()[0],schedule=f.store.operation(routine.id);
+  await assert.rejects(links.useSystem({botId:request.botId,modelId:'next-model',expectedFingerprint:'wrong'}),/model_binding_changed/);
+  assert.equal(f.store.operation(routine.id).revision,schedule.revision);
+  await links.useSystem({botId:request.botId,modelId:'next-model',expectedFingerprint:'next-model'});
+  const switched=f.store.operation(routine.id);
+  assert.equal(switched.enabled,true);
+  assert.equal(switched.nextAt,schedule.nextAt);
+  assert.equal(switched.runCount,schedule.runCount);
+  assert.equal(f.store.operation(paused.id).reason,'user_paused');
+  await automation.tick();
+  assert.deepEqual(called,['next-model']);
+  const delivered=f.store.job(queued.id);
+  assert.equal(delivered.state,'delivered');
+  assert.match((await f.upstream.conversationMessage(request.roomId,delivered.results[0].messageId)).message.text,/新模型已完成/);
+
+  now=switched.nextAt+1;
+  const sourceGate='source-changing:'+request.botId;
+  f.store.setState(sourceGate,{instanceId:'model-switch-in-progress'});
+  await routines.wake();
+  assert.equal(f.store.operation(routine.id).nextAt,switched.nextAt);
+  assert.equal(f.store.operation(routine.id).enabled,true);
+  assert.equal(f.store.jobs().length,1);
+  await links.useSystem({botId:request.botId,modelId:'third-model',expectedFingerprint:'third-model'});
+  f.store.setState(sourceGate,null);
+  assert.throws(()=>routines.assertJob(delivered),/routine_scope_changed/);
+  await automation.tick();await automation.tick();
+  assert.deepEqual(called,['next-model','third-model']);
+  assert.equal(f.store.operation(routine.id).runCount,2);
+
+  now=f.store.operation(routine.id).nextAt+1;
+  f.store.switchSource(request.botId,null,'external');
+  await automation.tick();
+  assert.equal(f.store.operation(routine.id).reason,'routine_scope_changed');
+  assert.equal(f.store.operation(routine.id).enabled,false);
+  assert.deepEqual(called,['next-model','third-model']);
+ }finally{links.close();await automation?.close();await f.end();}
 });
 test('pause wins over an awaited due snapshot, and source read failures back off without advancing a successful cursor',async()=>{
  const f=await setup();let now=Date.now();const routines=new Routines(f.upstream,f.store,()=>now);

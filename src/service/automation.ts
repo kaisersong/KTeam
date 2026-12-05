@@ -256,6 +256,10 @@ export class TeamAutomation {
  }
  async pause(roomId:string){
   const settings=this.store.pause(roomId);
+  const stopped=await this.stopRoomWork(roomId);
+  return {ok:true,settings,stopped};
+ }
+ private async stopRoomWork(roomId:string){
   const waiting=this.store.waitingJobs().filter(job=>job.roomId===roomId);
   for(const job of waiting)await this.stopWaiting(job,'manual');
   const roots=new Set(this.store.jobs(roomId).map(j=>j.peer?.rootJobId??j.id));for(const contact of this.store.operationsWithPrefix('bot-contact:'))if(contact.sourceRoomId===roomId)roots.add(contact.rootJobId);
@@ -263,7 +267,7 @@ export class TeamAutomation {
   for(const active of affected){active.job.stopCause??='manual';if(this.handoffs?.wantsPause(active.job))this.handoffs.cancel(active.job);active.job.state='stopping';this.store.save(active.job);try{if(active.job.task)await this.stopTask(active.job.roomId,active.job.task,'用户暂停原会话，停止关联工作');}catch{failed=true;}finally{active.controller.abort(new Error('team_paused'));}}
   await Promise.all(affected.map(item=>item.completion));
   if(failed||affected.some(item=>item.job.stopResultUnknown))throw new KTeamError('stop_protocol_result_unknown',503);
-  return {ok:true,settings,stopped:affected.every(item=>!this.active.has(item.job.id))};
+  return affected.every(item=>!this.active.has(item.job.id));
  }
  /** Stop the selected run and its own delegated work without pausing the conversation. */
  async stopWork(roomId:string,jobId:string){
@@ -289,7 +293,23 @@ export class TeamAutomation {
   if(waiting.some(job=>job.stopResultUnknown)||active.some(item=>item.job.stopResultUnknown))throw new KTeamError('stop_protocol_result_unknown',503);
   return {ok:true};
  }
- async quiesceBot(botId:string){await this.dispatching;for(const active of [...this.active.values()]){const membership=await this.upstream.membership(active.job.roomId);if(!(membership.members as any[]).some(m=>m.status==='active'&&m.subject?.logicalAgentId===botId))continue;const paused=this.store.settings(active.job.roomId)?.paused;await this.pause(active.job.roomId);if(!paused)this.store.resume(active.job.roomId);}}
+ async quiesceBot(botId:string,preserveRoomSettings=false){
+  await this.dispatching;
+  const rooms=new Set([...this.active.values()].map(active=>active.job.roomId));
+  if(preserveRoomSettings){
+   for(const job of this.store.waitingJobs()){
+    if((job.activeBotId??job.routine?.botId)===botId)rooms.add(job.roomId);
+   }
+  }
+  for(const roomId of rooms){
+   const membership=await this.upstream.membership(roomId);
+   if(!(membership.members as any[]).some(m=>m.status==='active'&&m.subject?.logicalAgentId===botId))continue;
+   if(preserveRoomSettings){await this.stopRoomWork(roomId);continue;}
+   const paused=this.store.settings(roomId)?.paused;
+   await this.pause(roomId);
+   if(!paused)this.store.resume(roomId);
+  }
+ }
  private async stopTask(roomId:string,task:any,message:string){
   const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];
   const current=tasks.find(t=>t.taskRef===task.taskRef);if(!current||['accepted','delivered','halted','cancelled','declined'].includes(current.state))return;
@@ -308,12 +328,16 @@ export class TeamAutomation {
    if(job.groupResponse){const source=this.store.job(job.groupResponse.sourceJobId);const planningNotice=job.groupResponse.planningBlocked&&source?.state==='blocked'&&source.routingRepair?.fallback==='discussion'&&source.failure?.phase==='routing';if(!source||source.roomId!==job.roomId||source.originId!==job.originId||!source.groupPlan?.members.includes(job.groupResponse.botId)||['stopped','stopping','unknown','cancelled'].includes(source.state)||source.state==='blocked'&&!planningNotice)throw new KTeamError('group_response_scope_changed',409);}
    await this.handoffs?.guard(job);
    const result=await this.upstream.membership(job.roomId),context=await recentContext(this.upstream,job.roomId);
-   await this.coordinator?.guardConversation(job.roomId,result);
    const messages=context.messages,members=result.members as any[];
+   if(members.some(member=>member.status==='active'&&member.subject?.kind==='agent'&&this.store.state('source-changing:'+member.subject.logicalAgentId))){job.state='queued';this.store.save(job);return;}
+   await this.coordinator?.guardConversation(job.roomId,result);
    const engagementSource=job.groupResponse?this.store.job(job.groupResponse.sourceJobId):job;
    if((engagementSource?.groupInput?.reason==='unanswered_feedback'||engagementSource?.groupInput?.routingFormatRetry)&&messages.filter((message:any)=>message.sender?.kind==='user'&&!message.internal).at(-1)?.messageId!==job.originId){job.state='noop';job.reason='feedback_review_superseded';this.store.save(job);return;}
-   if(members.some(member=>member.status==='active'&&member.subject?.kind==='agent'&&this.store.state('source-changing:'+member.subject.logicalAgentId))){job.state='queued';this.store.save(job);return;}
-   try{await this.routines.admit(job);}catch(error){if(error instanceof KTeamError&&error.code==='routine_missed'){job.state='noop';job.reason='routine_missed';this.store.save(job);return;}throw error;}
+   try{await this.routines.admit(job);}catch(error){
+    if(error instanceof KTeamError&&error.code==='routine_missed'){job.state='noop';job.reason='routine_missed';this.store.save(job);return;}
+    if(error instanceof KTeamError&&error.code==='source_change_pending'&&!job.routine?.admittedAt){job.state='queued';this.store.save(job);return;}
+    throw error;
+   }
    const origin=(routineWork(job)?{messageId:job.originId,text:job.routine.prompt,threadId:'routine-'+job.routine.id,sourceKind:'user_routine'}:undefined)??(job.trigger==='assistant-notice'?{messageId:job.originId,text:'请根据最新真实团队状态，在小K会话里主动提醒值得关注的事项。最多三句，包含团队名称、可核对进展或阻塞、需要用户的下一步；不重复催促建群，不把成员发言当成已完成开发。',threadId:'assistant-notices'}:undefined)??await originalMessage(this.upstream,job.roomId,job.originId);if(!origin)throw new KTeamError('origin_message_missing');
    const bots=(await this.upstream.listBots()).agents as any[];
    if(members.some(m=>m.status==='active'&&m.subject?.kind==='agent'&&this.store.state('harness-fence:'+m.subject.logicalAgentId)))throw new KTeamError('native_stop_unconfirmed',503);
