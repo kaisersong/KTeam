@@ -32,7 +32,7 @@ import {ComposerAttachments} from './composer-attachments.js';
 import {generatedFileRecords} from '../runtime/generated-file-receipts.js';
 import {ArtifactReview} from './artifact-review.js';
 import {generatedFileBytes,generatedFilePath,generatedFilePreview} from '../runtime/generated-files.js';
-import {artifactDownloadIdentity,artifactDownloadRoute} from '../protocol/artifact-download.js';
+import {artifactDownloadIdentity,artifactDownloadRoute,artifactLocationRoute} from '../protocol/artifact-download.js';
 import {TeamRecipes} from './team-recipes.js';
 import {BotToolScopes} from './bot-tool-scopes.js';
 import {SkillLearning} from './skill-learning.js';
@@ -307,6 +307,18 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           throw new KTeamError('shared_admin_action_invalid');
         }
         throw new KTeamError('route_not_found',404);
+      }
+      if(url.pathname===artifactLocationRoute&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('artifact_location_forbidden',403);
+        const source=artifactDownloadIdentity(await body(req));
+        if('toolCallId' in source){
+          await conversations.scope(source.roomId);
+          const path=generatedFilePath(teamStore,source.roomId,source.toolCallId);
+          await conversations.scope(source.roomId);
+          return send(res,200,{ok:true,path});
+        }
+        const file=await composerAttachments.publishedFile(source);
+        return send(res,200,{ok:true,path:file.path});
       }
       if(url.pathname===artifactDownloadRoute&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('artifact_download_forbidden',403);

@@ -15,6 +15,7 @@ import {startHost} from '../src/service/server.js';
 import {initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
 import {saveArtifact} from '../desktop/artifact-download.js';
+import {artifactLocationRoute} from '../src/protocol/artifact-download.js';
 
 test('terminal output receipts require changed regular files in the readable work directory',async()=>{
  const root=privateTempDir(join(tmpdir(),'kteam-terminal-files-'));
@@ -45,6 +46,9 @@ test('real authenticated host opens only unchanged generated HTML receipts in th
   initConfig(root,{version:1,brokerUrl:f.upstream.options.brokerUrl,kswarmUrl:f.upstream.options.kswarmUrl});host=await startHost({root,upstream:f.upstream.options});
   const route=(room:string,id='render-proof')=>`/v1/teams/${encodeURIComponent(room)}/generated-file-open?toolCallId=${id}`;
   assert.equal((await hostRequest(root,'kteam-main',route(a.roomId))).path,path);
+  const artifactSource={roomId:a.roomId,toolCallId:'render-proof'};
+  assert.equal((await hostRequest(root,'kteam-main',artifactLocationRoute,artifactSource)).path,path);
+  await assert.rejects(hostRequest(root,'kteam-main',artifactLocationRoute,{...artifactSource,roomId:b.room.roomId}),/generated_file_not_found/);
   const previewRoute=route(a.roomId).replace('generated-file-open','generated-file-preview');const preview=await hostRequest(root,'kteam-main',previewRoute);assert.equal(preview.kind,'html');assert.equal(preview.content,'<!doctype html><title>虚构测试报告</title>');assert.equal(preview.name,'fictional-report.html');assert.equal('path' in preview,false);assert.equal('content' in captureGeneratedFile(path,root,a.roomId),false);
   await assert.rejects(hostRequest(root,'kteam-companion',previewRoute),/generated_file_forbidden/);await assert.rejects(hostRequest(root,'kteam-main',route(b.room.roomId).replace('generated-file-open','generated-file-preview')),/generated_file_not_found/);
   await assert.rejects(hostRequest(root,'kteam-companion',route(a.roomId)),/generated_file_forbidden/);
@@ -59,6 +63,7 @@ test('real authenticated host opens only unchanged generated HTML receipts in th
   assert.deepEqual(await saveArtifact(root,source,async name=>{assert.equal(name,'fictional-large.pdf');return destination;}),{ok:true,cancelled:false});
   assert.deepEqual(readFileSync(destination),largeBytes);
   writeFileSync(path,'changed');await assert.rejects(hostRequest(root,'kteam-main',previewRoute),/generated_file_changed/);await assert.rejects(hostRequest(root,'kteam-main',route(a.roomId)),/generated_file_changed/);
+  await assert.rejects(hostRequest(root,'kteam-main',artifactLocationRoute,artifactSource),/generated_file_changed/);
   unlinkSync(path);symlinkSync(join(root,'host.log'),path);await assert.rejects(hostRequest(root,'kteam-main',route(a.roomId)),/generated_file_changed/);
   writeFileSync(join(root,'private.html'),'private');assert.throws(()=>captureGeneratedFile(join(root,'private.html'),root,a.roomId),/generated_file_forbidden/);
  }finally{await host?.close();try{store.close();}catch{}await f.close();}
