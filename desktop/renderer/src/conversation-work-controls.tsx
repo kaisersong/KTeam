@@ -3,20 +3,34 @@ import {useEffect,useState} from 'react';
 import {api,explain,type Bot,type Message,type Room} from './api';
 import {activeWorkLabels,conversationWork} from '../../../src/protocol/conversation-work';
 import type {MessageReference} from '../../../src/protocol/message-reference';
+import {confirmedManualWorkStop} from '../../../src/protocol/work-recovery-view';
 
-export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,onOpen,onAttention,onAppend,onStop}:{
+const stopLabels={manual:'手动暂停',fleet:'全队暂停',timeout:'执行超时',budget:'调用额度耗尽'};
+type StoppedWork={id:string;stopNotice?:{confirmed:boolean;cause:keyof typeof stopLabels;lastProgressAt?:string}};
+
+export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,recoveryJob,onOpen,onAttention,onAppend,onStop,onContinue,onFiles}:{
  roomId:string;jobs:any[];attention:any[];bots:Bot[];disabled:boolean;
+ recoveryJob?:StoppedWork;
+ onContinue?:()=>void;onFiles?:()=>void;
  onOpen:(id:string)=>void;onAttention:(roomId:string,id:string)=>void;onAppend:(id:string,independent?:boolean)=>void;onStop:(id:string)=>void;
 }){
  const rows=conversationWork(roomId,jobs,attention);
- const stopped=jobs.find(job=>job.roomId===roomId&&job.stopNotice);
- if(!rows.length&&!stopped)return null;
+ if(!rows.length){
+  if(!recoveryJob?.stopNotice)return null;
+  const {id,stopNotice:stop}=recoveryJob;
+  const manual=confirmedManualWorkStop(recoveryJob);
+  return <div className="conversation-work-controls conversation-work-stopped">
+   <span role="status">{manual?'工作已手动停止':(stop.confirmed?'工作已停止':'停止结果待核对')+' · '+stopLabels[stop.cause]}
+    {stop.lastProgressAt&&' · 最后进展 '+new Date(stop.lastProgressAt).toLocaleTimeString()}</span>
+   <div className="conversation-work-actions">
+    {manual&&onFiles?<button type="button" className="secondary" onClick={onFiles}>查看已生成的文件</button>:null}
+    <button type="button" className="secondary" onClick={()=>onOpen(id)}>查看工作</button>
+    {manual&&onContinue?<button type="button" className="secondary" disabled={disabled} onClick={onContinue}>继续这项工作</button>:null}
+   </div>
+  </div>;
+ }
  const count=rows.filter(row=>row.attention).length;
  const activeText=(count?count+' 项等待你处理':rows.length+' 项工作进行中')+(rows[0]?.progress?' · '+rows[0].progress:'');
- const cause:Record<string,string>={manual:'手动暂停',fleet:'全队暂停',timeout:'执行超时',budget:'调用额度耗尽'};
- const stop=stopped?.stopNotice;
- const stopText=stop&&[stop.confirmed?'工作已停止':'停止结果待核对',cause[stop.cause],
-  stop.lastProgressAt&&'最后进展 '+new Date(stop.lastProgressAt).toLocaleTimeString()].filter(Boolean).join(' · ');
  return <div className="conversation-work-controls" aria-label="会话工作状态">
  {rows.length>0&&<details className="conversation-work-disclosure">
   <summary title={activeText}><span>{activeText}</span></summary>
@@ -31,8 +45,6 @@ export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,on
    </div>
   </li>)}</ul>
  </details>}
- {stopText&&<><span className="conversation-stop-status" role="status" title={stopText}>{stopText}</span>
- <button className="text-button conversation-stop-action" type="button" onClick={()=>onOpen(stopped.id)}>查看工作</button></>}
  </div>;
 }
 

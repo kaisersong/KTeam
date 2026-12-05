@@ -49,8 +49,9 @@ test('approval facts preserve the actual write and exclude markup in an inert do
 });
 
 test('raw provider control markup is rejected even after normal prose or with malformed calls',()=>{
- for(const value of ['done\n<｜｜DSML｜｜ invoke name="update_shared_context">','<||DSML|| calls>','<tool_call>bad'])assert.equal(unexecutedModelToolOutput(value),true);
+ for(const value of ['done\n<｜｜DSML｜｜ invoke name="update_shared_context">','<||DSML|| calls>','<tool_call>bad','<update_shared_context> {"roomId":"fixture","text":"待核对"}','说明\n<contact_bot>\n{"botId":"test"}','<bash>{'])assert.equal(unexecutedModelToolOutput(value),true);
  assert.equal(unexecutedModelToolOutput('请更新共享纪要。'),false);
+ assert.equal(unexecutedModelToolOutput('工具名是 <update_shared_context>。'),false);
 });
 test('consistent database snapshot during WAL writes is private, validated and never overwrites or switches writer',async()=>{
  const root=mkdtempSync(join(tmpdir(),'kteam-snapshot-')),source=join(root,'source.sqlite'),destination=join(root,'snapshot.sqlite'),db=new DatabaseSync(source);let timer:ReturnType<typeof setInterval>|undefined;

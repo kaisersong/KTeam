@@ -6,6 +6,7 @@ import { getCanonicalToolId } from '../../ai/tools/tool-identity.js';
 import { ToolRegistry, buildToolList, type ToolObservation } from '../../ai/tools/index.js';
 import { createLspTool } from '../../ai/tools/lsp.js';
 import { createSubAgentTool } from '../../ai/tools/subagent.js';
+import { createAgentTemplateSearch } from '../../ai/tools/agent-templates.js';
 import { createHooksRunner, type HooksRunner } from '../../runtime/hooks-runner.js';
 import {
   createNamedSubAgentSession,
@@ -45,6 +46,7 @@ export function filterWorkflowToolsForAgent(tools: Tool[], agentId: string): Too
 
 export interface PlatformRegistryFactoryOptions {
   disableHooks?: boolean;
+  discloseMcpToolsOnDemand?: boolean;
   isToolEnabled?: (name:string) => boolean;
   notifyReminder?: (message: string) => void;
   runInteractiveBash?: Tool['execute'];
@@ -248,6 +250,7 @@ export function createPlatformRegistryFactory(options: PlatformRegistryFactoryOp
         getTaskId: options.getCurrentTaskId,
         parentDepth: opts?.parentDepth,
       }),
+      ...(coordinatorToolsAvailable&&options.platform.customAgents.length?[createAgentTemplateSearch(options.platform.customAgents)]:[]),
       ...multiAgentTools,
     ];
 
@@ -310,6 +313,7 @@ export function createPlatformRegistryFactory(options: PlatformRegistryFactoryOp
     const registry = new ToolRegistry({
       capabilityRegistry: options.platform.capabilityRegistry,
       capabilitySearch: agentId === 'main',
+      discloseMcpToolsOnDemand: options.discloseMcpToolsOnDemand,
       permissionManager: options.permissionManagerForCwd?.(cwd) ?? options.permissionManager,
       dryRun: options.dryRun,
       hooksRunner,

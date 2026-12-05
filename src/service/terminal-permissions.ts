@@ -1,7 +1,14 @@
+import {localTerminalObservation} from './local-terminal-observation.js';
+import {diagnosticShell} from './terminal-diagnostics.js';
 export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-11';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
+const genericInterpreterWarnings=new Set(['interpreter eval may execute system commands','pipe to interpreter','eval executes dynamically constructed commands','pipe to shell interpreter']);
+export function inspectableTerminalRisk(core:any,command:string){
+ const risk=core.classifyBashCommand(command);
+ return risk.level==='safe'||risk.level==='warn'&&genericInterpreterWarnings.has(risk.reason);
+}
 /** Conservative command inspection for reusable directory grants, never an execution replay rule. */
 export function terminalCommands(core:any,command:string):string[]|undefined{
  if(!command||/[\n\r`$]/.test(command))return;
@@ -15,12 +22,11 @@ export function terminalRequiresConfirmation(core:any,command:string){
 }
 export function terminalConfirmation(core:any,command:string):TerminalConfirmation|undefined{
  const classification=core.classifyBashCommand(command);
- const genericWarnings=new Set(['interpreter eval may execute system commands','pipe to interpreter','eval executes dynamically constructed commands','pipe to shell interpreter']);
  // Generic interpreter capability warnings are not evidence of a dangerous action.
  // Actual destructive operations below and core hard denies still require confirmation.
  if(!command.trim()||command.length>65536||command.includes('\0'))return {reason:'命令内容无法安全核对'};
  const parsed=core.parseCommandSegments(command),segments:string[]=parsed.segments;
- if(classification.level!=='safe'&&!(classification.level==='warn'&&genericWarnings.has(classification.reason))){
+ if(classification.level!=='safe'&&!(classification.level==='warn'&&genericInterpreterWarnings.has(classification.reason))){
   const segment=parsed.valid?segments.find(value=>core.classifyBashCommand(value).reason===classification.reason):undefined;
   return {reason:'终端策略要求单独核对这项操作',segment};
  }
@@ -70,8 +76,14 @@ export function lowRiskTerminalQuery(core:any,command:string){
 
 /** Individual read commands also pass through original deny rules, including inside branches. */
 export function readOnlyTerminalCommands(core:any,command:string):string[]|undefined{
- if(core.classifyBashCommand(command).level!=='safe')return;
- if(process.platform==='win32')return readOnlyWindowsShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}))?[command]:undefined;
+ const safe=core.classifyBashCommand(command).level==='safe';
+ if(process.platform==='win32')return safe&&readOnlyWindowsShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}))?[command]:undefined;
+ if(!inspectableTerminalRisk(core,command))return;
+ const diagnostic=diagnosticShell(command);
+ if(diagnostic&&!diagnostic.download&&!diagnostic.modelProbeBase)return core.parseCommandSegments(command).segments;
+ const observation=localTerminalObservation(command);
+ if(observation&&!terminalRequiresConfirmation(core,command))return observation.segments;
+ if(!safe)return;
  const commands:string[]=[];if(!readOnlyShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}),value=>commands.push(value)))return;return commands;
 }
 

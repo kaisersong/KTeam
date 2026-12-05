@@ -74,6 +74,28 @@ test('a previously parked read approval is reconciled by current policy without 
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',{command,workdir:f.repo},currentFacts,'allow','command',async()=>{},guard),/tool_approval_result_unknown/);
   f.approvals.finishDurable(job.id,facts.batchId,0,true);
   assert.equal(f.approvals.recent(member.roomId,20,true).find(item=>item.id===pending.id)?.execution,'completed');
+  const probeOutput='/tmp/kteam-parked-probe-'+process.pid+'.json';
+  const probe={command:`curl -s --max-time 8 http://127.0.0.1:1/v1/models | head -c 200; curl -s --max-time 20 -o ${probeOutput} http://127.0.0.1:1/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"git-read-fixture","messages":[{"role":"user","content":"hi"}],"max_tokens":8}'; head -c 200 ${probeOutput}`,workdir:f.repo};
+  const probeFacts={...facts,batchId:'prior-model-probe-batch'};
+  await assert.rejects(f.approvals.prepareDurable(scope,'bash',probe,probeFacts,'prompt','command',row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));
+  job.state='waiting';f.store.save(job);
+  const parked=f.approvals.list()[0]!;
+  f.approvals.setPolicyScope(async()=>({discussionOnly:true}));
+  await f.approvals.reconcilePendingPolicy(true);
+  assert.equal(f.store.operation(parked.id).status,'pending');
+  f.approvals.setPolicyScope(async()=>({}));
+  await f.approvals.reconcileRuntimeVersion();
+  const reviewed=f.store.operation(parked.id);
+  assert.equal(reviewed.status,'allowed');assert.equal(reviewed.decision,'policy_allow');
+  assert.equal(f.approvals.permissions.list().length,0);
+  assert.equal(existsSync(probeOutput),false,'policy review never executes the probe');
+  const probeHandoff=f.store.operation(job.currentHandoffId);
+  f.store.saveOperation({...probeHandoff,status:'returned'},probeHandoff.revision);job.state='running';f.store.save(job);
+  const resumedFacts={...currentFacts,batchId:probeFacts.batchId};
+  await assert.rejects(f.approvals.prepareDurable(scope,'bash',probe,resumedFacts,'prompt','command',async()=>{},guard),/tool_approval_changed/);
+  assert.equal(await f.approvals.prepareDurable(scope,'bash',probe,resumedFacts,'allow','command',async()=>{},guard),true);
+  f.approvals.finishDurable(job.id,probeFacts.batchId,0,true);
+
   const directory=join(f.repo,'human-reviewed-directory'),routine={command:`cd ${f.repo} && git checkout -b release/1.1.6 origin/release/1.1.6 2>&1 | tail -1 && git merge origin/main --no-edit 2>&1 | tail -6; echo ===; git status -s | head`,workdir:f.repo};
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',routine,{...facts,runtimeRevision:await runtimeArtifactRevision(),batchId:'prior-routine-batch'},'prompt','command',row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));job.state='waiting';f.store.save(job);
   const oldChoice=f.approvals.list()[0]!,legacy=f.store.operation(oldChoice.id);f.store.saveOperation({...legacy,canAlways:false},legacy.revision);await f.approvals.reconcilePendingPolicy();const refreshed=f.store.operation(oldChoice.id);assert.equal(refreshed.status,'pending');assert.equal(refreshed.canAlways,true);assert.deepEqual(refreshed.directories,[realpathSync(f.repo)]);assert.equal(f.approvals.permissions.list().length,0);assert.equal(existsSync(directory),false);
