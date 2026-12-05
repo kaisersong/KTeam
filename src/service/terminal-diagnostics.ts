@@ -11,7 +11,7 @@ import {configuredModelProbe} from './configured-model-probe.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
- head:'/usr/bin/head', tail:'/usr/bin/tail', sed:'/usr/bin/sed', tr:'/usr/bin/tr', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
+ head:'/usr/bin/head', tail:'/usr/bin/tail', awk:'/usr/bin/awk', sed:'/usr/bin/sed', tr:'/usr/bin/tr', sort:'/usr/bin/sort', uniq:'/usr/bin/uniq', shasum:'/usr/bin/shasum',
 };
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const literal=(token:Token):token is Word&{refs:[];subs:[]}=>token.kind==='word'&&!token.refs.length&&!token.subs.length&&!token.statusRef&&!/[\x00-\x1f\x7f]/.test(token.value);
@@ -207,16 +207,34 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
   }
   if(!args.length&&!piped)return;
  }else if(name==='grep'){
-  const [mode,pattern]=args.splice(0,2);
-  if(!mode||!pattern||!['-ho','-oh','-v','-Fv','-vF','-c','-Fc','-n','-E'].includes(mode.value)||(!args.length&&!piped))return;
-  if(['-c','-Fc','-n','-E'].includes(mode.value)&&(!piped||args.length))return;
-  flags.push(mode.value,'-e',pattern.value);
+  const first=args[0]?.value;
+  const mode=first?.startsWith('-')?args.shift()!.value:'';
+  const pattern=args.shift();
+  if(!pattern||!['','-ho','-oh','-v','-Fv','-vF','-c','-Fc','-n','-E'].includes(mode)||(!args.length&&!piped))return;
+  if(['-c','-Fc','-n','-E'].includes(mode)&&(!piped||args.length))return;
+  if(mode)flags.push(mode);
+  flags.push('-e',pattern.value);
+ }else if(name==='awk'){
+  if(!piped)return;
+  const values=args.map(word=>word.value);
+  const separator=values[0]==='-F'?values.splice(0,2)[1]:values[0]?.startsWith('-F')?values.shift()!.slice(2):undefined;
+  if(separator!==undefined&&!['|',',',':'].includes(separator))return;
+  const [script]=values;
+  if(values.length!==1||!script)return;
+  // Accept only projections from the input stream. General awk programs can
+  // run commands or read and write additional files.
+  const print=/^\{\s*print\s+\$\d{1,3}(?:\s*,\s*\$\d{1,3}){0,8}\s*\}$/;
+  const printf=/^\{\s*printf\s+"(?:%s|[ |,:-]|\\n){1,80}"(?:\s*,\s*\$\d{1,3}){1,9}\s*\}$/;
+  if(!print.test(script)&&!printf.test(script))return;
+  return {flags:separator===undefined?[script]:['-F',separator,script],paths:[]};
  }else if(name==='tr'){
   if(!piped||args.length!==2||args.some(word=>!word.value||word.value.startsWith('-')))return;
   return {flags:args.map(word=>word.value),paths:[]};
  }else if(name==='sed'){
   const [quiet,script]=args;
-  if(!piped||args.length!==2||quiet?.value!=='-n'||!script||!/^\d{1,4}(?:,\d{1,4})?p$/.test(script.value))return;
+  if(!piped)return;
+  if(args.length===1&&quiet&&/^s#\/[A-Za-z0-9_. /-]+\/#~\/#$/.test(quiet.value))return {flags:[quiet.value],paths:[]};
+  if(args.length!==2||quiet?.value!=='-n'||!script||!/^\d{1,4}(?:,\d{1,4})?p$/.test(script.value))return;
   return {flags:[quiet.value,script.value],paths:[]};
  }else if(name==='sort'||name==='uniq'){
   if(!piped||args.length&&!(name==='uniq'&&args.length===1&&args[0]?.value==='-c'))return;

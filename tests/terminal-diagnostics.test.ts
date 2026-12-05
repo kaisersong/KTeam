@@ -63,6 +63,38 @@ test('the real harness scopes minimal model probes to a configured endpoint and 
  }
 });
 
+test('read-only report pipelines project temporary data and list backups without approval',{skip:process.platform!=='darwin'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-report-format-')));
+ const reports='/tmp/kteam-groups-'+randomUUID()+'.txt',workspace=join(root,'workspace');
+ const backups=join(root,'runtime','tools','yzj-cli','darwin-'+process.arch,'backups');
+ const oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(backups,{recursive:true});mkdirSync(workspace);
+ writeFileSync(join(backups,'verified-old'),'fixture');writeFileSync(reports,'F_a | /Users/test/dependency | 21\nG_a | /Users/test/runtime | 42\n');
+ process.env.KTEAM_MODEL_CONFIG_DIR=join(root,'runtime');
+ let prompts=0,registry:any;
+ try{
+  const core=await sharedRuntime(),harness=await createHarness({workspace,signal:AbortSignal.timeout(12000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const column=(group:string)=>'grep '+group+' '+reports+String.raw` | awk -F'|' '{printf "%s | %s\n", $2, $3}' | sed 's#/Users/test/#~/#' | sort`;
+  const command=`echo 'F'; ${column("'^F_'")}; echo 'G'; ${column("'^G_'")}; ls -l '${backups}' 2>/dev/null | awk '{print $5, $9}'`;
+  const input={command,workdir:workspace};
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow');
+  const output=await registry.executeTool('bash',input);
+  assert.match(output,/~\/dependency.*21/);assert.match(output,/~\/runtime.*42/);assert.match(output,/7 verified-old/);
+  assert.equal(prompts,0);
+  for(const changed of [
+   command.replace("{print $5, $9}","{print $5, $9 > \"out\"}"),
+   command.replace("{print $5, $9}","{system(\"ls\")}"),
+   command.replace("s#/Users/test/#~/#","s#/Users/test/#~/#w out"),
+   command.replace("'^F_'","'-f'"),
+   command.replace(reports,'/etc/passwd'),
+  ]) assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{...input,command:changed}),'allow');
+ }finally{
+  registry?.dispose();rmSync(reports,{force:true});rmSync(root,{recursive:true,force:true});
+  if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
+ }
+});
+
 test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));
  const oldHome=process.env.HOME,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
