@@ -66,7 +66,7 @@
     "@modelcontextprotocol/node": "2.1.1",
     "@modelcontextprotocol/server": "2.3.0",
     "@napi-rs/keyring": "2.1.2",
-    "@yunzhijia/cli": "0.1.8",
+    "@yunzhijia/cli": "0.1.10",
     "ajv": "8.20.0",
     "better-sqlite3": "13.0.3",
     "bonjour-service": "1.4.4",

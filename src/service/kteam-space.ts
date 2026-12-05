@@ -111,8 +111,7 @@ function recoverRenamedWorkspace(store:TeamStore,key:string,parts:string[],assig
   catch{return undefined;}
   store.setState(key,current);
   return path;
- });
-}
+ });}
 
 export function configuredWorkspace(store:TeamStore,roomId:string|undefined,explicit?:string):string|undefined{
  return explicit||(roomId&&store.settings(roomId)?.kind==='group'?store.state<{path:string}>('team-workspace:'+roomId)?.path:undefined);
@@ -148,8 +147,7 @@ export function effectiveWorkspace(store:TeamStore,botId:string,roomId?:string,e
    if(recovered)return recovered;
   }
   throw error;
- }
- if(!assigned)store.stateOnce(key,current);
+ } if(!assigned)store.stateOnce(key,current);
  return path;
 }
 

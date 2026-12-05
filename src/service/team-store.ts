@@ -88,10 +88,25 @@ export class TeamStore {
  switchSource(botId:string,binding:Binding|null,driver?:string){
   return this.transaction(()=>{
    const prior=this.binding(botId);if(!binding&&prior)this.setState('system-binding:'+botId,prior);
+   const modelSwitch=prior?.kind==='xiaok-hosted'&&binding?.kind==='xiaok-hosted';
    if(binding)this.bind(binding);else this.db.prepare('DELETE FROM bot_bindings WHERE bot_id=?').run(botId);
    for(const row of this.db.prepare("SELECT key,value_json FROM product_state WHERE key LIKE 'conversation:%'").all()){
     const value=JSON.parse(String(row.value_json));let changed=false;value.members=value.members.map((m:any)=>{if(m.botId!==botId)return m;changed=true;return binding?{...m,modelId:binding.modelId,model:binding.model,fingerprint:binding.fingerprint,bindingRevision:binding.revision,existing:true,unbound:false,external:undefined}:{...m,modelId:'',model:'原Agent会话',fingerprint:'none',bindingRevision:undefined,existing:true,unbound:true,external:{driver}};});
-    if(changed){this.setState(String(row.key),value);const roomId=String(row.key).slice('conversation:'.length),settings=this.settings(roomId);if(settings)this.configure({...settings,delivery:value.members.every((m:any)=>!this.binding(m.botId))?'external-agent':undefined},settings.revision);}
+    if(!changed)continue;
+    this.setState(String(row.key),value);
+    const roomId=String(row.key).slice('conversation:'.length),settings=this.settings(roomId);
+    const delivery=value.members.every((m:any)=>!this.binding(m.botId))?'external-agent':undefined;
+    if(settings&&(!modelSwitch||settings.delivery!==delivery))this.configure({...settings,delivery},settings.revision);
+   }
+   if(modelSwitch){
+    // Rebind definitions atomically. Running work keeps its own execution binding.
+    for(const routine of this.operationsWithPrefix('routine:')){
+     const captured=routine.captured;
+     if(routine.deletedAt||routine.botId!==botId||captured?.bindingRevision!==prior.revision||
+      captured.bindingModelId!==prior.modelId||captured.bindingFingerprint!==prior.fingerprint)continue;
+     this.saveOperation({...routine,captured:{...captured,bindingRevision:binding.revision,
+      bindingModelId:binding.modelId,bindingFingerprint:binding.fingerprint}},routine.revision);
+    }
    }
   });
  }

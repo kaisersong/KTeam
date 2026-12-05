@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createServer} from 'node:http';
+import {randomUUID} from 'node:crypto';
+import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
+import {createHarness} from '../src/runtime/harness.js';
+import {sharedRuntime} from '../src/runtime/native.js';
+import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
+
+test('the real harness scopes minimal model probes to a configured endpoint and advertised model',{skip:process.platform==='win32'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-model-probe-test-')));
+ const workspace=join(root,'workspace'),destination='/tmp/kteam-model-probe-'+randomUUID()+'.json';
+ const swapped=destination+'.swapped',privateFile=join(root,'private');
+ const savedConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(workspace);writeFileSync(privateFile,'private-fixture');process.env.KTEAM_MODEL_CONFIG_DIR=root;
+ let posts=0,received:unknown,swapOutput=false;
+ const server=createServer(async(request,response)=>{
+  response.setHeader('Content-Type','application/json');
+  if(request.url==='/v1/models'&&request.method==='GET'){response.end(JSON.stringify({data:[{id:'fixture'}]}));return;}
+  if(request.url==='/v1/chat/completions'&&request.method==='POST'){
+   posts++;
+   let text='';for await(const chunk of request)text+=chunk;
+   received=JSON.parse(text);
+   if(swapOutput)symlinkSync(privateFile,swapped);
+   response.end(JSON.stringify({choices:[{message:{content:'probe-ok'}}]}));return;
+  }
+  response.writeHead(404).end();
+ });
+ await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+ const url='http://127.0.0.1:'+(server.address() as {port:number}).port+'/v1';
+ let registry:any,prompts=0;
+ try{
+  const core=await sharedRuntime(),config=await core.loadConfig();
+  config.providers.probe={protocol:'openai_legacy',baseUrl:url,apiKey:''};
+  writeFileSync(join(root,'config.json'),JSON.stringify(config));
+  const harness=await createHarness({workspace,signal:AbortSignal.timeout(18000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const body=JSON.stringify({model:'fixture',messages:[{role:'user',content:'hi'}],max_tokens:8});
+  const command=`echo reachability; curl -s -o /dev/null -w "models HTTP %{http_code}\\n" --max-time 8 ${url}/models; curl -s --max-time 8 ${url}/models 2>&1 | head -c 1200; echo; curl -s --max-time 20 -o ${destination} -w "chat HTTP %{http_code}\\n" ${url}/chat/completions -H 'Content-Type: application/json' -d '${body}'; head -c 400 ${destination}`;
+  const policy=(value:string)=>harness.registryOptions.permissionManager.check('bash',{command:value,workdir:workspace});
+  assert.equal(await policy(command),'allow');
+  assert.equal(readOnlyTerminalCommands(core,command),undefined);
+  for(const unsafe of [command.replaceAll('127.0.0.1','127.0.0.2'),command.replace('"hi"','"upload this"'),command.replace('-d ','--upload-file '),command.replace('-H ','-L -H ')])
+   assert.notEqual(await policy(unsafe),'allow');
+  const unknown=await registry.executeTool('bash',{command:command.replace('"fixture"','"missing"'),workdir:workspace});
+  assert.match(unknown,/不在服务列表中/);assert.equal(posts,0);
+  const output=await registry.executeTool('bash',{command,workdir:workspace});
+  assert.match(output,/models HTTP 200/);assert.match(output,/chat HTTP 200/);assert.match(output,/probe-ok/);
+  assert.equal(prompts,0);
+  assert.equal(posts,1);assert.deepEqual(received,JSON.parse(body));
+  assert.notEqual(await policy(command),'allow','a later request may not overwrite a file');
+  swapOutput=true;
+  const raced=await registry.executeTool('bash',{command:command.replaceAll(destination,swapped),workdir:workspace});
+  assert.match(raced,/Error \(exit 1\)/);assert.doesNotMatch(raced,/private-fixture/);assert.equal(prompts,0);
+ }finally{
+  registry?.dispose();
+  server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));
+  if(savedConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=savedConfig;
+  rmSync(destination,{force:true});rmSync(swapped,{force:true});rmSync(root,{recursive:true,force:true});
+ }
+});
+
+test('read-only report pipelines project temporary data and list backups without approval',{skip:process.platform!=='darwin'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-report-format-')));
+ const reports='/tmp/kteam-groups-'+randomUUID()+'.txt',workspace=join(root,'workspace');
+ const backups=join(root,'runtime','tools','yzj-cli','darwin-'+process.arch,'backups');
+ const oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(backups,{recursive:true});mkdirSync(workspace);
+ writeFileSync(join(backups,'verified-old'),'fixture');writeFileSync(reports,'F_a | /Users/test/dependency | 21\nG_a | /Users/test/runtime | 42\n');
+ process.env.KTEAM_MODEL_CONFIG_DIR=join(root,'runtime');
+ let prompts=0,registry:any;
+ try{
+  const core=await sharedRuntime(),harness=await createHarness({workspace,signal:AbortSignal.timeout(12000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const column=(group:string)=>'grep '+group+' '+reports+String.raw` | awk -F'|' '{printf "%s | %s\n", $2, $3}' | sed 's#/Users/test/#~/#' | sort`;
+  const command=`echo 'F'; ${column("'^F_'")}; echo 'G'; ${column("'^G_'")}; ls -l '${backups}' 2>/dev/null | awk '{print $5, $9}'`;
+  const input={command,workdir:workspace};
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow');
+  const output=await registry.executeTool('bash',input);
+  assert.match(output,/~\/dependency.*21/);assert.match(output,/~\/runtime.*42/);assert.match(output,/7 verified-old/);
+  assert.equal(prompts,0);
+  for(const changed of [
+   command.replace("{print $5, $9}","{print $5, $9 > \"out\"}"),
+   command.replace("{print $5, $9}","{system(\"ls\")}"),
+   command.replace("s#/Users/test/#~/#","s#/Users/test/#~/#w out"),
+   command.replace("'^F_'","'-f'"),
+   command.replace(reports,'/etc/passwd'),
+  ]) assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{...input,command:changed}),'allow');
+ }finally{
+  registry?.dispose();rmSync(reports,{force:true});rmSync(root,{recursive:true,force:true});
+  if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
+ }
+});
+
+test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));
+ const oldHome=process.env.HOME,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ const workspace=join(root,'workspace'),config=join(root,'.kteam','runtime');
+ const runtime=join(config,'tools','yzj-cli','darwin-'+process.arch),launcher=join(runtime,'launchers','7ae9d1b6abdeab7d','yzj-cli');
+ const localPkg=join(root,'.local/node/lib/node_modules/@yunzhijia/cli'),local=join(root,'.local/node/bin/yzj-cli');
+ let registry:any;
+ try{
+  process.env.HOME=root;process.env.KTEAM_MODEL_CONFIG_DIR=config;
+  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+  for(const path of [workspace,join(runtime,'backups'),join(launcher,'..'),join(localPkg,'scripts'),join(local,'..')])mkdirSync(path,{recursive:true});
+  writeFileSync(join(runtime,'yzj-cli'),'fixture native CLI');
+  writeFileSync(launcher,'#!/bin/sh\nexec "'+runtime+'/yzj-cli" "$@"\n');
+  writeFileSync(join(localPkg,'package.json'),JSON.stringify({name:'@yunzhijia/cli',version:'0.1.11-beta'}));
+  writeFileSync(join(localPkg,'scripts/run.js'),'#!/bin/sh\nexit 23\n',{mode:0o755});
+  symlinkSync('../lib/node_modules/@yunzhijia/cli/scripts/run.js',local);
+  const tmpManifest=join(root,'update.json');writeFileSync(tmpManifest,'{"version":"fixture"}');
+  const unknown=join(root,'yzj-cli');writeFileSync(unknown,'#!/bin/sh\nexit 97\n',{mode:0o755});
+  let prompts=0;
+  const harness=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  const core=await sharedRuntime();registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const glob=join(runtime,'launchers','*','yzj-cli');
+  const out=await Promise.all([
+   'ls -la "'+runtime+'/backups/"; echo "launchers"; ls -la "'+runtime+'/launchers/"; ls -la "'+local+'"; "'+local+'" --version 2>&1 | head -3',
+   'ls -la "'+join(launcher,'..')+'/"; file "'+join(launcher,'..')+'"/* 2>/dev/null | head; echo; stat -f \'%i %l %N\' "'+runtime+'/yzj-cli" "'+join(launcher,'..')+'"/* 2>/dev/null',
+   'cat "'+launcher+'"; echo; grep -ho \'/[^"]*yzj-cli[^"]*\' '+glob+' 2>/dev/null | sort | uniq -c',
+   'cat "'+tmpManifest+'"; file "'+unknown+'"; shasum -a 256 "'+unknown+'"',
+   'D="'+runtime+'"\nls -l "$D/yzj-cli"; shasum -a 256 "$D/yzj-cli"; ls -l "$D/backups/"; ls -la "$D" | grep -c "yzj-cli.new" || true',
+  ].map(async command=>{
+   const input={command,workdir:workspace};
+   assert.equal(await harness.registryOptions.permissionManager.check('bash',input),'allow',command);
+   return registry.executeTool('bash',input);
+  }));
+  assert.match(out[0],/yzj-cli 0\.1\.11-beta/);
+  assert.match(out[1],/shell script/i);
+  assert.match(out[2],/1 .*\/yzj-cli/);
+  assert.match(out[3],/{"version":"fixture"}/);
+  assert.match(out[3],/[a-f0-9]{64}.*\/yzj-cli/);
+  assert.match(out[4],/[a-f0-9]{64}.*\/yzj-cli/);
+  assert.match(out[4],/\n0$/);
+  assert.equal(prompts,0);
+  const denied=[unknown+' --version 2>&1 | head -5','Y='+join(runtime,'yzj-cli')+'\n$Y whoami 2>&1 | head -20','Y='+unknown+'\n$Y --help','Y='+join(runtime,'yzj-cli')+'\n$Y im group recent 2>&1 | head -30','ls -l "'+join(root,'.kteam')+'"','file "'+join(runtime,'launchers','..','..','auth.json')+'"'];
+  for(const command of denied)assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
+ }finally{
+  registry?.dispose();
+  if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
+  rmSync(root,{recursive:true,force:true});
+ }
+});
+
+test('anonymous curl GET is scoped to a new temporary file and excludes other curl modes',{skip:process.platform==='win32'},()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-download-')));
+ try{
+  const command='cd "'+root+'" && curl -sSL -o artifact.pak -w \'http=%{http_code} size=%{size_download} type=%{content_type}\\n\' "https://example.com/artifact.pak" 2>&1 | tail -3; file "'+join(root,'artifact.pak')+'"; ls -l "'+join(root,'artifact.pak')+'"';
+  const plan=diagnosticShell(command)!;
+  assert.equal(plan.download,true);
+  const prepared=prepareDiagnosticShell(plan,root,root,()=>true);
+  assert.equal(prepared?.touched.get(join(root,'artifact.pak')),'write');
+  assert.match(prepared?.command??'',/fs\.link/);
+  for(const invalid of [
+   command.replace('-sSL','-sSL -H "Authorization: fixture"'),
+   command.replace('-sSL','-sSL -X POST'),
+   command.replace('-sSL','-sSL -T file'),
+   command.replace('-sSL','-sSL --config file'),
+   command.replace('artifact.pak" 2>&1','artifact.pak?token=secret" 2>&1'),
+   command.replace('-sSL','-sSL -K file'),
+  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+  writeFileSync(join(root,'artifact.pak'),'preserve');
+  assert.equal(prepareDiagnosticShell(plan,root,root,()=>true),undefined);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('a literal CLI alias only expands at the command position for fixed diagnostic arguments',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\necho "=== whoami ==="; $Y whoami 2>&1 | head -20\necho; echo "=== help ==="; "$Y" --help 2>&1 | head -25';
+ const plan=diagnosticShell(command);
+ assert.equal(plan?.download,false);
+ assert.deepEqual(plan?.stages.filter(stage=>stage.words[0]?.value===path).map(stage=>stage.words[1]?.value),['whoami','--help']);
+ for(const invalid of [
+  command.replace('$Y whoami','$Y update'),
+  command.replace('$Y whoami','$Y whoami --endpoint https://example.com'),
+  command.replace('$Y whoami','$Q whoami'),
+  command.replace('echo "=== whoami ==="','echo "$Y"'),
+  command.replace('Y='+path,'Y=$(which yzj-cli)'),
+  command.replace('Y='+path,'Y='+path+'; Y=/tmp/yzj-cli'),
+  command.replace('Y='+path,'PATH='+path).replaceAll('$Y','$PATH'),
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('literal directory aliases expand only as inspected paths and support a count from stdin',{skip:process.platform==='win32'},()=>{
+ const root='/fixture/runtime/tools/yzj-cli/darwin-arm64';
+ const request='D='+root+'\necho "current"; ls -l "$D/yzj-cli"; shasum -a 256 "$D/yzj-cli"\necho "version"; "$D/yzj-cli" --version\necho "backup"; ls -l "$D/backups/"\necho "temporary"; ls -la "$D" | grep -c "yzj-cli.new" || true';
+ const plan=diagnosticShell(request);
+ assert.equal(plan?.download,false);
+ assert.deepEqual(plan?.stages.filter(stage=>stage.words[0]?.value==='ls').map(stage=>stage.words.at(-1)?.value),[root+'/yzj-cli',root+'/backups/',root]);
+ assert(plan?.stages.some(stage=>stage.words[0]?.value===root+'/yzj-cli'&&stage.words[1]?.value==='--version'));
+ for(const invalid of [
+  request.replace('grep -c "yzj-cli.new"','grep -c "$D"'),
+  request.replace('"$D/yzj-cli" --version','"$D/yzj-cli" update'),
+  request.replace('echo "current"','echo "$D"'),
+  request.replace('ls -l "$D/backups/"','ls -l "$X/backups/"'),
+  request.replace('|| true','|| true "$D"'),
+  request.replace('D='+root,'D='+root+'; D=/tmp'),
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('signed connector help accepts documented command groups and a literal sed line range',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\necho "=== whoami ==="; $Y whoami 2>&1 | head -12\necho; echo "=== im ==="; $Y im --help 2>&1 | sed -n \'1,25p\'';
+ const plan=diagnosticShell(command);
+ assert.equal(plan?.download,false);
+ assert(plan?.stages.some(stage=>stage.words.map(word=>word.value).join(' ')===path+' im --help'));
+ assert(plan?.stages.some(stage=>stage.words.map(word=>word.value).join(' ')==='sed -n 1,25p'));
+ assert(diagnosticShell(command.replace('im --help','im group.members --help')));
+ for(const invalid of [
+  command.replace('im --help','im message send'),
+  command.replace('im --help','im --endpoint https://example.com --help'),
+  command.replace('im --help','unknown --help'),
+  command.replace('1,25p','1w result'),
+  command.replace('1,25p','1e touch out'),
+  command+' /etc/hosts',
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('recent groups uses the managed CLI read path and accepts only bounded pagination',{skip:process.platform==='win32'},()=>{
+ const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
+ const command='Y='+path+'\n$Y im group recent 2>&1 | head -30';
+ const sequence=(request:string)=>diagnosticShell(request)?.stages[0]?.words.map(word=>word.value);
+ assert.deepEqual(sequence(command),[path,'im','group','recent']);
+ assert.deepEqual(sequence(command.replace('im group recent','chat group recent --page 2 --limit 20')),
+  [path,'chat','group','recent','--page','2','--limit','20']);
+ for(const invalid of [
+  command.replace('group recent','group create'),
+  command.replace('group recent','message send'),
+  command.replace('recent','recent --endpoint https://example.com'),
+  command.replace('recent','recent --profile another'),
+  command.replace('recent','recent --jq .'),
+  command.replace('recent','recent --debug'),
+  command.replace('recent','recent --page 1 --page 2'),
+  command.replace('recent','recent --limit 101'),
+  command.replace('recent','recent --limit -1'),
+  command.replace('recent','recent --page'),
+ ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('PATH diagnostics only expose the effective PATH through a scoped pipeline',{skip:process.platform==='win32'},async()=>{
+ const command='ls -l file; echo "$PATH" | tr \':\' \'\\n\' | grep -n \'kteam\\|node/bin\'';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.deepEqual(plan.stages.map(stage=>stage.words[0]?.value),['ls','echo','tr','grep']);
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const core=await sharedRuntime();
+ assert.equal(core.classifyBashCommand(command).reason,'pipe to interpreter');
+ assert(readOnlyTerminalCommands(core,command));
+ for(const invalid of [command.replace('$PATH','$TOKEN'),command.replace('tr \':\' \'\\n\'','tr "$TOKEN" \'\\n\''),command.replace('grep -n','grep -n -r')])
+  assert.equal(diagnosticShell(invalid),undefined);
+});
+
+test('scheduled clock checks compose with bare managed CLI queries and extended stdout filtering',{skip:process.platform==='win32'},()=>{
+ const command='echo "本机时间: $(date \'+%Y-%m-%d %H:%M:%S %Z (%z)\')"; echo "UTC: $(date -u \'+%H:%M:%S\')"; yzj-cli im group recent 2>&1 | head -6';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.equal(plan.download,false);
+ assert.deepEqual(plan.stages[2]?.words.map(word=>word.value),['yzj-cli','im','group','recent']);
+ assert(diagnosticShell('yzj-cli --version; yzj-cli whoami 2>&1 | grep -E \'"name"|"expiresAt"|"success"\''));
+ for(const unsafe of [
+  command.replace("date -u '+%H:%M:%S'","date -u 12020956"),
+  command.replace("date -u '+%H:%M:%S'","cat /etc/hosts"),
+  command.replace("im group recent","im message send"),
+  'yzj-cli whoami | grep -E "success" /etc/hosts',
+ ])assert.equal(diagnosticShell(unsafe),undefined,unsafe);
+});
+
+test('PATH lookup and filtering are one literal read-only diagnostic',{skip:process.platform==='win32'},async()=>{
+ const command=String.raw`echo '=== PATH 解析顺序 ==='; which -a yzj-cli 2>/dev/null; echo; echo '=== type ==='; type -a yzj-cli 2>/dev/null; echo; echo '=== PATH 中相关目录 ==='; echo "$PATH" | tr ':' '\n' | grep -n 'yzj\|kteam\|node/bin\|homebrew\|\.local'`;
+ const plan=diagnosticShell(command);
+ assert(plan);
+ const cwd=realpathSync(process.cwd()),compiled=prepareDiagnosticShell(plan,cwd,cwd,()=>true);
+ assert(compiled);
+ assert.match(compiled.command,/\/usr\/bin\/which -a 'yzj-cli'/);
+ assert.match(compiled.command,/builtin type -a/);
+ const core=await sharedRuntime();
+ assert(readOnlyTerminalCommands(core,command));
+ for(const unsafe of [command.replace('which -a yzj-cli','which -a "$TOKEN"'),command.replace('type -a yzj-cli','type -a /tmp/anything'),command.replace('grep -n','grep -n -r')])
+  assert.equal(diagnosticShell(unsafe),undefined,unsafe);
+});
+
+test('two fixed aliases and a specific app version plist read keep all operations in one diagnosis',{skip:process.platform==='win32'},()=>{
+ const app='/fixture/KTeam.app/Contents',a=app+'/Resources/yzj-cli/package/bin/yzj-cli',b=app+'/Resources/app.asar.unpacked/node_modules/@yunzhijia/cli/bin/yzj-cli';
+ const command='A='+a+'\nB='+b+'\nfile -b "$A"; shasum -a 256 "$A"; "$A" --version 2>&1 | head -2\nshasum -a 256 "$B"; "$B" --version 2>&1 | head -2\ndefaults read '+app+'/Info.plist CFBundleShortVersionString 2>/dev/null; ls -ld /fixture/KTeam.app';
+ const plan=diagnosticShell(command);
+ assert(plan);
+ assert.deepEqual(plan.stages.filter(stage=>stage.words[1]?.value==='--version').map(stage=>stage.words[0]?.value),[a,b]);
+ assert.equal(diagnosticShell(command.replace('defaults read','defaults write')),undefined);
+ assert.equal(diagnosticShell(command.replace('CFBundleShortVersionString','SecretKey')),undefined);
+});

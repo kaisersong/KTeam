@@ -1,3 +1,5 @@
+import {modelToolOutputNotice,unexecutedModelToolOutput} from './model-tool-output.js';
+
 /** App data inside an ordinary L0 string body; it is never execution authority. */
 export const ATTACHMENT_EXTENSIONS=new Set(['md','txt','csv','json','log','html','pdf','docx','pptx','xlsx','png','jpg','jpeg','gif','webp']);
 export interface MessageAttachment {fileId:string;name:string;bytes:number;sha256:string;hostId:string;extension:string}
@@ -31,9 +33,10 @@ const imageTypes:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'i
 export const attachmentImageType=(extension:string)=>imageTypes[extension];
 /** Compact UI text is derived before truncation; the immutable wire body stays intact. */
 export function messagePreviewText(message:any){
- const payload=attachmentMessageView(message);
- if(!payload)return message?.text??'';
- if(message.sender.kind==='agent'&&payload.text===''&&payload.attachments.length===1)return payload.attachments[0]!.name;
+ const payload=attachmentMessageView(message),text=payload?.text??message?.text??'';
+ if(message?.sender?.kind==='agent'&&unexecutedModelToolOutput(text))return modelToolOutputNotice;
+ if(!payload)return text;
+ if(message?.sender?.kind==='agent'&&payload.text===''&&payload.attachments.length===1)return payload.attachments[0]!.name;
  const images=payload.attachments.filter(file=>attachmentImageType(file.extension)).length,files=payload.attachments.length-images;
- return [payload.text.trim(),images?(images===1?'[图片]':'[图片×'+images+']'):'',files?(files===1?'[文件]':'[文件×'+files+']'):''].filter(Boolean).join(' ');
+ return [text.trim(),images?(images===1?'[图片]':'[图片×'+images+']'):'',files?(files===1?'[文件]':'[文件×'+files+']'):''].filter(Boolean).join(' ');
 }

@@ -311,11 +311,11 @@ export class ToolApprovals{
   if(applicationSigning||input.decision==='allow_file')await this.reconcilePendingPolicy().catch(()=>{/* The grant is already saved. */});
   return {ok:true,status:allowed?'allowed':'denied'};
  }
- private async validateDurablePolicy(approval:any,readOnlyRuntimeUpgrade=false){
+ private async validateDurablePolicy(approval:any,reviewableRuntimeUpgrade=false){
   if((approval.directoryAccesses??(approval.directoryAccess?[approval.directoryAccess]:[])).some((access:DirectoryAccess)=>!directoryAccessCurrent(access)))throw new KTeamError('tool_directory_changed',409);
   if(approval.commandAccess&&!commandAccessCurrent(approval.commandAccess))throw new KTeamError('tool_command_changed',409);
   const core=await sharedRuntime(),rules=core.mergeRules(await core.loadSettings(approval.sessionCwd??approval.cwd));
-  if((!readOnlyRuntimeUpgrade&&await runtimeArtifactRevision()!==approval.runtimeRevision)||createHash('sha256').update(JSON.stringify(rules)).digest('hex')!==approval.permissionFingerprint||await runtimeIntegrationRevision()!==approval.settingsRevision||this.permissions.revision(approval)!==approval.permissionEpoch)throw new KTeamError('tool_approval_changed',409);
+  if((!reviewableRuntimeUpgrade&&await runtimeArtifactRevision()!==approval.runtimeRevision)||createHash('sha256').update(JSON.stringify(rules)).digest('hex')!==approval.permissionFingerprint||await runtimeIntegrationRevision()!==approval.settingsRevision||this.permissions.revision(approval)!==approval.permissionEpoch)throw new KTeamError('tool_approval_changed',409);
   if((await modelIdentity(approval.modelId)).fingerprint!==approval.modelFingerprint)throw new KTeamError('model_binding_changed',409);
  }
  async prepareDurable(scope:any,toolName:string,input:Record<string,unknown>,facts:any,decision:string,permission:unknown,onWait:(approval:any)=>Promise<void>,assertCurrent:()=>Promise<void>){
@@ -386,7 +386,7 @@ export class ToolApprovals{
   try{await onWait(saved);}catch(error){const current=this.store.operation(id);this.store.saveOperation({...current,status:'cancelled',reason:'handoff_unavailable',cancelledAt:Date.now()},current.revision);throw error;}
   throw core.toolApprovalPause(id);
  }
- async reconcilePendingPolicy(readOnlyRuntimeUpgrade=false){
+ async reconcilePendingPolicy(reviewableRuntimeUpgrade=false){
   if(!this.durableGuard||this.closed)return;
   const core=await sharedRuntime(),activeRevision=await runtimeArtifactRevision();
   for(const row of this.store.operationsWithPrefix('tool-approval:').filter(row=>row.durable&&row.status==='pending'&&
@@ -394,7 +394,7 @@ export class ToolApprovals{
    try{
     await this.durableGuard(row);
     const context=await this.policyScope?.(row);
-    const readOnly=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
+    const reviewable=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;
@@ -406,8 +406,8 @@ export class ToolApprovals{
     const reuseWindow=window&&approvedApplication(window)&&this.windowApprovalGranted(window);
     const addApplicationOption=window&&!row.applicationSigning&&row.windowApproval?.id===window.id?this.signingIdentity(window):undefined;
     const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
-    if(!readOnly&&!creation&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
-    const guard=async()=>{await this.validateDurablePolicy(row,readOnlyRuntimeUpgrade&&readOnly);await this.durableGuard!(row);};
+    if(!reviewable&&!creation&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
+    const guard=async()=>{await this.validateDurablePolicy(row,reviewableRuntimeUpgrade&&reviewable);await this.durableGuard!(row);};
     await guard();
     if(invalidTarget){
      const current=this.store.operation(row.id);
@@ -420,7 +420,7 @@ export class ToolApprovals{
     const harness=await createHarness({...context,recoveryReview:row.requireFreshApproval===true,workspace:row.sessionCwd??row.cwd,
      permissions:{store:this.permissions,botId:row.botId,bindingRevision:row.bindingRevision},signal:AbortSignal.timeout(10000),assertCurrent:guard});
     const decision=await harness.registryOptions.permissionManager.check(row.toolName,row.input);
-    if(decision==='deny'||readOnly&&decision!=='allow')continue;
+    if(decision==='deny'||reviewable&&decision!=='allow')continue;
     await guard();
     const current=this.store.operation(row.id);
     if(this.closed||this.store.workPaused()||current?.status!=='pending'||current.revision!==row.revision||
@@ -459,8 +459,8 @@ export class ToolApprovals{
   }
  }
  async reconcileRuntimeVersion(){
-  // Re-evaluate never-started read queries under current rules before retiring an
-  // obsolete runtime. This writes no reusable grant and never replays an effect.
+  // Re-evaluate eligible requests that have never started under the current rules.
+  // This writes no reusable grant and does not replay completed work.
   await this.reconcilePendingPolicy(true);
   const rows=this.store.operationsWithPrefix('tool-approval:').filter(row=>row.durable&&row.status==='pending'&&typeof row.runtimeRevision==='string'&&this.store.job(row.jobId)?.state==='waiting'&&this.store.operation(this.store.job(row.jobId)?.currentHandoffId)?.approvalId===row.id);
   if(!rows.length)return;const currentVersion=await runtimeArtifactRevision();

@@ -9,6 +9,7 @@ import {ArrowRight,Check,Copy,Link,MessageCircle,ChevronDown,LoaderCircle} from 
 import {api,explain,type Bot,type Room} from './api';
 import {Modal,Avatar} from './components';
 import{LocalAgentSelect,BUILTIN,localDriver,ensureLocalAgent,ensureBuiltinAgent}from'./local-agents';
+import type {LocalDiscoveryCatalog} from '../../../src/service/local-discovery.js';
 const drivers=[['other','其他 Agent']];
 
 export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:string;bot?:Bot;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onSave?:(id:string)=>Promise<void>}){
@@ -23,16 +24,42 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
 
 export function WelcomeFlow({state,onClose,onDone,onConnect,onPrepared}:{onPrepared?:(roomId:string)=>Promise<void>;state:any;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onConnect:(id?:string)=>void}){
  const alive=useRef(new AbortController());useEffect(()=>()=>alive.current.abort(),[]);
- const [agent,setAgent]=useState(localDriver(state.modelId??'')?state.modelId:BUILTIN),[catalog,setCatalog]=useState<any>(),[model,setModel]=useState(state.modelId??''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [catalog,setCatalog]=useState<any>(),[discovery,setDiscovery]=useState<LocalDiscoveryCatalog|null>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [scanAttempt,setScanAttempt]=useState(0);
  const pending=useRef(false);
- const start=async(modelId:string)=>{
-  if(pending.current||!modelId)return;pending.current=true;setBusy(true);setError('');
-  try{const driver=localDriver(modelId),proof=driver?await ensureLocalAgent(driver,alive.current.signal):undefined;alive.current.signal.throwIfAborted();
-   const result=driver?await api.createFirstBot({modelId,expectedFingerprint:proof.fingerprint}):await api.ensureAssistant();await onDone(result.roomId);
+ const start=async(driver:string)=>{
+  if(pending.current)return;pending.current=true;setBusy(true);setError('');
+  try{const proof=await ensureLocalAgent(driver,alive.current.signal);alive.current.signal.throwIfAborted();
+   const result=await api.createFirstBot({modelId:'local-agent:'+driver,expectedFingerprint:proof.fingerprint});await onDone(result.roomId);
   }catch(e){if(!alive.current.signal.aborted)setError(explain(e));}finally{pending.current=false;setBusy(false);}
  };
- useEffect(()=>{let live=true;void api.models().then(async value=>{if(!live)return;setCatalog(value);const selected=state.status==='creating'?state.modelId:value.defaultModelId;setModel(selected??'');if(selected){const ready=await api.ensureAssistant();if(live&&ready.state==='ready')await onDone(ready.roomId);}}).catch(e=>{if(live)setError(explain(e));});return()=>{live=false;};},[]);
- return <Modal title="欢迎来到 KTeam" onClose={onClose}><div className="onboarding-hero"><img src="./icon.svg" alt=""/><h1>{catalog?.models.length?'选择要使用的模型':'先接入你的模型'}</h1><p>获取本地已有模型，或添加一个新模型。保存后，小K助理会自动就位，帮你创建 Bot、组建群聊。</p></div>{error&&<p className="flow-error" role="alert">{error}</p>}{busy?<p className="settings-loading" role="status"><LoaderCircle size={18} className="spinner"/>正在连接模型，准备小K助理…</p>:<><ModelSettingsPanel onboarding onSaved={async saved=>{const value=await api.models();setCatalog(value);setModel(value.defaultModelId);const ready=await api.onboarding();if(saved?.assistantSetup?.state==='needs_attention')return;if(ready.onboarding.assistantConfigured){if(alive.current.signal.aborted)await onPrepared?.(ready.onboarding.roomId);else await onDone(ready.onboarding.roomId);}}} onFinished={onDone}/><details className="advanced"><summary>使用本机 Agent<ChevronDown size={14}/></summary><LocalAgentSelect value={agent} onChange={setAgent} modelId={model}/>{agent!==BUILTIN&&<button className="secondary full" onClick={()=>void start(agent)}>使用这个 Agent 开始</button>}</details><details className="advanced"><summary>其他 Agent<ChevronDown size={14}/></summary><button className="secondary full" onClick={()=>{void api.saveOnboarding({step:'connect'}).then(()=>onConnect(state.inviteId)).catch(e=>setError(explain(e)));}}><Link size={18}/>手动接入其他 Agent</button></details><button className="text-button" onClick={()=>{void api.finishOnboarding({skipped:true}).then(onClose).catch(e=>setError(explain(e)));}}>稍后设置</button></>}</Modal>;
+ useEffect(()=>{let live=true;void api.models().then(async value=>{if(!live)return;setCatalog(value);const selected=state.status==='creating'?state.modelId:value.defaultModelId;if(selected){const ready=await api.ensureAssistant();if(live&&ready.state==='ready')await onDone(ready.roomId);}}).catch(e=>{if(live)setError(explain(e));});return()=>{live=false;};},[]);
+ useEffect(()=>{
+  let live=true;
+  void api.localDiscovery().then(result=>{if(live)setDiscovery(result);}).catch(()=>{if(live)setDiscovery(null);});
+  return ()=>{live=false;};
+ },[scanAttempt]);
+ return <Modal title="欢迎来到 KTeam" onClose={onClose}>
+  <div className="onboarding-hero"><img src="./icon.svg" alt=""/><h1>{catalog?.models.length?'选择要使用的模型':'选择如何开始'}</h1><p>使用这台电脑上的 Agent，或接入一个模型，让小K助理开始工作。</p></div>
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  {busy?<p className="settings-loading" role="status"><LoaderCircle size={18} className="spinner"/>正在连接模型，准备小K助理…</p>:<>
+   {discovery===undefined&&<p className="settings-loading" role="status">正在查找本机 Agent 和模型…</p>}
+   {discovery===null&&<button type="button" className="secondary" onClick={()=>{setDiscovery(undefined);setScanAttempt(attempt=>attempt+1);}}>重新扫描本机 Agent 和模型</button>}
+   {!!discovery?.agents.length&&<section className="onboarding-actions onboarding-discovery-agents">
+    <h3>本机 Agent</h3>
+    {discovery.agents.map(agent=><div className="settings-row onboarding-discovery-row" key={agent.id}>
+     <div><strong>{agent.label}</strong><p className="form-note">{agent.models.length?agent.models.join('、'):'使用该 Agent 的本机模型设置'}</p></div>
+     <button type="button" className="secondary" aria-label={`使用 ${agent.label} 开始`} onClick={()=>void start(agent.id)}>使用</button>
+    </div>)}
+   </section>}
+   <ModelSettingsPanel onboarding discoveredModelSources={discovery?.modelSources} onSaved={async saved=>{
+    const value=await api.models();setCatalog(value);const ready=await api.onboarding();if(saved?.assistantSetup?.state==='needs_attention')return;
+    if(ready.onboarding.assistantConfigured){if(alive.current.signal.aborted)await onPrepared?.(ready.onboarding.roomId);else await onDone(ready.onboarding.roomId);}
+   }} onFinished={onDone}/>
+   <details className="advanced"><summary>其他 Agent<ChevronDown size={14}/></summary><button className="secondary full" onClick={()=>{void api.saveOnboarding({step:'connect'}).then(()=>onConnect(state.inviteId)).catch(e=>setError(explain(e)));}}><Link size={18}/>手动接入其他 Agent</button></details>
+   <button className="text-button" onClick={()=>{void api.finishOnboarding({skipped:true}).then(onClose).catch(e=>setError(explain(e)));}}>稍后设置</button>
+  </>}
+ </Modal>;
 }
 
 export function BotEditor({bot,onClose,onSaved,onConnect,onOpenRoom,onMailSettings,roomId,initialTab='profile'}:{initialTab?:'profile'|'agent'|'memory'|'skills'|'tools'|'learning'|'followups';roomId?:string;bot:Bot;onClose:()=>void;onSaved:()=>Promise<void>;onConnect:()=>void;onOpenRoom?:(roomId:string)=>void;onMailSettings?:()=>void}){
