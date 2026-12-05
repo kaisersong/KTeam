@@ -10,7 +10,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本：0.10.7。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）、Windows x64 和 Windows ARM64；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
+**当前版本：0.10.8。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）、Windows x64 和 Windows ARM64；Mac 与 Windows 安装版支持自动更新，便携版手动更新。各版本改动见[版本日志](#版本日志)。
 
 ---
 
@@ -37,6 +37,14 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 **KTeam 目前不声明完整兼容 AIMP v3.2，也不声明通过 Core-L2 认证。** 生产身份根、收据激活和完整状态迁移等仍未完成。本版新增限作用域的 effect 只读核对及 HTML/邮件宿主回执，不代表所有工具已认证，也不代替业务验收。规范里提到的复验脚本 `verify_v31_vectors.py` 没有随本仓库提供。后续实现按 v3.2 规范逐条核对。标准契约握手、Templates 和 FastJoin 当前明确不可用。
 
 ---
+
+## 0.10.8 有什么
+
+- 可从移动端收件箱进入团队状态板，查看「等你批准」「进行中」「受阻」「关键数字」和上次刷新时间。「等你批准」中的审批和提问沿用收件箱流程。只做手动刷新，复用桌面状态板的只读快照；刷新失败时保留上次快照并提示失败范围。
+- 桌面侧栏展示同一套状态和关键数字，支持手动刷新，并可生成不含命令或密钥的静态分享页。
+- 预览侧栏展开时聊天栏至少保留 480 像素；窄窗改为上下排列。预览工具栏可打开已核验附件或生成产物所在的文件夹。
+- 审批摘要识别由 `cat` 写入的静态文档，不把引号限定的正文当成命令；保留真实重定向和正文结束后的命令。
+- 已知限制：结构化点名和指定邮件线程回复出草稿不在本版；交接回执和 workspace 不可用恢复不在本版；状态板不做定时刷新、无人值守命令、独立手机首页或图表库；外发仍须批准；普通文件少确认只适用于已分配工作区和已写明的只读诊断；本机「邮件」和「备忘录」、WhatsApp、iMessage 的限制与 0.10.7 相同；GitHub 官方 Client ID 配好之前「授权连接」不可用；Outlook 未预置官方 Client ID 时需填写自有应用 Client ID；Gmail 仍是内置一键授权。详见 [0.10.8 发布说明](release-notes/0.10.8.md)。
 
 ## 0.10.7 有什么
 
@@ -269,6 +277,10 @@ node dist/src/cli.js teams
 正式版本由 GitHub Actions 在 Mac、Windows 构建、跨平台检查和安装包校验全部通过后自动发布；失败时保留草稿。
 
 ## 版本日志
+
+### v0.10.8
+
+桌面和移动端团队状态板（只做手动刷新）、预览侧栏与打开文件夹、以及终端审批卡文档写入摘要的改动，见 [0.10.8 发布说明](release-notes/0.10.8.md) 和上方[0.10.8 有什么](#0108-有什么)。
 
 ### v0.10.7
 

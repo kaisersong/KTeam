@@ -10,7 +10,7 @@ KTeam's collaboration is built on **AIMP (Agent Intent Messaging Protocol)**. Th
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version: 0.10.7.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
+**Current version: 0.10.8.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
 
 ---
 
@@ -37,6 +37,14 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 **KTeam does not yet claim full AIMP v3.2 compliance or Core-L2 certification.** A production identity root, receipt activation and complete state transitions are still unavailable. This release adds scoped effect observation and verified host receipts for typed HTML and mail paths; these do not certify every tool or replace business acceptance. The verification script `verify_v31_vectors.py` mentioned in the spec is not shipped in this repository. The v3.2 specification is the reference for incremental implementation. Standard session negotiation, Templates and FastJoin are currently unavailable; existing local discussion remains experimental.
 
 ---
+
+## What's in 0.10.8
+
+- Open the team status board from the mobile inbox to see Waiting for your approval, In progress, Blocked, key numbers, and the last refresh time. Approvals and questions under Waiting for your approval keep using the inbox flow. Refresh is manual only, reusing the desktop board’s read-only snapshot; a failed refresh keeps the last snapshot and says what failed.
+- The desktop sidebar shows the same statuses and key numbers, with manual refresh and a shareable static page that contains no commands or secrets.
+- When the preview sidebar is expanded, the chat pane keeps at least 480 pixels; narrow windows stack the chat, the input, and the preview. The preview toolbar can open the folder of a verified attachment or generated artifact.
+- The approval-card summary treats a static document written by `cat` as a document, and does not treat quote-delimited body text as a command. Real redirections and commands after the body are still kept.
+- Known limits: structured in-group mentions and draft replies on a chosen email thread are not in this release; handoff receipts and workspace-unavailable recovery are not in this release; the status board has no scheduled refresh, no unattended commands, no separate mobile home, and no chart library; outbound actions still need approval; fewer prompts for ordinary files apply only in allocated workspaces and the described read-only diagnostics; the limitations for local Mail and Notes, WhatsApp, and iMessage are unchanged from 0.10.7; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; Gmail one-click authorization is unchanged. See the [0.10.8 release notes](release-notes/0.10.8.md).
 
 ## What's in 0.10.7
 
@@ -267,6 +275,10 @@ Never put credentials in command arguments or commit them to Git.
 Official releases are published automatically by GitHub Actions after Mac and Windows builds, cross-platform checks and artifact verification pass. Failed builds remain drafts.
 
 ## Version History
+
+### v0.10.8
+
+See the [0.10.8 release notes](release-notes/0.10.8.md) and [What's in 0.10.8](#whats-in-0108) for the desktop and mobile team status board with manual refresh, the preview sidebar and open-folder fix, and the approval-card summary for documents written with `cat`.
 
 ### v0.10.7
 
