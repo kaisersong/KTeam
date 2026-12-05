@@ -9,11 +9,11 @@ import {app,clipboard,dialog,shell,nativeImage,type BrowserWindow} from 'electro
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
 import {hostRequest} from '../src/service/client.js';
-import {join} from 'node:path';
+import {dirname,isAbsolute,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
 import {record,fields,KTeamError} from '../src/errors.js';
-import {artifactDownloadIdentity} from '../src/protocol/artifact-download.js';
+import {artifactDownloadIdentity,artifactLocationRoute} from '../src/protocol/artifact-download.js';
 import {artifactSaveName,saveArtifact} from './artifact-download.js';
 
 /** File locations and canonical speech content stay in main; renderer supplies only Room IDs. */
@@ -27,6 +27,14 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
  const voiceSettings=async()=>{const value=await hostRequest(root,'kteam-main','/v1/app/integrations');return (value.settings as any).voice;};
  const speak=async(text:string,id:string)=>{if(process.platform!=='darwin')fail('speech_unavailable');const config=await voiceSettings();await stop();const child=spawn('/usr/bin/say',[...(config.voice?['-v',config.voice]:[]),'-r',String(config.rate),'--',text.slice(0,32768)],{stdio:'ignore'});await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(Object.assign(Error('speech_unavailable'),{code:'speech_unavailable'})));});speech=child;speakingId=id;child.once('close',()=>{if(speech===child){speech=undefined;speakingId=undefined;}});return {ok:true,speakingId};};
  return {
+  openArtifactFolder:async(input:unknown)=>{
+   const source=artifactDownloadIdentity(input);
+   const {path}=await hostRequest(root,'kteam-main',artifactLocationRoute,source);
+   if(typeof path!=='string'||!isAbsolute(path))throw new KTeamError('artifact_folder_open_failed');
+   const error=await shell.openPath(dirname(path));
+   if(error)fail('artifact_folder_open_failed');
+   return {ok:true};
+  },
   downloadArtifact:async(input:unknown)=>{
    const source=artifactDownloadIdentity(input);
    const window=getWindow();
