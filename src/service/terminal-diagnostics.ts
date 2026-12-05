@@ -6,7 +6,7 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {configuredModelProbeWorker,publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 
 const commands:Record<string,string>={
@@ -294,7 +294,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const privatePath=privateRoot&&canonicalFile(privateRoot);
   const touched=new Map<string,'read'|'write'>();
   const effective:string[]=[];
-  const outputs=new Set<string>();
+  const outputs=new Set<string>(),modelOutputs=new Set<string>();
   const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
   const claimTemporaryOutput=(path:string)=>{
    const parent=dirname(path);
@@ -347,6 +347,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     if(options.destination&&options.destination!=='/dev/null'){
      const path=normalize(options.destination,base);
      if(!claimTemporaryOutput(path))return;
+     if(probe)modelOutputs.add(path);
      options.destination=path;
     }
     invocation=node+quote(probe?configuredModelProbeWorker:publicDownloadWorker)+' '+quote(JSON.stringify(options));
@@ -405,7 +406,10 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     for(const path of files)if(!touched.has(path))touched.set(path,'read');
     const executable=commands[name]!;
     effective.push(executable+words.slice(1).map(word=>' '+word.raw).join(''));
-    invocation=(name==='file'||name==='shasum'?'/usr/bin/env -i ':'')+executable+[...flags,...files].map(word=>' '+quote(word)).join('');
+    if(files.some(path=>modelOutputs.has(path))){
+     if(name!=='head'||files.length!==1||flags[0]!=='-c')return;
+     invocation=node+quote(modelProbePreviewWorker)+' '+quote(JSON.stringify({file:files[0],bytes:Number(flags[1])}));
+    }else invocation=(name==='file'||name==='shasum'?'/usr/bin/env -i ':'')+executable+[...flags,...files].map(word=>' '+quote(word)).join('');
    }
    output.push(invocation+redirect+(next?' '+next:''));
    effective.push(words.map(word=>word.raw).join(' '));

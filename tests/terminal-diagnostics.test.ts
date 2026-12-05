@@ -13,9 +13,10 @@ import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
 test('the real harness scopes minimal model probes to a configured endpoint and advertised model',{skip:process.platform==='win32'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-model-probe-test-')));
  const workspace=join(root,'workspace'),destination='/tmp/kteam-model-probe-'+randomUUID()+'.json';
+ const swapped=destination+'.swapped',privateFile=join(root,'private');
  const savedConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
- mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=root;
- let posts=0,received:unknown;
+ mkdirSync(workspace);writeFileSync(privateFile,'private-fixture');process.env.KTEAM_MODEL_CONFIG_DIR=root;
+ let posts=0,received:unknown,swapOutput=false;
  const server=createServer(async(request,response)=>{
   response.setHeader('Content-Type','application/json');
   if(request.url==='/v1/models'&&request.method==='GET'){response.end(JSON.stringify({data:[{id:'fixture'}]}));return;}
@@ -23,6 +24,7 @@ test('the real harness scopes minimal model probes to a configured endpoint and 
    posts++;
    let text='';for await(const chunk of request)text+=chunk;
    received=JSON.parse(text);
+   if(swapOutput)symlinkSync(privateFile,swapped);
    response.end(JSON.stringify({choices:[{message:{content:'probe-ok'}}]}));return;
   }
   response.writeHead(404).end();
@@ -50,11 +52,14 @@ test('the real harness scopes minimal model probes to a configured endpoint and 
   assert.equal(prompts,0);
   assert.equal(posts,1);assert.deepEqual(received,JSON.parse(body));
   assert.notEqual(await policy(command),'allow','a later request may not overwrite a file');
+  swapOutput=true;
+  const raced=await registry.executeTool('bash',{command:command.replaceAll(destination,swapped),workdir:workspace});
+  assert.match(raced,/Error \(exit 1\)/);assert.doesNotMatch(raced,/private-fixture/);assert.equal(prompts,0);
  }finally{
   registry?.dispose();
   server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));
   if(savedConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=savedConfig;
-  rmSync(destination,{force:true});rmSync(root,{recursive:true,force:true});
+  rmSync(destination,{force:true});rmSync(swapped,{force:true});rmSync(root,{recursive:true,force:true});
  }
 });
 

@@ -51,6 +51,22 @@ async function save(bytes){
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;
 
+export const modelProbePreviewWorker=String.raw`
+const {constants,promises:fs}=require('node:fs');
+const {file,bytes}=JSON.parse(process.argv[1]);
+(async()=>{
+ const handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const info=await handle.stat();
+  if(!info.isFile()||info.nlink!==1||info.uid!==process.getuid()||(info.mode&0o777)!==0o600)
+   throw Error('探测输出文件已变化');
+  const buffer=Buffer.alloc(bytes);
+  const {bytesRead}=await handle.read(buffer,0,bytes,0);
+  process.stdout.write(buffer.subarray(0,bytesRead));
+ }finally{await handle.close();}
+})().catch(error=>{console.error(error.message);process.exitCode=1;});
+`;
+
 export const signedCliDiagnosticWorker=String.raw`
 const {copyFileSync,mkdtempSync,rmSync}=require('node:fs');
 const {spawnSync}=require('node:child_process');
