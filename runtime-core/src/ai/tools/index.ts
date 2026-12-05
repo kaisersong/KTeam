@@ -150,6 +150,8 @@ export interface RegistryOptions {
   capabilityRegistry?: CapabilityRegistry;
   /** Child discovery must not advertise tools owned only by other registries. */
   capabilitySearch?: boolean;
+  /** Filter model declarations only; registry execution and approval remain authoritative. */
+  discloseMcpToolsOnDemand?: boolean;
   permissionManager?: PermissionManager;
   autoMode?: boolean;
   dryRun?: boolean;
@@ -225,6 +227,7 @@ export class ToolRegistry {
   private readonly preparedInvocations = new WeakMap<PreparedToolInvocation, { execute(projectResult?: (nativeResult:string)=>Promise<string>): Promise<string>; context?: ToolExecutionContext; name: string }>();
   private tools = new Map<string, Tool>();
   private deferredTools = new Map<string, ToolDefinition>();
+  private disclosedMcpTools = new Set<string>();
   private descriptions=new Map<string,Readonly<ToolDescriptionMetadata>|undefined>();
   private deferredDescriptions=new Map<string,Readonly<ToolDescriptionMetadata>|undefined>();
   private canonicalToolNames = new Map<string, string>();
@@ -283,7 +286,7 @@ export class ToolRegistry {
     for (const tool of tools) {
       this.registerTool(tool,metadata?.get(tool));
     }
-    if (!this.#nativeReadonlyOnly) this.registerTool(createToolSearchTool(this));
+    if (!this.#nativeReadonlyOnly) this.registerTool(createToolSearchTool(this,options.discloseMcpToolsOnDemand===true));
   }
 
   /** Main/CLI bootstrap only; never a model tool. No owner swap after preparation. */
@@ -369,6 +372,37 @@ export class ToolRegistry {
     return [...this.tools.values()].filter(tool => this.admitsNativeReadonly(tool)).map((tool) => this.options.compoundExecution?.describeTool?.(tool) ?? tool.definition);
   }
 
+  getModelToolDefinitions(): ToolDefinition[] {
+    const definitions=this.getToolDefinitions();
+    return this.options.discloseMcpToolsOnDemand
+      ? definitions.filter(tool=>(!this.allowedToolsFilter||this.allowedToolsFilter.has(getCanonicalToolId(tool.name)))&&
+        (!tool.name.startsWith('mcp__')||this.disclosedMcpTools.has(tool.name)))
+      : definitions;
+  }
+
+  discoverModelTools(query:string,offset:number) {
+    const selectable=this.getToolDiscoveries().filter(({coreDefinition})=>
+      !this.allowedToolsFilter||this.allowedToolsFilter.has(getCanonicalToolId(coreDefinition.name)));
+    const pageSize=8;
+    const select=query.startsWith('select:');
+    const selection=select?'select:'+query.slice(7).split(',').map(name=>name.trim()).filter(Boolean).slice(0,pageSize).join(','):query;
+    const matches=this.selectDiscoveries(selectable,selection);
+    if(select){
+      for(const {coreDefinition:{name}} of matches){
+        if(!name.startsWith('mcp__'))continue;
+        this.disclosedMcpTools.delete(name);
+        this.disclosedMcpTools.add(name);
+      }
+      for(const name of this.disclosedMcpTools){
+        if(this.disclosedMcpTools.size<=pageSize)break;
+        this.disclosedMcpTools.delete(name);
+      }
+    }
+    const start=select?0:offset,end=start+pageSize;
+    return {total:matches.length,nextOffset:!select&&end<matches.length?end:null,
+      tools:matches.slice(start,end).map(({coreDefinition:{name,description}})=>({name,description:description.slice(0,160)}))};
+  }
+
   /** Tightening only: seal the actual normalized options owned by this registry. */
   protected sealRegistryOptions(): void {
     Object.defineProperty(this, 'options', { value: Object.freeze(this.options), writable: false, configurable: false });
@@ -431,6 +465,7 @@ export class ToolRegistry {
     this.filterGeneration++;
     this.options.capabilityRegistry?.unregisterOwner(this);
     this.tools.clear();
+    this.disclosedMcpTools.clear();
     this.deferredTools.clear();this.descriptions.clear();this.deferredDescriptions.clear();
     this.canonicalToolNames.clear();
     this.allowedToolsFilter = null;
@@ -445,6 +480,7 @@ export class ToolRegistry {
     if (expected && this.tools.get(name) !== expected) return;
     this.toolGenerations.set(name, (this.toolGenerations.get(name) ?? 0) + 1);
     this.tools.delete(name);
+    this.disclosedMcpTools.delete(name);
     this.deferredTools.delete(name);this.descriptions.delete(name);this.deferredDescriptions.delete(name);
     this.options.capabilityRegistry?.unregister(name, this);
     const canonical = getCanonicalToolId(name);
