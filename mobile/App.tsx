@@ -5,6 +5,7 @@ import {ArtifactReviewActions,MemberPanel,PluginCommandsPanel,PluginsPanel,Routi
 import {planReviewPreset} from "../src/protocol/member-presets";
 import {isPluginCommand} from "../src/protocol/plugins";
 import { ArtifactDiff } from "./src/artifact-diff";
+import { MobileStatusBoard } from "./src/status-board";
 import { attentionDeadline } from "../src/protocol/attention-order";
 import type { ArtifactReviewView } from "../src/protocol/artifact-review";
 import React, {
@@ -364,7 +365,7 @@ function AppBody() {
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
   const restoreInbox = useRef(false);
-  type ToolPanel={kind:"work"|"routines"|"commands"|"daily"|"reference"|"append";roomId:string;jobId?:string;independent?:boolean}|{kind:"plugins"|"member"}|{kind:"mail";roomId:string;botId:string};
+  type ToolPanel={kind:"work"|"routines"|"commands"|"daily"|"reference"|"append";roomId:string;jobId?:string;independent?:boolean}|{kind:"plugins"|"member"|"statusBoard"}|{kind:"mail";roomId:string;botId:string};
   const [toolPanel,setToolPanel]=useState<ToolPanel>();
   const initialDraft=useRef<{roomId:string;text:string;append?:boolean}|undefined>(undefined);
   const pendingTools=useRef(new Map<string,Promise<any>>());
@@ -2229,6 +2230,14 @@ function AppBody() {
             if (!restoreInbox.current) inboxOffset.current = event.nativeEvent.contentOffset.y;
           }} scrollEventThrottle={64}>
           <Text accessibilityRole="header" style={[s.sectionTitle,{color:colors.text}]}>需要你处理</Text>
+          {computer && <GlassSurface style={{borderRadius:20,marginBottom:14}}>
+            <Pressable accessibilityRole="button" disabled={writesLocked}
+              onPress={()=>setToolPanel({kind:"statusBoard"})}
+              style={[s.row,{minHeight:48,borderBottomWidth:0,opacity:writesLocked?0.5:1}]}>
+              <Text style={[s.title,{color:colors.text,flex:1}]}>团队状态板</Text>
+              <ChevronRight size={18} color={colors.muted}/>
+            </Pressable>
+          </GlassSurface>}
           {offline && inbox?.receivedAt && <Text style={{color:colors.muted}}>
             离线 · 上次读取于 {new Date(inbox.receivedAt).toLocaleTimeString()}
           </Text>}
@@ -2779,11 +2788,17 @@ function AppBody() {
         <SafeAreaView style={[s.safe,{backgroundColor:colors.bg}]}>
           <View style={[s.header,{borderBottomColor:colors.line}]}>
             <Text accessibilityRole="header" style={[s.title,{color:colors.text,flex:1}]}>
-              {toolPanel?.kind==="append"&&toolPanel.independent?"另提问题":toolPanel?({work:"工作记录",routines:"例行任务",daily:"简报",plugins:"插件",commands:"插件命令",member:"创建成员",reference:"引用其他会话的消息",append:"补充当前工作",mail:"邮箱能力"})[toolPanel.kind]:""}
+              {toolPanel?.kind==="append"&&toolPanel.independent?"另提问题":toolPanel?({work:"工作记录",routines:"例行任务",daily:"简报",plugins:"插件",commands:"插件命令",member:"创建成员",reference:"引用其他会话的消息",append:"补充当前工作",mail:"邮箱能力",statusBoard:"团队状态板"})[toolPanel.kind]:""}
             </Text>
             {toolPanel?.kind==="work"&&toolPanel.jobId&&button("全部工作",()=>setToolPanel({kind:"work",roomId:toolPanel.roomId}))}
             {button("关闭",()=>setToolPanel(undefined))}
           </View>
+          {toolPanel?.kind==="statusBoard" && !writesLocked && <MobileStatusBoard
+            key={computer?.credentialId} colors={colors} call={call} button={button} offline={offline}
+            onInbox={()=>{
+              setToolPanel(undefined);
+              if (!offline) void call("inbox.read").then(updateInbox).catch(tell);
+            }}/>}
           {toolPanel?.kind==="reference"&&room?.roomId===toolPanel.roomId&&<MobileReferencePicker room={room} rooms={rooms} call={call} button={button} colors={colors}
             onInsert={reference=>{setText(value=>[value,reference.quote].filter(Boolean).join("\n\n"));setToolPanel(undefined);}}/>}
           {toolPanel?.kind==="append"&&room?.roomId===toolPanel.roomId&&<MobileWorkInput key={toolPanel.jobId} independent={toolPanel.independent}

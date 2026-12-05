@@ -269,6 +269,16 @@ export class MobileFacade {
           attentionCursor: { epoch: d.epoch, sequence: ++this.inboxSequence },
         };
       }
+      case "statusBoard.view":
+        fields(i, []);
+        return d.statusBoard.view();
+      case "statusBoard.refresh":
+        fields(i, []);
+        try {
+          return await d.statusBoard.refresh();
+        } catch {
+          throw new KTeamError("status_board_refresh_failed", 500);
+        }
       case "group.members": {
         fields(i, ["roomId"]);
         const roomId = text(i.roomId, "room_id");
