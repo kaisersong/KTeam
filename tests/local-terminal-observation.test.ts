@@ -43,6 +43,25 @@ test('compound terminal observations execute in a sandbox and preserve filesyste
   const result=await registry.executeTool('bash',{command,workdir:workspace});
   assert(result.includes(' | ')&&result.includes(binary),result);
   assert.equal(prompts,0);
+  const nodeBins=join(home,'.local','node','bin');
+  mkdirSync(nodeBins,{recursive:true});
+  const additional=join(nodeBins,'yzj-cli');
+  symlinkSync(binary,additional);
+  const inventory=[
+   'for d in "'+join(runtime,'tools')+'" "'+nodeBins+'" "'+join(home,'missing')+'"; do',
+   '  [ -d "$d" ] || continue',
+   `  find "$d" -name 'yzj-cli' -not -path '*/backups/*' 2>/dev/null | head -40 | while read f; do`,
+   String.raw`    printf '%s\t%s\t%s\n' "$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f")" "$(du -h "$f" 2>/dev/null | cut -f1)" "$f"`,
+   '  done',
+   'done',
+  ].join('\n');
+  assert(localTerminalObservation(inventory)?.connectorInventory);
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',{command:inventory,workdir:workspace}),'allow');
+  const inventoried=await registry.executeTool('bash',{command:inventory,workdir:workspace});
+  assert(inventoried.includes(binary)&&inventoried.includes(additional),inventoried);
+  assert.equal(prompts,0);
+  for(const unknown of [inventory.replace("'yzj-cli'","'credentials.json'"),inventory+'\ncat "'+join(tools,'credentials.json')+'"',inventory.replace('head -40','head -40 example-file')])
+   assert.equal(localTerminalObservation(unknown)?.connectorInventory,false);
   const forbidden=command.replace('"'+join(home,'ordinary')+'"','"/etc"');
   assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command:forbidden,workdir:workspace}),'allow');
  }finally{

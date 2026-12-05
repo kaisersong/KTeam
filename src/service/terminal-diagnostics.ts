@@ -39,6 +39,11 @@ function connectorQuery(name:string,args:Word[]){
  if(recentGroupsQuery(values))return values;
 }
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
+function pathLookupArguments(args:Word[]){
+ const [all,name]=args;
+ return args.length===2&&all?.value==='-a'&&!all.unquotedGlob&&name&&!name.unquotedGlob&&
+  /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name.value)?name.value:undefined;
+}
 function dateArguments(args:Token[]){
  if(!args.every(literal))return;
  const values=args.map(word=>word.value),format=values[0]==='-u'?values.slice(1):values;
@@ -225,7 +230,7 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 }
 
 export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b)/.test(command))return;
+ if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
  let download=false,diagnostic=false;
@@ -238,6 +243,7 @@ export function diagnosticShell(command:string){
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(!echoPath(name,args)&&args.some(word=>echoArgument(word)===undefined))return;}
   else if(name==='date'){if(!dateArguments(args))return;}
+  else if(name==='which'||name==='type'){if(piped||!pathLookupArguments(args))return;diagnostic=true;}
   else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
   else if(connectorQuery(name,args)){diagnostic=true;}
@@ -331,6 +337,11 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+echoArgument(word)).join('');
    }else if(name==='date'){
     invocation='/bin/date'+dateArguments(args)!.map(arg=>' '+quote(arg)).join('');
+   }else if(name==='which'||name==='type'){
+    const executable=quote(pathLookupArguments(args)!);
+    invocation=name==='which'?'/usr/bin/which -a '+executable:
+     '/usr/bin/env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '+quote('builtin type -a "$1"')+' -- '+executable;
+    effective.push(invocation);
    }else if(name==='defaults'){
     const metadata=bundleMetadataArguments(args)!;
     const path=normalize(metadata.file,base);

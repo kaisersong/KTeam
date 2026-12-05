@@ -8,7 +8,7 @@ import {readOnlyShell} from './read-only-shell.js';
 import {SENSITIVE_BASENAMES,SENSITIVE_GLOB_EXTENSIONS} from '../../runtime-core/src/ai/permissions/sensitive-paths.js';
 
 const sandboxExec='/usr/bin/sandbox-exec';
-const systemTools:Record<string,string>={
+const systemTools={
  find:'/usr/bin/find',file:'/usr/bin/file',du:'/usr/bin/du',ls:'/bin/ls',stat:'/usr/bin/stat',
  cat:'/bin/cat',head:'/usr/bin/head',tail:'/usr/bin/tail',cut:'/usr/bin/cut',grep:'/usr/bin/grep',
  wc:'/usr/bin/wc',sort:'/usr/bin/sort',uniq:'/usr/bin/uniq',
@@ -20,6 +20,12 @@ const assignment=/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
 const shellSeparators=[';','&&','||','|'];
 const fixed=(word:Word|undefined)=>!!word&&!word.refs.length&&!word.subs.length&&!word.statusRef&&!word.unquotedGlob;
 const readVariable=(word:Word|undefined)=>fixed(word)&&variable.test(word!.value)&&!environment.test(word!.value);
+function connectorFind(words:Word[]){
+ const [root,option,name,...filter]=words;
+ return !!root&&(fixed(root)&&isAbsolute(root.value)||/^"\$[A-Za-z_]\w*"$/.test(root.raw))&&
+  [option,name,...filter].every(fixed)&&option?.value==='-name'&&name?.value==='yzj-cli'&&
+  (filter.length===0||filter.length===3&&filter.map(word=>word.value).join(' ')==='-not -path */backups/*');
+}
 
 /** Inspect command positions and collect explicit filesystem scopes. The shell
  * still runs with an OS-enforced read-only policy, including during substitutions. */
@@ -28,7 +34,7 @@ export function localTerminalObservation(command:string){
  let tokens:Token[];
  try{tokens=scanShell(command);}catch{return;}
  const paths=new Set<string>(),segments:string[]=[];
- let usesFilesystem=false;
+ let usesFilesystem=false,inventoryOnly=true,findsConnector=false;
  function inspect(parts:Token[]):boolean{
   let words:Word[]=[];
   function segment(){
@@ -50,12 +56,21 @@ export function localTerminalObservation(command:string){
    const name=first.value;
    if(['done','fi'].includes(name))return !clause.length;
    if(name==='for')return readVariable(clause[0])&&clause[1]?.value==='in'&&clause.length>2&&clause.slice(2).every(fixed);
+   if(name==='continue')return !clause.length;
    const binding=assignment.exec(name);
    if(binding)return !clause.length&&!environment.test(binding[1]!);
    if(name==='printf'&&(!fixed(clause[0])||clause[0]!.value.startsWith('-')))return false;
    if(name==='read')return clause.length===1&&readVariable(clause[0])||clause.length===2&&clause[0]?.value==='-r'&&readVariable(clause[1]);
    if(Object.hasOwn(systemTools,name)){
     usesFilesystem=true;
+    if(name==='find'){
+     const inventory=connectorFind(clause);
+     findsConnector ||= inventory;
+     inventoryOnly &&= inventory;
+    }else if(name==='head'||name==='cut'){
+     const filter=name==='head'?/^-[1-9]\d{0,2}$/:/^-f[1-9]\d?$/;
+     inventoryOnly &&= clause.length===1&&fixed(clause[0])&&filter.test(clause[0]!.value);
+    }else inventoryOnly &&= name==='stat'||name==='du';
     if(name==='find'&&clause.some(word=>/^(?:-exec|-execdir|-ok|-okdir|-delete|-fprint|-fprint0|-fprintf|-L|-H|-follow)$/.test(word.value)))return false;
     if(name==='ls'&&clause.some(word=>/^-[^-]*[RLH]/.test(word.value)||/^--(?:recursive|dereference)/.test(word.value)))return false;
     if(name==='file'&&clause.some(word=>/^-[^-]*C/.test(word.value)||/^--compile/.test(word.value)))return false;
@@ -77,7 +92,7 @@ export function localTerminalObservation(command:string){
   }
   return segment();
  }
- if(inspect(tokens)&&usesFilesystem&&paths.size<=32)return {paths:[...paths],segments};
+ if(inspect(tokens)&&usesFilesystem&&paths.size<=32)return {paths:[...paths],segments,connectorInventory:inventoryOnly&&findsConnector};
 }
 type Observation=NonNullable<ReturnType<typeof localTerminalObservation>>;
 const subpath=(path:string)=>'(subpath '+JSON.stringify(path)+')';
@@ -94,6 +109,10 @@ export function prepareLocalTerminalObservation(query:Observation,command:string
   const home=realpathSync(homedir()),temp=realpathSync(tmpdir()),publicTemp=canonicalFile('/tmp')??'/tmp';
   const softwareRoots=[getConfigDir('tools/yzj-cli'),join(home,'.local/node/lib/node_modules/@yunzhijia'),
    join(home,'.npm-global')];
+  const inventoryRoots=query.connectorInventory?[
+   getConfigDir('tools'),join(home,'.local','bin'),join(home,'.local','node'),
+   '/opt/homebrew/bin','/usr/local/bin',
+  ]:[];
   const roots=new Set<string>();
   const requested=new Set<string>();
   for(const raw of new Set([cwd,...query.paths])){
@@ -103,11 +122,12 @@ export function prepareLocalTerminalObservation(query:Observation,command:string
    const actual=canonicalFile(path);
    if(!actual||actual!==path)return;
    const software=softwareRoots.some(root=>insideDirectory(root,path));
-   if(!software&&(!permitted(path)||![home,temp,publicTemp,workspace].some(root=>insideDirectory(root,path))))return;
+   if(!software&&!inventoryRoots.some(root=>insideDirectory(root,path))&&(!permitted(path)||![home,temp,publicTemp,workspace].some(root=>insideDirectory(root,path))))return;
    roots.add(path);
    if(raw!==cwd)requested.add(path);
   }
-  const paths=[...roots],binaries=['/bin/sh','/bin/bash',...Object.values(systemTools)];
+  const paths=[...roots],binaries=['/bin/sh','/bin/bash',...(query.connectorInventory?
+   [systemTools.find,systemTools.stat,systemTools.du,systemTools.head,systemTools.cut]:Object.values(systemTools))];
   const protectedRoots=[join(home,'Library'),join(home,'.kteam'),...(privateRoot?[privateRoot]:[])];
   const rules=[
    '(version 1)','(allow default)',

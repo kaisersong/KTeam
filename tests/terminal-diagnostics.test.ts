@@ -182,6 +182,20 @@ test('scheduled clock checks compose with bare managed CLI queries and extended 
  ])assert.equal(diagnosticShell(unsafe),undefined,unsafe);
 });
 
+test('PATH lookup and filtering are one literal read-only diagnostic',{skip:process.platform==='win32'},async()=>{
+ const command=String.raw`echo '=== PATH 解析顺序 ==='; which -a yzj-cli 2>/dev/null; echo; echo '=== type ==='; type -a yzj-cli 2>/dev/null; echo; echo '=== PATH 中相关目录 ==='; echo "$PATH" | tr ':' '\n' | grep -n 'yzj\|kteam\|node/bin\|homebrew\|\.local'`;
+ const plan=diagnosticShell(command);
+ assert(plan);
+ const cwd=realpathSync(process.cwd()),compiled=prepareDiagnosticShell(plan,cwd,cwd,()=>true);
+ assert(compiled);
+ assert.match(compiled.command,/\/usr\/bin\/which -a 'yzj-cli'/);
+ assert.match(compiled.command,/builtin type -a/);
+ const core=await sharedRuntime();
+ assert(readOnlyTerminalCommands(core,command));
+ for(const unsafe of [command.replace('which -a yzj-cli','which -a "$TOKEN"'),command.replace('type -a yzj-cli','type -a /tmp/anything'),command.replace('grep -n','grep -n -r')])
+  assert.equal(diagnosticShell(unsafe),undefined,unsafe);
+});
+
 test('two fixed aliases and a specific app version plist read keep all operations in one diagnosis',{skip:process.platform==='win32'},()=>{
  const app='/fixture/KTeam.app/Contents',a=app+'/Resources/yzj-cli/package/bin/yzj-cli',b=app+'/Resources/app.asar.unpacked/node_modules/@yunzhijia/cli/bin/yzj-cli';
  const command='A='+a+'\nB='+b+'\nfile -b "$A"; shasum -a 256 "$A"; "$A" --version 2>&1 | head -2\nshasum -a 256 "$B"; "$B" --version 2>&1 | head -2\ndefaults read '+app+'/Info.plist CFBundleShortVersionString 2>/dev/null; ls -ld /fixture/KTeam.app';
