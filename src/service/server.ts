@@ -17,6 +17,7 @@ import {MobileFacade} from '../mobile/facade.js';
 import {RewardMemory} from './reward-memory.js';
 import {GroupMembers} from './group-members.js';
 import {InboxState,projectInbox} from './inbox.js';
+import {StatusBoard} from './status-board.js';
 import {MailConnectors} from './mail-connectors.js';
 import https from 'node:https';
 import {ConversationSidebar} from './sidebar.js';
@@ -159,6 +160,17 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(managed) {const settings=teamStore.settings(input.room_id)!;const membership=await upstream.membership(input.room_id);const hasHosted=(membership.members as any[]).some(m=>m.status==='active'&&m.subject?.kind==='agent'&&teamStore.binding(m.subject.logicalAgentId));if(hasHosted&&settings.delivery!=='external-agent')await automation.automatic!.accept(input.room_id,input.id,String(result.messageId));else teamStore.completeSubmission(input.id,String(result.messageId),false);void automation.tick();}
         return result;
   };
+  const statusBoard=new StatusBoard({
+    store:teamStore,
+    approvals:()=>approvals.list(),
+    questions:()=>automation.privateChats?.questions()??[],
+    proposals:()=>coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),
+    creations:()=>coordinator.pendingCreations(),
+    workingBotIds:()=>teamStore.workingBotIds(),
+    rooms:async()=>((await collaboration.teams()).rooms as any[]).filter(room=>room.status==='active'&&teamStore.settings(room.roomId)&&!teamStore.state('deleted-conversation:'+room.roomId)),
+    bots:async()=>((await upstream.listBots()).agents as any[]).filter(bot=>!bot.archivedAt),
+    now:Date.now,
+  });
   const mobileDevices=new MobileDevices(teamStore);
   const sharedDevices=new SharedDevices(teamStore);
   const sharedGateway=new SharedGateway(sharedDevices,upstream);
@@ -449,6 +461,13 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(url.pathname==='/v1/bot-followups'&&req.method==='GET'){if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);return send(res,200,await new Followups(upstream,teamStore).list(url.searchParams.get('botId')??'',url.searchParams.get('roomId')??undefined));}
       if(url.pathname==='/v1/bot-followups/cancel'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);return send(res,200,await new Followups(upstream,teamStore).cancel(await body(req)));}
       if(url.pathname==='/v1/bot-questions'&&req.method==='GET')return send(res,200,{ok:true,workingBotIds:teamStore.workingBotIds(),questions:automation.privateChats?.questions()??[]});
+      if(url.pathname==='/v1/status-board'||url.pathname==='/v1/status-board/share'){
+        if(client.id!=='kteam-main')throw new KTeamError('status_board_forbidden',403);
+        if(url.pathname==='/v1/status-board/share'){if(req.method!=='GET')throw new KTeamError('route_not_found',404);return send(res,200,statusBoard.share());}
+        if(req.method==='GET')return send(res,200,statusBoard.view());
+        if(req.method==='POST'){fields(record(await body(req)),[]);return send(res,200,await statusBoard.refresh());}
+        throw new KTeamError('route_not_found',404);
+      }
       if(url.pathname==='/v1/inbox'&&req.method==='GET')return send(res,200,projectInbox(inboxState,inboxSource()));
       if(url.pathname==='/v1/inbox/change'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('inbox_client_forbidden',403);const input=record(await body(req));const current=input.collection==='attention'?(await automation.assistant.workbench(true)).items:Object.entries(inboxSource()).flatMap(([key,rows])=>Array.isArray(rows)&&['questions','approvals','proposals','creations','jobs'].includes(key)?rows.map(item=>inboxState.project(({questions:'question',approvals:'approval',proposals:'proposal',creations:'creation',jobs:'job'} as Record<string,string>)[key]!,item)):[]);return send(res,200,inboxState.change(input,current));}
       if(url.pathname==='/v1/creations/resume'&&req.method==='POST'){const result=await coordinator.resumeCreation(await body(req),{requestSource:'user'});return send(res,200,{...result,roomId:result.roomId??result.room?.roomId});}
