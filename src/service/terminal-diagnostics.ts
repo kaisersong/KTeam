@@ -6,7 +6,7 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 
 const commands:Record<string,string>={
@@ -179,6 +179,78 @@ function downloadOptions(words:Word[]){
  if(options.url&&options.destination&&options.destination!=='/dev/null'&&options.destination!=='-')return options;
 }
 
+function publicGitHubUrl(value:string){
+ if(!/^https:\/\/api\.github\.com\/[a-z\d_.\/-]+(?:\?[\w.=&:-]{1,200})?$/i.test(value))return;
+ const [path]=value.slice('https://api.github.com'.length).split('?');
+ const repo=/^\/repos\/[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}(?:\/(?:releases(?:\/latest)?|commits|issues|pulls|tags))?$/i.test(path!);
+ const profile=/^\/(?:users|orgs)\/[a-z\d][a-z\d-]{0,38}(?:\/repos)?$/i.test(path!);
+ if(!repo&&!profile||path!.split('/').some(part=>part==='.'||part==='..'))return;
+ const url=new URL(value);
+ const queryPatterns=new Map([
+  ['page',/^[1-9]\d{0,4}$/],['per_page',/^(?:[1-9]\d?|100)$/],['sha',/^[a-f\d]{7,40}$/i],
+  ['state',/^(?:open|closed|all)$/],['since',/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/],['until',/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/],
+  ['sort',/^(?:created|updated|pushed|full_name|comments)$/],['direction',/^(?:asc|desc)$/],
+ ]);
+ const keys=new Set<string>();
+ for(const [key,parameter] of url.searchParams){
+  if(keys.has(key)||!queryPatterns.get(key)?.test(parameter))return;
+  keys.add(key);
+ }
+ return url.href;
+}
+
+function publicGitHubOptions(args:string[]){
+ let url:string|undefined,timeout=15;
+ for(let i=0;i<args.length;i++){
+  const arg=args[i]!;
+  if(/^-[fsS]+$/.test(arg)||['--fail','--silent','--show-error'].includes(arg))continue;
+  if((arg==='-X'||arg==='--request')&&args[i+1]==='GET'){i++;continue;}
+  if(arg==='-m'||arg==='--max-time'){
+   const time=args[++i]??'';
+   if(!/^(?:[1-9]|[1-5]\d|60)$/.test(time))return;
+   timeout=Number(time);continue;
+  }
+  if(url||!(url=publicGitHubUrl(arg)))return;
+ }
+ if(url)return {url,timeout};
+}
+
+// Permit projections and string interpolation over stdin, with no jq names,
+// variables, modules or flags that could read files or the process environment.
+const jqProjectionToken=/\s|\.(?:[a-zA-Z_]\w*)?|\d+|[()[\]{},:|?]|\blength\b|"(?:[^"\\]|\\["\\/bfnrt]|\\\(\.[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*(?:\[\d{0,5}(?::\d{0,5})?\])?\))*"/y;
+function jqProjection(filter:string){
+ const tokens=new RegExp(jqProjectionToken);
+ while(tokens.lastIndex<filter.length)if(!tokens.test(filter))return false;
+ return true;
+}
+
+function publicGitHubPipeline(stages:Stage[]){
+ if(stages.some(stage=>stage.redirect||stage.words.some(word=>!literal(word)||word.unquotedGlob)))return;
+ const start=stages.findIndex(stage=>stage.words[0]?.value==='curl');
+ if(start<0||stages.slice(0,start).some(stage=>{
+  const [name,...args]=stage.words;
+  return stage.next!=='&&'||!(name?.value==='echo'||name?.value==='cd'&&args.length===1&&args[0]?.value);
+ }))return;
+ const [request,...filters]=stages.slice(start);
+ const options=publicGitHubOptions(request!.words.slice(1).map(word=>word.value));
+ if(!options||filters.length>2||[request!,...filters].some((stage,index)=>stage.next!==(index<filters.length?'|':'')))return;
+ let jq:{filter:string;raw:boolean}|undefined,head:{unit:string;limit:number}|undefined;
+ for(const stage of filters){
+  const [name,...args]=stage.words.map(word=>word.value);
+  if(name==='jq'&&!jq&&!head){
+   const raw=args[0]==='-r'||args[0]==='--raw-output';
+   const [filter,...extra]=raw?args.slice(1):args;
+   if(!filter||filter.length>512||extra.length||!jqProjection(filter))return;
+   jq={filter,raw};
+  }else if(name==='head'&&!head){
+   const [unit,limit,...extra]=args;
+   if((unit!=='-c'&&unit!=='-n')||!limit||!/^(?:0|[1-9]\d{0,4})$/.test(limit)||extra.length)return;
+   head={unit,limit:Number(limit)};
+  }else return;
+ }
+ return {start,options:{...options,jq,head}};
+}
+
 function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[];paths:Word[]}|undefined{
  const flags:string[]=[];
  if(name==='ls'){
@@ -252,6 +324,8 @@ export function diagnosticShell(command:string){
  if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
+ const publicGitHub=publicGitHubPipeline(stages);
+ if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub};
  let download=false,diagnostic=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
@@ -358,8 +432,18 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    if(name==='cd'){
     const path=normalize(args[0]!.value,base);
     if(!safePath(path,'cd','directory'))return;
+    if(plan.publicGitHub)touched.set(path,'read');
     base=path;invocation='cd '+quote(path);
    }else if(name==='curl'){
+    if(plan.publicGitHub?.start===i){
+     output.push(node+quote(publicGitHubReadWorker)+' '+quote(JSON.stringify(plan.publicGitHub.options)));
+     for(const stage of plan.stages.slice(i)){
+      effective.push(stage.words.map(word=>word.raw).join(' '));
+      const [tool,...arguments_]=stage.words;
+      effective.push('/usr/bin/'+tool!.value+arguments_.map(word=>' '+quote(word.value)).join(''));
+     }
+     break;
+    }
     const probe=configuredModelProbe(args.map(word=>word.value));
     const options=probe??downloadOptions(args)!;
     if(options.destination&&options.destination!=='/dev/null'){
