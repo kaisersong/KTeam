@@ -9,6 +9,7 @@ import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtim
 import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
+import {literalRemovalBatch} from '../src/service/terminal-access.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 test('file approvals persist only the exact member, path and operation',async()=>{
@@ -115,4 +116,60 @@ test('file approvals persist only the exact member, path and operation',async()=
   assert.equal(approvals.permissions.list().some(grant=>grant.id===stored.id),false);
   assert.ok(scope.permissionEpoch>0);
  }finally{registry?.dispose();approvals.close();store.close();rmSync(base,{recursive:true,force:true});}
+});
+
+test('one approval deletes the listed directories and rejects a changed target',{skip:process.platform==='win32'},async()=>{
+ const base=privateTempDir(join(tmpdir(),'kteam-batch-removal-')),cwd=join(base,'work');
+ const config=join(base,'config'),previousConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(config);mkdirSync(cwd);process.env.KTEAM_MODEL_CONFIG_DIR=config;
+ const store=new TeamStore(base),approvals=new ToolApprovals(store);
+ let registry:any,prompts=0;
+ try{
+  const scope={roomId:'room',botId:'member',jobId:'job',cwd},signal=AbortSignal.timeout(15000),guard=async()=>{};
+  const harness=await createHarness({workspace:cwd,signal,assertCurrent:guard,onPrompt:async(name,input)=>{
+   prompts++;
+   return approvals.ask(scope,name,input,signal,guard);
+  }});
+  const core=await sharedRuntime();
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const targets=['old bundle','old-cache'].map(name=>join(cwd,name)),keep=join(cwd,'keep');
+  for(const target of [...targets,keep]){mkdirSync(target);writeFileSync(join(target,'item'),'fixture');}
+  const input={workdir:cwd,command:'rm -rf -- "old bundle" old-cache'};
+  for(const command of ['rm -rf old-* "old bundle"','find . -name old -delete','rm -rf old-cache ../sibling',
+    'rm -rf old-cache "old bundle"; ls .','rm -rf old-cache "old bundle" "$(ls)"','rm -rf old-cache /'])
+   assert.equal(literalRemovalBatch(command,cwd),undefined);
+  const waitForCard=async()=>{
+   while(!approvals.list(scope.roomId).length){signal.throwIfAborted();await new Promise(done=>setTimeout(done,10));}
+   const cards=approvals.list(scope.roomId);
+   assert.equal(cards.length,1);
+   const [card]=cards;
+   assert.equal(card!.removalBatchCount,2);
+   assert.equal(card!.canAlways,false);
+   assert.deepEqual(card!.operationFacts.map(fact=>fact.target),targets);
+   return card!;
+  };
+  let run=registry.executeTool('bash',input);
+  let card=await waitForCard();
+  const changed=targets[0]!;
+  renameSync(changed,join(cwd,'renamed'));
+  mkdirSync(changed);
+  await assert.rejects(approvals.decide({id:card.id,expectedHash:card.hash,decision:'allow_once'}),/tool_file_changed/);
+  assert(targets.every(existsSync));
+  await approvals.decide({id:card.id,expectedHash:card.hash,decision:'deny'});
+  await run;
+  run=registry.executeTool('bash',input);
+  card=await waitForCard();
+  assert.equal(prompts,2);
+  await assert.rejects(approvals.decide({id:card.id,expectedHash:card.hash,decision:'allow_always'}),/tool_permission_once_required/);
+  await approvals.decide({id:card.id,expectedHash:card.hash,decision:'allow_once'});
+  assert.equal(await run,'');
+  assert(targets.every(target=>!existsSync(target)));
+  assert(existsSync(keep));
+  const replay=await approvals.decide({id:card.id,expectedHash:card.hash,decision:'allow_once'});
+  assert.equal(replay.reused,true);
+  assert.equal(approvals.permissions.list().length,0);
+ }finally{
+  registry?.dispose();approvals.close();store.close();rmSync(base,{recursive:true,force:true});
+  if(previousConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previousConfig;
+ }
 });

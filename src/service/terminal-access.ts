@@ -7,6 +7,7 @@ import {lstatSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,resolve,dirname,join} from 'node:path';
 import {terminalCommands,terminalRequiresConfirmation} from './terminal-permissions.js';
 import {windowsShellSegments,windowsWorkingPaths} from './windows-shell.js';
+import {scanShell} from './shell-words.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const reservedVariable=/^(?:PATH|HOME|SHELL|ENV|BASH_ENV|BASHOPTS|SHELLOPTS|CDPATH|IFS|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|LD_.*|DYLD_.*|GIT_.*|BASH_FUNC_.*|NPM_CONFIG_.*)$/i;
 const environment=/^(?:CI|NODE_ENV|NO_COLOR|FORCE_COLOR|KTEAM_UPSTREAM_ROOT)=/;
@@ -31,6 +32,45 @@ export function literalSingleFileRemoval(command:string){
  if(endOptions)args.shift();
  const file=args[0];
  if(args.length===1&&file&&(!file.startsWith('-')||endOptions))return {file,force};
+}
+
+/** A cleanup card names an exact set, with no shell-expanded operands. */
+export function literalRemovalBatch(command:string,cwd:string){
+ if(process.platform==='win32')return;
+ try{
+  const tokens=scanShell(command);
+  if(!tokens.every(token=>token.kind==='word'&&!token.unquotedGlob&&!token.refs.length&&!token.subs.length&&!token.statusRef))return;
+  const [program,...args]=tokens.map(token=>token.value);
+  if(program!=='rm'&&program!=='/bin/rm')return;
+  let recursive=false;
+  while(/^-[fRr]+$/.test(args[0]??'')){
+   if(/[Rr]/.test(args.shift()!))recursive=true;
+  }
+  const endOptions=args[0]==='--';
+  if(endOptions)args.shift();
+  if(args.length<2||args.length>120||args.some(arg=>!arg||!endOptions&&arg.startsWith('-')||arg.startsWith('~')||
+    /[\x00-\x1f\x7f*?[\]{}]/.test(arg)||arg.split('/').includes('..')))return;
+  const paths=args.map(arg=>resolve(cwd,arg));
+  if(new Set(paths).size!==paths.length||paths.some(path=>path==='/'||path===homedir()||cwd===path||cwd.startsWith(path+'/')||
+   paths.some(other=>other.startsWith(path+'/'))))return;
+  return {paths,recursive};
+ }catch{return;}
+}
+
+export function removalBatchVersions(paths:string[]){
+ try{
+  return paths.map(path=>{
+   const folder=dirname(path),parent=statSync(folder,{bigint:true});
+   if(realpathSync(folder)!==folder||!parent.isDirectory())throw Error('removal_batch_parent_changed');
+   let version='missing';
+   try{
+    const entry=lstatSync(path,{bigint:true});
+    if(!entry.isDirectory()&&!entry.isFile())throw Error('removal_batch_unsupported_path');
+    version=[entry.dev,entry.ino,entry.ctimeNs,entry.mtimeNs].join(':');
+   }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+   return [path,parent.dev.toString(),parent.ino.toString(),version];
+  });
+ }catch{return;}
 }
 const readGit=new Set(['status','diff','log','show','rev-parse','ls-files','ls-tree','describe','check-ignore','check-attr','version','--version','add','commit','branch']);
 /** Directory references that must ALL be covered, including git -C and explicit path arguments. */

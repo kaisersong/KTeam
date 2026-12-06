@@ -3,12 +3,68 @@ import {test} from 'node:test';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
+import {verifiableApprovalQuery} from '../src/service/tool-approval-policy.js';
+import {defaultToolScope} from '../src/runtime/tool-scope.js';
+
+test('automatic public GitHub reads require a literal GET pipeline and retain tool scope',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-github-query-test-')));
+ try{
+  const home=realpathSync(homedir()),url='https://api.github.com/repos/example/project/releases/latest';
+  const pipeline=String.raw`curl -s ${url} | jq -r '"\(.tag_name) published=\(.published_at) created=\(.created_at)", (.body)' | head -c 7000`;
+  const command=`cd "${home}" && echo "== latest release ==" && ${pipeline}`;
+  const invocation={command,workdir:workspace};
+  const core=await sharedRuntime(),context={workspace,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{}};
+  const harness=await createHarness({...context,recoveryReview:true});
+  const policy=(value:string)=>harness.registryOptions.permissionManager.check('bash',{command:value,workdir:workspace});
+  assert.equal(await policy(command),'allow');
+  assert.equal(verifiableApprovalQuery(core,'bash',invocation),true);
+  assert.equal(await policy(`curl --request GET -fsS "${url.replace('/releases/latest','/commits?per_page=5&page=2')}" | jq -r '.[].sha' | head -n 2`),'allow');
+  assert.equal(await policy(String.raw`curl -s 'https://api.github.com/users/example/repos?per_page=20&sort=pushed' | jq -r '.[] | "\(.name)\t\(.pushed_at)"' | head -n 3`),'allow');
+  assert.equal(await policy("curl -s '"+url+"?per_page=1' | jq -r '.[0].body' | head -40"),'allow');
+  const plan=diagnosticShell(command)!;
+  const prepared=prepareDiagnosticShell(plan,workspace,workspace,()=>true)!;
+  assert.deepEqual([...prepared.touched],[[home,'read']]);
+  assert.match(prepared.command,/\/usr\/bin\/env -i ELECTRON_RUN_AS_NODE=1/);
+  assert.equal(prepareDiagnosticShell(plan,workspace,workspace,path=>path!==home),undefined);
+
+  const restricted=await createHarness({...context,toolScope:{...defaultToolScope(),network:'off'}});
+  assert.equal(await restricted.registryOptions.permissionManager.check('bash',invocation),'deny');
+  const explicitDeny=new (harness.registryOptions.permissionManager.constructor as any)({
+   mode:'default',cwd:workspace,denyRules:['bash:jq *'],
+  });
+  assert.equal(await explicitDeny.check('bash',invocation),'deny');
+
+  const unsafe=[
+   command.replace('https:','http:'),
+   command.replace('api.github.com','api.github.com.example.test'),
+   command.replace('api.github.com','api.github.com@127.0.0.1'),
+   command.replace('/releases/latest','/releases/assets/42'),
+   command.replace(url,`"${url}?access_token=fixture"`),
+   command.replace('-s ',"-s -H 'Authorization: Bearer fixture' "),
+   command.replace('-s ',"-s -K fixture "),
+   command.replace('-s ','-s -X POST '),
+   command.replace('-s ','-s --data @private.txt '),
+   command.replace('-s ','-sL '),
+   command.replace('jq -r','jq --slurpfile private fixture -r'),
+   `curl -s ${url} | jq -r 'include "private"; .'`,
+   `curl -s ${url} | jq -r 'env'`,
+   `curl -s ${url} | head -c 7 fixture`,
+   `${pipeline} > fixture`,
+   `${pipeline} && rm fixture`,
+  ];
+  for(const candidate of unsafe){
+   assert.equal(diagnosticShell(candidate)?.publicGitHub,undefined,candidate);
+   assert.notEqual(await policy(candidate),'allow',candidate);
+   assert.equal(verifiableApprovalQuery(core,'bash',{...invocation,command:candidate}),false,candidate);
+  }
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
 
 test('the real harness scopes minimal model probes to a configured endpoint and advertised model',{skip:process.platform==='win32'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-model-probe-test-')));

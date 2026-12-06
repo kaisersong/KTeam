@@ -17,6 +17,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  const mixedInspection=approval.inspectionRequired===true;
  const windowApproval=approval.canAllowWindow===true;
  const fileApproval=approval.fileMutation;
+ const removalCount=Number(approval.removalBatchCount)||0;
  const createFile=approval.change?.kind==='create';
  const singleDecision=mixedInspection||approval.highRisk===true||windowApproval||!!fileApproval;
  const directoryDecision=approval.directoryOperations==='routine'?'allow_directory_routine':'allow_directory';
@@ -51,7 +52,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
 
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window',applicationGrant:settled==='allow_application',fileGrant:settled==='allow_file'?fileApproval?.operation:undefined}} bot={bot}/>;
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
-  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
+  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{removalCount?'批量删除 '+removalCount+' 个目标':fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
   {target&&<p><code>{target}</code></p>}
   {!fileApproval&&change&&<p>{change}</p>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
@@ -79,7 +80,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
     {directories.length>0&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_once')}>{busy==='allow_once'?'正在确认…':'仅本次允许'}</button>}
-    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):directories.length?directoryLabel:'仅本次允许'}</button>
+    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':removalCount?'删除全部 '+removalCount+' 项':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):directories.length?directoryLabel:'仅本次允许'}</button>
     {approval.canAlwaysApplication===true&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_application')}>{busy==='allow_application'?'正在授权…':'长期允许此应用'}</button>}
     {fileApproval&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_file')}>{busy==='allow_file'?'正在授权…':fileApproval.operation==='delete'?'长期允许删除此文件':'长期允许覆盖此文件'}</button>}
    </div>
