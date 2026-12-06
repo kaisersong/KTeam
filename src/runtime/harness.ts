@@ -249,8 +249,10 @@ export async function createHarness(input:HarnessContext){
     if(directory&&(!input.recoveryReview||name==='bash'||directory.operations==='routine'))return 'allow';
     if((!input.recoveryReview||name==='bash')&&input.permissions!.store.find(scope,name,normalized,core))return 'allow';
    }
-   if(input.unattended&&['write','edit','render_ui','mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))
-    return defer(name,normalized,this.base);
+   if(input.unattended&&['write','edit','render_ui','mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)){
+    const target=normalized.file_path??normalized.output_path;
+    if(typeof target!=='string'||!insideDirectory(cwd,expand(target,this.base)))return defer(name,normalized,this.base);
+   }
    if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))return 'prompt';
    if(name==='bash'){
     const command=String(normalized.command??'');
