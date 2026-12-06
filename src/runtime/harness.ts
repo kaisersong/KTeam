@@ -41,7 +41,7 @@ export const localSkillSource=(raw:string,platform:NodeJS.Platform=process.platf
 export function harnessWorkspace(configured=''){try{const path=realpathSync(configured||homedir());if(!statSync(path).isDirectory())throw Error();return path;}catch{throw new KTeamError('bot_workspace_invalid');}}
 const expand=(value:string,cwd:string)=>resolve(cwd,value==='~'?homedir():(value.startsWith('~/')||(process.platform==='win32'&&value.startsWith('~\\')))?resolve(homedir(),value.slice(2)):value);
 export function normalizeHarnessInput(name:string,raw:Record<string,unknown>,base:string){const args={...raw};if(name==='install_skill'&&typeof args.source==='string')args.source=args.source.trim();if(name==='render_ui'&&typeof args.output_path==='string')args.output_path=args.output_path.trim();if(['read','write','edit'].includes(name)&&typeof args.file_path==='string')args.file_path=expand(args.file_path,base);if(['glob','grep'].includes(name))args.path=expand(typeof args.path==='string'?args.path:'.',base);if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))args.output_path=expand(typeof args.output_path==='string'&&args.output_path.trim()?args.output_path.trim():name.includes('report-renderer')?'report.html':'slides.html',base);if(name==='bash')args.workdir=expand(typeof args.workdir==='string'?args.workdir:'.',base);return args;}
-export interface HarnessContext {approvedProbeUrls?:readonly string[];registerMailReceiptReader?:(reader:(id:string)=>Promise<any>)=>void;sendMailIntent?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;deliverArtifact?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;discussionOnly?:boolean;transientReadOnly?:boolean;unattended?:boolean;automationRun?:string;toolApprovalPort?:any;toolScope?:unknown;recoveryReview?:boolean;permissions?:{store:ToolPermissions;botId:string;bindingRevision?:number};disabledSkills?:string[];skillPins?:SkillPin[];assertSkillsCurrent?:()=>void;scope?:HarnessSessionScope;onCloseFailure?:()=>void;onPrepared?:(facts:any)=>void;workspace?:string;managedCreateWorkspace?:string;signal:AbortSignal;assertCurrent:()=>Promise<void>;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean>;onTool?:(event:any)=>void;onFileEffect?:(event:any)=>void;onWorkEvidence?:(evidence:{id:string;kind:'file';path:string;operation:'write'|'edit';beforeSha256?:string|null;afterSha256?:string}|{id:string;kind:'command';exitCode:number|null})=>void;onProcess?:(process:any)=>void|Promise<void>}
+export interface HarnessContext {approvedProbeUrls?:readonly string[];deviceDiagnostics?:boolean;registerMailReceiptReader?:(reader:(id:string)=>Promise<any>)=>void;sendMailIntent?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;deliverArtifact?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;discussionOnly?:boolean;transientReadOnly?:boolean;unattended?:boolean;automationRun?:string;toolApprovalPort?:any;toolScope?:unknown;recoveryReview?:boolean;permissions?:{store:ToolPermissions;botId:string;bindingRevision?:number};disabledSkills?:string[];skillPins?:SkillPin[];assertSkillsCurrent?:()=>void;scope?:HarnessSessionScope;onCloseFailure?:()=>void;onPrepared?:(facts:any)=>void;workspace?:string;managedCreateWorkspace?:string;signal:AbortSignal;assertCurrent:()=>Promise<void>;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean>;onTool?:(event:any)=>void;onFileEffect?:(event:any)=>void;onWorkEvidence?:(evidence:{id:string;kind:'file';path:string;operation:'write'|'edit';beforeSha256?:string|null;afterSha256?:string}|{id:string;kind:'command';exitCode:number|null})=>void;onProcess?:(process:any)=>void|Promise<void>}
 /** Original first-party tool implementations and permission rules; KTeam binds actor, cwd and lifecycle. */
 export async function createHarness(input:HarnessContext){
  if(input.transientReadOnly&&!input.discussionOnly)throw new KTeamError('readonly_observation_required',403);
@@ -99,9 +99,11 @@ export async function createHarness(input:HarnessContext){
  const diagnosticKey=(command:string,base:string)=>JSON.stringify([command,base]);
  const diagnosticsFor=async(command:string,base:string)=>{
   const query=diagnosticShell(command);
+  if(query?.device&&(!input.deviceDiagnostics||input.discussionOnly||input.unattended))return;
   const modelBases=query?.modelProbeBase?configuredModelProbeBases(await core.loadConfig()):undefined;
   return query&&prepareDiagnosticShell(query,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
-   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH,modelBases);
+   !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH,modelBases,
+   path=>toolPolicy.sandbox.checkPath(path).allowed&&!core.isSensitiveToolInvocation('read',{file_path:path}));
  };
  const observationFor=(command:string,base:string,query=localTerminalObservation(command))=>{
   return query&&prepareLocalTerminalObservation(query,command,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
@@ -177,6 +179,7 @@ export async function createHarness(input:HarnessContext){
    if(scope&&!permissionEpochs.has(effective))permissionEpochs.set(effective,input.permissions!.store.revision(scope));
    if(name==='bash'){
     const command=String(normalized.command??''),query=diagnosticShell(command);
+    if(query?.device&&(!input.deviceDiagnostics||input.discussionOnly||input.unattended))return 'deny';
     const diagnostic=query&&(!(query.download||query.modelProbeBase)||!input.discussionOnly)&&inspectableTerminalRisk(core,command)?await diagnosticsFor(command,effective):undefined;
     if(diagnostic){
      for(const segment of new Set([...core.parseCommandSegments(command).segments,...diagnostic.effective]))
@@ -186,6 +189,7 @@ export async function createHarness(input:HarnessContext){
      diagnosticAdmissions.add(diagnosticKey(command,effective));
      return 'allow';
     }
+    if(query?.device)return defer(name,normalized,this.base);
     const observationQuery=!query?localTerminalObservation(command):undefined;
     const observation=observationQuery&&inspectableTerminalRisk(core,command)&&!terminalRequiresConfirmation(core,command)?observationFor(command,effective,observationQuery):undefined;
     if(observation&&observationQuery){
@@ -287,7 +291,9 @@ export async function createHarness(input:HarnessContext){
  if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))tool={...tool,permission:'write'};
  const description=integrations.tools.descriptions[name]??tool.definition.description;
  const terminalGuidance=name==='bash'&&process.platform!=='win32'?' 同一次清理已列明多项目标时，用一条 rm -rf -- 命令列出所有待删的字面路径，以一次确认处理。先用只读工具列清范围，删除后单独查验。用户说“全删”时沿用上一条已经明确的范围，不要再次文字追问、按路径拆分确认或重跑已核实删除的目标。查询公开 GitHub 元数据时，优先使用 web_fetch；需要终端时用单条 curl GET 与简单 jq，复用已返回的数据，避免嵌套 curl、脚本和重复探测。':'';
- const wrapped={...tool,definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(description||terminalGuidance?{description:(description??'')+terminalGuidance}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
+ const deviceGuidance=name==='bash'&&input.deviceDiagnostics&&process.platform==='darwin'&&process.arch==='arm64'
+  ?' 查询本机 iPhone 或 iPad 时，优先单独执行 iphone-control devices 和 iphone-control wifi list。清单列出已启用无线控制的设备及当前链路。看到 Wi-Fi 才能报告无线连接成功。已启用但仍显示 USB 时，报告当前链路和验证条件，不重复配对或安装服务。只有需要改变某台设备的配对时才申请确认，并指定具体设备。':'';
+ const wrapped={...tool,definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(description||terminalGuidance||deviceGuidance?{description:(description??'')+terminalGuidance+deviceGuidance}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
   input.signal.throwIfAborted();await guard();if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
   // Keep approved window actions on the driver's explicit window route.

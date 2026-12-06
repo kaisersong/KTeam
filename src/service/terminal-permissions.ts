@@ -1,6 +1,6 @@
 import {localTerminalObservation} from './local-terminal-observation.js';
 import {diagnosticShell} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-11';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-12';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -37,6 +37,7 @@ export function terminalConfirmation(core:any,command:string):TerminalConfirmati
  if(restrictedGit)return {reason:'这段 Git 操作需要单独确认',segment:parsed.valid?restrictedGit.segment:undefined};
  const opaqueGit=git.filter(value=>value.risk===undefined).map(value=>value.segment);
  const checks=[
+  {pattern:/\biphone-control\s+(?:wifi\s+(?:on|off)|select|setup)(?:\s|$)/,reason:'更改设备配对、连接目标或控制设置',source:inspected},
   {pattern:/(?:^|[\s/;&|=])(?:rm|rmdir|rd|unlink|shred|truncate|del|erase|Remove-Item|sudo|chmod|chown)(?:\s|$)/i,reason:'删除文件、修改权限或请求系统提权',source:inspected},
   {pattern:/\bgit\b[^;|&\n]*\b(?:push|reset|clean|restore|rebase|filter-branch)\b/,reason:'推送或改写 Git 历史',source:opaqueGit},
   {pattern:/\bgit\b[^;|&\n]*(?:\s(?:-c|--config-env|--exec-path)(?:[=\s]|$)|\b(?:config|remote|gc)\b)/,reason:'修改 Git 配置或维护仓库',source:opaqueGit},

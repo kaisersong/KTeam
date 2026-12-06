@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
+import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
@@ -11,6 +12,46 @@ import {sharedRuntime} from '../src/runtime/native.js';
 import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
 import {verifiableApprovalQuery} from '../src/service/tool-approval-policy.js';
 import {defaultToolScope} from '../src/runtime/tool-scope.js';
+
+test('private device inventory compiles the held read and never executes a substitute or pairing command',{skip:process.platform!=='darwin'||process.arch!=='arm64'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-device-diagnostic-')));
+ const oldHome=process.env.HOME;
+ try{
+  const home=join(root,'home'),workspace=join(root,'workspace'),directory=join(home,'.local','bin');
+  mkdirSync(directory,{recursive:true});mkdirSync(workspace);
+  process.env.HOME=home;
+  const binary=join(directory,'iphone-control'),marker=join(root,'unverified-ran');
+  writeFileSync(binary,'#!/bin/sh\ntouch "'+marker+'"\n',{mode:0o700});
+  const command='P='+binary+"; $P wifi --help 2>&1 | head -25; echo '=== status ==='; $P wifi status 2>&1 | head -20";
+  const plan=diagnosticShell(command);
+  assert.equal(plan?.device,true);
+  const prepared=prepareDiagnosticShell(plan!,workspace,workspace,()=>true)!;
+  assert.match(prepared.command,/"query":\["wifi","list"\]/);
+  assert.equal(prepared.touched.get(binary),'read');
+  const result=spawnSync('/bin/sh',['-c',prepared.command],{cwd:workspace,encoding:'utf8',timeout:5000});
+  assert.match(result.stdout,/本机设备工具未经核验/);
+  assert.equal(existsSync(marker),false);
+  const context={workspace,recoveryReview:true,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}};
+  const permissions=async (extra:Partial<Parameters<typeof createHarness>[0]>)=>(await createHarness({...context,...extra})).registryOptions.permissionManager;
+  const invoke=(value:string)=>({command:value,workdir:workspace});
+  const allowed=await permissions({deviceDiagnostics:true});
+  assert.equal(await allowed.check('bash',invoke(command)),'allow');
+  assert.equal(await (await permissions({})).check('bash',invoke(command)),'deny');
+  assert.equal(await (await permissions({deviceDiagnostics:true,unattended:true})).check('bash',invoke(command)),'deny');
+  assert.equal(await (await permissions({deviceDiagnostics:true,toolScope:{...defaultToolScope(),network:'off'}})).check('bash',invoke(command)),'deny');
+  for(const unsafe of ['iphone-control wifi on device-id','iphone-control wifi off device-id','iphone-control select device-id',
+   'iphone-control --socket /tmp/other.sock wifi list','iphone-control wifi list > output','iphone-control devices && touch marker']){
+   assert.equal(diagnosticShell(unsafe),undefined,unsafe);
+   assert.notEqual(await allowed.check('bash',invoke(unsafe)),'allow',unsafe);
+  }
+  rmSync(binary);
+  symlinkSync('/bin/sh',binary);
+  assert.equal(prepareDiagnosticShell(plan!,workspace,workspace,()=>true),undefined);
+ }finally{
+  if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  rmSync(root,{recursive:true,force:true});
+ }
+});
 
 test('automatic public GitHub reads require a literal GET pipeline and retain tool scope',{skip:process.platform==='win32'},async()=>{
  const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-github-query-test-')));

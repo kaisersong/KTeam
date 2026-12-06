@@ -77,6 +77,11 @@ export function parseRouting(text:string,allowed:string[]){
 }
 const reason=executionFailureCode;
 const IDLE_MAINTENANCE_MS=5000;
+function allowPrivateDeviceDiagnostics(team:TeamSettings|null,job:any,origin:any){
+ return (team?.kind==='assistant'||team?.kind==='direct')&&origin?.sender?.kind==='user'&&
+  (!job.trigger||job.trigger==='recovery')&&!job.peer&&!job.groupResponse&&!job.masterRelay&&
+  typeof origin.text==='string'&&/\b(?:iphone|ipad)\b|(?:手机|平板).{0,16}(?:配对|连接|状态)|(?:配对|连接).{0,16}(?:手机|平板)/i.test(origin.text);
+}
 
 export class TeamAutomation {
  readonly githubReads = new GitHubMemberReads();
@@ -95,7 +100,8 @@ export class TeamAutomation {
  constructor(private upstream:Upstreams,private store:TeamStore,private hostFence:number,private turn:typeof nativeTurn=nativeTurn,private coordinator?:TeamCoordinator,private localAgents?:LocalAgents,private conversations?:ConversationService,private approvals?:ToolApprovals,private decisions?:{choose:typeof systemOneChoice;judge:typeof kimJudgment},private teamRoles?:TeamRoles,routineClock=Date.now){backfillGeneratedFiles(store);store.recover();this.routines=new Routines(upstream,store,routineClock,id=>this.invalidateRoutine(id));this.assistant=new TeamAssistant(upstream,store,turn,localAgents,decisions?.choose);if(coordinator){this.inputs=new WorkInputs(upstream,store,coordinator);this.automatic=new AutomaticInputs(upstream,store,coordinator,this.inputs,input=>this.chooseMessageHandling(input),()=>{if(this.accepting&&!this.starting)void this.tick();});this.privateChats=new PrivateConversations(upstream,store,coordinator,()=>{void this.tick();},async job=>{await this.routines.guard(job);await this.handoffs?.guard(job);});this.handoffs=new WorkHandoffs(upstream,store,coordinator,this.privateChats,job=>this.routines.guard(job),id=>this.invalidateHandoffChildren(id),routineClock);approvals?.setDurableGuard(approval=>this.handoffs!.guardApproval(approval));approvals?.setPolicyScope(async approval=>{
    const job=this.store.job(approval.jobId),bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===approval.botId&&!bot.archivedAt);
    if(!job||!bot)throw new KTeamError('tool_approval_changed',409);
-   return {unattended:routineWork(job),toolScope:profile(bot).toolScope,managedCreateWorkspace:assignedManagedWorkspace(this.store,bot.id,job.roomId,profile(bot).workspace),discussionOnly:!!job.groupResponse||job.groupPlan?.mode==='work',approvedProbeUrls:requestedProbeUrls(await originalMessage(this.upstream,job.roomId,job.originId))};
+   const origin=await originalMessage(this.upstream,job.roomId,job.originId);
+   return {unattended:routineWork(job),deviceDiagnostics:allowPrivateDeviceDiagnostics(this.store.settings(job.roomId),job,origin),toolScope:profile(bot).toolScope,managedCreateWorkspace:assignedManagedWorkspace(this.store,bot.id,job.roomId,profile(bot).workspace),discussionOnly:!!job.groupResponse||job.groupPlan?.mode==='work',approvedProbeUrls:requestedProbeUrls(origin)};
   });}}
  private async chooseMessageHandling(input:Parameters<InputDecision>[0]){
   const selected=await this.decisions?.choose({state:input.facts,choices:input.choices,guard:input.guard,signal:input.signal,onRequest:input.onRequest});if(selected)return selected.chosen;
@@ -537,7 +543,7 @@ export class TeamAutomation {
     const useHarness=!attachmentFallback&&!readonlyRoutine&&!peerReview&&binding.kind==='xiaok-hosted'&&(!job.groupResponse||research)&&!continuation?.readonly&&!['followup','regenerate','assistant-notice'].includes(job.trigger);
     const workspace=useHarness?resumeWorkspace(this.store,botId,job.roomId,profile(bot).workspace,priorCwd):undefined;
     const managedCreateWorkspace=workspace?assignedManagedWorkspace(this.store,botId,job.roomId,profile(bot).workspace):undefined;
-    const harness=useHarness?await createHarness({unattended:routineWork(job),automationRun:job.originId,approvedProbeUrls:requestedProbeUrls(origin),registerMailReceiptReader:reader=>mailIntent.registerReceiptReader(reader),sendMailIntent:(name,args,execute)=>mailIntent.send(name,args,async payload=>{
+    const harness=useHarness?await createHarness({unattended:routineWork(job),automationRun:job.originId,deviceDiagnostics:allowPrivateDeviceDiagnostics(team,job,origin),approvedProbeUrls:requestedProbeUrls(origin),registerMailReceiptReader:reader=>mailIntent.registerReceiptReader(reader),sendMailIntent:(name,args,execute)=>mailIntent.send(name,args,async payload=>{
      if(name==='send_connected_mail'){
       try{await this.approvals?.assertMailExecution(job.id,payload);}
       catch(error){throw new MailNotSubmitted(error instanceof KTeamError?error.code:'tool_approval_changed');}

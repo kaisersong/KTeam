@@ -8,6 +8,7 @@ import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
 import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
+import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker} from './device-diagnostic.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -144,7 +145,7 @@ function stagesOf(command:string):Stage[]|undefined{
   }
   const executable=resolved.get(head);
   if(executable){
-   if(referenced.length!==1||!connectorQuery(executable.value,args))return;
+   if(referenced.length!==1||!(connectorQuery(executable.value,args)||deviceDiagnosticArguments(executable.value,args.map(word=>word.value))))return;
   }else{
    const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
    if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
@@ -338,12 +339,12 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 }
 
 export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
+ if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\biphone-control\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
  const publicGitHub=publicGitHubPipeline(stages);
- if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub};
- let download=false,diagnostic=false,modelRequested=false,modelProbeBase:string|undefined;
+ if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub,device:false};
+ let download=false,diagnostic=false,device=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
   if(!head||!literal(head)||head.unquotedGlob)return;
@@ -363,13 +364,14 @@ export function diagnosticShell(command:string){
   else if(name==='which'||name==='type'){if(piped||!pathLookupArguments(args))return;diagnostic=true;}
   else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
+  else if(!piped&&args.every(word=>!word.unquotedGlob)&&deviceDiagnosticArguments(name,args.map(word=>word.value))){device=true;}
   else if(connectorQuery(name,args)){diagnostic=true;}
   else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
    diagnostic ||= ['ls','file','stat','shasum'].includes(name)||['cat','grep'].includes(name)&&args.some(word=>word.value.includes('/tools/yzj-cli/'));
   }
   else return;
  }
- if(download||diagnostic||modelProbeBase)return {stages,download,modelProbeBase};
+ if(download||diagnostic||device||modelProbeBase)return {stages,download,device,modelProbeBase};
 }
 
 type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
@@ -390,7 +392,7 @@ function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
  return output.length?output:[raw];
 }
 
-export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>){
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>,permittedDevicePath=permitted){
  try{
   if(plan.modelProbeBase&&!modelProbeBases?.has(plan.modelProbeBase))return;
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
@@ -488,6 +490,13 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation='/usr/bin/plutil -extract '+quote(metadata.key)+' raw -o - '+quote(path);
    }else if(name==='true'){
     invocation='/usr/bin/true';
+   }else if(deviceDiagnosticArguments(name,args.map(word=>word.value))){
+    const path=deviceDiagnosticPath(name,home),query=deviceDiagnosticArguments(name,args.map(word=>word.value))!;
+    if(!path||!permittedDevicePath(path)||privatePath&&insideDirectory(privatePath,path)||
+       canonicalFile(path)!==path||!lstatSync(path).isFile())return;
+    touched.set(path,'read');
+    effective.push(path+' '+query.join(' '),basename(path)+' '+query.join(' '));
+    invocation=node+quote(deviceDiagnosticWorker)+' '+quote(JSON.stringify({source:path,home,query}));
    }else if(connectorQuery(name,args)){
     const path=name==='yzj-cli'?verifiedBundledYzjCliOnPath(effectivePath,base):normalize(name,base),query=connectorQuery(name,args)!;
     if(!path)return;
