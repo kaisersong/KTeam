@@ -10,7 +10,7 @@ KTeam's collaboration is built on **AIMP (Agent Intent Messaging Protocol)**. Th
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version: 0.10.8.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
+**Current version: 0.10.9.** Get the installer from [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Available for macOS on Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installer builds support auto-update; the portable build updates manually. See [Version History](#version-history) for changes.
 
 ---
 
@@ -37,6 +37,14 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 **KTeam does not yet claim full AIMP v3.2 compliance or Core-L2 certification.** A production identity root, receipt activation and complete state transitions are still unavailable. This release adds scoped effect observation and verified host receipts for typed HTML and mail paths; these do not certify every tool or replace business acceptance. The verification script `verify_v31_vectors.py` mentioned in the spec is not shipped in this repository. The v3.2 specification is the reference for incremental implementation. Standard session negotiation, Templates and FastJoin are currently unavailable; existing local discussion remains experimental.
 
 ---
+
+## What's in 0.10.9
+
+- Public GitHub API anonymous GET requests and limited JSON projections run in the isolated executor, still subject to network limits and explicit denials. A listed directory cleanup is summarized into one confirmation card for that batch only.
+- Automation can keep running within already granted permissions. Public quota and repository reads are treated as controlled reads. Scripts whose impact cannot be checked return a replan state; previously paused requests of the same kind can resume after an upgrade. Ordinary unattended file cleanup keeps a recoverable copy. Routines show their permission scope, delivery location, and pending-confirmation boundary.
+- Xiao K’s read-only device diagnostics in a user-started private task no longer need repeated confirmation for version, device list, and wireless status checks; pairing, choosing a target, and changing control settings still follow the high-risk checks.
+- When message summaries are on, system notifications describe the pending approval with a readable action, and tapping the notification opens the original confirmation card. Routine queries on a connected account avoid repeated confirmation; advancing an approval remains a separate business confirmation.
+- Known limits: structured in-group mentions and draft replies on a chosen email thread are not in this release; comprehensive handoff receipts and a general workspace recovery interface are not in this release; the status board has no scheduled refresh, no unattended commands, no separate mobile home, and no chart library; outbound actions still need approval and cannot be bypassed by voice or any other channel; fewer prompts for ordinary files apply only in allocated workspaces and the described read-only diagnostics; the limitations for local Mail and Notes, WhatsApp, and iMessage are unchanged from 0.10.8; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; Gmail one-click authorization is unchanged. The separate Mac voice-interaction verification build is not part of this official release. See the [0.10.9 release notes](release-notes/0.10.9.md).
 
 ## What's in 0.10.8
 
@@ -276,6 +284,10 @@ Never put credentials in command arguments or commit them to Git.
 Official releases are published automatically by GitHub Actions after Mac and Windows builds, cross-platform checks and artifact verification pass. Failed builds remain drafts.
 
 ## Version History
+
+### v0.10.9
+
+See the [0.10.9 release notes](release-notes/0.10.9.md) and [What's in 0.10.9](#whats-in-0109) for fewer repeated confirmations on public queries, batch cleanup, and Xiao K’s read-only device diagnostics, for automation that keeps running within already granted permissions, and for pending-approval wording in system notifications.
 
 ### v0.10.8
 
