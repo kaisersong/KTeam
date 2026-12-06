@@ -1,7 +1,7 @@
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
-import {diagnosticShell,terminalDevicePairing,terminalGitHubApiRequest} from './terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalGitHubApiRequest} from './terminal-diagnostics.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {managedFileCreation} from './managed-file-creation.js';
@@ -52,7 +52,7 @@ export class ToolApprovals{
  private async groupScope(scope:any,access:any){if(!access.directory||access.highRisk||access.riskTags.includes('sensitive-access'))return undefined;return this.directoryGroupProvider?.(scope);}
  private async assertGroup(prior:any){const actual=await this.directoryGroupProvider?.(prior);if(!actual||JSON.stringify(actual)!==JSON.stringify(prior.directoryGroupScope))throw new KTeamError('tool_approval_group_changed',409);return actual.members;}
  private durableGuard?: (approval:any)=>Promise<void>;
- private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;unattended?:boolean;deviceDiagnostics?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
+ private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;unattended?:boolean;deviceDiagnostics?:boolean;enterpriseAccountReads?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
  setPolicyScope(scope:NonNullable<ToolApprovals['policyScope']>){this.policyScope=scope;}
  private assertApprovalDevice?:(device:ApprovalDevice)=>void;
  private mailAuthority?:(id:string)=>Promise<{revision:number;verifiedAt?:number;email:string}|undefined>;
@@ -61,6 +61,14 @@ export class ToolApprovals{
  setDurableGuard(guard:(approval:any)=>Promise<void>){this.durableGuard=guard;}
  constructor(private store:TeamStore,private readonly windowApplication=computerWindowApplication,private readonly applicationSigning=computerApplicationSigning){this.permissions=new ToolPermissions(store);for(const old of store.operationsWithPrefix('tool-approval:').filter(v=>v.status==='pending'&&!v.durable))store.saveOperation({...old,status:'cancelled',reason:'host_restarted',cancelledAt:Date.now()},old.revision);}
  private access(core:any,scope:any,name:string,input:Record<string,unknown>,fresh=false){
+  if(name==='bash'&&typeof input.command==='string'&&terminalEnterpriseApproval(input.command)&&
+     !core.isSensitiveToolInvocation(name,input)){
+   const targets=enterpriseApprovalTargets(input.command);
+   const operationFacts:OperationFact[]=(targets??[]).map(target=>({kind:'unknown',target:core.redactSecrets(target).text,reason:'同意此单据并推进审批流程'}));
+   return {reason:targets?'请确认推进清单中 '+targets.length+' 条云之家审批。':'请核对本次云之家审批的目标和影响。',
+    riskTags:['enterprise-approval'],operationFacts,inspectionRequired:false,highRisk:true,canAlways:false,
+    directoryAccess:undefined,directoryAccesses:undefined,commandAccess:undefined,fileMutation:undefined};
+  }
   const batch=name==='bash'&&typeof scope.cwd==='string'&&typeof input.command==='string'&&
    !core.isSensitiveToolInvocation(name,input)?literalRemovalBatch(input.command,scope.cwd,1):undefined;
   const removalBatch=batch&&(batch.paths.length>1||batch.recursive)?removalBatchVersions(batch.paths):undefined;
@@ -443,8 +451,9 @@ export class ToolApprovals{
     await this.durableGuard(row);
     const context=await this.policyScope?.(row);
     const reviewable=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
+    const diagnostic=row.toolName==='bash'&&typeof row.input?.command==='string'?diagnosticShell(row.input.command):undefined;
     const potentiallyDeferred=row.toolName==='bash'&&typeof row.input?.command==='string'&&
-     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnosticShell(row.input.command)?.device||!!terminalDevicePairing(row.input.command));
+     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnostic?.device||diagnostic?.enterprise||!!terminalDevicePairing(row.input.command)||terminalEnterpriseApproval(row.input.command));
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;

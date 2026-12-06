@@ -46,3 +46,10 @@ test('notification previews explain the approved operation without exposing shel
  assert.equal(approvalNotificationPreview({toolName:'toString',display:'{}'}),'有一项工具操作需要你批准');
  assert.equal(approvalNotificationPreview({toolName:'bash',display:'invalid'}),'有一项工具操作需要你批准');
 });
+
+test('enterprise approval notices describe the business action without showing document identifiers',()=>{
+ const approval={toolName:'bash',display:JSON.stringify({command:'yzj-cli approval flow approve --form-inst-id private-record'}),
+  riskTags:['enterprise-approval'],operationFacts:[{kind:'unknown'},{kind:'unknown'}]};
+ assert.equal(approvalNotificationPreview(approval),'请求推进 2 条云之家审批，待你批准');
+ assert.equal(approvalNotificationPreview({...approval,operationFacts:[]}),'请求推进云之家审批，待你批准');
+});

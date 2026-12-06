@@ -9,6 +9,7 @@ import {scanShell,type Token,type Word} from './shell-words.js';
 import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
+import {yzjAccountRead} from './yzj-cli-reads.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -38,7 +39,11 @@ function connectorQuery(name:string,args:Word[]){
  if(values.length===1&&['--version','--help','whoami'].includes(values[0]!))return values;
  if(values.length>=2&&values.length<=4&&values.at(-1)==='--help'&&connectorHelpGroups.has(values[0]!)&&
     values.slice(1,-1).every(value=>/^[a-z][a-z0-9.-]{0,31}$/.test(value)))return values;
- if(recentGroupsQuery(values))return values;
+ if(recentGroupsQuery(values)||yzjAccountRead(values,jqProjection))return values;
+}
+function approvalCommand(name:string,args:readonly string[]){
+ return (name==='yzj-cli'||isAbsolute(name)&&basename(name)==='yzj-cli')&&
+  args[0]==='approval'&&args[1]==='flow'&&args[2]==='approve'&&!args.includes('--help');
 }
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
 function pathLookupArguments(args:Word[]){
@@ -147,7 +152,7 @@ function stagesOf(command:string):Stage[]|undefined{
   if(executable){
    const values=args.map(word=>word.value);
    if(referenced.length!==1||!(connectorQuery(executable.value,args)||deviceDiagnosticArguments(executable.value,values)||
-      deviceWifiChange(executable.value,values)))return;
+      deviceWifiChange(executable.value,values)||approvalCommand(executable.value,values)))return;
   }else{
    const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
    if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
@@ -167,6 +172,38 @@ export function terminalDevicePairing(command:string){
   const change=deviceWifiChange(name!.value,args.map(word=>word.value));
   if(change)return {...change,target:stages.length===1&&!redirect&&words.every(word=>literal(word)&&!word.unquotedGlob)?change.target:undefined};
  }
+}
+
+/** Describes literal targets on an approval card. The command still requires approval. */
+export function enterpriseApprovalTargets(command:string):string[]|undefined{
+ if(!/\byzj-cli\b/.test(command))return;
+ const stages=stagesOf(command);
+ if(!stages?.length)return;
+ const managedPath=resolve(getConfigDir(),'tools','yzj-cli',process.platform+'-'+process.arch,'yzj-cli');
+ const targets=new Set<string>();
+ for(const {words,redirect,next} of stages){
+  const [name,...args]=words.map(word=>word.value);
+  if(!name||(name!=='yzj-cli'&&name!==managedPath)||!approvalCommand(name,args)||redirect||next&&next!=='&&'||
+     words.some(word=>!literal(word)||word.unquotedGlob))return;
+  const flags=new Map<string,string>();
+  let confirmed=false;
+  for(let i=3;i<args.length;i++){
+   const flag=args[i]!;
+   if(flag==='--yes'&&!confirmed){confirmed=true;continue;}
+   const value=args[++i];
+   if(!value||flags.has(flag)||!['--form-def-id','--form-inst-id','--flow-inst-id','--remark'].includes(flag)||
+      (flag==='--remark'?value.length>256||value.startsWith('-'):!/^[\w.][\w.:-]{0,127}$/.test(value)))return;
+   flags.set(flag,value);
+  }
+  const target=flags.get('--form-inst-id');
+  if(!confirmed||!target||!flags.has('--form-def-id')||!flags.has('--flow-inst-id')||targets.has(target))return;
+  targets.add(target);
+ }
+ return [...targets];
+}
+
+export function terminalEnterpriseApproval(command:string){
+ return /\byzj-cli\b/.test(command)&&/\bapproval[ \t]+flow[ \t]+approve\b/.test(command);
 }
 
 function downloadOptions(words:Word[]){
@@ -357,8 +394,8 @@ export function diagnosticShell(command:string){
  const stages=stagesOf(command);
  if(!stages)return;
  const publicGitHub=publicGitHubPipeline(stages);
- if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub,device:false};
- let download=false,diagnostic=false,device=false,modelRequested=false,modelProbeBase:string|undefined;
+ if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub,device:false,enterprise:false};
+ let download=false,diagnostic=false,device=false,enterprise=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
   if(!head||!literal(head)||head.unquotedGlob)return;
@@ -379,13 +416,17 @@ export function diagnosticShell(command:string){
   else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
   else if(!piped&&args.every(word=>!word.unquotedGlob)&&deviceDiagnosticArguments(name,args.map(word=>word.value))){device=true;}
-  else if(connectorQuery(name,args)){diagnostic=true;}
+  else if(!piped&&args.every(word=>!word.unquotedGlob)&&connectorQuery(name,args)){
+   diagnostic=true;
+   enterprise ||= yzjAccountRead(args.map(word=>word.value),jqProjection);
+  }
   else if(Object.hasOwn(commands,name)&&metadataArguments(name,args,piped)){
    diagnostic ||= ['ls','file','stat','shasum'].includes(name)||['cat','grep'].includes(name)&&args.some(word=>word.value.includes('/tools/yzj-cli/'));
   }
   else return;
  }
- if(download||diagnostic||device||modelProbeBase)return {stages,download,device,modelProbeBase};
+ if(enterprise&&(download||modelProbeBase))return;
+ if(download||diagnostic||device||modelProbeBase)return {stages,download,device,enterprise,modelProbeBase};
 }
 
 type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
@@ -532,8 +573,9 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      if(!requirement)return;
      execFileSync('/usr/bin/codesign',['--verify','--strict','-R='+requirement,path],{stdio:'ignore',timeout:3500});
      touched.set(path,'read');
-     effective.push(path+' '+query.join(' '));
-     const usesAccount=query[0]==='whoami'||recentGroupsQuery(query);
+     const normalizedArgs=query.map(quote).join(' ');
+     effective.push(quote(path)+' '+normalizedArgs,'yzj-cli '+normalizedArgs);
+     const usesAccount=query[0]==='whoami'||recentGroupsQuery(query)||yzjAccountRead(query,jqProjection);
      invocation=node+quote(signedCliDiagnosticWorker)+' '+quote(JSON.stringify({source:path,requirement,query,home:usesAccount?home:undefined}));
     }
    }else{

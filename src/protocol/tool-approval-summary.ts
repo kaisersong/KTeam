@@ -129,6 +129,8 @@ export interface ApprovalPreview {
 }
 function terminalApprovalPreview(approval:ApprovalPreview,summary:string):string{
  const facts=approval.operationFacts??[];
+ if(approval.riskTags?.includes('enterprise-approval'))
+  return facts.length?'推进 '+facts.length+' 条云之家审批':'推进云之家审批';
  if(facts.some(fact=>fact.kind==='delete'))return '通过终端删除或清空文件';
  const writesFile=facts.some(fact=>fact.kind==='overwrite');
  if(approval.reason?.startsWith('网络请求携带写入方法或上传内容'))return '通过终端发送网络请求（可能写入或上传）';
