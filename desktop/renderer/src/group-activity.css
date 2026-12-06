@@ -33,12 +33,14 @@
  isolation: isolate;
  display: grid;
  grid-auto-flow: column;
- grid-auto-columns: max-content;
+ grid-template-columns: repeat(var(--actors-wide), minmax(28px, 1fr)) auto;
+ grid-template-rows: 47px;
  align-items: end;
  justify-content: center;
- column-gap: clamp(4px, 3cqi, 15px);
+ column-gap: clamp(3px, 1.3cqi, 10px);
  padding-inline: 4px;
- max-width: 100%;
+ width: min(100%, 330px);
+ overflow: clip;
 }
 .group-activity-rail::before {
  content: '';
@@ -46,16 +48,18 @@
  z-index: -1;
  inset-inline: 0;
  bottom: 1px;
- height: 3px;
+ height: 4px;
  border-radius: 50%;
  background: color-mix(in srgb, var(--border-subtle, var(--line)) 70%, transparent);
+ opacity: .8;
 }
 .group-activity-actor {
  display: grid;
  width: 28px;
- grid-template-rows: 17px 28px;
+ grid-template-rows: 16px 30px;
  grid-row: 1;
  justify-items: center;
+ justify-self: center;
  align-items: center;
  position: relative;
 }
@@ -63,11 +67,31 @@
  grid-row: 2;
  display: grid;
  place-items: center;
+ position: relative;
  transform-origin: 50% 90%;
 }
 .group-activity-face .avatar {
  width: 28px;
  height: 28px;
+}
+/* The shared front portraits use the same visor and eye coordinates in every Bot family. */
+.group-activity-lids {
+ position: absolute;
+ inset: 50% 32% 32%;
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ padding-inline: 2%;
+ background: #26372f;
+ pointer-events: none;
+}
+.group-activity-lids::before,
+.group-activity-lids::after {
+ content: '';
+ width: 33%;
+ height: 1px;
+ border-radius: 1px;
+ background: #fffdf0;
 }
 .group-activity-sign,
 .group-activity-pop,
@@ -82,7 +106,8 @@
 .group-activity-actor[data-kind='idle'] .group-activity-sign {
  font-size: 9px;
  font-style: italic;
- letter-spacing: 0.04em;
+ letter-spacing: 0.08em;
+ margin-inline-start: 7px;
 }
 .group-activity-actor[data-kind='attention'] .group-activity-sign {
  color: var(--text-primary);
@@ -120,6 +145,8 @@
  background: linear-gradient(to right, currentColor 45%, transparent 45%) repeat-x left bottom 8px / 5px 1px;
 }
 .group-activity-more {
+ grid-column: -2;
+ grid-row: 1;
  align-self: end;
  margin-bottom: 4px;
  font-size: 10px;
@@ -133,16 +160,9 @@
  display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
- .group-activity-face[data-moving] {
-  animation: group-activity-gesture 380ms ease-out both;
- }
  .group-activity-pop {
   animation: group-activity-pop 340ms ease-out both;
  }
-}
-@keyframes group-activity-gesture {
- 0%, 100% { transform: none; }
- 35% { transform: translateY(-2px) rotate(-5deg); }
 }
 @keyframes group-activity-pop {
  0% { opacity: .5; transform: translateY(2px) scale(.84); }
@@ -151,6 +171,7 @@
 }
 @container group-activity (width < 213px) {
  .group-activity-rail {
+  grid-template-columns: repeat(var(--actors-narrow), minmax(28px, 1fr)) auto;
   column-gap: 5px;
  }
  .group-activity-actor:nth-child(n+4),
@@ -167,14 +188,16 @@
 }
 @container group-activity (width < 134px) {
  .group-activity-rail {
+  --activity-motion: 0;
+  grid-template-columns: repeat(var(--actors-narrow), 20px);
+  grid-template-rows: 22px;
   column-gap: 0;
  }
  .group-activity-actor {
   grid-template-rows: 21px;
   width: 20px;
  }
- .group-activity-actor .group-activity-face,
- .group-activity-actor .group-activity-face[data-moving] {
+ .group-activity-actor .group-activity-face {
   grid-row: 1;
   animation: none;
  }
@@ -194,6 +217,9 @@
  }
 }
 @container group-activity (width < 68px) {
+ .group-activity-rail {
+  grid-template-columns: repeat(2, 20px);
+ }
  .group-activity-actor:nth-child(n+3) {
   display: none;
  }

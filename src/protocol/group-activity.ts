@@ -8,7 +8,7 @@ export const activityCues = {
  'web-fetch':{symbol:'📄↓',label:'读取网页',pose:'down'},
  model:{symbol:'💭',label:'正在处理模型请求',pose:'up'},
  busy:{symbol:'⋯',label:'正在工作',pose:'front'},
- idle:{symbol:'zzz',label:'当前群组空闲',pose:'down'},
+ idle:{symbol:'zzz',label:'当前群组空闲',pose:'front'},
  attention:{symbol:'!',label:'等待确认或处理',pose:'front'},
  unknown:{symbol:'?',label:'状态待确认',pose:'front'},
  offline:{symbol:'–',label:'连接不可用',pose:'front'},
