@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
@@ -385,6 +385,50 @@ test('recent groups uses the managed CLI read path and accepts only bounded pagi
   command.replace('recent','recent --limit -1'),
   command.replace('recent','recent --page'),
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
+});
+
+test('an account lookup uses the signed connector path and excludes writes or account overrides',{skip:process.platform==='win32'},async()=>{
+ const exact="Y=/Users/fixture/.kteam/runtime/tools/yzj-cli/darwin-arm64/yzj-cli; $Y approval flow list --type todo --limit 50 2>&1 | head -120";
+ assert.equal(diagnosticShell(exact)?.enterprise,true);
+ for(const command of [
+  'yzj-cli approval flow list --type myflow --page 2 --start 2026-12-01',
+  "yzj-cli approval flow get --form-def-id definition --form-inst-id record --jq '.data.formStatus'",
+  'yzj-cli contact user search --keyword 测试',
+  'yzj-cli doc get --id doc-1',
+  'yzj-cli chat message list --group-id group-1 --limit 20',
+ ])assert.equal(diagnosticShell(command)?.enterprise,true,command);
+ for(const command of [
+  exact.replace('--type todo','--endpoint https://fixture.invalid'),exact.replace('--type todo','--profile alternate'),
+  exact.replace('--limit 50','--limit 1000'),exact.replace('--limit 50','--debug'),
+  exact.replace('--limit 50',"--jq 'include \"private\"; .'"),
+  exact.replace('--limit 50','--output private.json'),exact+'; rm draft',
+  "yzj-cli approval flow list --jq 'env'",
+  'yzj-cli approval flow get --form-def-id definition',
+  'yzj-cli im message send --group-id group-1',
+ ])assert.equal(diagnosticShell(command)?.enterprise,undefined,command);
+ const approve=(id:string)=>'yzj-cli approval flow approve --form-def-id def --form-inst-id '+id+' --flow-inst-id flow-'+id+' --yes';
+ const batch=approve('one')+' && '+approve('two');
+ assert.deepEqual(enterpriseApprovalTargets(batch),['one','two']);
+ assert.equal(enterpriseApprovalTargets(approve('one')+' && '+approve('one')),undefined);
+ assert.equal(enterpriseApprovalTargets(batch+'; rm draft'),undefined);
+ assert.equal(enterpriseApprovalTargets(batch+' --profile alternate'),undefined);
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-enterprise-policy-')));
+ try{
+  const context={workspace,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}};
+  const check=async(extra:Partial<Parameters<typeof createHarness>[0]>,command:string)=>
+   (await createHarness({...context,...extra})).registryOptions.permissionManager.check('bash',{command,workdir:workspace});
+  assert.equal(await check({},exact),'deny');
+  assert.equal(await check({enterpriseAccountReads:true,discussionOnly:true},exact),'deny');
+  assert.equal(await check({enterpriseAccountReads:true},batch),'prompt');
+  assert.equal(await check({enterpriseAccountReads:true,unattended:true},batch),'deny');
+  const mixed=exact.split(' 2>&1')[0]+String.raw` 2>/dev/null | jq -r '.data.list[] | [.createTime, .creatorName] | @tsv' | sort -n | awk '{cmd="date -r "int($1/1000); cmd|getline d; close(cmd); print d}'`;
+  assert.equal(diagnosticShell(mixed),undefined);
+  const permission=(await createHarness({...context,enterpriseAccountReads:true})).registryOptions.permissionManager;
+  const inputs={command:mixed,workdir:workspace};
+  assert.equal(await permission.check('bash',inputs),'deny');
+  assert.match(permission.denialMessage('bash',inputs)??'',/max_chars/);
+  assert.equal(diagnosticShell("yzj-cli approval flow list --jq '[.data.list[] | [.createTime,.creatorName,.title]]'")?.enterprise,true);
+ }finally{rmSync(workspace,{recursive:true,force:true});}
 });
 
 test('PATH diagnostics only expose the effective PATH through a scoped pipeline',{skip:process.platform==='win32'},async()=>{

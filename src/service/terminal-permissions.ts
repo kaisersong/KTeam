@@ -1,6 +1,6 @@
 import {localTerminalObservation} from './local-terminal-observation.js';
-import {diagnosticShell,terminalDevicePairing} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-13';
+import {diagnosticShell,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-15';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -26,6 +26,7 @@ export function terminalConfirmation(core:any,command:string):TerminalConfirmati
  // Actual destructive operations below and core hard denies still require confirmation.
  if(!command.trim()||command.length>65536||command.includes('\0'))return {reason:'命令内容无法安全核对'};
  const parsed=core.parseCommandSegments(command),segments:string[]=parsed.segments;
+ if(terminalEnterpriseApproval(command)&&!diagnosticShell(command))return {reason:'推进云之家审批流程',segment:parsed.valid?segments.find(value=>/\bapproval\s+flow\s+approve\b/.test(value)):undefined};
  if(terminalDevicePairing(command))return {reason:'更改指定设备的无线配对',segment:parsed.valid?segments.find(value=>/\bwifi\s+(?:on|off)\b/.test(value)):undefined};
  if(classification.level!=='safe'&&!(classification.level==='warn'&&genericInterpreterWarnings.has(classification.reason))){
   const segment=parsed.valid?segments.find(value=>core.classifyBashCommand(value).reason===classification.reason):undefined;
