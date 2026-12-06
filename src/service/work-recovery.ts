@@ -213,7 +213,7 @@ export class WorkRecovery {
   const candidates=replies.filter(job=>{
    const failure=executionFailure(job),reply=job.groupResponse;
    const age=Date.now()-Date.parse(job.finishedAt??'');
-   return job.state==='blocked'&&!job.groupReplyFormatRetry&&!job.stopResultUnknown
+   return job.state==='blocked'&&!reply?.researchClosure&&!job.groupReplyFormatRetry&&!job.stopResultUnknown
     &&failure?.code==='model_response_protocol_invalid'&&failure.phase==='model'&&failure.evidence==='captured'
     &&age>=5000&&age<=86400000&&reply.mode!=='research'&&!reply.planningBlocked&&job.activeBotId===reply.botId
     &&source.groupPlan?.members.includes(reply.botId)&&!job.results?.length&&!job.toolTrace?.length
