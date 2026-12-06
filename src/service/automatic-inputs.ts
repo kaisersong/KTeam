@@ -39,23 +39,29 @@ export class AutomaticInputs {
   if(!settings||!hosted||settings.delivery==='external-agent'){this.store.completeSubmission(id,messageId,false);return;}
   if(this.store.operation('codex-dispatch:'+id)){this.store.completeSubmission(id,messageId,true);return;}
   // Only an authenticated, explicitly linked reply can interrupt a pilot run.
-  const linked=typeof message.replyToMessageId==='string'?this.store.job('job-'+message.replyToMessageId):null;
   const stop=/^(?:算了|先别发|别发了|停止|取消)[。！!\s]*$/.test(message.text);
   const narrow=/^(?:只查|只核对|只比较|只看)\s*\S/.test(message.text);
+  const keep=/^继续[。！!\s]*$/.test(message.text);
+  const quoted=(stop||narrow||keep)&&typeof message.replyToMessageId==='string'?this.store.job('job-'+message.replyToMessageId):undefined;
+  const linked=quoted?.stagedDelivery&&quoted.roomId===roomId?this.store.latestStagedJob(roomId,quoted.id):undefined;
   const fence=linked?'staged-interrupt:'+linked.id:'';
   const existing=linked?this.store.operation(fence):undefined;
   const activeLinked=linked&&['queued','routing','running'].includes(linked.state);
-  if(linked?.stagedDelivery&&linked.roomId===roomId&&(activeLinked||existing||linked.groupPlan?.discussionQueued&&this.store.stagedActiveJobs(linked.id).length>0)&&/^继续[。！!\s]*$/.test(message.text)){
+  if(linked?.stagedDelivery&&linked.roomId===roomId&&(activeLinked||existing||linked.groupPlan?.discussionQueued&&this.store.stagedActiveJobs(linked.id).length>0)&&keep){
    this.store.completeSubmission(id,messageId,false,{id:key,roomId,envelopeId:id,messageId,bodyHash:hash(message.text),
     status:'applied',chosen:existing?'scope_change_held':'continue',targets:[{jobId:linked.id}],createdAt:Date.now()});
    return;
   }
   if(this.interruptStaged&&linked?.stagedDelivery&&linked.roomId===roomId&&(stop||narrow)&&
-     (existing?.messageId===messageId||['queued','routing','running','waiting','stopping'].includes(linked.state)||
+     (existing||['queued','routing','running','waiting','stopping'].includes(linked.state)||
        linked.groupPlan?.discussionQueued&&this.store.stagedActiveJobs(linked.id).length>0)){
    if(!existing)this.store.saveOperation({id:fence,roomId,jobId:linked.id,messageId,status:'fenced',kind:stop?'stop':'narrow',
     beforeExecution:!linked.task&&!linked.executionScope&&!linked.harness&&!linked.groupPlan?.discussionQueued&&
       !linked.results?.length&&!linked.toolTrace?.length&&['queued','routing'].includes(linked.state)},0);
+   else if(existing.messageId!==messageId){
+    // A second correction before a replacement is committed must fence the first request's pending resume.
+    this.store.saveOperation({...existing,kind:stop?'stop':existing.kind,beforeExecution:false},existing.revision);
+   }
    await this.interruptStaged(roomId,linked.id);
    const receipt=this.store.operation(fence);
    // A narrowed request may start automatically only when the old run never dispatched work.

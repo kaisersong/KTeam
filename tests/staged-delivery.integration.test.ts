@@ -142,6 +142,20 @@ test('desktop observes verified partial results before the final answer, preserv
   const frozen=await until(async()=>(await projection(pilot.roomId)).find((j:any)=>j.originId===live.messageId&&j.state==='stopped'));
   assert.equal(frozen.results.length,0);assert.equal(frozen.stagedInterruption,'narrow');
   assert(!(await projection(pilot.roomId)).some((j:any)=>j.originId===held.messageId));
+  await api.pauseAll();
+  const finalCount=requests;
+  const original=await api.send({roomId:pilot.roomId,text:'核对 A、B 和 C。'});
+  const revised=await api.send({roomId:pilot.roomId,text:'只查 A 和 B。',replyToMessageId:original.messageId});
+  const last=await api.send({roomId:pilot.roomId,text:'只查 A。',replyToMessageId:original.messageId});
+  assert.equal((await projection(pilot.roomId)).find((j:any)=>j.originId===revised.messageId).state,'stopped');
+  assert.equal((await projection(pilot.roomId)).find((j:any)=>j.originId===last.messageId).state,'queued');
+  await api.send({roomId:pilot.roomId,text:'算了',replyToMessageId:original.messageId});
+  assert.equal((await projection(pilot.roomId)).find((j:any)=>j.originId===last.messageId).state,'stopped');
+  const concurrent=await api.send({roomId:pilot.roomId,text:'比较 A 和 B。'});
+  await Promise.all(['只查 A。','停止'].map(text=>api.send({roomId:pilot.roomId,text,replyToMessageId:concurrent.messageId})));
+  assert(!(await projection(pilot.roomId)).some((j:any)=>['queued','running','routing'].includes(j.state)));
+  await api.resumeAll();
+  assert.equal(requests,finalCount);
   const evidenceStore=new TeamStore(root);
   try{
    const source=new ConversationService(root,f.upstream,evidenceStore);

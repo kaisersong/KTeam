@@ -151,6 +151,14 @@ export class TeamStore {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
  job(id:string):any{const row=this.db.prepare('SELECT value_json FROM team_jobs WHERE id=?').get(id);return row?JSON.parse(String(row.value_json)):null;}
+ /** Follow only confirmed, same-room replacements of this exact quoted job. */
+ latestStagedJob(roomId:string,jobId:string){
+  const row=this.db.prepare(`WITH RECURSIVE chain(id) AS (
+   SELECT id FROM team_jobs WHERE id=? AND room_id=?
+   UNION SELECT j.id FROM team_jobs j JOIN chain c ON json_extract(j.value_json,'$.stagedPriorJobId')=c.id WHERE j.room_id=?
+  ) SELECT j.value_json FROM chain c JOIN team_jobs j ON j.id=c.id ORDER BY j.rowid DESC LIMIT 1`).get(jobId,roomId,roomId);
+  return row?JSON.parse(String(row.value_json)):undefined;
+ }
  stagedActiveJobs(rootId:string):any[]{
   return this.db.prepare(`SELECT value_json FROM team_jobs WHERE state IN ('queued','held','routing','running','waiting','stopping')
    AND (id=? OR json_extract(value_json,'$.groupResponse.sourceJobId')=? OR json_extract(value_json,'$.peer.rootJobId')=? OR json_extract(value_json,'$.masterRelay.rootJobId')=?)`)
@@ -197,7 +205,7 @@ export class TeamStore {
     if(handling?.chosen==='narrowed'){
      const prior=this.job(handling.targets[0].jobId),job=this.job(jobId);
      if(!prior?.stagedDelivery||prior.roomId!==job.roomId)throw new KTeamError('work_input_source_changed',409);
-     job.stagedPriorJobId=prior.id;this.save(job);
+     job.stagedPriorJobId=prior.id;job.stagedDelivery=true;this.save(job);
     }
    }
    this.db.prepare("UPDATE team_outbox SET state='sent',origin_id=?,envelope_json=NULL WHERE id=?").run(originId,id);
