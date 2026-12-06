@@ -2,21 +2,19 @@ import {attachmentMessageView} from '../../../src/protocol/message-attachments';
 import type {Message} from './api';
 import {showGeneratedFile} from './artifact-viewer';
 
-const controlText:Record<string,string>={
- stop:'已停止这次回复。可以回复「继续」接着做，也可以直接问新问题。',
- stop_requested:'已收到停止请求。仍有执行结果待核对，可以直接问新问题。',
- continue:'还在处理原来的请求，完成后会在这里回复。',
- resumed:'已接着处理原来的请求，完成后会在这里回复。',
- narrowed:'已按你刚说的范围重新开始。',
- scope_change_held:'已停止按原范围派发。请另发一条消息说明接下来要查什么。',
- review:'这项工作需要先核对执行记录。你可以查看工作详情，或直接问新问题。',
- paused:'团队工作已暂停。恢复团队后，可以再发「继续」。',
- superseded:'会话已有更新的任务。请另发一条消息说明要继续哪项工作。',
- finished:'这项工作已经结束。需要补充什么，可以直接告诉我。',
+const controlLabels:Record<string,string>={
+ stop:'已停止',
+ stop_requested:'停止结果待确认',
+ narrowed:'已调整范围',
+ scope_change_held:'请重新说明要查的范围',
+ review:'需核对执行结果',
+ paused:'团队已暂停',
+ superseded:'请说明要继续哪项任务',
+ finished:'任务已结束',
 };
-export function StagedControlReceipt({status}:{status?:string}){
- const text=status&&controlText[status];
- return text?<div className="staged-work" role="status">{text}</div>:null;
+
+export function stagedControlLabel(status?:string){
+ return status?controlLabels[status]:undefined;
 }
 
 export function StagedWork({jobs,message,library,onReply,onSource}:{jobs:any[];message:Message;library:any[];onReply:()=>void;onSource:(messageId:string)=>void}){
@@ -40,11 +38,9 @@ export function StagedWork({jobs,message,library,onReply,onSource}:{jobs:any[];m
   const artifact=source.generatedFiles?.find((item:any)=>item.id===finding.toolCallId&&item.botId===finding.botId);
   if(artifact)content=<button className="text-button" onClick={()=>void showGeneratedFile({roomId:job.roomId,toolCallId:artifact.id})}>查看阶段产物 · {artifact.file.name}</button>;
  }
- const interrupted=job.stagedInterruption==='narrow'?
-  '已收到范围更改，原范围停止派发。已开始的工作请在执行记录中核对。':
-  job.stagedInterruption==='stop'?'已收到停止请求，执行记录保留已开始的操作。':undefined;
- const status=interrupted??(job.reason==='staged_routing_not_started'?'分派超时，任务未启动。可以点名负责成员继续。':
-  job.state==='queued'?'消息已送达，等待分派':job.state==='routing'?'正在分派成员':undefined);
+ const interrupted=!!job.stagedInterruption;
+ const status=interrupted?undefined:job.reason==='staged_routing_not_started'?'分派超时，任务未启动。可以点名负责成员继续。':
+  job.state==='queued'?'消息已送达，等待分派':job.state==='routing'?'正在分派成员':undefined;
  if(!content&&!status)return null;
  return <div className="staged-work" role="status">{status&&<span>{status}</span>}{content}
   {content&&active&&!interrupted&&<button className="text-button" onClick={onReply}>纠正这项工作</button>}</div>;
