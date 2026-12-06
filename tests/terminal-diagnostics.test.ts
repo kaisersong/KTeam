@@ -26,6 +26,7 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
   assert.equal(verifiableApprovalQuery(core,'bash',invocation),true);
   assert.equal(await policy(`curl --request GET -fsS "${url.replace('/releases/latest','/commits?per_page=5&page=2')}" | jq -r '.[].sha' | head -n 2`),'allow');
   assert.equal(await policy(String.raw`curl -s 'https://api.github.com/users/example/repos?per_page=20&sort=pushed' | jq -r '.[] | "\(.name)\t\(.pushed_at)"' | head -n 3`),'allow');
+  assert.equal(await policy("curl -s '"+url+"?per_page=1' | jq -r '.[0].body' | head -40"),'allow');
   const plan=diagnosticShell(command)!;
   const prepared=prepareDiagnosticShell(plan,workspace,workspace,()=>true)!;
   assert.deepEqual([...prepared.touched],[[home,'read']]);

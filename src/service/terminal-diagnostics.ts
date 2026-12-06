@@ -244,8 +244,12 @@ function publicGitHubPipeline(stages:Stage[]){
    jq={filter,raw};
   }else if(name==='head'&&!head){
    const [unit,limit,...extra]=args;
-   if((unit!=='-c'&&unit!=='-n')||!limit||!/^(?:0|[1-9]\d{0,4})$/.test(limit)||extra.length)return;
-   head={unit,limit:Number(limit)};
+   if(!args.length)head={unit:'-n',limit:10};
+   else if(args.length===1&&/^-\d{1,5}$/.test(unit!))head={unit:'-n',limit:Number(unit!.slice(1))};
+   else{
+    if((unit!=='-c'&&unit!=='-n')||!limit||!/^(?:0|[1-9]\d{0,4})$/.test(limit)||extra.length)return;
+    head={unit,limit:Number(limit)};
+   }
   }else return;
  }
  return {start,options:{...options,jq,head}};
