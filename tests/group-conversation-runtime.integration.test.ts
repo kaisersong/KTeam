@@ -164,6 +164,32 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    const answer=(await f.upstream.conversationMessage(roomId,closure.results[0].messageId)).message as any;
    assert.match(answer.text,/^COORDINATOR_CLOSURE/);
    assert.equal(store.jobs(roomId).filter(job=>job.originId===partialOrigin&&job.groupResponse?.researchClosure).length,1);
+   const agreementId='msg_'+createHash('sha256').update('review-agreement-after-timeout').digest('hex').slice(0,32);
+   const agreement=await new CollaborationService(f.upstream).send({aimp:'1.0',id:agreementId,room_id:roomId,thread_id:'natural',
+    from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'赞同'});
+   const agreementJob='job-'+agreement.messageId;
+   store.enqueue(agreementJob,roomId,String(agreement.messageId));
+   const interrupted=store.job(agreementJob);
+   Object.assign(interrupted,{state:'blocked',reason:'execution_timeout',groupPlanPending:true,
+    failure:{code:'execution_timeout',phase:'routing',evidence:'captured',botId:ids[0]}});
+   store.save(interrupted);
+   const preserved=JSON.stringify(interrupted),replyDeadline=Date.now()+6000;
+   let acknowledged:any;
+   while(Date.now()<replyDeadline){
+    await automation.tick();
+    acknowledged=store.jobs(roomId).find(job=>job.originId===agreement.messageId&&job.groupResponse?.researchAgreement);
+    if(acknowledged?.state==='delivered')break;
+    await new Promise(r=>setTimeout(r,20));
+   }
+   assert.equal(acknowledged?.state,'delivered',JSON.stringify({acknowledged,errors}));
+   assert.equal(acknowledged.calls,0);
+   assert.equal(acknowledged.toolTrace?.length??0,0);
+   assert.equal(JSON.stringify(store.job(interrupted.id)),preserved);
+   const reply=(await f.upstream.conversationMessage(roomId,acknowledged.results[0].messageId)).message as any;
+   assert.match(reply.text,/已记录你认可/);
+   await automation.tick();
+   assert.equal(store.jobs(roomId).filter(job=>job.originId===agreement.messageId&&job.groupResponse?.researchAgreement).length,1);
+
    assert.deepEqual(errors,[]);
   }
   const mention=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+'9'.repeat(32),room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:['agent://kteam.local/'+ids[0]],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'MENTION_REPAIR'});store.enqueue('mentioned-format-failure',roomId,String(mention.messageId));const mentioned=store.job('mentioned-format-failure');Object.assign(mentioned,{state:'blocked',groupPlanPending:true,reason:'group_plan_invalid',failure:{code:'group_plan_invalid',phase:'routing',evidence:'captured'}});store.save(mentioned);const mentionedSnapshot=JSON.stringify(mentioned);
