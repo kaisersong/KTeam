@@ -19,9 +19,13 @@ export function StagedControlReceipt({status}:{status?:string}){
  return text?<div className="staged-work" role="status">{text}</div>:null;
 }
 
-export function StagedWork({active,job,message,library,onReply,onSource}:{active:boolean;job:any;message:Message;library:any[];onReply:()=>void;onSource:(messageId:string)=>void}){
+export function StagedWork({jobs,message,library,onReply,onSource}:{jobs:any[];message:Message;library:any[];onReply:()=>void;onSource:(messageId:string)=>void}){
+ const job=jobs[0];
  if(!job?.stagedDelivery||job.roomId!==message.roomId||job.originId!==message.messageId||message.sender.kind!=='user')return null;
- const finding=job.firstFinding;
+ const active=['routing','running','waiting','queued'].includes(job.state);
+ // Recovery keeps the original message and its verified artifact receipts.
+ const source=jobs.find(candidate=>candidate.firstFinding?.sourceId===message.messageId);
+ const finding=source?.firstFinding;
  let content;
  if(finding?.sourceId===message.messageId&&finding.kind==='attachment_comparison'){
   const items=attachmentMessageView(message)?.attachments;
@@ -33,7 +37,7 @@ export function StagedWork({active,job,message,library,onReply,onSource}:{active
  }else if(finding?.sourceId===message.messageId&&finding.kind==='public_research'){
   content=<button className="text-button" onClick={()=>onSource(finding.messageId)}>查看首份已交付的查证结果</button>;
  }else if(finding?.sourceId===message.messageId&&finding.kind==='rendered_file'){
-  const artifact=job.generatedFiles?.find((item:any)=>item.id===finding.toolCallId&&item.botId===finding.botId);
+  const artifact=source.generatedFiles?.find((item:any)=>item.id===finding.toolCallId&&item.botId===finding.botId);
   if(artifact)content=<button className="text-button" onClick={()=>void showGeneratedFile({roomId:job.roomId,toolCallId:artifact.id})}>查看阶段产物 · {artifact.file.name}</button>;
  }
  const interrupted=job.stagedInterruption==='narrow'?

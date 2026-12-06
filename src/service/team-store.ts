@@ -163,7 +163,8 @@ export class TeamStore {
  stagedInputReceipts(roomId:string,messageIds:string[]){
   if(!messageIds.length)return [];
   return this.db.prepare(`SELECT b.origin_id AS messageId,b.room_id AS roomId,j.id AS jobId,
-   coalesce(json_extract(o.value_json,'$.stagedControl'),json_extract(o.value_json,'$.chosen')) AS status
+   coalesce(json_extract(o.value_json,'$.stagedControl'),CASE json_extract(o.value_json,'$.chosen')
+    WHEN 'stop' THEN 'stop_requested' ELSE json_extract(o.value_json,'$.chosen') END) AS status
    FROM team_outbox b JOIN product_operations o ON o.id='message-handling:'||b.id
    JOIN team_jobs j ON j.id=json_extract(o.value_json,'$.targets[0].jobId') AND j.room_id=b.room_id
    WHERE b.room_id=? AND b.origin_id IN (SELECT value FROM json_each(?)) AND b.state='sent'
