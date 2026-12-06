@@ -159,6 +159,21 @@ export class TeamStore {
   ) SELECT j.value_json FROM chain c JOIN team_jobs j ON j.id=c.id ORDER BY j.rowid DESC LIMIT 1`).get(jobId,roomId,roomId);
   return row?JSON.parse(String(row.value_json)):undefined;
  }
+ /** Project a control only beside its authenticated, locally submitted Room message. */
+ stagedInputReceipts(roomId:string,messageIds:string[]){
+  if(!messageIds.length)return [];
+  return this.db.prepare(`SELECT b.origin_id AS messageId,b.room_id AS roomId,j.id AS jobId,
+   coalesce(json_extract(o.value_json,'$.stagedControl'),json_extract(o.value_json,'$.chosen')) AS status
+   FROM team_outbox b JOIN product_operations o ON o.id='message-handling:'||b.id
+   JOIN team_jobs j ON j.id=json_extract(o.value_json,'$.targets[0].jobId') AND j.room_id=b.room_id
+   WHERE b.room_id=? AND b.origin_id IN (SELECT value FROM json_each(?)) AND b.state='sent'
+   AND json_extract(j.value_json,'$.stagedDelivery')=1 AND json_extract(o.value_json,'$.messageId')=b.origin_id
+   AND json_extract(o.value_json,'$.roomId')=b.room_id AND json_extract(o.value_json,'$.status')='applied'
+   AND (json_type(o.value_json,'$.stagedControl')='text' OR
+    (json_extract(o.value_json,'$.chosen') IN ('stop','scope_change_held','narrowed') AND EXISTS (
+     SELECT 1 FROM product_operations f WHERE f.id='staged-interrupt:'||j.id AND json_extract(f.value_json,'$.messageId')=b.origin_id)))`)
+   .all(roomId,JSON.stringify(messageIds)) as {messageId:string;roomId:string;jobId:string;status:string}[];
+ }
  stagedActiveJobs(rootId:string):any[]{
   return this.db.prepare(`SELECT value_json FROM team_jobs WHERE state IN ('queued','held','routing','running','waiting','stopping')
    AND (id=? OR json_extract(value_json,'$.groupResponse.sourceJobId')=? OR json_extract(value_json,'$.peer.rootJobId')=? OR json_extract(value_json,'$.masterRelay.rootJobId')=?)`)

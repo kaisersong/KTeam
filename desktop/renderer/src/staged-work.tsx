@@ -2,6 +2,23 @@ import {attachmentMessageView} from '../../../src/protocol/message-attachments';
 import type {Message} from './api';
 import {showGeneratedFile} from './artifact-viewer';
 
+const controlText:Record<string,string>={
+ stop:'已停止这次回复。可以回复「继续」接着做，也可以直接问新问题。',
+ stop_requested:'已收到停止请求。仍有执行结果待核对，可以直接问新问题。',
+ continue:'还在处理原来的请求，完成后会在这里回复。',
+ resumed:'已接着处理原来的请求，完成后会在这里回复。',
+ narrowed:'已按你刚说的范围重新开始。',
+ scope_change_held:'已停止按原范围派发。请另发一条消息说明接下来要查什么。',
+ review:'这项工作需要先核对执行记录。你可以查看工作详情，或直接问新问题。',
+ paused:'团队工作已暂停。恢复团队后，可以再发「继续」。',
+ superseded:'会话已有更新的任务。请另发一条消息说明要继续哪项工作。',
+ finished:'这项工作已经结束。需要补充什么，可以直接告诉我。',
+};
+export function StagedControlReceipt({status}:{status?:string}){
+ const text=status&&controlText[status];
+ return text?<div className="staged-work" role="status">{text}</div>:null;
+}
+
 export function StagedWork({active,job,message,library,onReply,onSource}:{active:boolean;job:any;message:Message;library:any[];onReply:()=>void;onSource:(messageId:string)=>void}){
  if(!job?.stagedDelivery||job.roomId!==message.roomId||job.originId!==message.messageId||message.sender.kind!=='user')return null;
  const finding=job.firstFinding;
