@@ -1,3 +1,4 @@
+import {stagedDeliveryEnabled} from './staged-delivery.js';
 import {installViewRevisions} from './view-revisions.js';
 import {workPage,projectGeneratedFiles} from './work-projection.js';
 import {calendarWindow} from '../runtime/calendar.js';
@@ -117,8 +118,10 @@ export class TeamStore {
  hasUnconfirmedFleetStops(){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE json_extract(value_json,'$.stopCause')='fleet' AND (json_extract(value_json,'$.stopResultUnknown')=1 OR state='unknown' OR json_extract(value_json,'$.failure.code') IN ('native_stop_unconfirmed','harness_runtime_close_failed')) LIMIT 1").get();}
  settings(roomId:string):TeamSettings|null{const row=this.db.prepare('SELECT value_json FROM team_settings WHERE room_id=?').get(roomId);return row?JSON.parse(String(row.value_json)):null;}
  configure(value:TeamSettings,expectedRevision:number){const previous=this.settings(value.roomId);if((previous?.revision??0)!==expectedRevision)throw new KTeamError('team_revision_conflict',409);const next={...value,revision:expectedRevision+1};this.db.prepare('INSERT INTO team_settings VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET value_json=excluded.value_json').run(value.roomId,JSON.stringify(next));return next;}
- enqueueFollowup(value:any){const job={scopeRevision:this.settings(value.roomId)?.revision,...value,state:this.settings(value.roomId)?.paused?'held':'queued',calls:0,createdAt:new Date().toISOString()};this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));}
- enqueue(id:string,roomId:string,originId:string,dispatch?:unknown){const state=this.settings(roomId)?.paused?'held':'queued';this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(id,roomId,originId,state,JSON.stringify({id,roomId,originId,state,...(dispatch?{trigger:'codex-dispatch',codexDispatch:dispatch}:{}),scopeRevision:this.settings(roomId)?.revision,...(state==='held'?{reason:'team_paused'}:{}),calls:0,createdAt:new Date().toISOString()}));}
+ enqueueFollowup(value:any){const parentId=value.groupResponse?.sourceJobId??value.peer?.rootJobId??value.masterRelay?.rootJobId;
+  const parent=parentId?this.job(parentId):undefined;
+  const job={...(parent?.stagedDelivery||parent?.stagedDraftPrivate?{stagedDraftPrivate:true}:{}),scopeRevision:this.settings(value.roomId)?.revision,...value,state:this.settings(value.roomId)?.paused?'held':'queued',calls:0,createdAt:new Date().toISOString()};this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));}
+ enqueue(id:string,roomId:string,originId:string,dispatch?:unknown){const state=this.settings(roomId)?.paused?'held':'queued';this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(id,roomId,originId,state,JSON.stringify({id,roomId,originId,state,...(!dispatch&&stagedDeliveryEnabled(roomId)?{stagedDelivery:true}:{}),...(dispatch?{trigger:'codex-dispatch',codexDispatch:dispatch}:{}),scopeRevision:this.settings(roomId)?.revision,...(state==='held'?{reason:'team_paused'}:{}),calls:0,createdAt:new Date().toISOString()}));}
  private changePausedQueue(previous:TeamSettings,next:TeamSettings){
   const from=next.paused?'queued':'held',to=next.paused?'held':'queued';
   // An untouched job may follow a pause toggle, but never inherit an intervening configuration change.
@@ -148,6 +151,11 @@ export class TeamStore {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
  job(id:string):any{const row=this.db.prepare('SELECT value_json FROM team_jobs WHERE id=?').get(id);return row?JSON.parse(String(row.value_json)):null;}
+ stagedActiveJobs(rootId:string):any[]{
+  return this.db.prepare(`SELECT value_json FROM team_jobs WHERE state IN ('queued','held','routing','running','waiting','stopping')
+   AND (id=? OR json_extract(value_json,'$.groupResponse.sourceJobId')=? OR json_extract(value_json,'$.peer.rootJobId')=? OR json_extract(value_json,'$.masterRelay.rootJobId')=?)`)
+   .all(rootId,rootId,rootId,rootId).map(row=>JSON.parse(String(row.value_json)));
+ }
  waitingJobs():any[]{return this.db.prepare("SELECT value_json FROM team_jobs WHERE state='waiting' ORDER BY rowid").all().map(row=>JSON.parse(String(row.value_json)));}
  recordedJobs(roomId:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? ORDER BY rowid DESC LIMIT 10000').all(roomId).map(r=>JSON.parse(String(r.value_json)));}
  jobForMessage(roomId:string,messageId:string){const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE room_id=? AND EXISTS(SELECT 1 FROM json_each(team_jobs.value_json,'$.results') WHERE json_extract(value,'$.messageId')=?) ORDER BY rowid DESC LIMIT 1").get(roomId,messageId);return row?JSON.parse(String(row.value_json)):null;}
@@ -183,7 +191,15 @@ export class TeamStore {
   this.db.exec('BEGIN IMMEDIATE');try{
    const row=this.db.prepare('SELECT room_id FROM team_outbox WHERE id=?').get(id);if(!row)throw new KTeamError('submission_not_found');
    if(handling){if(handling.id!=='message-handling:'+id||handling.roomId!==row.room_id||handling.messageId!==originId)throw new KTeamError('work_input_id_conflict',409);const previous=this.operation(handling.id);if(previous){if(previous.bodyHash!==handling.bodyHash||previous.messageId!==originId||previous.roomId!==handling.roomId)throw new KTeamError('work_input_id_conflict',409);}else this.saveOperation(handling,0);}
-   if(enqueue&&!this.operation('work-input:'+id))this.enqueue('job-'+originId,String(row.room_id),originId,this.operation('codex-dispatch:'+id));
+   if(enqueue&&!this.operation('work-input:'+id)){
+    const jobId='job-'+originId;
+    this.enqueue(jobId,String(row.room_id),originId,this.operation('codex-dispatch:'+id));
+    if(handling?.chosen==='narrowed'){
+     const prior=this.job(handling.targets[0].jobId),job=this.job(jobId);
+     if(!prior?.stagedDelivery||prior.roomId!==job.roomId)throw new KTeamError('work_input_source_changed',409);
+     job.stagedPriorJobId=prior.id;this.save(job);
+    }
+   }
    this.db.prepare("UPDATE team_outbox SET state='sent',origin_id=?,envelope_json=NULL WHERE id=?").run(originId,id);
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}

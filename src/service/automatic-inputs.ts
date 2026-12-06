@@ -16,7 +16,7 @@ export class AutomaticInputs {
  private repairing?:Promise<void>;
  private roots(roomId:string,exclude?:string){return this.store.jobs(roomId).filter(job=>job.originId!==exclude&&!job.peer&&!job.codexDispatch&&!job.groupResponse&&!job.groupInput&&!backgroundOrigin(job)&&!(['queued','held'].includes(job.state)&&job.afterJobId));}
  private running=new Map<string,Promise<void>>();private controllers=new Set<AbortController>();private closed=false;
- constructor(private upstream:Upstreams,private store:TeamStore,private coordinator:TeamCoordinator,private inputs:WorkInputs,private decide:InputDecision,private wake:()=>void=()=>{}){}
+ constructor(private upstream:Upstreams,private store:TeamStore,private coordinator:TeamCoordinator,private inputs:WorkInputs,private decide:InputDecision,private wake:()=>void=()=>{},private interruptStaged?:(roomId:string,jobId:string)=>Promise<void>){}
  private save(op:any,changes:any){const current=this.store.operation(op.id);return this.store.saveOperation({...current,...changes},current.revision);}
  private records(roomId?:string){return this.store.automaticInputRecords(roomId);}
  busyRooms(){return this.store.automaticInputRooms();}
@@ -38,6 +38,35 @@ export class AutomaticInputs {
   const hosted=members.some(member=>member.status==='active'&&member.subject?.kind==='agent'&&this.store.binding(member.subject.logicalAgentId));
   if(!settings||!hosted||settings.delivery==='external-agent'){this.store.completeSubmission(id,messageId,false);return;}
   if(this.store.operation('codex-dispatch:'+id)){this.store.completeSubmission(id,messageId,true);return;}
+  // Only an authenticated, explicitly linked reply can interrupt a pilot run.
+  const linked=typeof message.replyToMessageId==='string'?this.store.job('job-'+message.replyToMessageId):null;
+  const stop=/^(?:算了|先别发|别发了|停止|取消)[。！!\s]*$/.test(message.text);
+  const narrow=/^(?:只查|只核对|只比较|只看)\s*\S/.test(message.text);
+  const fence=linked?'staged-interrupt:'+linked.id:'';
+  const existing=linked?this.store.operation(fence):undefined;
+  const activeLinked=linked&&['queued','routing','running'].includes(linked.state);
+  if(linked?.stagedDelivery&&linked.roomId===roomId&&(activeLinked||existing||linked.groupPlan?.discussionQueued&&this.store.stagedActiveJobs(linked.id).length>0)&&/^继续[。！!\s]*$/.test(message.text)){
+   this.store.completeSubmission(id,messageId,false,{id:key,roomId,envelopeId:id,messageId,bodyHash:hash(message.text),
+    status:'applied',chosen:existing?'scope_change_held':'continue',targets:[{jobId:linked.id}],createdAt:Date.now()});
+   return;
+  }
+  if(this.interruptStaged&&linked?.stagedDelivery&&linked.roomId===roomId&&(stop||narrow)&&
+     (existing?.messageId===messageId||['queued','routing','running','waiting','stopping'].includes(linked.state)||
+       linked.groupPlan?.discussionQueued&&this.store.stagedActiveJobs(linked.id).length>0)){
+   if(!existing)this.store.saveOperation({id:fence,roomId,jobId:linked.id,messageId,status:'fenced',kind:stop?'stop':'narrow',
+    beforeExecution:!linked.task&&!linked.executionScope&&!linked.harness&&!linked.groupPlan?.discussionQueued&&
+      !linked.results?.length&&!linked.toolTrace?.length&&['queued','routing'].includes(linked.state)},0);
+   await this.interruptStaged(roomId,linked.id);
+   const receipt=this.store.operation(fence);
+   // A narrowed request may start automatically only when the old run never dispatched work.
+   const ended=this.store.job(linked.id);
+   const resume=narrow&&receipt?.messageId===messageId&&receipt.beforeExecution&&ended?.state==='stopped'&&
+    !ended.task&&!ended.executionScope&&!ended.groupPlan?.discussionQueued&&!ended.stopResultUnknown;
+   this.store.completeSubmission(id,messageId,resume,{id:key,roomId,envelopeId:id,messageId,bodyHash:hash(message.text),
+    status:'applied',chosen:resume?'narrowed':stop?'stop':'scope_change_held',targets:[{jobId:linked.id}],createdAt:Date.now()});
+   if(resume)this.markGroupPlanning(roomId,messageId);
+   return;
+  }
   const jobs=this.roots(roomId,messageId),active=jobs.filter(job=>['routing','running','waiting','stopping','queued'].includes(job.state));const targets=(active.length?active:jobs.slice(0,1).filter(job=>['unknown','blocked','held'].includes(job.state))).slice(0,3).map(job=>({jobId:job.id,originId:job.originId,botId:job.activeBotId,state:job.state}));
   if(!targets.length&&!this.busyRooms().includes(roomId)){this.store.completeSubmission(id,messageId,true);this.markGroupPlanning(roomId,messageId);return;}
   const bindings=members.filter(member=>member.status==='active'&&member.subject?.kind==='agent').flatMap(member=>{const binding=this.store.binding(member.subject.logicalAgentId);return binding?[{botId:binding.botId,revision:binding.revision,fingerprint:binding.fingerprint}]:[];});
