@@ -696,7 +696,7 @@ export class ToolRegistry {
     const restoredApproval=await context?.prepareToolApproval?.({name:registeredName,input:cloneToolInput(input),decision,permission});
     context?.signal?.throwIfAborted();
     if(authorityChanged()||initialPolicyRevision!==this.permissionManager.getRevision())return stop(changedError,'invalidated');
-    if(restoredApproval===false)return stop(`Error: 权限不足: ${name}`,'denied');
+    if(restoredApproval===false)return stop(this.permissionManager.denialMessage?.(registeredName,input)??`Error: 权限不足: ${name}`,'denied');
     if (decision === 'deny') {
       if (this.options.hookInputMode === 'direct-callback' && this.options.hooksRunner) {
         const hookReceiver = this.options.hooksRunner;
@@ -738,7 +738,7 @@ export class ToolRegistry {
         await undefined;
       }
       context?.signal?.throwIfAborted();
-      return stop(`Error: 权限不足: ${name}`, 'denied');
+      return stop(this.permissionManager.denialMessage?.(registeredName,input)??`Error: 权限不足: ${name}`, 'denied');
     }
 
     if (decision === 'prompt' && permission !== 'safe') {

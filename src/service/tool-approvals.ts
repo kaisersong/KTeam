@@ -1,6 +1,7 @@
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
+import {terminalGitHubApiRequest} from './terminal-diagnostics.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {managedFileCreation} from './managed-file-creation.js';
@@ -17,6 +18,7 @@ import {ToolPermissions,persistentToolEligible} from './tool-permissions.js';
 import {runtimeIntegrationRevision} from './integration-settings.js';
 import {sharedRuntime,modelIdentity,runtimeArtifactRevision} from '../runtime/native.js';
 import {processBirth} from '../runtime/platform-process.js';
+import {routineWork} from './routines.js';
 export type DirectoryGroup={roomId:string;revision:number;settingsRevision:number;members:{botId:string;name:string;bindingRevision?:number;profileRevision:number;sourceFingerprint?:string}[]};
 type Pending={record:any;resolve:(value:boolean)=>void;assertCurrent:()=>Promise<void>;directoryAccess?:DirectoryAccess};
 type ApprovalDevice={id:string;epoch:number};
@@ -50,7 +52,7 @@ export class ToolApprovals{
  private async groupScope(scope:any,access:any){if(!access.directory||access.highRisk||access.riskTags.includes('sensitive-access'))return undefined;return this.directoryGroupProvider?.(scope);}
  private async assertGroup(prior:any){const actual=await this.directoryGroupProvider?.(prior);if(!actual||JSON.stringify(actual)!==JSON.stringify(prior.directoryGroupScope))throw new KTeamError('tool_approval_group_changed',409);return actual.members;}
  private durableGuard?: (approval:any)=>Promise<void>;
- private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
+ private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;unattended?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
  setPolicyScope(scope:NonNullable<ToolApprovals['policyScope']>){this.policyScope=scope;}
  private assertApprovalDevice?:(device:ApprovalDevice)=>void;
  private mailAuthority?:(id:string)=>Promise<{revision:number;verifiedAt?:number;email:string}|undefined>;
@@ -60,8 +62,8 @@ export class ToolApprovals{
  constructor(private store:TeamStore,private readonly windowApplication=computerWindowApplication,private readonly applicationSigning=computerApplicationSigning){this.permissions=new ToolPermissions(store);for(const old of store.operationsWithPrefix('tool-approval:').filter(v=>v.status==='pending'&&!v.durable))store.saveOperation({...old,status:'cancelled',reason:'host_restarted',cancelledAt:Date.now()},old.revision);}
  private access(core:any,scope:any,name:string,input:Record<string,unknown>,fresh=false){
   const batch=name==='bash'&&typeof scope.cwd==='string'&&typeof input.command==='string'&&
-   !core.isSensitiveToolInvocation(name,input)?literalRemovalBatch(input.command,scope.cwd):undefined;
-  const removalBatch=batch&&removalBatchVersions(batch.paths);
+   !core.isSensitiveToolInvocation(name,input)?literalRemovalBatch(input.command,scope.cwd,1):undefined;
+  const removalBatch=batch&&(batch.paths.length>1||batch.recursive)?removalBatchVersions(batch.paths):undefined;
   if(removalBatch){
    const operationFacts:OperationFact[]=removalBatch.map(([path])=>({kind:'delete',target:core.redactSecrets(path).text,reason:'删除所列目标'}));
    return {reason:'请一次确认删除全部所列目标。',riskTags:['terminal-confirmation'],operationFacts,inspectionRequired:false,
@@ -167,9 +169,20 @@ export class ToolApprovals{
  }
  private assertRemovalBatch(prior:any){
   if(!prior.removalBatch)return;
-  const batch=literalRemovalBatch(prior.input.command,prior.cwd);
+  const batch=literalRemovalBatch(prior.input.command,prior.cwd,1);
   if(!batch||JSON.stringify(removalBatchVersions(batch.paths))!==JSON.stringify(prior.removalBatch))
    throw new KTeamError('tool_file_changed',409);
+ }
+ private approvalRun(scope:any){
+  let job=this.store.job(scope.jobId);
+  const visited=new Set<string>();
+  while(job?.recoveryOf&&visited.size<32&&!visited.has(job.id)){
+   visited.add(job.id);
+   const parent=this.store.job(job.recoveryOf);
+   if(!parent||parent.roomId!==job.roomId||parent.originId!==job.originId)break;
+   job=parent;
+  }
+  return {id:job?.id??scope.jobId,unattended:routineWork(job)};
  }
  private async mailChange(name:string,input:Record<string,unknown>){
   if(name!=='send_connected_mail'||!this.mailAuthority)return {};
@@ -206,7 +219,7 @@ export class ToolApprovals{
   return this.store.operationsWithPrefix('tool-approval:').flatMap(p=>{
    if(roomId&&(p.displayRoomId??p.roomId)!==roomId)return [];
    const humanDecision=Number.isFinite(p.decidedAt)&&['allow_once','allow_window','allow_application','allow_file','allow_always','allow_directory','allow_directory_routine','deny'].includes(p.decision);
-   const policyDecision=p.decision==='policy_allow'&&typeof p.policyReconciledAt==='string';
+   const policyDecision=['policy_allow','policy_replan'].includes(p.decision)&&typeof p.policyReconciledAt==='string';
    const decided=includeDecisions&&(humanDecision||policyDecision);
    const expired=p.status==='pending'&&p.durable&&p.expiresAt<=now;
    const time=decided?(humanDecision?p.decidedAt:Date.parse(p.policyReconciledAt)):p.status==='cancelled'?p.cancelledAt:expired?p.expiresAt:undefined;
@@ -215,9 +228,9 @@ export class ToolApprovals{
    const root=job?.roomId===p.roomId&&job?.peer?.rootJobId?this.store.job(job.peer.rootJobId):undefined;
    const workJobId=job?.roomId===roomId?job?.id:root?.roomId===roomId?root?.id:undefined;
    return [{id:p.id,roomId:p.displayRoomId??p.roomId,sourceRoomId:p.roomId,botId:p.botId,jobId:p.jobId,workJobId,toolName:p.toolName,
-    display:p.display,status:decided?(p.decision==='deny'?'denied':'allowed'):expired?'expired':p.status,
-    cancelledBeforeExecution:decided&&p.status==='cancelled',
-    ...(decided&&p.decision!=='deny'?{execution:p.status==='executing'&&job&&!['running','waiting'].includes(job.state)?'unknown':p.status==='completed'?(p.executionResult??'recorded'):p.status,
+    display:p.display,status:decided?(['deny','policy_replan'].includes(p.decision)?'denied':'allowed'):expired?'expired':p.status,
+    cancelledBeforeExecution:decided&&p.status==='cancelled',policyDeferred:p.decision==='policy_replan'||undefined,
+    ...(decided&&!['deny','policy_replan'].includes(p.decision)?{execution:p.status==='executing'&&job&&!['running','waiting'].includes(job.state)?'unknown':p.status==='completed'?(p.executionResult??'recorded'):p.status,
      policyAllowed:p.decision==='policy_allow'||undefined,windowScope:p.decision==='allow_window'||undefined,
      windowAppScope:p.decision==='allow_window'&&!!approvedApplication(p.windowApproval)||undefined,applicationGrant:p.decision==='allow_application'||undefined,fileGrant:p.decision==='allow_file'?p.fileMutation?.operation:undefined,windowAppName:p.windowAppName}:{}),reason:p.reason??(expired?'expired':undefined),cwd:p.cwd,
     directory:p.directory,createdAt:p.createdAt,cancelledAt:decided?undefined:time,decidedAt:decided?time:undefined,expiresAt:p.expiresAt}];
@@ -401,7 +414,23 @@ export class ToolApprovals{
   const windowDetails=this.windowApprovalDetails(core,target);
   const record={id,...scope,...facts,...access,...windowDetails,...this.fileChange(toolName,input,access.directoryAccess),...mail,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{}),durable:true,intent,toolName,input:structuredClone(input),display:core.redactSecrets(serialized).text,status:'pending',createdAt:Date.now(),expiresAt};
   record.hash=createHash('sha256').update(JSON.stringify(record)).digest('hex');
-  const saved=this.store.saveOperation(record,0);
+  const run=this.approvalRun(scope);
+  const budgetId='tool-approval-budget:'+run.id;
+  const cleanupVersions=access.removalBatch;
+  const effectId=cleanupVersions&&'tool-approval-effect:'+createHash('sha256').update(JSON.stringify([
+   run.id,scope.roomId,scope.botId,scope.bindingRevision,scope.profileRevision,scope.cwd,
+   [...cleanupVersions].sort(([first],[second])=>first!.localeCompare(second!)),
+  ])).digest('hex');
+  const saved=this.store.transaction(()=>{
+   if(effectId&&this.store.operation(effectId))return undefined;
+   const budget=run.unattended?this.store.operation(budgetId):undefined;
+   if(run.unattended&&(budget?.count??0)>=3)return undefined;
+   const created=this.store.saveOperation(record,0);
+   if(effectId)this.store.saveOperation({id:effectId,approvalId:id,createdAt:record.createdAt},0);
+   if(run.unattended)this.store.saveOperation({id:budgetId,count:(budget?.count??0)+1,createdAt:record.createdAt},budget?.revision??0);
+   return created;
+  });
+  if(!saved)return false;
   try{await onWait(saved);}catch(error){const current=this.store.operation(id);this.store.saveOperation({...current,status:'cancelled',reason:'handoff_unavailable',cancelledAt:Date.now()},current.revision);throw error;}
   throw core.toolApprovalPause(id);
  }
@@ -414,6 +443,8 @@ export class ToolApprovals{
     await this.durableGuard(row);
     const context=await this.policyScope?.(row);
     const reviewable=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
+    const potentiallyDeferred=row.toolName==='bash'&&typeof row.input?.command==='string'&&
+     (context?.unattended||terminalGitHubApiRequest(row.input.command));
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;
@@ -425,8 +456,8 @@ export class ToolApprovals{
     const reuseWindow=window&&approvedApplication(window)&&this.windowApprovalGranted(window);
     const addApplicationOption=window&&!row.applicationSigning&&row.windowApproval?.id===window.id?this.signingIdentity(window):undefined;
     const invalidTarget=row.toolName===computerUseTool&&invalidIndexedComputerTarget(row.input??{});
-    if(!reviewable&&!creation&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
-    const guard=async()=>{await this.validateDurablePolicy(row,reviewableRuntimeUpgrade&&reviewable);await this.durableGuard!(row);};
+    if(!reviewable&&!potentiallyDeferred&&!creation&&!refreshFile&&!fileGrant&&!refreshWindow&&!reusedApplication&&!reuseWindow&&!addApplicationOption&&!invalidTarget&&(!access.canAlways||row.requireFreshApproval))continue;
+    const guard=async()=>{await this.validateDurablePolicy(row,reviewableRuntimeUpgrade&&(reviewable||potentiallyDeferred));await this.durableGuard!(row);};
     await guard();
     if(invalidTarget){
      const current=this.store.operation(row.id);
@@ -439,11 +470,20 @@ export class ToolApprovals{
     const harness=await createHarness({...context,recoveryReview:row.requireFreshApproval===true,workspace:row.sessionCwd??row.cwd,
      permissions:{store:this.permissions,botId:row.botId,bindingRevision:row.bindingRevision},signal:AbortSignal.timeout(10000),assertCurrent:guard});
     const decision=await harness.registryOptions.permissionManager.check(row.toolName,row.input);
-    if(decision==='deny'||reviewable&&decision!=='allow')continue;
+    const deferred=potentiallyDeferred&&decision==='deny'&&!!harness.registryOptions.permissionManager.denialMessage(row.toolName,row.input);
+    if(!deferred&&(decision==='deny'||reviewable&&decision!=='allow'))continue;
+    // A different runtime can retire an unsafe request here, but may never use
+    // that eligibility to grant permission or broaden an existing approval.
+    if(!deferred&&reviewableRuntimeUpgrade&&!reviewable&&row.runtimeRevision!==activeRevision)continue;
     await guard();
     const current=this.store.operation(row.id);
     if(this.closed||this.store.workPaused()||current?.status!=='pending'||current.revision!==row.revision||
      current.expiresAt<=Date.now()||this.store.job(row.jobId)?.state!=='waiting')continue;
+    if(deferred){
+     this.store.saveOperation({...current,status:'denied',decision:'policy_replan',reason:'automation_action_unverified',policyReviewRevision:activeRevision,
+      policyReconciledAt:new Date().toISOString()},current.revision);
+     continue;
+    }
     if(creation&&decision==='prompt'&&harness.canCreateManagedFile(row.toolName,row.input)){
      this.store.saveOperation({...current,status:'allowed',decision:'policy_managed_create'},current.revision);
      continue;

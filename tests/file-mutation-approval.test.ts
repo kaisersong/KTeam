@@ -173,3 +173,27 @@ test('one approval deletes the listed directories and rejects a changed target',
   if(previousConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previousConfig;
  }
 });
+
+test('scheduled approval budget and cleanup plans are not reset by retry or recovery',{skip:process.platform==='win32'},async()=>{
+ const root=privateTempDir(join(tmpdir(),'kteam-approval-budget-'));
+ const store=new TeamStore(root),approvals=new ToolApprovals(store);
+ try{
+  const core=await sharedRuntime();
+  store.enqueue('scheduled','room','routine-event');
+  store.save({...store.job('scheduled'),trigger:'routine'});
+  store.enqueue('resumed','room','routine-event');
+  store.save({...store.job('resumed'),trigger:'recovery',recoveryOf:'scheduled',routine:{id:'fixture'}});
+  for(const item of ['a','b','c','d','e'])mkdirSync(join(root,item));
+  const guard=async()=>{};
+  const request=(jobId:string,batchId:string,command:string)=>approvals.prepareDurable({
+   roomId:'room',botId:'member',jobId,cwd:root,bindingRevision:1,profileRevision:1,
+  },'bash',{command,workdir:root},{batchId,index:0},'prompt','bash',guard,guard);
+  await assert.rejects(request('scheduled','one','rm -rf -- a b'),core.isToolApprovalPause);
+  assert.equal(await request('resumed','duplicate','rm -rf -- b a'),false);
+  await assert.rejects(request('resumed','two','rm -rf -- c'),core.isToolApprovalPause);
+  await assert.rejects(request('resumed','three','rm -rf -- d'),core.isToolApprovalPause);
+  assert.equal(await request('resumed','four','rm -rf -- e'),false);
+  assert.equal(store.operationsWithPrefix('tool-approval:').length,3);
+  assert(['a','b','c','d','e'].every(item=>existsSync(join(root,item))));
+ }finally{approvals.close();store.close();rmSync(root,{recursive:true,force:true});}
+});

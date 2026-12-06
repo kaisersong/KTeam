@@ -4,7 +4,8 @@ import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../s
 import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
-import {diagnosticShell,prepareDiagnosticShell} from '../service/terminal-diagnostics.js';
+import {diagnosticShell,prepareDiagnosticShell,publicGitHubUrl,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
+import {publicGitHubReadWorker} from '../service/terminal-diagnostic-workers.js';
 import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
 import {datedFindExecution,datedFindQuery,prepareReadOnlyShellExecution,fixedReadOnlyShellExecutors,readOnlyDirectoryListingsAllowed,readOnlyNetworkAllowed,readOnlyShell} from '../service/read-only-shell.js';
@@ -19,7 +20,7 @@ import {observeTerminalFileOutputs,changedTerminalFileOutputs} from './terminal-
 import {parseToolScope,toolScopePolicy} from './tool-scope.js';
 import {scopedCatalog,skillBindingRoot,withSkillMutation,assertSkillPins,parseSkillPins,type SkillPin} from './skill-library.js';
 import {canonicalFile,directoryGrantAccess,insideDirectory,sensitiveFileInvocation} from '../service/directory-access.js';
-import {managedWorkspaceTerminalPaths} from '../service/terminal-access.js';
+import {literalRemovalBatch,managedWorkspaceTerminalPaths,removalBatchVersions} from '../service/terminal-access.js';
 import {configureConnectorClis} from './connector-clis.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {homedir,hostname} from 'node:os';
@@ -40,7 +41,7 @@ export const localSkillSource=(raw:string,platform:NodeJS.Platform=process.platf
 export function harnessWorkspace(configured=''){try{const path=realpathSync(configured||homedir());if(!statSync(path).isDirectory())throw Error();return path;}catch{throw new KTeamError('bot_workspace_invalid');}}
 const expand=(value:string,cwd:string)=>resolve(cwd,value==='~'?homedir():(value.startsWith('~/')||(process.platform==='win32'&&value.startsWith('~\\')))?resolve(homedir(),value.slice(2)):value);
 export function normalizeHarnessInput(name:string,raw:Record<string,unknown>,base:string){const args={...raw};if(name==='install_skill'&&typeof args.source==='string')args.source=args.source.trim();if(name==='render_ui'&&typeof args.output_path==='string')args.output_path=args.output_path.trim();if(['read','write','edit'].includes(name)&&typeof args.file_path==='string')args.file_path=expand(args.file_path,base);if(['glob','grep'].includes(name))args.path=expand(typeof args.path==='string'?args.path:'.',base);if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))args.output_path=expand(typeof args.output_path==='string'&&args.output_path.trim()?args.output_path.trim():name.includes('report-renderer')?'report.html':'slides.html',base);if(name==='bash')args.workdir=expand(typeof args.workdir==='string'?args.workdir:'.',base);return args;}
-export interface HarnessContext {approvedProbeUrls?:readonly string[];registerMailReceiptReader?:(reader:(id:string)=>Promise<any>)=>void;sendMailIntent?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;deliverArtifact?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;discussionOnly?:boolean;transientReadOnly?:boolean;toolApprovalPort?:any;toolScope?:unknown;recoveryReview?:boolean;permissions?:{store:ToolPermissions;botId:string;bindingRevision?:number};disabledSkills?:string[];skillPins?:SkillPin[];assertSkillsCurrent?:()=>void;scope?:HarnessSessionScope;onCloseFailure?:()=>void;onPrepared?:(facts:any)=>void;workspace?:string;managedCreateWorkspace?:string;signal:AbortSignal;assertCurrent:()=>Promise<void>;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean>;onTool?:(event:any)=>void;onFileEffect?:(event:any)=>void;onWorkEvidence?:(evidence:{id:string;kind:'file';path:string;operation:'write'|'edit';beforeSha256?:string|null;afterSha256?:string}|{id:string;kind:'command';exitCode:number|null})=>void;onProcess?:(process:any)=>void|Promise<void>}
+export interface HarnessContext {approvedProbeUrls?:readonly string[];registerMailReceiptReader?:(reader:(id:string)=>Promise<any>)=>void;sendMailIntent?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;deliverArtifact?:(name:string,args:Record<string,unknown>,execute:(args:Record<string,unknown>)=>Promise<any>)=>Promise<any>;discussionOnly?:boolean;transientReadOnly?:boolean;unattended?:boolean;automationRun?:string;toolApprovalPort?:any;toolScope?:unknown;recoveryReview?:boolean;permissions?:{store:ToolPermissions;botId:string;bindingRevision?:number};disabledSkills?:string[];skillPins?:SkillPin[];assertSkillsCurrent?:()=>void;scope?:HarnessSessionScope;onCloseFailure?:()=>void;onPrepared?:(facts:any)=>void;workspace?:string;managedCreateWorkspace?:string;signal:AbortSignal;assertCurrent:()=>Promise<void>;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean>;onTool?:(event:any)=>void;onFileEffect?:(event:any)=>void;onWorkEvidence?:(evidence:{id:string;kind:'file';path:string;operation:'write'|'edit';beforeSha256?:string|null;afterSha256?:string}|{id:string;kind:'command';exitCode:number|null})=>void;onProcess?:(process:any)=>void|Promise<void>}
 /** Original first-party tool implementations and permission rules; KTeam binds actor, cwd and lifecycle. */
 export async function createHarness(input:HarnessContext){
  if(input.transientReadOnly&&!input.discussionOnly)throw new KTeamError('readonly_observation_required',403);
@@ -53,10 +54,14 @@ export async function createHarness(input:HarnessContext){
  const prepareFind=(query:NonNullable<ReturnType<typeof datedFindQuery>>,base:string)=>datedFindExecution(query,base,cwd,target=>
   toolPolicy.sandbox.checkPath(target).allowed&&!sensitiveFileInvocation(core,'read',{file_path:target},base),input.scope?.root);
  const normalize=(name:string,raw:Record<string,unknown>,base=cwd)=>normalizeHarnessInput(name,raw,base);
- const workspaceAccess=input.scope?.managedWorkspace&&!input.recoveryReview?directoryGrantAccess(core,cwd):undefined;
+ const workspaceAccess=input.scope?.managedWorkspace?directoryGrantAccess(core,cwd):undefined;
+ const recoveryRun=input.unattended&&input.scope?{
+  root:input.scope.root,
+  run:createHash('sha256').update(JSON.stringify([input.scope.roomId,input.scope.botId,input.automationRun??cwd])).digest('hex'),
+ }:undefined;
  const workspaceAllows=(name:string,args:Record<string,unknown>,base:string)=>{
   if(!workspaceAccess||!insideDirectory(cwd,base))return false;
-  const paths=name==='bash'?managedWorkspaceTerminalPaths(core,String(args.command),base):
+  const paths=name==='bash'?managedWorkspaceTerminalPaths(core,String(args.command),base,{allowRemoval:!input.recoveryReview&&!input.unattended}):
    name==='render_ui'&&typeof args.output_path==='string'&&args.output_path?[expand(args.output_path,base)]:
    ['write','edit'].includes(name)?[String(args.file_path??'')]:undefined;
   if(!paths?.length)return false;
@@ -76,6 +81,21 @@ export async function createHarness(input:HarnessContext){
  };
  const creationAdmissions=new Map<string,{target:ManagedFileCreation;content:string}>();
  const diagnosticAdmissions=new Set<string>(),observationAdmissions=new Set<string>();
+ const cleanupAdmissions=new Map<string,{paths:string[];force:boolean;versions:string}>();
+ const publicReads=new Map<string,{expires:number;result:Promise<{code:number|null;stdout:string;stderr:string}>}>();
+ async function readPublicGitHub(url:string,signal:AbortSignal){
+  const saved=publicReads.get(url);
+  if(saved&&saved.expires>Date.now())return saved.result;
+  const result=runLocal(process.execPath,['-e',publicGitHubReadWorker,JSON.stringify({url,timeout:15,textFilters:[]})],{
+   cwd,env:process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{},signal,timeoutMs:20000,
+  });
+  const entry={expires:Date.now()+60000,result};
+  publicReads.set(url,entry);
+  if(publicReads.size>16)publicReads.delete(publicReads.keys().next().value!);
+  const drop=()=>{if(publicReads.get(url)===entry)publicReads.delete(url);};
+  void result.then(value=>{if(value.code!==0&&!value.stderr.includes('匿名 API 配额已用完'))drop();},drop);
+  return result;
+ }
  const diagnosticKey=(command:string,base:string)=>JSON.stringify([command,base]);
  const diagnosticsFor=async(command:string,base:string)=>{
   const query=diagnosticShell(command);
@@ -88,10 +108,30 @@ export async function createHarness(input:HarnessContext){
    !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root);
  };
  const permissionScope=(base:string)=>input.permissions?{botId:input.permissions.botId,bindingRevision:input.permissions.bindingRevision,cwd:base}:undefined; const permissionEpochs=new Map<string,number>();
+ const deferredRequests=new Set<string>();
+ const reportedDeferrals=new Set<string>();
+ const requestKey=(name:string,args:Record<string,unknown>,base:string)=>
+  createHash('sha256').update(JSON.stringify([name,base,normalize(name,args,base)])).digest('hex');
+ const defer=(name:string,args:Record<string,unknown>,base:string)=>{
+  deferredRequests.add(requestKey(name,args,base));
+  if(deferredRequests.size>128)deferredRequests.delete(deferredRequests.values().next().value!);
+  return 'deny';
+ };
  class BoundPermissions extends core.PermissionManager{
   constructor(options:any,readonly base=cwd){super(options);const scope=permissionScope(base);if(scope&&!permissionEpochs.has(base))permissionEpochs.set(base,input.permissions!.store.revision(scope));}
   getRevision(){const scope=permissionScope(this.base);return super.getRevision()+(scope?input.permissions!.store.revision(scope):0);}
+  denialMessage(name:string,args:Record<string,unknown>){
+   const key=requestKey(name,args,this.base);
+   if(!deferredRequests.has(key))return;
+   if(!reportedDeferrals.has(key)){
+    reportedDeferrals.add(key);
+    if(reportedDeferrals.size>128)reportedDeferrals.delete(reportedDeferrals.values().next().value!);
+    input.onTool?.({id:randomUUID(),name,type:'tool_policy_deferred',state:'failed',code:'automation_action_unverified',startedAt:new Date().toISOString()});
+   }
+   return 'Error: automation_action_unverified。此操作的影响无法核对，本轮没有执行，也没有发送确认。请改用可验证的专用工具，继续完成独立步骤并说明缺口。';
+  }
   async check(name:string,args:Record<string,unknown>){
+   if(deferredRequests.size)deferredRequests.delete(requestKey(name,args,this.base));
    if(name===gitInspectionName){
     try{
      if(integrations.tools.disabled.includes(name)||integrations.tools.disabled.includes('bash')||await super.check(name,args)==='deny')return 'deny';
@@ -112,6 +152,11 @@ export async function createHarness(input:HarnessContext){
    }
    const normalized=normalize(name,args,this.base);if(integrations.tools.disabled.includes(name))return 'deny';if(input.transientReadOnly&&!observationToolAllowed(name))return 'deny';if(input.discussionOnly&&(name==='bash'?!readOnlyTerminalCommands(core,String(normalized.command??'')):!discussionToolAllowed(name)))return 'deny';if(!toolPolicy.permits(name,normalized,this.base))return 'deny';
    const decision=await super.check(name,normalized);if(decision==='deny')return 'deny';
+   if(name==='web_fetch'&&typeof normalized.url==='string'){
+    const publicUrl=publicGitHubUrl(normalized.url);
+    if(publicUrl&&await super.check('bash',{command:'curl '+publicUrl,workdir:this.base})==='deny')return 'deny';
+    if(publicUrl)return 'allow';
+   }
    if(name==='read_connected_github'||name==='render_ui'&&!normalized.output_path)return 'allow';
    if(name===computerUseTool){
     if(!integrations.cua.enabled||input.discussionOnly)return 'deny';
@@ -121,8 +166,10 @@ export async function createHarness(input:HarnessContext){
      if(!toolPolicy.permits('write',file,this.base)||!toolPolicy.sandbox.checkPath(destination).allowed||
         sensitiveFileInvocation(core,'write',file,this.base)||await super.check('write',file)==='deny')return 'deny';
     }
-    return computerInventoryQuery(normalized)?'allow':'prompt';
+    if(computerInventoryQuery(normalized))return 'allow';
+    return input.unattended&&!computerWindowTarget(normalized,this.base)?defer(name,normalized,this.base):'prompt';
    }
+   if(input.unattended&&sensitiveFileInvocation(core,name,normalized,this.base))return 'deny';
    if(decision!=='allow'&&sensitiveFileInvocation(core,name,normalized,this.base))return 'prompt';
    if(creationFor(name,normalized,this.base))return 'prompt';
    if(['send_mail','send_connected_mail','install_skill','uninstall_skill'].includes(name))return 'prompt';
@@ -158,8 +205,33 @@ export async function createHarness(input:HarnessContext){
     ]);
     for(const segment of checks)if(await super.check(name,{...normalized,command:segment})==='deny')return 'deny';
     if(!readOnlyDirectoryListingsAllowed(command,effective,target=>!sensitiveFileInvocation(core,'read',{file_path:target},effective)))return 'deny';
-    if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return 'prompt';
+    if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return input.unattended?defer(name,normalized,this.base):'prompt';
+    const readOnly=!query&&!observationQuery&&readOnlyTerminalCommands(core,command);
+    if(!readOnly&&terminalGitHubApiRequest(command))return defer(name,normalized,this.base);
+    if(input.unattended){
+     if(workspaceAllows(name,normalized,effective)||readOnly)return 'allow';
+     const file=workspaceAccess&&input.scope&&fileMutationTarget(core,name,normalized,effective);
+     if(file?.operation==='delete'&&insideDirectory(cwd,file.path)&&toolPolicy.sandbox.checkPath(file.path).allowed&&
+        await super.check('write',{file_path:file.path})!=='deny'){
+      const anchor=directoryGrantAccess(core,cwd)?.anchor;
+      if(anchor&&anchor.dev===workspaceAccess?.anchor.dev&&anchor.ino===workspaceAccess?.anchor.ino)return 'allow';
+     }
+     const cleanup=literalRemovalBatch(command,effective,1);
+     if(cleanup?.recursive&&['darwin','linux'].includes(process.platform)&&insideDirectory(cwd,effective)&&cleanup.paths.every(path=>insideDirectory(cwd,path)&&
+        toolPolicy.sandbox.checkPath(path).allowed&&!sensitiveFileInvocation(core,'write',{file_path:path},effective)&&
+        (!input.scope||!insideDirectory(input.scope.root,path)))){
+      // The full set is recorded and checked again by ToolApprovals.
+      const versions=removalBatchVersions(cleanup.paths,true);
+      if(versions){
+       cleanupAdmissions.set(diagnosticKey(command,effective),{paths:cleanup.paths,force:cleanup.force,versions:JSON.stringify(versions)});
+       return 'prompt';
+      }
+     }
+     return defer(name,normalized,this.base);
+    }
    }
+   if(input.unattended&&name.startsWith('mcp__')&&!['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name)&&
+      !isMacPersonalTool(name))return defer(name,normalized,this.base);
    if(scope){
     const mutation=fileMutationTarget(core,name,normalized,effective);
     if(mutation){
@@ -177,12 +249,14 @@ export async function createHarness(input:HarnessContext){
     if(directory&&(!input.recoveryReview||name==='bash'||directory.operations==='routine'))return 'allow';
     if((!input.recoveryReview||name==='bash')&&input.permissions!.store.find(scope,name,normalized,core))return 'allow';
    }
+   if(input.unattended&&['write','edit','render_ui','mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))
+    return defer(name,normalized,this.base);
    if(['mcp__report-renderer__render_report','mcp__slide-renderer__render_slide'].includes(name))return 'prompt';
    if(name==='bash'){
     const command=String(normalized.command??'');
     if(!diagnosticShell(command)&&!localTerminalObservation(command)&&lowRiskTerminalQuery(core,command))return 'allow';
    }
-   if(input.recoveryReview&&!['read','glob','grep','read_material','get_execution_state','get_team_work','read_runtime_output','read_context_capture','mail_intent_status'].includes(name))return 'prompt';
+   if(input.recoveryReview&&!['read','glob','grep','web_fetch','web_search','read_material','get_execution_state','get_team_work','read_runtime_output','read_context_capture','mail_intent_status'].includes(name))return 'prompt';
    return decision;
   }
  }
@@ -266,19 +340,32 @@ export async function createHarness(input:HarnessContext){
      input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(fact.exitCode)?fact.exitCode:null});
     }
     context?.runtimeFactSink?.emit(fact);}}};if((toolPolicy.restricted||input.transientReadOnly)&&['glob','grep'].includes(name))bound=core.withSandboxSearchScope(bound,core.createSandboxEnforcer(toolPolicy.sandbox));if(name==='bash')bound={...bound,compoundPhase:{...context?.compoundPhase,executeIsolatedCommand:async(command:any,assertPermission:()=>void)=>{await guard();assertPermission();let owned:any,result;try{const find=datedFindQuery(command.command),effective=harnessWorkspace(command.workdir),key=diagnosticKey(command.command,effective);
-    const automatic=diagnosticAdmissions.has(key),observed=observationAdmissions.has(key);
+    const automatic=diagnosticAdmissions.has(key),observed=observationAdmissions.has(key),cleanup=cleanupAdmissions.get(key);
     const planned=automatic?await diagnosticsFor(command.command,effective):undefined;
     const observation=observed?observationFor(command.command,effective):undefined;
     const shell=automatic?planned?.command:observed?undefined:(find?prepareFind(find,effective)?.command:await prepareReadOnlyShellExecution(command.command,input.approvedProbeUrls??[]));
     await guard();assertPermission();
     if(!observation&&(!shell||!automatic&&!readOnlyDirectoryListingsAllowed(command.command,effective,target=>!sensitiveFileInvocation(core,'read',{file_path:target},effective))))throw new KTeamError('tool_directory_changed',409);
-    const invocation=observation??shellInvocation(shell!);
-    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:observation?.env??nativeEnvironment(),signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(automatic&&(harnessWorkspace(command.workdir)!==effective||(await diagnosticsFor(command.command,effective))?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||observationFor(command.command,effective)?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
+    const invocation=cleanup?{command:'/bin/rm',args:['-r',process.platform==='darwin'?'-x':'--one-file-system',...(cleanup.force?['-f']:[]),'--',...cleanup.paths]}:
+     observation??shellInvocation(shell!);
+    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:observation?.env??nativeEnvironment(),signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(cleanup&&(harnessWorkspace(command.workdir)!==effective||JSON.stringify(removalBatchVersions(cleanup.paths,true))!==cleanup.versions))throw new KTeamError('tool_file_changed',409);if(automatic&&(harnessWorkspace(command.workdir)!==effective||(await diagnosticsFor(command.command,effective))?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||observationFor(command.command,effective)?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
    if(overwrite){
     const assertPermission=bound.assertPermissionApproval;
     bound={...bound,assertPermissionApproval:()=>{assertPermission?.();assertOverwrite();}};
    }
    const execute=async()=>{
+    if(name==='web_fetch'&&typeof args.url==='string'){
+     const publicUrl=publicGitHubUrl(args.url);
+     if(publicUrl){
+      bound.assertPermissionApproval?.();
+      const response=await readPublicGitHub(publicUrl,signal);
+      await guard();
+      bound.assertPermissionApproval?.();
+      if(response.code!==0)return 'Error: '+response.stderr.trim();
+      const limit=typeof args.max_chars==='number'?Math.max(1,Math.min(12000,Math.floor(args.max_chars))):12000;
+      return 'URL: '+publicUrl+'\nContent-Type: application/json\n\n'+textPrefix(response.stdout,limit);
+     }
+    }
     const creation=name==='write'&&bound.toolInvocationId?creationAdmissions.get(bound.toolInvocationId):undefined;
     if(creation){
      creationAdmissions.delete(bound.toolInvocationId);
@@ -299,7 +386,7 @@ export async function createHarness(input:HarnessContext){
      toolPolicy.assertFile('write',{file_path:target.path},removalCwd);
      signal.throwIfAborted();
      bound.assertPermissionApproval?.();
-     const removed=removeOneWorkspaceFile(target);
+     const removed=removeOneWorkspaceFile(target,recoveryRun);
      input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:removed.code});
      if(bound.toolInvocationId)bound.runtimeFactSink.emit({factKind:'command_result',toolName:'bash',invocationId:bound.toolInvocationId,exitCode:removed.code});
      return removed.text;

@@ -153,7 +153,7 @@ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*
 `;
 
 export const publicGitHubReadWorker=publicHttpRequest+String.raw`
-const {url,timeout,jq,head}=JSON.parse(process.argv[1]);
+const {url,timeout,jq,textFilters,head}=JSON.parse(process.argv[1]);
 const limit=2*1024*1024;
 function truncate(output){
  if(!head)return output;
@@ -194,6 +194,11 @@ function truncate(output){
   });
   if(result.error?.code==='ENOENT')throw Error('系统 jq 不可用');
   if(result.status!==0||result.error)throw Error('GitHub API JSON 处理失败');
+  output=result.stdout;
+ }
+ for(const {tool,args,allowNoMatches} of textFilters){
+  const result=spawnSync(tool,args,{input:output,env:{},maxBuffer:limit,timeout:3000});
+  if(result.error||result.status!==0&&!(result.status===1&&allowNoMatches))throw Error('GitHub API 输出筛选失败');
   output=result.stdout;
  }
  process.stdout.write(truncate(output));

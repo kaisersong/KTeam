@@ -96,6 +96,21 @@ test('a previously parked read approval is reconciled by current policy without 
   assert.equal(await f.approvals.prepareDurable(scope,'bash',probe,resumedFacts,'allow','command',async()=>{},guard),true);
   f.approvals.finishDurable(job.id,probeFacts.batchId,0,true);
 
+  const opaque={command:'for repo in example/project; do curl -s "https://api.github.com/repos/$repo"; done',workdir:f.repo};
+  const opaqueFacts={...facts,batchId:'prior-opaque-public-github'};
+  await assert.rejects(f.approvals.prepareDurable(scope,'bash',opaque,opaqueFacts,'prompt','command',
+   row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));
+  job.state='waiting';f.store.save(job);
+  const deferred=f.approvals.list()[0]!;
+  await f.approvals.reconcileRuntimeVersion();
+  assert.equal(f.store.operation(deferred.id).decision,'policy_replan');
+  assert.equal(f.store.operation(deferred.id).status,'denied');
+  assert.equal(f.approvals.list().length,0);
+  assert.equal(f.approvals.permissions.list().length,0);
+  const deferredWait=f.store.operation(job.currentHandoffId);
+  f.store.saveOperation({...deferredWait,status:'returned'},deferredWait.revision);job.state='running';f.store.save(job);
+  assert.equal(await f.approvals.prepareDurable(scope,'bash',opaque,{...currentFacts,batchId:opaqueFacts.batchId},'deny','command',async()=>{},guard),false);
+
   const directory=join(f.repo,'human-reviewed-directory'),routine={command:`cd ${f.repo} && git checkout -b release/1.1.6 origin/release/1.1.6 2>&1 | tail -1 && git merge origin/main --no-edit 2>&1 | tail -6; echo ===; git status -s | head`,workdir:f.repo};
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',routine,{...facts,runtimeRevision:await runtimeArtifactRevision(),batchId:'prior-routine-batch'},'prompt','command',row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));job.state='waiting';f.store.save(job);
   const oldChoice=f.approvals.list()[0]!,legacy=f.store.operation(oldChoice.id);f.store.saveOperation({...legacy,canAlways:false},legacy.revision);await f.approvals.reconcilePendingPolicy();const refreshed=f.store.operation(oldChoice.id);assert.equal(refreshed.status,'pending');assert.equal(refreshed.canAlways,true);assert.deepEqual(refreshed.directories,[realpathSync(f.repo)]);assert.equal(f.approvals.permissions.list().length,0);assert.equal(existsSync(directory),false);
