@@ -5,12 +5,45 @@ async function setup(mode='completed'){
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace');mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const store=new TeamStore(root),approvals=new ToolApprovals(store);let automation:TeamAutomation|undefined;
  try{const coordinator=new TeamCoordinator(f.upstream,store,1,models),member=await coordinator.createMember({name:'通知员',modelId:'fixture',requestId:'notification-member'},user);await saveBotProfile(f.upstream,store,{botId:member.bot.id,expectedRevision:0,description:'合成资料核对',instructions:'仅使用合成资料',participation:'auto',workspace,followup:false});const roomId=(await coordinator.createGroup({title:'合成通知团队',memberAgentIds:[member.bot.id],requestId:'notification-team'},user)).room.roomId;
  const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_44444444444444444444444444444444',room_id:roomId,thread_id:'notification',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'@通知员 请核对合成资料并提交结果。'});store.enqueue('notification-root',roomId,String(origin.messageId));let calls=0;
- automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;if(mode==='blocked')throw new KTeamError('model_quota_exhausted',429);if(mode==='question')await input.tools!.find(tool=>tool.definition.name==='ask_user')!.execute({question:'合成私聊问题 PRIVATE_QUESTION_51',options:['仅看合成资料']},{});if(mode==='approval'){const job=store.job('notification-root'),task=job.task,binding=store.binding(member.bot.id)!;await approvals.ask({roomId,displayRoomId:member.roomId,botId:member.bot.id,jobId:job.id},'write',{file_path:join(workspace,'fictional.txt')},input.signal,async()=>{await f.upstream.aimp(roomId,'execution-check',{logicalAgentId:member.bot.id,taskRef:task.taskRef,epoch:task.epoch,bindingRevision:binding.revision,hostFence:1});});}return {text:'合成资料已核对，已提交答复供本人验收。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:1,outputTokens:1}};},coordinator,undefined,undefined,approvals);
+ automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;if(mode==='blocked')throw new KTeamError('model_quota_exhausted',429);if(mode==='question')await input.tools!.find(tool=>tool.definition.name==='ask_user')!.execute({question:'合成私聊问题 PRIVATE_QUESTION_51',options:['仅看合成资料']},{});if(mode==='approval'||mode==='network-approval'){const job=store.job('notification-root'),task=job.task,binding=store.binding(member.bot.id)!;const network=mode==='network-approval';await approvals.ask({roomId,displayRoomId:member.roomId,botId:member.bot.id,jobId:job.id},network?'bash':'write',network?{command:'curl --max-time 6 https://example.test/synthetic-path?token=SYNTHETIC_SECRET'}:{file_path:join(workspace,'fictional.txt')},input.signal,async()=>{await f.upstream.aimp(roomId,'execution-check',{logicalAgentId:member.bot.id,taskRef:task.taskRef,epoch:task.epoch,bindingRevision:binding.revision,hostFence:1});});}return {text:'合成资料已核对，已提交答复供本人验收。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:1,outputTokens:1}};},coordinator,undefined,undefined,approvals);
  let now=Date.now();const notifications=new WorkNotifications(f.upstream,store,coordinator,()=>automation!.privateChats!.questions(),()=>approvals.list(),async job=>{await automation!.routines.guard(job);await automation!.handoffs?.guard(job);await automation!.privateChats?.validatePeer(job);},()=>now);
  return {...f,root,store,member,roomId,automation,approvals,notifications,calls:()=>calls,advance:(ms:number)=>now+=ms,enable:()=>saveNotificationPreferences(store,{expectedRevision:0,enabled:true}),async end(){approvals.close();await automation!.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};
  }catch(error){approvals.close();await automation?.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}
 }
 async function until(check:()=>boolean){const end=Date.now()+10000;while(!check()&&Date.now()<end)await new Promise(r=>setTimeout(r,10));assert.ok(check());}
+test('a terminal network approval reaches the desktop with an action preview and opens only its original card',async()=>{
+ const f=await setup('network-approval');
+ let running:Promise<void>|undefined,delivery:NotificationDelivery|undefined;
+ try{
+  running=f.automation.tick();
+  await until(()=>f.approvals.list().length===1);
+  const approval=f.approvals.list()[0]!;
+  assert.match(approval.reason,/终端网络请求/);
+  f.enable();
+  const hidden=(await f.notifications.pending()).items[0]!;
+  saveNotificationPreferences(f.store,{expectedRevision:1,showPreview:true});
+  await assert.rejects(f.notifications.claim(hidden),/notification_source_changed/);
+  const notice=new EventEmitter(),native=Object.assign(notice,{show:()=>notice.emit('show')});
+  let body:string|undefined,notificationNavigation:any;
+  delivery=new NotificationDelivery({
+   request:async(route,value)=>route.endsWith('/pending')?f.notifications.pending():
+    route.endsWith('/claim')?f.notifications.claim(value):
+    route.endsWith('/receipt')?f.notifications.acknowledge(value):f.notifications.locate(value),
+   supported:()=>true,foreground:()=>false,
+   create:options=>{body=options.body;return native;},
+   navigate:async navigation=>{notificationNavigation=navigation;},
+  });
+  await delivery.poll();
+  assert.equal(body,'请求通过终端访问网络，待你批准');
+  notice.emit('click');
+  await until(()=>!!notificationNavigation);
+  assert.equal(notificationNavigation.approvalId,approval.id);
+  assert.equal(notificationNavigation.roomId,f.member.roomId);
+  assert.equal(f.store.operation(approval.id).status,'pending');
+  await f.approvals.decide({id:approval.id,expectedHash:approval.hash,decision:'deny'});
+  await running;
+ }finally{delivery?.close();await f.end();await running?.catch(()=>{});}
+});
 test('competing approval decisions record exactly one winner from the original request',async()=>{
  const f=await setup('approval');
  let running:Promise<void>|undefined;
