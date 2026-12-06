@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {diagnosticShell,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
@@ -27,6 +27,8 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
   assert.equal(await policy(`curl --request GET -fsS "${url.replace('/releases/latest','/commits?per_page=5&page=2')}" | jq -r '.[].sha' | head -n 2`),'allow');
   assert.equal(await policy(String.raw`curl -s 'https://api.github.com/users/example/repos?per_page=20&sort=pushed' | jq -r '.[] | "\(.name)\t\(.pushed_at)"' | head -n 3`),'allow');
   assert.equal(await policy("curl -s '"+url+"?per_page=1' | jq -r '.[0].body' | head -40"),'allow');
+  assert.equal(await policy("curl -s https://api.github.com/rate_limit | jq -r '.rate'"),'allow');
+  assert.equal(await policy("curl -s "+url+" | jq -r '.tag_name' | cut -c 1-8"),'allow');
   const plan=diagnosticShell(command)!;
   const prepared=prepareDiagnosticShell(plan,workspace,workspace,()=>true)!;
   assert.deepEqual([...prepared.touched],[[home,'read']]);
@@ -45,6 +47,9 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
    command.replace('api.github.com','api.github.com.example.test'),
    command.replace('api.github.com','api.github.com@127.0.0.1'),
    command.replace('/releases/latest','/releases/assets/42'),
+   'curl -s "https://api.github.com/rate_limit?per_page=5"',
+   "curl -s "+url+" | cut -c 1-8 fixture",
+   "curl -s "+url+" | grep -F status fixture",
    command.replace(url,`"${url}?access_token=fixture"`),
    command.replace('-s ',"-s -H 'Authorization: Bearer fixture' "),
    command.replace('-s ',"-s -K fixture "),
@@ -64,6 +69,45 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
    assert.equal(verifiableApprovalQuery(core,'bash',{...invocation,command:candidate}),false,candidate);
   }
  }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('unverified public terminal requests return a replan result with no approval card',{skip:process.platform==='win32'},async()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-replan-query-')));
+ const scopeRoot=join(root,'state'),workspace=join(root,'workspace');
+ mkdirSync(scopeRoot);mkdirSync(workspace);
+ let registry:any;
+ try{
+  const core=await sharedRuntime();
+  const url='https://api.github.com/repos/example/project';
+  const command=`for repo in example/project; do curl -s "https://api.github.com/repos/$repo" | jq '.open_issues_count'; done`;
+  const draft=join(workspace,'draft.txt'),outside=join(root,'outside.txt');
+  const recoverable=join(workspace,'old.txt');
+  for(const path of [draft,outside,recoverable])writeFileSync(path,'fixture');
+  let prompts=0;
+  const errors:any[]=[];
+  const h=await createHarness({workspace,unattended:true,recoveryReview:true,automationRun:'test-run',managedCreateWorkspace:workspace,
+   scope:{root:scopeRoot,roomId:'fixture',botId:'fixture',profileRevision:1,bindingRevision:1,fingerprint:'fixture',managedWorkspace:true},
+   signal:AbortSignal.timeout(10000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;},onTool:event=>errors.push(event)});
+  const pm=h.registryOptions.permissionManager;
+  registry=new core.ToolRegistry(h.registryOptions,h.tools);
+  assert.equal(await pm.check('web_fetch',{url:'https://api.github.com/rate_limit'}),'allow');
+  assert.match(await registry.executeTool('bash',{command,workdir:workspace}),/automation_action_unverified/);
+  assert.match(await registry.executeTool('bash',{command,workdir:workspace}),/automation_action_unverified/);
+  assert.equal(errors.filter(event=>event.type==='tool_policy_deferred').length,1);
+  assert.equal(prompts,0);
+  assert.match(await registry.executeTool('write',{file_path:draft,content:'updated'},{toolInvocationId:'write'}),/已写入/);
+  assert.equal(await pm.check('write',{file_path:outside,content:'out of scope'}),'deny');
+  const result=await registry.executeTool('bash',{command:'rm -f -- old.txt',workdir:workspace});
+  assert.match(result,/已移入 KTeam 文件恢复目录/);
+  assert.equal(readFileSync(result.split('目录 ')[1]!.trim(),'utf8'),'fixture');
+  assert.equal(existsSync(recoverable),false);
+  mkdirSync(join(workspace,'old-folder'));
+  assert.equal(await pm.check('bash',{command:'rm -rf -- old-folder',workdir:workspace}),'prompt');
+  assert.equal(await pm.check('bash',{command:'rm -rf -- old-*',workdir:workspace}),'deny');
+  assert.equal(await pm.check('bash',{command:'curl -s -X POST '+url,workdir:workspace}),'deny');
+  assert.equal(await pm.check('bash',{command:'rm -rf -- '+root,workdir:workspace}),'deny');
+  assert.equal(prompts,0);
+ }finally{registry?.dispose();rmSync(root,{recursive:true,force:true});}
 });
 
 test('the real harness scopes minimal model probes to a configured endpoint and advertised model',{skip:process.platform==='win32'},async()=>{

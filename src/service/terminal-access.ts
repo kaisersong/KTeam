@@ -35,29 +35,31 @@ export function literalSingleFileRemoval(command:string){
 }
 
 /** A cleanup card names an exact set, with no shell-expanded operands. */
-export function literalRemovalBatch(command:string,cwd:string){
+export function literalRemovalBatch(command:string,cwd:string,minimumTargets=2){
  if(process.platform==='win32')return;
  try{
   const tokens=scanShell(command);
   if(!tokens.every(token=>token.kind==='word'&&!token.unquotedGlob&&!token.refs.length&&!token.subs.length&&!token.statusRef))return;
   const [program,...args]=tokens.map(token=>token.value);
   if(program!=='rm'&&program!=='/bin/rm')return;
-  let recursive=false;
+  let recursive=false,force=false;
   while(/^-[fRr]+$/.test(args[0]??'')){
-   if(/[Rr]/.test(args.shift()!))recursive=true;
+   const option=args.shift()!;
+   if(/[Rr]/.test(option))recursive=true;
+   if(option.includes('f'))force=true;
   }
   const endOptions=args[0]==='--';
   if(endOptions)args.shift();
-  if(args.length<2||args.length>120||args.some(arg=>!arg||!endOptions&&arg.startsWith('-')||arg.startsWith('~')||
+  if(args.length<minimumTargets||args.length>120||args.some(arg=>!arg||!endOptions&&arg.startsWith('-')||arg.startsWith('~')||
     /[\x00-\x1f\x7f*?[\]{}]/.test(arg)||arg.split('/').includes('..')))return;
   const paths=args.map(arg=>resolve(cwd,arg));
   if(new Set(paths).size!==paths.length||paths.some(path=>path==='/'||path===homedir()||cwd===path||cwd.startsWith(path+'/')||
    paths.some(other=>other.startsWith(path+'/'))))return;
-  return {paths,recursive};
+  return {paths,recursive,force};
  }catch{return;}
 }
 
-export function removalBatchVersions(paths:string[]){
+export function removalBatchVersions(paths:string[],sameDevice=false){
  try{
   return paths.map(path=>{
    const folder=dirname(path),parent=statSync(folder,{bigint:true});
@@ -65,7 +67,7 @@ export function removalBatchVersions(paths:string[]){
    let version='missing';
    try{
     const entry=lstatSync(path,{bigint:true});
-    if(!entry.isDirectory()&&!entry.isFile())throw Error('removal_batch_unsupported_path');
+    if(!entry.isDirectory()&&!entry.isFile()||sameDevice&&entry.dev!==parent.dev)throw Error('removal_batch_unsupported_path');
     version=[entry.dev,entry.ino,entry.ctimeNs,entry.mtimeNs].join(':');
    }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
    return [path,parent.dev.toString(),parent.ino.toString(),version];
@@ -129,7 +131,7 @@ function plainFile(path:string,optional=false){
 }
 
 /** Exact paths for simple local workspace commands. Scripts and dynamic operands need separate authority. */
-export function managedWorkspaceTerminalPaths(core:any,command:string,cwd:string):string[]|undefined{
+export function managedWorkspaceTerminalPaths(core:any,command:string,cwd:string,options={allowRemoval:true}):string[]|undefined{
  if(command.length>16384||/[$`~]/.test(command)||core.classifyBashCommand(command).level!=='safe')return;
  const windows=process.platform==='win32';
  const segments=windows?windowsShellSegments(command):terminalCommands(core,command)?.map(words);
@@ -157,6 +159,7 @@ export function managedWorkspaceTerminalPaths(core:any,command:string,cwd:string
    paths.push(...targets as string[]);continue;
   }
   if(windows?program==='del'||program==='erase':program==='rm'){
+   if(!options.allowRemoval)return;
    if(windows&&segments.length!==1)return;
    if(!windows&&args[0]==='-f')args.shift();
    if(!windows&&args[0]==='--')args.shift();

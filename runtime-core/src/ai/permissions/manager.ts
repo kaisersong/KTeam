@@ -156,6 +156,10 @@ export class PermissionManager {
     return this.mode;
   }
 
+  denialMessage(_name: string, _input: Record<string, unknown>): string | undefined {
+    return undefined;
+  }
+
   setMode(mode: PermissionMode): void {
     if (this.mode === mode) return;
     this.recordPolicyMutation();

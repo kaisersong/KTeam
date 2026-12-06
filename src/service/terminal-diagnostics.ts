@@ -179,9 +179,15 @@ function downloadOptions(words:Word[]){
  if(options.url&&options.destination&&options.destination!=='/dev/null'&&options.destination!=='-')return options;
 }
 
-function publicGitHubUrl(value:string){
+/** Only used to route an unverified terminal request to the typed public reader. */
+export function terminalGitHubApiRequest(command:string){
+ return /\b(?:curl|wget)\b/i.test(command)&&/\bhttps:\/\/api\.github\.com\//i.test(command);
+}
+
+export function publicGitHubUrl(value:string){
  if(!/^https:\/\/api\.github\.com\/[a-z\d_.\/-]+(?:\?[\w.=&:-]{1,200})?$/i.test(value))return;
  const [path]=value.slice('https://api.github.com'.length).split('?');
+ if(path==='/rate_limit')return value.includes('?')?undefined:new URL(value).href;
  const repo=/^\/repos\/[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}(?:\/(?:releases(?:\/latest)?|commits|issues|pulls|tags))?$/i.test(path!);
  const profile=/^\/(?:users|orgs)\/[a-z\d][a-z\d-]{0,38}(?:\/repos)?$/i.test(path!);
  if(!repo&&!profile||path!.split('/').some(part=>part==='.'||part==='..'))return;
@@ -233,11 +239,12 @@ function publicGitHubPipeline(stages:Stage[]){
  }))return;
  const [request,...filters]=stages.slice(start);
  const options=publicGitHubOptions(request!.words.slice(1).map(word=>word.value));
- if(!options||filters.length>2||[request!,...filters].some((stage,index)=>stage.next!==(index<filters.length?'|':'')))return;
+ if(!options||filters.length>3||[request!,...filters].some((stage,index)=>stage.next!==(index<filters.length?'|':'')))return;
  let jq:{filter:string;raw:boolean}|undefined,head:{unit:string;limit:number}|undefined;
+ const textFilters:{tool:'/usr/bin/cut'|'/usr/bin/grep';args:string[];allowNoMatches?:boolean}[]=[];
  for(const stage of filters){
   const [name,...args]=stage.words.map(word=>word.value);
-  if(name==='jq'&&!jq&&!head){
+  if(name==='jq'&&!jq&&!head&&!textFilters.length){
    const raw=args[0]==='-r'||args[0]==='--raw-output';
    const [filter,...extra]=raw?args.slice(1):args;
    if(!filter||filter.length>512||extra.length||!jqProjection(filter))return;
@@ -250,9 +257,15 @@ function publicGitHubPipeline(stages:Stage[]){
     if((unit!=='-c'&&unit!=='-n')||!limit||!/^(?:0|[1-9]\d{0,4})$/.test(limit)||extra.length)return;
     head={unit,limit:Number(limit)};
    }
+  }else if(name==='cut'&&!head&&args.length===2&&['-b','-c'].includes(args[0]!)&&/^[1-9]\d{0,3}(?:-[1-9]\d{0,3})?$/.test(args[1]!)){
+   textFilters.push({tool:'/usr/bin/cut',args});
+  }else if(name==='grep'&&!head){
+   const filter=metadataArguments('grep',stage.words.slice(1),true);
+   if(!filter||filter.paths.length)return;
+   textFilters.push({tool:'/usr/bin/grep',args:filter.flags,allowNoMatches:true});
   }else return;
  }
- return {start,options:{...options,jq,head}};
+ return {start,options:{...options,jq,textFilters,head}};
 }
 
 function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[];paths:Word[]}|undefined{
