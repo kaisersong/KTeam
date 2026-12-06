@@ -421,6 +421,13 @@ test('an account lookup uses the signed connector path and excludes writes or ac
   assert.equal(await check({enterpriseAccountReads:true,discussionOnly:true},exact),'deny');
   assert.equal(await check({enterpriseAccountReads:true},batch),'prompt');
   assert.equal(await check({enterpriseAccountReads:true,unattended:true},batch),'deny');
+  const mixed=exact.split(' 2>&1')[0]+String.raw` 2>/dev/null | jq -r '.data.list[] | [.createTime, .creatorName] | @tsv' | sort -n | awk '{cmd="date -r "int($1/1000); cmd|getline d; close(cmd); print d}'`;
+  assert.equal(diagnosticShell(mixed),undefined);
+  const permission=(await createHarness({...context,enterpriseAccountReads:true})).registryOptions.permissionManager;
+  const inputs={command:mixed,workdir:workspace};
+  assert.equal(await permission.check('bash',inputs),'deny');
+  assert.match(permission.denialMessage('bash',inputs)??'',/max_chars/);
+  assert.equal(diagnosticShell("yzj-cli approval flow list --jq '[.data.list[] | [.createTime,.creatorName,.title]]'")?.enterprise,true);
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });
 

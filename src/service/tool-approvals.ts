@@ -1,7 +1,7 @@
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
-import {diagnosticShell,enterpriseApprovalTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalGitHubApiRequest} from './terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from './terminal-diagnostics.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {managedFileCreation} from './managed-file-creation.js';
@@ -453,7 +453,7 @@ export class ToolApprovals{
     const reviewable=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const diagnostic=row.toolName==='bash'&&typeof row.input?.command==='string'?diagnosticShell(row.input.command):undefined;
     const potentiallyDeferred=row.toolName==='bash'&&typeof row.input?.command==='string'&&
-     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnostic?.device||diagnostic?.enterprise||!!terminalDevicePairing(row.input.command)||terminalEnterpriseApproval(row.input.command));
+     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnostic?.device||diagnostic?.enterprise||!!terminalDevicePairing(row.input.command)||terminalEnterpriseApproval(row.input.command)||terminalEnterpriseReadRequest(row.input.command));
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;

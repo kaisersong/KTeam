@@ -4,7 +4,7 @@ import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../s
 import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicGitHubUrl,terminalDevicePairing,terminalEnterpriseApproval,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicGitHubUrl,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
 import {publicGitHubReadWorker} from '../service/terminal-diagnostic-workers.js';
 import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
@@ -135,6 +135,8 @@ export async function createHarness(input:HarnessContext){
     return 'Error: automation_action_unverified。配对操作没有唯一、明确的设备，未执行也未发起确认。先用 iphone-control wifi list 核对。已启用但离线时报告离线，不要重开配对，也不要让用户代跑该命令。确有必要改动时，只提交一条包含明确设备标识的配对操作。';
    if(name==='bash'&&typeof args.command==='string'&&terminalEnterpriseApproval(args.command))
     return 'Error: automation_action_unverified。请先核对审批待办并排除用户指定的单据，把明确的业务目标逐条列入同一个确认请求。每条使用独立的 yzj-cli approval flow approve 和三个单据标识，批量用 && 连接，不要用循环或拆成逐条确认。';
+   if(name==='bash'&&typeof args.command==='string'&&terminalEnterpriseReadRequest(args.command))
+    return 'Error: automation_action_unverified。请拆掉外层脚本，只运行一条云之家只读查询。审批待办可直接使用 yzj-cli approval flow list --type todo --limit 50，较长响应提高 max_chars，或用 CLI 内置 --jq \'[.data.list[] | [.createTime,.creatorName,.templateName,.serialNo,.title,.formDefId,.formInstId,.flowInstId]]\' 取紧凑字段。根据时间戳整理结果，无需用 awk 或子命令执行其他程序。';
    return 'Error: automation_action_unverified。此操作的影响无法核对，本轮没有执行，也没有发送确认。请改用可验证的专用工具，继续完成独立步骤并说明缺口。';
   }
   async check(name:string,args:Record<string,unknown>){
@@ -201,6 +203,7 @@ export async function createHarness(input:HarnessContext){
     if(terminalEnterpriseApproval(command))
      return input.enterpriseAccountReads&&!input.unattended&&enterpriseApprovalTargets(command)
       ?'prompt':defer(name,normalized,this.base);
+    if(terminalEnterpriseReadRequest(command))return defer(name,normalized,this.base);
     const observationQuery=!query?localTerminalObservation(command):undefined;
     const observation=observationQuery&&inspectableTerminalRisk(core,command)&&!terminalRequiresConfirmation(core,command)?observationFor(command,effective,observationQuery):undefined;
     if(observation&&observationQuery){

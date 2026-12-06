@@ -38,15 +38,25 @@ const reads:Readonly<Record<string,ReadSpec>>={
  'workreport template get':{flags:{'--form-code-id':id},required:['--form-code-id']},
 };
 
-/** No global endpoint, login profile, debug output, filesystem arguments or unbounded filters. */
-export function yzjAccountRead(values:readonly string[],projection:Check){
+function readSpec(values:readonly string[]){
  const [area,resource,action]=values;
  const prefix=[area==='chat'?'im':area,resource,action];
  const three=prefix.join(' '),two=prefix.slice(0,2).join(' ');
  const size=Object.hasOwn(reads,three)?3:Object.hasOwn(reads,two)?2:0;
  const spec=size?reads[size===3?three:two]:undefined;
+ return spec&&{spec,size};
+}
+export function yzjAccountReadIntent(values:readonly string[]){
+ return !!readSpec(values);
+}
+
+/** No global endpoint, login profile, debug output, filesystem arguments or unbounded filters. */
+export function yzjAccountRead(values:readonly string[],projection:Check){
+ const found=readSpec(values);
+ if(!found)return false;
+ const {spec,size}=found;
  const flags=values.slice(size);
- if(!spec||flags.length%2!==0||flags.length>24)return false;
+ if(flags.length%2!==0||flags.length>24)return false;
  const seen=new Set<string>();
  for(let index=0;index<flags.length;index+=2){
   const raw=flags[index]!,value=flags[index+1]!,flag=raw==='-q'?'--jq':raw;

@@ -9,7 +9,7 @@ import {scanShell,type Token,type Word} from './shell-words.js';
 import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
-import {yzjAccountRead} from './yzj-cli-reads.js';
+import {yzjAccountRead,yzjAccountReadIntent} from './yzj-cli-reads.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -45,6 +45,8 @@ function approvalCommand(name:string,args:readonly string[]){
  return (name==='yzj-cli'||isAbsolute(name)&&basename(name)==='yzj-cli')&&
   args[0]==='approval'&&args[1]==='flow'&&args[2]==='approve'&&!args.includes('--help');
 }
+const enterpriseReadRequest=(name:string,args:readonly string[])=>
+ (name==='yzj-cli'||isAbsolute(name)&&basename(name)==='yzj-cli')&&yzjAccountReadIntent(args);
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
 function pathLookupArguments(args:Word[]){
  const [all,name]=args;
@@ -152,7 +154,7 @@ function stagesOf(command:string):Stage[]|undefined{
   if(executable){
    const values=args.map(word=>word.value);
    if(referenced.length!==1||!(connectorQuery(executable.value,args)||deviceDiagnosticArguments(executable.value,values)||
-      deviceWifiChange(executable.value,values)||approvalCommand(executable.value,values)))return;
+      deviceWifiChange(executable.value,values)||approvalCommand(executable.value,values)||enterpriseReadRequest(executable.value,values)))return;
   }else{
    const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
    if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
@@ -204,6 +206,12 @@ export function enterpriseApprovalTargets(command:string):string[]|undefined{
 
 export function terminalEnterpriseApproval(command:string){
  return /\byzj-cli\b/.test(command)&&/\bapproval[ \t]+flow[ \t]+approve\b/.test(command);
+}
+
+/** Recognizes a query inside an unverified shell sequence only to redirect it. */
+export function terminalEnterpriseReadRequest(command:string){
+ return /\byzj-cli\b/.test(command)&&stagesOf(command)?.some(({words:[name,...args]})=>
+  name&&enterpriseReadRequest(name.value,args.map(word=>word.value)))===true;
 }
 
 function downloadOptions(words:Word[]){
