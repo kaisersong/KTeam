@@ -14,13 +14,21 @@ import {startHost} from '../src/service/server.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 import {ConversationService} from '../src/service/conversation.js';
-import {compareMessageAttachments,beforeRoutingDeadline,routingDeadline} from '../src/service/staged-delivery.js';
+import {asksForFileIdentity,compareMessageAttachments,beforeRoutingDeadline,routingDeadline} from '../src/service/staged-delivery.js';
 
 async function until<T>(read:()=>Promise<T|undefined>){
  const end=Date.now()+20000;
  do{const value=await read();if(value!==undefined)return value;await delay(25);}while(Date.now()<end);
  throw Error('stage_observation_timeout');
 }
+
+test('only an explicit file-identity question admits a checksum as an early result',()=>{
+ const names=['A.txt','B.txt'];
+ for(const text of ['请对比两个附件是否相同','A.txt 和 B.txt 的内容是否一致？','Are these two files identical?'])
+  assert.equal(asksForFileIdentity(text,names),true,text);
+ for(const text of ['比较两个附件的利润率','文件的观点是否相同？','不要比较附件是否相同，只分析错别字','Compare the tone of both attachments.'])
+  assert.equal(asksForFileIdentity(text,names),false,text);
+});
 
 test('elapsed queue time counts and a late router cannot win dispatch',async()=>{
  let invoked=false;
@@ -117,6 +125,23 @@ test('desktop observes verified partial results before the final answer, preserv
   assert.ok(!(await f.upstream.messages(pilot.roomId,0,100)).messages.some((m:any)=>m.text===answer));
   const follow=await api.send({roomId:pilot.roomId,text:'继续',replyToMessageId:pending.messageId});
   assert(!(await projection(pilot.roomId)).some((job:any)=>job.originId===follow.messageId));
+  await api.pauseAll();
+  const beforeNarrow=requests;
+  const queued=await api.send({roomId:pilot.roomId,text:'核对材料 A 和 B。'});
+  const narrowed=await api.send({roomId:pilot.roomId,text:'只查材料 A。',replyToMessageId:queued.messageId});
+  const queue=await projection(pilot.roomId);
+  assert.equal(queue.find((j:any)=>j.originId===queued.messageId).state,'stopped');
+  assert.equal(queue.find((j:any)=>j.originId===narrowed.messageId).state,'queued');
+  assert.equal(requests,beforeNarrow);
+  answer='只核对材料 A。';await api.resumeAll();await until(async()=>requests>beforeNarrow?true:undefined);release();
+  await until(async()=>(await projection(pilot.roomId)).find((j:any)=>j.originId===narrowed.messageId&&j.state==='delivered'));
+  assert.equal(requests,beforeNarrow+1);
+  const live=await api.send({roomId:pilot.roomId,text:'核查 A 和 B 并等候结果。'});
+  await until(async()=>requests>beforeNarrow+1?true:undefined);
+  const held=await api.send({roomId:pilot.roomId,text:'只查材料 A。',replyToMessageId:live.messageId});release();
+  const frozen=await until(async()=>(await projection(pilot.roomId)).find((j:any)=>j.originId===live.messageId&&j.state==='stopped'));
+  assert.equal(frozen.results.length,0);assert.equal(frozen.stagedInterruption,'narrow');
+  assert(!(await projection(pilot.roomId)).some((j:any)=>j.originId===held.messageId));
   const evidenceStore=new TeamStore(root);
   try{
    const source=new ConversationService(root,f.upstream,evidenceStore);

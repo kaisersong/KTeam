@@ -30,6 +30,15 @@ export async function beforeRoutingDeadline<T>(signal:AbortSignal,run:()=>Promis
  }finally{listener?.[Symbol.dispose]();}
 }
 
+// A comparison of revenue, meaning or tone needs the member's analysis. File identity alone cannot answer it.
+export function asksForFileIdentity(text:string,names:string[]){
+ const query=names.reduce((value,name)=>value.replaceAll(name,'文件'),text).normalize('NFKC');
+ if(/(?:别|不必|不需要|不要|无需|不用|跳过|do not|don't|skip).{0,20}(?:比较|核对|检查|对比|比对|相同|一致|字节|hash|compar|identical)/iu.test(query))return false;
+ return /(?:附件|文件|文档|两者|二者|它们|两份材料)\s*(?:的?\s*(?:文件内容|内容|字节|哈希(?:值)?|摘要|校验和|SHA-?256))?\s*(?:是否|是不是|有无|有没[有]?|是)?\s*(?:完全|逐字节)?(?:相同|一致|一样|不同|重复|同一份)/iu.test(query)||
+  /(?:附件|文件|文档).{0,18}(?:逐字节|字节级)(?:比较|比对|核对)|(?:逐字节|字节级)(?:比较|比对|核对).{0,18}(?:附件|文件|文档)/u.test(query)||
+  /\b(?:files?|attachments?)\s+(?:(?:are|look)\s+)?(?:exactly\s+|byte[- ]for[- ]byte\s+)?(?:the same|identical|duplicates?)\b|\b(?:same|identical) (?:file|bytes|checksum|hash)\b/iu.test(query);
+}
+
 /** The comparison uses only the two immutable attachments the user asked about. Never use model text as evidence. */
 export async function compareMessageAttachments(origin:any,roomId:string,conversations:ConversationService){
  const envelope=origin?.sourceRef?.envelope;
@@ -37,7 +46,7 @@ export async function compareMessageAttachments(origin:any,roomId:string,convers
     envelope.from!==LOCAL_HUMAN||envelope.room_id!==roomId||envelope.body!==origin.text||intentHash(envelope)!==origin.sourceRef.intentHash)return;
  const payload=parseAttachmentMessage(envelope.body);
  if(!payload||payload.attachments.length!==2||
-    !/(相同|一致|比对|对比|比较|异同|差异|是否重复|compare|identical|same file)/i.test(payload.text))return;
+    !asksForFileIdentity(payload.text,payload.attachments.map(file=>file.name)))return;
  const files=[];
  try{
   for(const expected of payload.attachments){
