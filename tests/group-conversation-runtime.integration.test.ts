@@ -185,6 +185,8 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    assert.equal(acknowledged.calls,0);
    assert.equal(acknowledged.toolTrace?.length??0,0);
    assert.equal(JSON.stringify(store.job(interrupted.id)),preserved);
+   assert.equal(new WorkRecovery(f.upstream,store,coordinator).view(roomId,[]),null);
+
    const reply=(await f.upstream.conversationMessage(roomId,acknowledged.results[0].messageId)).message as any;
    assert.match(reply.text,/已记录你认可/);
    await automation.tick();

@@ -125,6 +125,18 @@ export function reviewUnansweredGroupTurns(store:any,now=Date.now()){
  }
 }
 
+export function routingAcknowledgementDelivered(source:any,jobs:any[]){
+ if(source?.state!=='blocked'||source.failure?.phase!=='routing')return false;
+ return jobs.some(reply=>{
+  const response=reply.groupResponse;
+  if(reply.roomId!==source.roomId||reply.originId!==source.originId||reply.state!=='delivered'||
+     !response?.researchAgreement||!response.routingTimeoutFollowup||!reply.results?.some((result:any)=>
+     result.botId===response.botId&&typeof result.messageId==='string'&&typeof result.taskRef==='string'))return false;
+  return jobs.some(followup=>followup.id===response.sourceJobId&&followup.roomId===source.roomId&&
+   followup.originId===source.originId&&followup.groupInput?.reason==='routing_timeout'&&followup.groupInput.sourceJobId===source.id);
+ });
+}
+
 /** Recover a known, tool-free root routing timeout with a single scoped discussion. */
 export function reviewTimedOutGroupRouting(store:any,now=Date.now()){
  const latest=new Set<string>();

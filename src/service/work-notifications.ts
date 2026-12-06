@@ -6,6 +6,7 @@ import type {TeamCoordinator} from './coordination.js';
 import {defaultNotificationPreferences,notificationQuiet,type NotificationPreferences,type NotificationNavigation} from '../protocol/notification-preferences.js';
 import {approvalNotificationPreview,type ApprovalPreview} from '../protocol/tool-approval-summary.js';
 import {executionFailure} from '../protocol/execution-failure.js';
+import {routingAcknowledgementDelivered} from './group-conversation.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const booleans=['enabled','completed','blocked','input','sound','showPreview','quiet'] as const;
 function validate(value:any){
@@ -41,7 +42,9 @@ export class WorkNotifications {
  }
  private async assertFact(fact:Fact,forDelivery=true){
   const job=this.store.job(fact.jobId),input=fact.kind==='question'||fact.kind==='approval';
-  if(!job||(input&&!this.inputIsCurrent(fact,job)))throw new KTeamError('notification_source_changed',409);
+  if(!job||input&&!this.inputIsCurrent(fact,job)||
+     (forDelivery&&fact.routingTimeout&&routingAcknowledgementDelivered(job,this.store.jobs(fact.roomId))))
+   throw new KTeamError('notification_source_changed',409);
   await this.guardJob(job);await this.coordinator.guardConversation(fact.sourceRoomId);if(fact.roomId!==fact.sourceRoomId)await this.coordinator.guardConversation(fact.roomId);
   const scope=await this.upstream.membership(fact.roomId);if((scope.room as any).status!=='active'||!(scope.members as any[]).some(member=>member.status==='active'&&member.subject?.kind==='user'&&member.subject.userId==='user.local'))throw new KTeamError('notification_source_changed',409);
   let message:any;if(fact.messageId){message=(await this.upstream.conversationMessage(fact.roomId,fact.messageId)).message;if(message.sender?.logicalAgentId!==fact.botId)throw new KTeamError('notification_source_changed',409);}
