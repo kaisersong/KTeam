@@ -4,7 +4,7 @@ import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../s
 import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
-import {diagnosticShell,prepareDiagnosticShell,publicGitHubUrl,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
+import {diagnosticShell,prepareDiagnosticShell,publicGitHubUrl,terminalDevicePairing,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
 import {publicGitHubReadWorker} from '../service/terminal-diagnostic-workers.js';
 import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
@@ -130,6 +130,8 @@ export async function createHarness(input:HarnessContext){
     if(reportedDeferrals.size>128)reportedDeferrals.delete(reportedDeferrals.values().next().value!);
     input.onTool?.({id:randomUUID(),name,type:'tool_policy_deferred',state:'failed',code:'automation_action_unverified',startedAt:new Date().toISOString()});
    }
+   if(name==='bash'&&typeof args.command==='string'&&terminalDevicePairing(args.command))
+    return 'Error: automation_action_unverified。配对操作没有唯一、明确的设备，未执行也未发起确认。先用 iphone-control wifi list 核对。已启用但离线时报告离线，不要重开配对，也不要让用户代跑该命令。确有必要改动时，只提交一条包含明确设备标识的配对操作。';
    return 'Error: automation_action_unverified。此操作的影响无法核对，本轮没有执行，也没有发送确认。请改用可验证的专用工具，继续完成独立步骤并说明缺口。';
   }
   async check(name:string,args:Record<string,unknown>){
@@ -179,6 +181,8 @@ export async function createHarness(input:HarnessContext){
    if(scope&&!permissionEpochs.has(effective))permissionEpochs.set(effective,input.permissions!.store.revision(scope));
    if(name==='bash'){
     const command=String(normalized.command??''),query=diagnosticShell(command);
+    const pairing=terminalDevicePairing(command);
+    if(pairing)return !pairing.target||input.unattended?defer(name,normalized,this.base):'prompt';
     if(query?.device&&(!input.deviceDiagnostics||input.discussionOnly||input.unattended))return 'deny';
     const diagnostic=query&&(!(query.download||query.modelProbeBase)||!input.discussionOnly)&&inspectableTerminalRisk(core,command)?await diagnosticsFor(command,effective):undefined;
     if(diagnostic){
@@ -292,7 +296,7 @@ export async function createHarness(input:HarnessContext){
  const description=integrations.tools.descriptions[name]??tool.definition.description;
  const terminalGuidance=name==='bash'&&process.platform!=='win32'?' 同一次清理已列明多项目标时，用一条 rm -rf -- 命令列出所有待删的字面路径，以一次确认处理。先用只读工具列清范围，删除后单独查验。用户说“全删”时沿用上一条已经明确的范围，不要再次文字追问、按路径拆分确认或重跑已核实删除的目标。查询公开 GitHub 元数据时，优先使用 web_fetch；需要终端时用单条 curl GET 与简单 jq，复用已返回的数据，避免嵌套 curl、脚本和重复探测。':'';
  const deviceGuidance=name==='bash'&&input.deviceDiagnostics&&process.platform==='darwin'&&process.arch==='arm64'
-  ?' 查询本机 iPhone 或 iPad 时，优先单独执行 iphone-control devices 和 iphone-control wifi list。清单列出已启用无线控制的设备及当前链路。看到 Wi-Fi 才能报告无线连接成功。已启用但仍显示 USB 时，报告当前链路和验证条件，不重复配对或安装服务。只有需要改变某台设备的配对时才申请确认，并指定具体设备。':'';
+  ?' 查询本机 iPhone 或 iPad 时，优先单独执行 iphone-control devices 和 iphone-control wifi list，以最新回执为准。无线清单只列已经启用无线控制的设备，其中 offline 表示设备当前离线。看到 Wi-Fi 才能报告无线连接成功。已启用但仍为 USB 或离线时，报告当前链路和验证条件，不重复配对、安装服务或让用户代跑命令。只有需要改变某台设备的配对时才申请确认，并指定具体设备。':'';
  const wrapped={...tool,definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(description||terminalGuidance||deviceGuidance?{description:(description??'')+terminalGuidance+deviceGuidance}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
   input.signal.throwIfAborted();await guard();if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);

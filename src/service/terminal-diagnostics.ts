@@ -8,7 +8,7 @@ import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
 import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
-import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker} from './device-diagnostic.js';
+import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
 
 const commands:Record<string,string>={
  ls:'/bin/ls', file:'/usr/bin/file', stat:'/usr/bin/stat', cat:'/bin/cat', grep:'/usr/bin/grep',
@@ -145,7 +145,9 @@ function stagesOf(command:string):Stage[]|undefined{
   }
   const executable=resolved.get(head);
   if(executable){
-   if(referenced.length!==1||!(connectorQuery(executable.value,args)||deviceDiagnosticArguments(executable.value,args.map(word=>word.value))))return;
+   const values=args.map(word=>word.value);
+   if(referenced.length!==1||!(connectorQuery(executable.value,args)||deviceDiagnosticArguments(executable.value,values)||
+      deviceWifiChange(executable.value,values)))return;
   }else{
    const metadata=Object.hasOwn(commands,head.value)&&metadataArguments(head.value,args,stages[i-1]?.next==='|');
    if(!metadata||referenced.some(word=>!metadata.paths.includes(word)))return;
@@ -153,6 +155,18 @@ function stagesOf(command:string):Stage[]|undefined{
   stage.words=stage.words.map(word=>resolved.get(word)??word);
  }
  return used.size===bindings.size?stages:undefined;
+}
+
+/** Only one unambiguous named device can be considered for a pairing change. */
+export function terminalDevicePairing(command:string){
+ if(!/\biphone-control\b/.test(command))return;
+ const stages=stagesOf(command);
+ if(!stages)return;
+ for(const {words,redirect} of stages){
+  const [name,...args]=words;
+  const change=deviceWifiChange(name!.value,args.map(word=>word.value));
+  if(change)return {...change,target:stages.length===1&&!redirect&&words.every(word=>literal(word)&&!word.unquotedGlob)?change.target:undefined};
+ }
 }
 
 function downloadOptions(words:Word[]){

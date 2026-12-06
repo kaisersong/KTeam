@@ -39,6 +39,11 @@ test('private device inventory compiles the held read and never executes a subst
   assert.equal(await (await permissions({})).check('bash',invoke(command)),'deny');
   assert.equal(await (await permissions({deviceDiagnostics:true,unattended:true})).check('bash',invoke(command)),'deny');
   assert.equal(await (await permissions({deviceDiagnostics:true,toolScope:{...defaultToolScope(),network:'off'}})).check('bash',invoke(command)),'deny');
+  const unbound=invoke('P='+binary+'; $P wifi on 2>&1 | tail -20');
+  assert.equal(await allowed.check('bash',unbound),'deny');
+  assert.match(allowed.denialMessage('bash',unbound)??'',/已启用但离线时报告离线/);
+  assert.equal(await allowed.check('bash',invoke('iphone-control wifi on ABCD1234-0123456789ABCDEF')),'prompt');
+  assert.equal(await allowed.check('bash',invoke('iphone-control wifi on ABCD1234-0123456789ABCDEF | tail -1')),'deny');
   for(const unsafe of ['iphone-control wifi on device-id','iphone-control wifi off device-id','iphone-control select device-id',
    'iphone-control --socket /tmp/other.sock wifi list','iphone-control wifi list > output','iphone-control devices && touch marker']){
    assert.equal(diagnosticShell(unsafe),undefined,unsafe);

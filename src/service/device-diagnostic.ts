@@ -1,10 +1,11 @@
 import {basename,isAbsolute,join} from 'node:path';
 
 const cli='iphone-control';
+const isDeviceCli=(name:string)=>name===cli||isAbsolute(name)&&basename(name)===cli;
 
 /** The supported release's default CLI only sends inventory requests for these arguments. */
 export function deviceDiagnosticArguments(name:string,args:readonly string[]){
- if(process.platform!=='darwin'||process.arch!=='arm64'||(name!==cli&&(!isAbsolute(name)||basename(name)!==cli)))return;
+ if(process.platform!=='darwin'||process.arch!=='arm64'||!isDeviceCli(name))return;
  switch(args.join(' ')){
   case '--version': if(args.length===1)return ['--version']; break;
   case '--help': if(args.length===1)return ['--help']; break;
@@ -14,6 +15,12 @@ export function deviceDiagnosticArguments(name:string,args:readonly string[]){
   case 'wifi status': if(args.length===2&&args[0]==='wifi')return ['wifi','list']; break;
   case 'wifi --help': if(args.length===2&&args[0]==='wifi')return ['wifi','--help']; break;
  }
+}
+
+export function deviceWifiChange(name:string,args:readonly string[]){
+ const [area,action,target,...extra]=args;
+ if(!isDeviceCli(name)||area!=='wifi'||(action!=='on'&&action!=='off'))return;
+ return {action,target:target&&extra.length===0&&/^(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})$/i.test(target)?target:undefined};
 }
 
 export function deviceDiagnosticPath(name:string,home:string){
@@ -62,6 +69,8 @@ try{
   maxBuffer:64*1024,timeout:8000,killSignal:'SIGKILL',
  });
  if(result.error)throw Error('本机设备状态查询超时或响应超过限制');
+ if(query[1]==='list'&&result.status===0)
+  process.stdout.write('下列设备已启用无线控制，连接状态 offline 表示该设备当前离线。\n');
  process.stdout.write(result.stdout??'');
  process.stderr.write(result.stderr??'');
  process.exitCode=result.status??1;

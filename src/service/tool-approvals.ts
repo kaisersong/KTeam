@@ -1,7 +1,7 @@
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
-import {diagnosticShell,terminalGitHubApiRequest} from './terminal-diagnostics.js';
+import {diagnosticShell,terminalDevicePairing,terminalGitHubApiRequest} from './terminal-diagnostics.js';
 import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {managedFileCreation} from './managed-file-creation.js';
@@ -444,7 +444,7 @@ export class ToolApprovals{
     const context=await this.policyScope?.(row);
     const reviewable=verifiableApprovalQuery(core,row.toolName,row.input??{},context?.approvedProbeUrls);
     const potentiallyDeferred=row.toolName==='bash'&&typeof row.input?.command==='string'&&
-     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnosticShell(row.input.command)?.device);
+     (context?.unattended||terminalGitHubApiRequest(row.input.command)||diagnosticShell(row.input.command)?.device||!!terminalDevicePairing(row.input.command));
     const access=this.access(core,row,row.toolName,row.input??{},row.requireFreshApproval===true);
     const creation=row.resource?.version==='missing'&&managedFileCreation(core,row.toolName,row.input,row.cwd,context?.managedCreateWorkspace);
     const refreshFile=!!access.fileMutation&&!row.fileMutation;
