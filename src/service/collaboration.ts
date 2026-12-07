@@ -1,3 +1,4 @@
+import {inlineCardMessageText} from '../protocol/inline-card.js';
 import {artifactReplyAttachment,attachmentMessageView,parseAttachmentMessage} from '../protocol/message-attachments.js';
 import {findOwnerMessage,originalMessage,ownerPage} from './room-reads.js';
 import { Upstreams } from '../adapters/upstream.js';
@@ -93,7 +94,9 @@ export function projectMessage(message:Record<string,unknown>){
   const attachment=artifact??attachmentMessageView(message);
   return {
       messageId: message.messageId, roomId: message.roomId, threadId: message.threadId,
-      sender: message.sender, text: message.text, replyToMessageId:message.replyToMessageId, roomSequence: message.roomSequence, createdAt: message.createdAt,
+      sender: message.sender,
+      text: (message.sender as {kind?:string}|undefined)?.kind==='agent'&&typeof message.text==='string'?inlineCardMessageText(message.text):message.text,
+      replyToMessageId:message.replyToMessageId, roomSequence: message.roomSequence, createdAt: message.createdAt,
       ...(attachment?{attachmentView:true}:{}),
       ...(artifact?{artifactReplyMessageId:record(message.sourceRef).artifactReplyMessageId}:{}),
       ...(message.sourceRef && record(message.sourceRef).kind === 'aimp_l0'

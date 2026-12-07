@@ -92,7 +92,13 @@ function inspectShell(command:string,literalAllowed:(word:string)=>boolean,onCom
      good=false;return;
     }
    }
-   if(head==='sed'){const script=fixed(words[2]);if(fixed(words[1])!=='-n'||!script||!/^([0-9]+|\$)?(,([0-9]+|\$))?p$/.test(script)||words.slice(3).some(word=>word.value.startsWith('-')||word.subs.length||word.refs.some(name=>!safeGitVariables.has(name)))){good=false;return;}}
+   if(head==='sed'){
+    const stripMarkup=words.length===2&&fixed(words[1])==='s/<[^>]*>//g';
+    const script=fixed(words[2]);
+    const printRange=fixed(words[1])==='-n'&&!!script&&/^([0-9]+|\$)?(,([0-9]+|\$))?p$/.test(script)&&
+     words.slice(3).every(word=>!word.value.startsWith('-')&&!word.subs.length&&word.refs.every(name=>safeGitVariables.has(name)));
+    if(!stripMarkup&&!printRange){good=false;return;}
+   }
    if(head==='git'){
     let args=words.slice(1);while(fixed(args[0])==='--no-pager'||fixed(args[0])==='-C'){if(fixed(args[0])==='-C'){if(!args[1]||args[1].subs.length||args[1].refs.some(name=>!safeGitVariables.has(name))||args[1].value.startsWith('-')){good=false;return;}args=args.slice(2);}else args=args.slice(1);}
     const verb=fixed(args.shift());if(!verb||!['show','log','status','diff','rev-parse','ls-files','ls-tree','cat-file','--version','version','branch','remote','config','for-each-ref',...(allowLocalChanges?['add','commit','worktree','checkout','switch','merge']:[])].includes(verb)){good=false;return;}
@@ -200,7 +206,7 @@ export function readOnlyShell(command:string,literalAllowed:(word:string)=>boole
  return true;
 }
 const metadataCommands:Record<string,string>={
- date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head',...digestExecutors,
+ date:'/bin/date',ls:'/bin/ls',head:'/usr/bin/head',sed:'/usr/bin/sed',...digestExecutors,
  // The system shasum entry point is a Perl script. Do not load modules or
  // startup options from the agent environment for a read-only command.
  ...(digestExecutors.shasum?{shasum:'/usr/bin/env -i /usr/bin/shasum'}:{}),
@@ -208,7 +214,7 @@ const metadataCommands:Record<string,string>={
 function readOnlyExecutors(command:string){
  const probes:{word:Word;probe:NetworkProbe}[]=[];
  const metadata:{word:Word;executable:string}[]=[];
- if(process.platform==='win32'||!/curl|dscacheutil|nslookup|\b(?:date|ls|head|shasum|sha256sum)\b/.test(command))return;
+ if(process.platform==='win32'||!/curl|dscacheutil|nslookup|\b(?:date|ls|head|sed|shasum|sha256sum)\b/.test(command))return;
  if(inspectShell(command,()=>true,()=>{},false,(word,probe)=>probes.push({word,probe}),(name,words)=>{
   if(Object.hasOwn(metadataCommands,name))metadata.push({word:words[0]!,executable:metadataCommands[name]!});
  }))return {probes,metadata};
