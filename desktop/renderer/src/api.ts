@@ -13,7 +13,7 @@ export interface CodexGrantView {supported:boolean;grant:{path:string|null;revis
 export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
 import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState} from '../../../src/protocol/assistant-daily-card';
-export interface Message {inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
+export interface Message {inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 export interface KTeamAPI {
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  sharedGroupSettings():Promise<any>;changeSharedGroupSettings(input:unknown):Promise<any>;sharedGroupClient(input:unknown):Promise<any>;

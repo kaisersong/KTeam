@@ -1,5 +1,5 @@
 import {installCuaDriver} from './cua-installer.js';
-import {findCuaDriver,inspectCuaDriver,type CuaControlAction} from './cua-driver.js';
+import {findCuaDriver,inspectCuaDriver,readCuaDriverVersions,type CuaControlAction} from './cua-driver.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -40,8 +40,13 @@ export class IntegrationSettings{
  async view(){const snap=await snapshot();return {ok:true,cuaSupported:process.platform==='darwin',cuaDriver:findCuaDriver(),platform:process.platform,checks:Object.fromEntries([...this.checks].filter(([,v])=>v.revision===snap.digest)),revision:snap.digest,settings:safeView(snap.config,snap.credentialPaths)};}
  async close(){this.disposed=true;this.installer?.abort();await this.installation?.catch(()=>{});}
  async controlCua(value:unknown){
-  const input=record(value);fields(input,['expectedRevision','action']);
-  const action:unknown=input.action;
+  const input=record(value),action=input.action;
+  if(action==='versions'){
+   fields(input,['action','refresh']);
+   if(input.refresh!==undefined&&typeof input.refresh!=='boolean')return fail();
+   return {ok:true,...await readCuaDriverVersions(findCuaDriver(),input.refresh===true)};
+  }
+  fields(input,['expectedRevision','action']);
   if(action!=='inspect'&&action!=='enable'&&action!=='disable'&&action!=='install')return fail();
   return this.applyCuaControl(action,input.expectedRevision);
  }
