@@ -116,7 +116,6 @@
 .shared-history small{color:var(--text-secondary)}
 .shared-history p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0}
 
-@media(min-width:701px){.settings-nav nav button.settings-nav-subpage{margin-left:16px;padding-top:9px;padding-bottom:9px}}
 .settings-tabs-heading{padding-bottom:0;margin-bottom:24px;border-bottom:0}
 .settings-tabs-heading .settings-tabbar{margin-bottom:0}
 @media(max-width:850px){.settings-tabs-heading .settings-tabbar{flex-wrap:wrap;gap:0}.settings-tabs-heading .settings-tabbar>button{padding-inline:10px}}

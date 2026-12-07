@@ -9,6 +9,6 @@ export function ConversationScroll({scrollRef,children,hasOlder,hasNewer,loading
  useLayoutEffect(measure,[children,hasNewer]);
  const older=()=>{if(!hasOlder||loadingOlder||loading.current||attempt.current===historyKey)return;attempt.current=historyKey;loading.current=true;void onOlder().finally(()=>{loading.current=false;});};
  return <div className="message-viewport"><div className="message-scroll" ref={scrollRef} onScroll={()=>{const box=scrollRef.current!;measure();onPosition(box.scrollHeight-box.clientHeight-box.scrollTop<=2);if(box.scrollTop>24)attempt.current=undefined;else older();}} onWheel={event=>{if(event.deltaY<0&&(scrollRef.current?.scrollTop??Infinity)<=24){attempt.current=undefined;older();}}}>
-  <div className="message-column">{hasOlder&&<div className="load-older" role="status">{loadingOlder?'正在加载更早的消息…':'向上滚动查看更早的消息'}</div>}{children}</div>
+  <div className="message-column">{hasOlder&&<button type="button" className="load-older" disabled={loadingOlder} onClick={()=>{attempt.current=undefined;older();}}>{loadingOlder?'正在加载更早的消息…':'查看更早的消息'}</button>}{children}</div>
  </div>{(away||hasNewer)&&<button type="button" className="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" disabled={jumping} onClick={()=>{if(jumping)return;setJumping(true);void onLatest().finally(()=>{setJumping(false);measure();});}}><ArrowDown size={22}/></button>}</div>;
 }
