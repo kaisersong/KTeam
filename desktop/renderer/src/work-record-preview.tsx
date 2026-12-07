@@ -3,7 +3,7 @@ import {dispatchEvidenceText} from '../../../src/protocol/work-dispatch-evidence
 import {FileText} from 'lucide-react';
 import {showGeneratedFile} from './artifact-viewer';
 import {Markdown,type MessageFile} from './Markdown';
-import {useEffect,useState,type ComponentProps} from 'react';
+import {useEffect,useId,useState,type ComponentProps} from 'react';
 import {activityStateLabels} from '../../../src/protocol/activity-records';
 import {api,explain,type Bot} from './api';
 import {MessageRow} from './components';
@@ -75,7 +75,7 @@ export function WorkEvidence({record,botId}:{record:any;botId?:string}){
 export function ConversationMessage({job,onReading,attachedFiles,...row}:ComponentProps<typeof MessageRow>&{job?:any;attachedFiles?:MessageFile[];onReading?:(id:string,open:boolean)=>void}){
  const roomId=row.message.roomId!,messageId=row.message.messageId;
  const groupPlan=row.message.sender.kind==='user'&&job?.groupPlanAvailable;
- const [open,setOpen]=useState(false);
+ const [open,setOpen]=useState(false),panelId=useId();
  const summary=useRecord({roomId,...(groupPlan?{jobId:job.id}:{messageId}),part:'summary'},open,job?.viewRevision);
  const record=summary.data?.job;
  const reason=dispatchEvidenceText(job?.dispatchEvidence);
@@ -89,7 +89,32 @@ export function ConversationMessage({job,onReading,attachedFiles,...row}:Compone
  if(row.message.sender.kind==='user'&&reason)return <><MessageRow {...row}/><details className="tool-trace"><summary>触发依据</summary><p className="muted">{reason}</p></details></>;
  const events=record?.toolTrace??job?.toolTrace??[],files=(record?.generatedFiles??job?.generatedFiles??events).filter((event:any)=>event.state==='completed'&&event.file&&event.botId===row.message.sender.logicalAgentId);
  const localFiles=files.filter((event:any)=>!attachedFiles?.some(file=>file.file.name===event.file.name));
- return <><MessageRow {...row} cards={cards} files={attachedFiles?.length?[...attachedFiles,...localFiles]:localFiles}/>{!inlineCard&&cardRead.data?.previewTruncated&&<p className="muted">交互内容超过预览范围，请查看原交付文件。</p>}{!inlineCard&&cardRead.error&&<ReadState read={cardRead}/>}{row.message.sender.kind==='agent'&&(job||row.message.workRef)&&<><div className="generated-files">{localFiles.map((event:any)=><FileEffect key={event.id} roomId={roomId} event={event}/>)}</div><details className="tool-trace" onPointerDown={()=>{if(open)onReading?.(messageId,true);}} onFocusCapture={()=>{if(open)onReading?.(messageId,true);}} onToggle={event=>{setOpen(event.currentTarget.open);onReading?.(messageId,event.currentTarget.open);}}><summary>{job?.workEvidenceAvailable?'本轮变更与工具记录':'运行与工具记录'}</summary><ReadState read={summary}/>{job?.peerReviewVersion&&<p className="muted">{record?.peerReviewStale?'产物已更新，复核仅适用于旧版':'版本化只读复核'} · <code title={job.peerReviewVersion}>{job.peerReviewVersion.slice(0,12)}</code></p>}{record&&<><WorkEvidence record={record} botId={row.message.sender.logicalAgentId}/>{record.toolTrace.map((event:any)=><EventRecord key={event.id} roomId={roomId} jobId={record.id} event={event} revision={summary.data.viewRevision}/>)}{record.toolTraceLimited&&<p className="muted">原工作仅保留最近最多 100 条事件，更早步骤可能未保存。</p>}{record.toolTrace.length===0&&<p className="muted">原工作没有已保存的工具事件。</p>}</>}</details></>}</>;
+ const hasRecords=row.message.sender.kind==='agent'&&!!(job||row.message.workRef);
+ const label=job?.workEvidenceAvailable?'本轮变更与工具记录':'运行与工具记录';
+ const recordAction=hasRecords?{label,panelId,expanded:open,toggle:()=>{
+  setOpen(!open);
+  onReading?.(messageId,!open);
+ }}:undefined;
+ return <>
+  <MessageRow {...row} cards={cards} files={attachedFiles?.length?[...attachedFiles,...localFiles]:localFiles} recordAction={recordAction}/>
+  {!inlineCard&&cardRead.data?.previewTruncated&&<p className="muted">交互内容超过预览范围，请查看原交付文件。</p>}
+  {!inlineCard&&cardRead.error&&<ReadState read={cardRead}/>}
+  {hasRecords&&localFiles.length>0&&<div className="generated-files">
+   {localFiles.map((event:any)=><FileEffect key={event.id} roomId={roomId} event={event}/>)}
+  </div>}
+  {hasRecords&&<section id={panelId} className="tool-trace" aria-label={label} hidden={!open}>
+   {open&&<>
+    <ReadState read={summary}/>
+    {job?.peerReviewVersion&&<p className="muted">{record?.peerReviewStale?'产物已更新，复核仅适用于旧版':'版本化只读复核'} · <code title={job.peerReviewVersion}>{job.peerReviewVersion.slice(0,12)}</code></p>}
+    {record&&<>
+     <WorkEvidence record={record} botId={row.message.sender.logicalAgentId}/>
+     {record.toolTrace.map((event:any)=><EventRecord key={event.id} roomId={roomId} jobId={record.id} event={event} revision={summary.data.viewRevision}/>)}
+     {record.toolTraceLimited&&<p className="muted">原工作仅保留最近最多 100 条事件，更早步骤可能未保存。</p>}
+     {record.toolTrace.length===0&&<p className="muted">原工作没有已保存的工具事件。</p>}
+    </>}
+   </>}
+  </section>}
+ </>;
 }
 export function WorkDraft({roomId,job}:{roomId:string;job:any}){const[open,setOpen]=useState(false),read=useRecord({roomId,jobId:job.id,part:'draft'},open,job.viewRevision);return <details className="draft-result" onToggle={event=>setOpen(event.currentTarget.open)}><summary>未交付草稿</summary><ReadState read={read}/>{read.data&&<><pre>{read.data.job?.answerDraft??'原工作没有已保存的草稿正文。'}</pre>{read.data.previewTruncated&&<small>只显示已保存草稿的有限预览。</small>}</>}</details>;}
 export function SharedHistory({roomId,revision}:{roomId:string;revision:number}){const[open,setOpen]=useState(false),[data,setData]=useState<any[]>(),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);useEffect(()=>{if(!open)return;let live=true;setError('');void api.conversationData(roomId).then(value=>{if(live)setData(value.history??[]);}).catch(error=>{if(live)setError(explain(error));});return()=>{live=false;};},[roomId,revision,open,attempt]);return <details className="workspace-section" onToggle={event=>setOpen(event.currentTarget.open)}><summary>历史版本 · 最近 30 次</summary>{error?<p className="flow-error" role="alert">{error}<button className="text-button" onClick={()=>setAttempt(value=>value+1)}>重新读取</button></p>:!data?<p className="muted">正在读取历史版本…</p>:data.length?data.map(entry=><details className="history-version" key={entry.revision}><summary>v{entry.revision} · {new Date(entry.updatedAt).toLocaleString()}</summary><Markdown text={entry.text||'（空）'}/></details>):<p className="muted">尚无已保存的历史版本。</p>}</details>;}
