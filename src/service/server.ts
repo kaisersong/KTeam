@@ -68,7 +68,7 @@ import {PeerExchanges} from './peer-exchanges.js';
 import {LocalAgents} from './local-agents.js';
 import {BuiltinAgent} from './builtin-agent.js';
 import {ConversationService} from './conversation.js';
-import {isNativeModel} from '../runtime/local-agents.js';
+import {isLocalAgent,isNativeModel} from '../runtime/local-agents.js';
 import { AgentLinks,type AgentCredential } from './agent-links.js';
 import { OnboardingService } from './onboarding.js';
 import { LocalDiscovery } from './local-discovery.js';
@@ -413,7 +413,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(url.pathname==='/v1/builtin-agent/probe'&&req.method==='POST')return send(res,202,{ok:true,agent:await builtinAgent.start(await body(req))});
       if(url.pathname==='/v1/local-agents'&&req.method==='GET')return send(res,200,await localAgents.catalog());
       if(url.pathname==='/v1/local-agents/probe'&&req.method==='POST')return send(res,202,{ok:true,probe:await localAgents.startProbe(await body(req))});
-      const nativeProbe=/^\/v1\/local-agents\/(xiaok-cli|codex|kimi|zcode)\/probe$/.exec(url.pathname);if(nativeProbe&&req.method==='GET')return send(res,200,{ok:true,probe:localAgents.probeView(nativeProbe[1] as any)});
+      const nativeProbe=/^\/v1\/local-agents\/([a-z0-9-]+)\/probe$/.exec(url.pathname)?.[1];if(isLocalAgent(nativeProbe)&&req.method==='GET')return send(res,200,{ok:true,probe:localAgents.probeView(nativeProbe)});
       if(url.pathname==='/v1/local-agents/bind'&&req.method==='POST'){const input=record(await body(req));if(typeof input.botId!=='string')throw new KTeamError('invalid_bot_id');return send(res,200,await changeSource(input.botId,()=>localAgents.bind(input,links)));}
       if(url.pathname==='/v1/local-agents/create'&&req.method==='POST')return send(res,201,await localAgents.create(await body(req),coordinator));
       if(url.pathname==='/v1/conversations/new'&&req.method==='POST')return send(res,201,await coordinator.newConversation(await body(req),{requestSource:'user'}));
