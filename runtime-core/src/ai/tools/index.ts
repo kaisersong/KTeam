@@ -826,7 +826,7 @@ export class ToolRegistry {
         return stop(`Error: ${permissionRequest?.message ?? `权限不足: ${name}`}`, 'denied');
       }
       let approved: boolean | ToolPermissionGrant;
-      if (permissionRequest?.decision === 'allow') approved = true;
+      if (permissionRequest?.decision === 'allow' && !this.permissionManager.requiresHumanApproval?.(registeredName, cloneToolInput(input))) approved = true;
       else {
         const promptToken = Object.freeze({});
         const result = await this.permissionManager.runPromptAuthorization(promptToken, registeredName, cloneToolInput(input),

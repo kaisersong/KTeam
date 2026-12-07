@@ -389,7 +389,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(url.pathname==='/v1/app/tool-permissions'&&req.method==='GET')return send(res,200,{ok:true,permissions:approvals.permissions.list()});
         if(url.pathname==='/v1/app/tool-permissions/revoke'&&req.method==='POST')return send(res,200,approvals.permissions.revoke(await body(req)));
         if(url.pathname==='/v1/app/integrations'&&req.method==='GET')return send(res,200,await integrationSettings.view());
-        if(url.pathname==='/v1/app/integrations'&&req.method==='POST')return send(res,200,await integrationSettings.save(await body(req)));
+        if(url.pathname==='/v1/app/integrations'&&req.method==='POST'){
+          const input=record(await body(req)),result=await integrationSettings.save(input);
+          if(input.section==='approval')await approvals.invalidateApprovalSettings();
+          return send(res,200,result);
+        }
         if(url.pathname==='/v1/app/integrations/import-mcp'&&req.method==='POST')return send(res,200,await integrationSettings.importMcp(await body(req,512*1024)));
         if(url.pathname==='/v1/app/integrations/test'&&req.method==='POST')return send(res,200,await integrationSettings.test(await body(req)));
         if(url.pathname==='/v1/app/resources'&&req.method==='GET')return send(res,200,{ok:true,...await appResources()});

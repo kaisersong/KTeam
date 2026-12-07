@@ -121,7 +121,14 @@
 @media(max-width:850px){.settings-tabs-heading .settings-tabbar{flex-wrap:wrap;gap:0}.settings-tabs-heading .settings-tabbar>button{padding-inline:10px}}
 .approval-policy{display:grid;gap:18px}
 .approval-policy-card{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:17px 19px;border:1px solid var(--line);border-radius:12px;background:var(--surface-panel)}
-.approval-policy-rule{padding:4px 19px}
+.approval-policy-rule{padding:4px 19px;min-width:0}
+.approval-rule-heading,.approval-rule-buttons{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.approval-rule-buttons{justify-content:flex-start}
+.approval-policy-card select,.approval-rule-form select,.approval-rule-form input{border:1px solid var(--line);border-radius:8px;background:var(--surface-panel);color:inherit;padding:8px 10px;font:inherit}
+.approval-policy-rule .settings-list,.approval-rule-form{margin-top:12px}
+.approval-policy-rule .settings-row p{overflow-wrap:anywhere}
+.approval-rule-form{display:grid;gap:11px;padding:14px;border:1px solid var(--line);border-radius:10px}
+
 .approval-policy h3{margin:0;font-weight:600}
 .approval-policy p{margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.7}
 .authorization-grants .settings-row>div{min-width:0}
