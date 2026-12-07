@@ -13,6 +13,7 @@ import {WorkRecovery} from '../src/service/work-recovery.js';
 import {TeamRoles} from '../src/service/team-roles.js';
 import {ConversationUpdates} from '../src/service/conversation-updates.js';
 import {conversationPage,MESSAGE_PAGE_BYTES,projectMessage} from '../src/service/conversation-pages.js';
+import {dailyBriefPublisher} from '../src/service/assistant-daily-delivery.js';
 import {intentHash} from '../src/protocol/aimp.js';
 import {KTeamError} from '../src/errors.js';
 import {initConfig} from '../src/service/config.js';
@@ -168,5 +169,31 @@ test('the conversation tail finds chat behind a full page of real internal task 
   const reopened=await f.updates.read({roomId:f.roomId,tail:true});
   assert.deepEqual(reopened.messages.messages.map(message=>message.messageId),[original.messageId,next.message.messageId]);
   assert.equal(reopened.messages.hasMoreAfter,false);
+ }finally{await f.close();}
+});
+
+
+test('agent replies advertise local work records only for their own stored results',async()=>{
+ const f=await fixture();try{
+  const botId=f.member.bot.id,roomId=f.roomId;
+  const publish=dailyBriefPublisher(f.upstream,f.store,f.coordinator,()=>({roomId,botId}),1);
+  const input={roomId,kind:'meeting-reminder' as const,deadline:Date.now()+120000,guard:async()=>{}};
+  const reminder=await publish({...input,id:'fixture-reminder-without-local-job',body:'Synthetic meeting reminder'});
+  const result=await publish({...input,id:'fixture-with-local-job',body:'Synthetic worked reply'});
+  const other=await f.coordinator.createMember({name:'Other fixture',modelId:'fixture',requestId:'record-projection-other'},{requestSource:'user'});
+  for(const [id,source,messageId] of [['wrong-room',other.roomId,reminder],['matching-job',roomId,result]] as const){
+   f.store.enqueue(id,source,id+'-origin');
+   const job=f.store.job(id);job.state='delivered';job.results=[{botId,messageId}];
+   job.toolTrace=[{id:'read',name:'read',state:'completed',result:'Synthetic tool result'}];f.store.save(job);
+  }
+  for(const page of [(await f.updates.read({roomId,tail:true})).messages,await f.updates.history({roomId,tail:true})]){
+   const reminderRow=page.messages.find(message=>message.messageId===reminder);
+   assert.ok(reminderRow?.workRef);
+   assert.equal(reminderRow.workRecordAvailable,undefined);
+   assert.equal(page.messages.find(message=>message.messageId===result)?.workRecordAvailable,true);
+  }
+  await assert.rejects(f.updates.detail({roomId,messageId:reminder,part:'summary'}),/work_record_not_found/);
+  const record=await f.updates.detail({roomId,messageId:result,part:'summary'});
+  assert.equal(record.jobId,'matching-job');
  }finally{await f.close();}
 });
