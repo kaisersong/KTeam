@@ -41,6 +41,23 @@ test('a directory listing can be filtered in a read-only pipe without approving 
  }finally{f.close();}
 });
 
+test('a literal markup filter can clean read-only output without granting other sed programs',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();try{
+  const materials=join(f.root,'materials');
+  mkdirSync(materials);
+  writeFileSync(join(materials,'partner.html'),'<b>149</b> checked');
+  const {h,registry}=await f.make();
+  const command=`cd "${materials}" && grep -o -E '.{0,80}(149|35%|85%).{0,80}' 'partner.html' | sed 's/<[^>]*>//g' | head -20`;
+  const query={command,timeout_ms:5000};
+  assert.equal(await h.registryOptions.permissionManager.check('bash',query),'allow');
+  assert.match(await registry.executeTool('bash',query),/149 checked/);
+  assert.equal(f.approvals.list().length,0);
+  for(const mutation of ["sed -i '' 's/<[^>]*>//g' partner.html","sed 's/<[^>]*>//gw copy.txt'"]){
+   assert.notEqual(await h.registryOptions.permissionManager.check('bash',{command:mutation,workdir:materials}),'allow');
+  }
+ }finally{f.close();}
+});
+
 test('Windows cd /d queries and changed writes reuse the actual project grant after restart',{skip:process.platform!=='win32'},async()=>{
  const f=await fixture();try{
   mkdirSync(join(f.workspace,'src'));writeFileSync(join(f.workspace,'src','proof.ts'),'// needle');

@@ -2,7 +2,7 @@ import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {computerApplicationSigning,computerUseTool,computerWindowApplication,computerWindowTarget,invalidIndexedComputerTarget,verifiableApprovalQuery,type ApplicationSigningIdentity} from './tool-approval-policy.js';
 import {postWriteVerification} from './post-write-verification.js';
 import {diagnosticShell,enterpriseApprovalTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from './terminal-diagnostics.js';
-import {inspectOperation,type OperationFact} from '../protocol/operation-inspection.js';
+import {inspectOperation,pythonDocumentDisplayFacts,type OperationFact} from '../protocol/operation-inspection.js';
 import {fileMutationTarget,sameFileMutation,type FileMutation} from './file-mutation-approval.js';
 import {managedFileCreation} from './managed-file-creation.js';
 import {createHarness} from '../runtime/harness.js';
@@ -27,11 +27,12 @@ type WindowApproval={id:string;pid:number;birth:string;appBundleId?:string;appNa
 const approvedApplication=(window?:WindowApproval)=>window?.appBundleId??(window?.egoLite?'com.citrolabs.ego.lite':undefined);
 type FileVersion={target:string;version:string;bytes?:string};
 function visibleOperationFacts(toolName:unknown,display:unknown,cwd:unknown,mixed:unknown,stored:OperationFact[]|undefined){
- if(toolName!=='bash'||mixed!==true||typeof display!=='string')return stored??[];
- // Recompute the display of pending mixed commands recorded by earlier hosts.
+ if(toolName!=='bash'||typeof display!=='string')return stored??[];
  // The original tool parameters and approval hash remain bound to the saved request.
- try{return inspectOperation('bash',record(JSON.parse(display)),typeof cwd==='string'?cwd:'').facts;}
- catch{return [];}
+ try{
+  const input=record(JSON.parse(display)),directory=typeof cwd==='string'?cwd:'';
+  return pythonDocumentDisplayFacts(input,directory)??(mixed===true?inspectOperation('bash',input,directory).facts:stored??[]);
+ }catch{return mixed===true?[]:stored??[];}
 }
 function fileVersion(target:string):FileVersion|undefined{
  try{
