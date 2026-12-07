@@ -15,11 +15,11 @@ import {defaultToolScope} from '../src/runtime/tool-scope.js';
 
 test('private device inventory compiles the held read and never executes a substitute or pairing command',{skip:process.platform!=='darwin'||process.arch!=='arm64'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-device-diagnostic-')));
- const oldHome=process.env.HOME;
+ const oldHome=process.env.HOME,oldProfile=process.env.USERPROFILE;
  try{
   const home=join(root,'home'),workspace=join(root,'workspace'),directory=join(home,'.local','bin');
   mkdirSync(directory,{recursive:true});mkdirSync(workspace);
-  process.env.HOME=home;
+  process.env.HOME=home;process.env.USERPROFILE=home;
   const binary=join(directory,'iphone-control'),marker=join(root,'unverified-ran');
   writeFileSync(binary,'#!/bin/sh\ntouch "'+marker+'"\n',{mode:0o700});
   const command='P='+binary+"; $P wifi --help 2>&1 | head -25; echo '=== status ==='; $P wifi status 2>&1 | head -20";
@@ -54,6 +54,7 @@ test('private device inventory compiles the held read and never executes a subst
   assert.equal(prepareDiagnosticShell(plan!,workspace,workspace,()=>true),undefined);
  }finally{
   if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldProfile===undefined)delete process.env.USERPROFILE;else process.env.USERPROFILE=oldProfile;
   rmSync(root,{recursive:true,force:true});
  }
 });
@@ -243,13 +244,13 @@ test('read-only report pipelines project temporary data and list backups without
 
 test('launcher and temporary-file diagnostics use the actual permission manager and fixed commands',{skip:process.platform!=='darwin'},async()=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-terminal-diagnostic-')));
- const oldHome=process.env.HOME,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ const oldHome=process.env.HOME,oldProfile=process.env.USERPROFILE,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
  const workspace=join(root,'workspace'),config=join(root,'.kteam','runtime');
  const runtime=join(config,'tools','yzj-cli','darwin-'+process.arch),launcher=join(runtime,'launchers','7ae9d1b6abdeab7d','yzj-cli');
  const localPkg=join(root,'.local/node/lib/node_modules/@yunzhijia/cli'),local=join(root,'.local/node/bin/yzj-cli');
  let registry:any;
  try{
-  process.env.HOME=root;process.env.KTEAM_MODEL_CONFIG_DIR=config;
+  process.env.HOME=root;process.env.USERPROFILE=root;process.env.KTEAM_MODEL_CONFIG_DIR=config;
   process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
   for(const path of [workspace,join(runtime,'backups'),join(launcher,'..'),join(localPkg,'scripts'),join(local,'..')])mkdirSync(path,{recursive:true});
   writeFileSync(join(runtime,'yzj-cli'),'fixture native CLI');
@@ -287,6 +288,7 @@ test('launcher and temporary-file diagnostics use the actual permission manager 
  }finally{
   registry?.dispose();
   if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldProfile===undefined)delete process.env.USERPROFILE;else process.env.USERPROFILE=oldProfile;
   if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
   rmSync(root,{recursive:true,force:true});
  }
