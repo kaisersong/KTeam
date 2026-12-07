@@ -22,12 +22,19 @@ import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js'
 
 for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coordinator work recovery restores public group turns and private member stages without replacing old evidence':'a user question receives independent group contributions before private PM, developer and QA work and actual coordinator review',async()=>{
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await realUpstreams(),configRoot=join(f.root,'models'),hostRoot=join(f.root,'host'),workspace=join(f.root,'workspace');for(const path of [configRoot,hostRoot,workspace])mkdirSync(path);
+ const priorPilot=process.env.KTEAM_STAGED_DELIVERY_ROOMS;
  const priorConfig=process.env.KTEAM_MODEL_CONFIG_DIR,priorPlugins=process.env.KTEAM_DISABLE_GLOBAL_PLUGINS;process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;process.env.KTEAM_DISABLE_GLOBAL_PLUGINS='1';
  const originalId='job-'+'a',workId=legacyRecovery?'job-recovery-'+createHash('sha256').update(originalId).digest('hex').slice(0,32):originalId;
  const ids:string[]=[],errors:string[]=[],publicRoles:string[]=[],workerRoles:string[]=[];let parallelStarts=0,releaseParallel!:()=>void;const parallelBarrier=new Promise<void>(resolve=>releaseParallel=resolve);let summaryCalls=0,closureCalls=0,researchBudgetReads=0,mentionPlannerCalls=0;let invalidPlannerCalls=0;let plannerCalls=0,sawEarlierReply=false,devHistory:any=[],busyStarted=false,releaseBusy!:()=>void;const busy=new Promise<void>(resolve=>releaseBusy=resolve);const artifact=join(workspace,'preview-proof.txt');let slowPublicStarted=false,releaseSlow!:()=>void;const slowPublic=new Promise<void>(resolve=>releaseSlow=resolve);
  const stages=()=>['Scope and acceptance criteria','Implement using the actual PM result','Independently verify the actual developer artifact'].map((message,index)=>({requests:[{botId:ids[index+1],message}],doneWhen:'Return verified stage '+index}));
  const server=createServer(async(req,res)=>{try{let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw),last=body.messages?.filter((m:any)=>m.role==='user').at(-1)?.content;let p:any;try{p=JSON.parse(typeof last==='string'?last:'');}catch{}
   const role=p?.botProfile?.description,tools=body.tools?.map((t:any)=>t.function.name)??[],toolReply=body.messages?.some((m:any)=>m.role==='tool'&&m.name!=='delegate_work');let text='Synthetic bookkeeping response',call:any;
+  if(p?.eligibleSpeakers&&p.message==='STAGED_DELAYED_GROUP_PLAN'){
+   res.writeHead(200,{'content-type':'text/event-stream'});res.flushHeaders();
+   await new Promise(resolve=>setTimeout(resolve,9000));
+   if(!res.destroyed)res.end('data: '+JSON.stringify({id:'late-plan',choices:[{index:0,delta:{content:JSON.stringify({mode:'research',members:[ids[1],ids[2]],reason:'late',stages:[]})},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+   return;
+  }
   if(p?.sha256&&p?.content==='REVIEW_FROZEN_FIXTURE'){
    assert.equal(tools.length,0);
    assert.deepEqual(Object.keys(p).sort(),['content','name','sha256']);
@@ -41,6 +48,11 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    assert.equal(p.researchClosure.replies[0].botId,ids[2]);
    assert.match(p.researchClosure.replies[0].text,/FRESH_SOURCE_/);
    assert.deepEqual(p.researchClosure.missing,[{botId:ids[1],member:'pm',code:'group_research_evidence_missing'}]);
+   if(process.env.KTEAM_STAGED_DELIVERY_ROOMS){
+    const stage=store.operation('staged-first-research:job-0')?.finding;
+    assert.equal(stage?.kind,'public_research');assert.equal(stage.botId,ids[2]);
+    assert.equal(stage.messageId,p.researchClosure.replies[0].messageId);
+   }
    closureCalls++;
    text='COORDINATOR_CLOSURE: preserved the verified source and marked the missing coverage.';
   }
@@ -140,6 +152,7 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
   const summarized=store.jobs(roomId).filter(j=>j.groupResponse?.researchSummaryOf);assert.equal(summarized.length,2);assert(summarized.every(j=>j.state==='delivered'&&!j.toolTrace?.some((t:any)=>t.name==='read')));assert.equal(summaryCalls,2);const reads=researchBudgetReads;assert(reads>0);assert.equal(JSON.stringify(store.job(old.id)),oldSnapshot);await automation.tick();assert.equal(researchBudgetReads,reads);assert.equal(summaryCalls,2);assert.deepEqual(errors,[]);
   if(!legacyRecovery){
    writeFileSync(join(f.root,'outside-workspace.txt'),'OUT_OF_SCOPE');
+   process.env.KTEAM_STAGED_DELIVERY_ROOMS=roomId;
    const partialOrigin=await send('PARTIAL_RESEARCH: review from available evidence','0');
    const timeout=Date.now()+(20000*(process.platform==='win32'?3:1));
    let closure:any;
@@ -164,6 +177,10 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    const answer=(await f.upstream.conversationMessage(roomId,closure.results[0].messageId)).message as any;
    assert.match(answer.text,/^COORDINATOR_CLOSURE/);
    assert.equal(store.jobs(roomId).filter(job=>job.originId===partialOrigin&&job.groupResponse?.researchClosure).length,1);
+   const rootView=store.workPage(roomId).jobs.find(j=>j.originId===partialOrigin&&j.stagedDelivery);
+   assert.equal(rootView?.firstFinding?.kind,'public_research');
+   assert.equal(rootView?.firstFinding?.messageId,replies.find(job=>job.state==='delivered').results[0].messageId);
+   if(priorPilot===undefined)delete process.env.KTEAM_STAGED_DELIVERY_ROOMS;else process.env.KTEAM_STAGED_DELIVERY_ROOMS=priorPilot;
    const agreementId='msg_'+createHash('sha256').update('review-agreement-after-timeout').digest('hex').slice(0,32);
    const agreement=await new CollaborationService(f.upstream).send({aimp:'1.0',id:agreementId,room_id:roomId,thread_id:'natural',
     from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'赞同'});
@@ -255,7 +272,18 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    writeFileSync(reviewPath,'Changed before the model could review');
    await automation.tick();
    assert.equal(store.job(stale.jobId).reason,'generated_file_changed');
+   process.env.KTEAM_STAGED_DELIVERY_ROOMS=roomId;
+   const delayed=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+createHash('sha256').update('staged-delay').digest('hex').slice(0,32),
+    room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'STAGED_DELAYED_GROUP_PLAN'});
+   const lateJob='job-'+delayed.messageId;
+   store.enqueue(lateJob,roomId,String(delayed.messageId));
+   await automation.tick();
+   assert.equal(store.job(lateJob).reason,'staged_routing_not_started');
+   await new Promise(resolve=>setTimeout(resolve,1500));await automation.tick();
+   assert.equal(store.job(lateJob).state,'blocked');
+   assert(!store.job(lateJob).task);
+   assert(!store.jobs(roomId).some(j=>j.groupResponse?.sourceJobId===lateJob||j.groupInput?.sourceJobId===lateJob));
    assert.deepEqual(errors,[]);
   }
- }finally{releaseBusy();releaseSlow();approvals.close();await automation?.close();await roles?.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));store.close();if(priorConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=priorConfig;if(priorPlugins===undefined)delete process.env.KTEAM_DISABLE_GLOBAL_PLUGINS;else process.env.KTEAM_DISABLE_GLOBAL_PLUGINS=priorPlugins;await f.close();}
+ }finally{if(priorPilot===undefined)delete process.env.KTEAM_STAGED_DELIVERY_ROOMS;else process.env.KTEAM_STAGED_DELIVERY_ROOMS=priorPilot;releaseBusy();releaseSlow();approvals.close();await automation?.close();await roles?.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));store.close();if(priorConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=priorConfig;if(priorPlugins===undefined)delete process.env.KTEAM_DISABLE_GLOBAL_PLUGINS;else process.env.KTEAM_DISABLE_GLOBAL_PLUGINS=priorPlugins;await f.close();}
 });

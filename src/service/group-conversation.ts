@@ -146,7 +146,7 @@ export function reviewTimedOutGroupRouting(store:any,now=Date.now()){
   const team=store.settings(source.roomId),failure=executionFailure(source),at=Date.parse(source.createdAt);
   if(team?.kind!=='group'||team.mode!=='auto'||team.paused||team.quiet||
      store.state('team-role-policy:'+source.roomId)?.status!=='ready'||
-     !source.groupPlanPending||source.state!=='blocked'||failure?.phase!=='routing'||
+     source.reason==='staged_routing_not_started'||!source.groupPlanPending||source.state!=='blocked'||failure?.phase!=='routing'||
      !['execution_timeout','model_request_timeout'].includes(failure.code)||failure.evidence!=='captured'||
      source.stopResultUnknown||source.task||source.harness||source.executionScope||source.results?.length||
      source.answerDraft||source.partialText||source.toolTrace?.length||
