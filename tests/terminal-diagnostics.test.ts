@@ -366,7 +366,7 @@ test('signed connector help accepts documented command groups and a literal sed 
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });
 
-test('the embedded connector skill catalog uses the read-only route with a literal directory change',{skip:process.platform==='win32'},async()=>{
+test('connector help and current account alias use the read-only route with a literal directory change',{skip:process.platform==='win32'},async()=>{
  const home=realpathSync(homedir());
  const prefix=`cd "${home}" && yzj-cli `;
  const command=prefix+'skills list 2>&1 | head -60';
@@ -378,8 +378,15 @@ test('the embedded connector skill catalog uses the read-only route with a liter
  const core=await sharedRuntime();
  const reviewable=(command:string)=>verifiableApprovalQuery(core,'bash',{command,workdir:home});
  assert.equal(reviewable(command),true);
+ for(const query of ['skills read','skills read im','skills read im/workflows','contact me',
+  'contact me 2>&1 | head -30 && echo recent && yzj-cli im group recent --limit 20 --page 1 2>&1 | head -120']){
+  assert.equal(diagnosticShell(prefix+query)?.enterprise,false,query);
+  assert.equal(reviewable(prefix+query),true,query);
+ }
  for(const action of ['skills install','skills list --profile alternate','skills list --endpoint https://fixture.invalid',
-  'skills list > output','skills list && touch output','skills list | head -60 > /etc/hosts']){
+  'skills list > output','skills list && touch output','skills list | head -60 > /etc/hosts',
+  'skills read ../private','skills read /etc/hosts','skills read im --endpoint https://fixture.invalid',
+  'skills read im extra','contact me --debug','contact me --profile alternate','contact me && yzj-cli im message send']){
   const candidate=prefix+action;
   assert.equal(diagnosticShell(candidate),undefined,candidate);
   assert.equal(reviewable(candidate),false,candidate);

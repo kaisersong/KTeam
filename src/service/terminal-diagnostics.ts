@@ -37,7 +37,11 @@ function connectorQuery(name:string,args:Word[]){
  if(name!=='yzj-cli'&&(!isAbsolute(name)||basename(name)!=='yzj-cli'))return;
  const values=args.map(word=>word.value);
  if(values.length===1&&['--version','--help','whoami'].includes(values[0]!))return values;
- if(values.length===2&&values[0]==='skills'&&values[1]==='list')return values;
+ if(values.length===2&&values[0]==='contact'&&values[1]==='me')return ['whoami'];
+ if(values[0]==='skills'){
+  if(values.length===2&&['list','read'].includes(values[1]!))return values;
+  if(values.length===3&&values[1]==='read'&&/^[a-z][a-z0-9-]{0,47}(?:\/[a-z][a-z0-9-]{0,47}){0,3}$/.test(values[2]!))return values;
+ }
  if(values.length>=2&&values.length<=4&&values.at(-1)==='--help'&&connectorHelpGroups.has(values[0]!)&&
     values.slice(1,-1).every(value=>/^[a-z][a-z0-9.-]{0,31}$/.test(value)))return values;
  if(recentGroupsQuery(values)||yzjAccountRead(values,jqProjection))return values;
