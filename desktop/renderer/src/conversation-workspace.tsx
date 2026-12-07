@@ -19,7 +19,7 @@ import {ConversationMembers} from './components';
 import {Markdown} from './Markdown';
 export type WorkspaceTab='details'|'shared'|'library'|'computer'|'search'|'activity'|'inspector'|'routines';
 const tabs:[WorkspaceTab,string][]=[['details','详情'],['shared','共享'],['library','资料库'],['computer','电脑']];
-type Props={codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;onRecipe:()=>void;onToday:()=>void;focusJobId?:string;roles?:TeamRolesState|null;onChooseCoordinator:()=>void;recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>void;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
+type Props={onOpenGrokBotDraft?:()=>void;codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;onRecipe:()=>void;onToday:()=>void;focusJobId?:string;roles?:TeamRolesState|null;onChooseCoordinator:()=>void;recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>void;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
  const user=useUserProfile();
  const [memberAction,setMemberAction]=useState<"add"|Bot>();
  const {room,bots,settings,jobs,tasks,data,tab,setTab,workControl}=p;
@@ -66,6 +66,7 @@ type Props={codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean
     {room.kind==='group'?<button onClick={p.onRename}>修改群名<ArrowRight size={15}/></button>:bots[0]&&<button disabled={busy} onClick={()=>void run(()=>p.onNew(bots[0]))}><MessageSquarePlus size={17}/>新对话</button>}
     <button disabled={busy} onClick={()=>void run(p.onPause)}>{settings?.paused?'继续回复':'暂停回复'}</button>
     {room.kind==='group'&&<button onClick={p.onRecipe}>导出团队配方</button>}
+    {p.onOpenGrokBotDraft&&<button type="button" onClick={p.onOpenGrokBotDraft}><ExternalLink size={17}/>在 Grok Bot 打开草稿</button>}
    </div>
    {room.kind==='group'&&<TeamRolesPanel bots={bots} roles={p.roles}/>}
    <section className="workspace-section"><h3>试着这样问</h3><div className="suggested-prompts">{suggestions.map(text=><button key={text} onClick={()=>p.onDraft(text)}>{text}<ArrowRight size={14}/></button>)}</div></section>
