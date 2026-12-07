@@ -45,6 +45,7 @@ Current reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec
 - The desktop group header shows authorized members’ activity. More local agents can be discovered and bound, and chat text can be sent into a chosen desktop assistant’s draft for the user to submit in the target app.
 - Plugin, MCP, and skill management move into tool settings, with authorization under general settings. Approval mode can be saved as Auto-review or Run all, with custom rules. Mandatory confirmation checks still apply if routine review is off or Run all is selected.
 - Read-only paths such as built-in skill lists, current-account and document reads, fixed queries in scripts, and command discovery need fewer repeated confirmations. Loading earlier messages keeps your reading position, and earlier chat still appears on the first screen after a new reply. The computer badge is removed from the conversation header, and the external-draft entry moves to session details.
+- Work and tool records collapse into the message action bar and expand in place, distinguishing historical events from current execution status. The computer-use page in tool management shows the installed driver version and any available update.
 - Known limits: staged results apply only in listed pilot rooms and are not a default for every room; structured in-group mentions and draft replies on a chosen email thread are not in this release; comprehensive handoff receipts and a general workspace recovery interface are not in this release; the status board has no scheduled refresh, no unattended commands, no separate mobile home, no “ready for your review” queue, and no chart library; outbound actions still need approval and cannot be bypassed by voice or any other channel; fewer prompts for read-only work apply only in the described scopes; the limitations for local Mail and Notes, WhatsApp, and iMessage are unchanged from 0.10.9; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; Gmail one-click authorization is unchanged. The Mac voice-interaction verification build is not part of this official release. See the [0.10.10 release notes](release-notes/0.10.10.md).
 
 ## What's in 0.10.9
@@ -296,7 +297,7 @@ Official releases are published automatically by GitHub Actions after Mac and Wi
 
 ### v0.10.10
 
-See the [0.10.10 release notes](release-notes/0.10.10.md) and [What's in 0.10.10](#whats-in-01010) for group routing and research progress, the room-gated staged-result pilot, consolidated tool and authorization settings, saved approval modes and custom rules, local agents and desktop drafts, fewer read-only confirmations, reading-position fixes, removal of the conversation computer badge, and the external-draft entry move.
+See the [0.10.10 release notes](release-notes/0.10.10.md) and [What's in 0.10.10](#whats-in-01010) for group routing and research progress, the room-gated staged-result pilot, consolidated tool and authorization settings, saved approval modes and custom rules, local agents and desktop drafts, fewer read-only confirmations, reading-position fixes, removal of the conversation computer badge, the external-draft entry move, work records in the message action bar, and computer-use driver version display.
 
 ### v0.10.9
 
