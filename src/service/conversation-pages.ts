@@ -11,9 +11,9 @@ const MAX_TAIL_SCAN_PAGES=16;
 export function projectMessage(message:any,store?:TeamStore):any{const {envelope,...result}=originalMessage(message) as any;const assistantDailyCard=store?assistantDailyCardForMessage(store,message):undefined;const inlineCard=store&&!assistantDailyCard?inlineCardForMessage(store,message):undefined;return {...result,...(inlineCard?{inlineCard}:{}),...(assistantDailyCard?{assistantDailyCard}:{})};}
 /** Adapt the original bounded read downwards on byte overflow; never retry a mutation. */
 export async function conversationPage(upstream:Upstreams,roomId:string,input:{after?:number;before?:number;tail?:boolean;limit?:number}={},store?:TeamStore){
- const selected:any[]=[];
+ const selected:any[]=[],limit=Math.max(1,Math.min(100,input.limit??50));
  let before=input.before,fromSequence:number|null=null,toSequence:number|null=null,bytes=0,hasMoreAfter=false;
- // Skip bounded runs of internal receipts on backward reads so the initial page can show actual chat.
+ // Fill backward pages with chat across a bounded number of owner reads.
  for(let page=1;;page++){
   const source=await ownerPage(upstream,roomId,{...input,before});
   const actual=(source.messages as any[]).sort((a,b)=>a.roomSequence-b.roomSequence);
@@ -21,6 +21,7 @@ export async function conversationPage(upstream:Upstreams,roomId:string,input:{a
   let scanned=0;
   for(const raw of scan){
    if(raw.sourceRef?.kind!=='aimp_event'){
+    if(selected.length>=limit)break;
     const message=projectMessage(raw,store),count=Buffer.byteLength(JSON.stringify(message));
     if(count>MESSAGE_PAGE_BYTES)throw new KTeamError('conversation_message_too_large',413);
     if(bytes+count>MESSAGE_PAGE_BYTES)break;
@@ -33,7 +34,7 @@ export async function conversationPage(upstream:Upstreams,roomId:string,input:{a
   }
   if(page===1)hasMoreAfter=!!source.hasMoreAfter||!input.tail&&scanned<actual.length;
   const hasMoreBefore=!!source.hasMoreBefore||!!input.tail&&scanned<actual.length;
-  if(!input.tail||selected.length||!hasMoreBefore||page===MAX_TAIL_SCAN_PAGES){
+  if(!input.tail||selected.length>=limit||scanned<actual.length||!hasMoreBefore||page===MAX_TAIL_SCAN_PAGES){
    if(input.tail)selected.reverse();
    return {ok:true,messages:selected,totalMessages:source.totalMessages,fromSequence,toSequence,hasMoreBefore,hasMoreAfter,bytes};
   }

@@ -165,5 +165,8 @@ test('the conversation tail finds chat behind a full page of real internal task 
   const next=await f.send('Synthetic live update');
   const updates=await f.updates.read({roomId:f.roomId,cursor:first.cursor});
   assert.deepEqual(updates.messages.messages.map(message=>message.messageId),[next.message.messageId]);
+  const reopened=await f.updates.read({roomId:f.roomId,tail:true});
+  assert.deepEqual(reopened.messages.messages.map(message=>message.messageId),[original.messageId,next.message.messageId]);
+  assert.equal(reopened.messages.hasMoreAfter,false);
  }finally{await f.close();}
 });
