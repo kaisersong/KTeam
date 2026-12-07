@@ -50,3 +50,10 @@ test('a delivered research closure clears the active evidence blocker while an u
  assert.equal(currentModelFailure('group',[closure,missing]),undefined);
  assert.equal(currentModelFailure('group',[closure,{...failed,activeBotId:'qa',failure:{...failed.failure,botId:'qa'}},missing])?.job.id,'routing');
 });
+
+test('a routing timeout shows that the message arrived and execution was never dispatched',()=>{
+ const timeout={...failed,failure:{...failed.failure,code:'execution_timeout'}};
+ assert.equal(currentModelFailure('group',[timeout])?.job.id,timeout.id);
+ assert.equal(modelFailureMessage('execution_timeout','routing').title,'成员分派超时');
+ assert.match(modelFailureMessage('execution_timeout','routing').reason,/消息已送达.*暂未派发/);
+});

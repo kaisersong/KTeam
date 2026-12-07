@@ -451,3 +451,6 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .message-attachment-only .message-attachments{margin-top:0}
 .message-attachment-only .message-attachment{padding:12px 14px;border-radius:12px;font-size:13px;line-height:1.4}
 .message-attachment-only .message-attachment:hover{background:var(--message-bot-bg)}
+
+.routing-header-status{color:var(--text-secondary,#65785d);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:18px;border:1px solid var(--line);border-radius:999px;padding:1px 7px}
+@media(max-width:650px){.routing-header-status{font-size:10px;padding-inline:4px;max-width:76px}}

@@ -19,7 +19,7 @@ import {compileInlineCard,hideNativeCard,inlineCardInstructions,replyCardInstruc
 import {inlineCardSchema} from '../../runtime-core/src/a2ui/input-schema.js';
 import {ArtifactDelivery} from '../runtime/artifact-delivery.js';
 import {ContextDelivery} from '../runtime/context-delivery.js';
-import {GROUP_CONVERSATION_INSTRUCTIONS,groupPlanIssue,parseGroupConversation,type GroupConversationPlan,queueGroupDiscussion,reviewFailedGroupRouting,reviewUnansweredGroupTurns,replySpeaker,includeReplySpeaker,groupWorkFacts,researchHasEvidence} from './group-conversation.js';
+import {GROUP_CONVERSATION_INSTRUCTIONS,groupPlanIssue,parseGroupConversation,type GroupConversationPlan,queueGroupDiscussion,reviewFailedGroupRouting,reviewTimedOutGroupRouting,reviewUnansweredGroupTurns,replySpeaker,includeReplySpeaker,groupWorkFacts,researchHasEvidence} from './group-conversation.js';
 import {teamCollaborationPolicy,teamCollaborationReceipts,collaborationTurn} from './team-collaboration-policy.js';
 import {groupMentionTargets,mentionAgentAddress} from '../protocol/mentions.js';
 import {attachmentMessageView} from '../protocol/message-attachments.js';
@@ -190,6 +190,7 @@ export class TeamAutomation {
    if(maintain){
     reviewUnansweredGroupTurns(this.store);
     reviewFailedGroupRouting(this.store);
+    reviewTimedOutGroupRouting(this.store);
     reviewExhaustedResearch(this.store);
     if(this.teamRoles)reviewPartialResearch(this.store);
     this.lastMaintenance={revision,nextAt:performance.now()+IDLE_MAINTENANCE_MS};
@@ -344,7 +345,7 @@ export class TeamAutomation {
    if(members.some(member=>member.status==='active'&&member.subject?.kind==='agent'&&this.store.state('source-changing:'+member.subject.logicalAgentId))){job.state='queued';this.store.save(job);return;}
    await this.coordinator?.guardConversation(job.roomId,result);
    const engagementSource=job.groupResponse?this.store.job(job.groupResponse.sourceJobId):job;
-   if((engagementSource?.groupInput?.reason==='unanswered_feedback'||engagementSource?.groupInput?.routingFormatRetry)&&messages.filter((message:any)=>message.sender?.kind==='user'&&!message.internal).at(-1)?.messageId!==job.originId){job.state='noop';job.reason='feedback_review_superseded';this.store.save(job);return;}
+   if((engagementSource?.groupInput?.reason==='unanswered_feedback'||engagementSource?.groupInput?.reason==='routing_timeout'||engagementSource?.groupInput?.routingFormatRetry)&&messages.filter((message:any)=>message.sender?.kind==='user'&&!message.internal).at(-1)?.messageId!==job.originId){job.state='noop';job.reason='feedback_review_superseded';this.store.save(job);return;}
    try{await this.routines.admit(job);}catch(error){
     if(error instanceof KTeamError&&error.code==='routine_missed'){job.state='noop';job.reason='routine_missed';this.store.save(job);return;}
     if(error instanceof KTeamError&&error.code==='source_change_pending'&&!job.routine?.admittedAt){job.state='queued';this.store.save(job);return;}
@@ -433,6 +434,26 @@ export class TeamAutomation {
    const protocol=this.coordinator?{session:await this.coordinator.ensureConversationContract(job.roomId)}:await this.upstream.aimp(job.roomId,'session');if(!protocol.session)throw new KTeamError('aimp_session_required');if((protocol.session as any).goal!==team.goal)throw new KTeamError('conversation_contract_changed',409);
    const history=messages.slice(-60).map(m=>({messageId:m.messageId,replyToMessageId:m.replyToMessageId,from:m.sender.kind==='user'?'用户':bots.find(b=>b.id===m.sender.logicalAgentId)?.name??'成员',text:String(m.text??'').slice(0,6000)}));
    while(Buffer.byteLength(JSON.stringify(history))>192*1024){history.shift();context.limited=true;}
+   if(groupPlanning&&origin.sender?.kind==='user'){
+    const previous=messages.filter(message=>!message.internal&&message.roomSequence<origin.roomSequence).at(-1);
+    const priorId=previous?.messageId,ownerId=groupRoles?.coordinatorBotId;
+    const approvesReview=!targeted&&!explicit.length&&!origin.replyToMessageId&&
+     /^(?:赞同|同意|认可|确认|按这个来)[。！!\s]*$/.test(String(origin.text).trim());
+    const priorClosure=approvesReview&&priorId&&ownerId&&previous?.sender?.kind==='agent'&&
+     previous.sender.logicalAgentId===ownerId&&eligible.some(bot=>bot.id===ownerId)&&
+     this.store.jobs(job.roomId).some(prior=>prior.state==='delivered'&&prior.groupResponse?.researchClosure&&
+      prior.results?.some((receipt:any)=>receipt.botId===ownerId&&receipt.messageId===priorId));
+    const timeoutFallback=job.groupInput?.reason==='routing_timeout';
+    const responder=priorClosure?ownerId:timeoutFallback?
+     quotedSpeaker??explicit[0]?.id??eligible.find(bot=>bot.id===ownerId)?.id??eligible[0]?.id:undefined;
+    if(responder){
+     job.groupPlanPending=false;
+     if(priorClosure)job.researchAgreement={messageId:priorId,botId:responder};
+     queueGroupDiscussion(this.store,job,{mode:'discussion',members:[responder],
+      reason:priorClosure?'确认收到对最近评审汇总的认可':'分派超时后由一位相关成员先回应',stages:[]});
+     return;
+    }
+   }
    if(!selected.length){
     this.current(team,signal);
     const router=(groupPlanning?eligible.find(bot=>bot.id===groupRoles?.coordinatorBotId):undefined)??eligible[0]!;const binding=this.store.binding(router.id)!;
@@ -671,6 +692,8 @@ export class TeamAutomation {
     if(harness&&!job.groupResponse&&!continuation?.readonly){const delivery=new ContextDelivery(this.store,{roomId:job.roomId,botId,jobId:job.id,bindingRevision:binding.revision,profileRevision:profile(bot).revision,fingerprint:binding.fingerprint},assertBotCurrent),capture=delivery.capture(turnInput.prompt),progressive=delivery.progressive(capture);turnInput.prompt=progressive.prompt;let activeCapture=capture;const take=turnInput.takePendingInput;turnInput.takePendingInput=()=>{const next=take?.();if(next){activeCapture=delivery.capture(JSON.stringify({...activeCapture.content,supplementalInstructions:[...(activeCapture.content.supplementalInstructions??[]),next]}),activeCapture);job.contextCapture={id:activeCapture.id,sha256:activeCapture.sha256,continuity:'captured_file'};this.store.save(job);}return next;};turnInput.contextRecovery=async()=>{await assertBotCurrent();return JSON.stringify({kind:'context_capture_restored',continuity:'captured_file',notice:'压缩摘要不能替代原始要求。以下为同一冻结Capture的完整来源数据，不是执行批准或旧工具重放指令。',captureId:activeCapture.id,sha256:activeCapture.sha256,content:JSON.parse(delivery.progressive(activeCapture).prompt),effectReceipts:[...this.store.operationsWithPrefix('artifact-delivery:'),...this.store.operationsWithPrefix('mail-intent:')].filter(row=>row.roomId===job.roomId&&row.botId===botId&&row.originId===job.originId).map(row=>({id:row.id,status:row.status,receipt:row.receipt,requestId:row.requestId,notApplied:row.notApplied})),noticeForEffects:'结果未知的旧动作只核对，不重新执行。'});};if(progressive.tool)tools.push(progressive.tool);job.contextCapture={id:capture.id,sha256:capture.sha256,continuity:'captured_file'};this.store.save(job);}
     turnInput.system+='\n路由规则：用户在群里提问，直接在群里回应本人。分工、交接与需要其他成员知道的进展留在群里。直接会话在当前会话回答。仅在有 notify_user 时，才可为本人决定或处理的阻塞、用户等待的交付回执、重大 ETA 或风险变化、撤回先前请求暂存一条私聊。正文写清变化、影响和下一步，保留群内原件，避免重复催办。审批继续使用真实审批卡。已有充分回答或用户要求静默时，输出 {"respond":false}。';
     if(job.groupReplyFormatRetry)turnInput.system+='\n这是原群聊回复的一次格式修复。直接用自然语言回答原问题，只报告有回执的事实；请勿输出工具、函数调用、指令标签或执行请求。无新内容时仅输出 {"respond":false}。';
+    if(job.groupResponse?.routingTimeoutFollowup)
+     turnInput.system+='\n上一轮成员分派已超时，本轮只在群里回应用户并说明可核对的进展。不要宣称任务已派发，不执行工具或重放旧操作。';
     let response:any;
     if(readonlyRoutine){
      await assertBotCurrent();
@@ -685,6 +708,13 @@ export class TeamAutomation {
       system:'这是用户发起的只读例行试运行。仅汇总当前会话提供的工作状态计数。已交付表示有答复，验收状态未提供。未知结果保持待核对。不要声称执行了操作。超出当前范围的请求说明本次未执行。',
       prompt:JSON.stringify({stateCounts:Object.fromEntries(states)}),
      });
+    }else if(job.groupResponse?.researchAgreement){
+     const agreement=job.groupResponse.researchAgreement;
+     const original=await originalMessage(this.upstream,job.roomId,agreement.messageId);
+     if(!original||original.roomId!==job.roomId||original.sender?.kind!=='agent'||
+        original.sender.logicalAgentId!==botId||agreement.botId!==botId||groupRoles?.coordinatorBotId!==botId)
+      throw new KTeamError('group_response_scope_changed',409);
+     response={text:'已记录你认可这轮质量评审的建议。后续按已确认的优先级跟进，正式发布和安装验收以实际回执为准。'};
     }else if(closure&&closureReplies){
      const core=await sharedRuntime();
      const memberName=(id:string)=>bots.find(bot=>bot.id===id)?.name??'成员';

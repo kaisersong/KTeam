@@ -11,12 +11,17 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {KTeamError, fields, record, text} from '../errors.js';
 import {executionFailure} from '../protocol/execution-failure.js';
-import {dependentWork as dependent,latestWorkRoot as latestWork} from '../protocol/work-recovery-view.js';
+import {routingAcknowledgementDelivered} from './group-conversation.js';
+import {dependentWork as dependent,latestWorkRoot} from '../protocol/work-recovery-view.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamCoordinator} from './coordination.js';
 import type {TeamStore} from './team-store.js';
 
 const interrupted = (job: any) => job && !job.codexDispatch && !job.groupResponse&&!job.groupInput&& ['stopped','unknown','blocked'].includes(job.state) && !['peer','followup','assistant-notice','regenerate'].includes(job.trigger);
+function latestWork(jobs:any[]){
+ const latest=latestWorkRoot(jobs);
+ return routingAcknowledgementDelivered(latest,jobs)?undefined:latest;
+}
 const active = (job: any) => !dependent(job)&&['queued','held','routing','running','stopping'].includes(job.state);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
