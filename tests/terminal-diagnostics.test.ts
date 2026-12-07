@@ -506,6 +506,29 @@ test('scheduled clock checks compose with bare managed CLI queries and extended 
  ])assert.equal(diagnosticShell(unsafe),undefined,unsafe);
 });
 
+test('checking installed commands and the Applications directory is read-only, including during recovery',{skip:process.platform!=='darwin'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-command-discovery-')));
+ let registry:any;
+ try{
+  const command='command -v kteam; command -v kteam-cli; ls /Applications | head -5';
+  const harness=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+  const core=await sharedRuntime();
+  const invocation={command,workdir:workspace};
+  assert.equal(verifiableApprovalQuery(core,'bash',invocation),true);
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',invocation),'allow');
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',{command:'command -v ls',workdir:workspace}),'allow');
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  const result=await registry.executeTool('bash',{command:command.replace('command -v kteam;','command -v ls;'),workdir:workspace});
+  assert.match(result,/\/bin\/ls/);
+  const denied=(path:string)=>path!=='/Applications';
+  assert.equal(prepareDiagnosticShell(diagnosticShell(command)!,workspace,workspace,denied),undefined);
+  for(const command of ['command kteam','command -p -v kteam','command -v "$(touch fixture)"',
+   'command -v kteam; ls -R /Applications','command -v kteam; cat /Applications/KTeam.app/Contents/Info.plist',
+   'command -v kteam > fixture','command -v kteam; ls /Applications | head -5 && touch fixture'])
+   assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow',command);
+ }finally{registry?.dispose();rmSync(workspace,{recursive:true,force:true});}
+});
+
 test('PATH lookup and filtering are one literal read-only diagnostic',{skip:process.platform==='win32'},async()=>{
  const command=String.raw`echo '=== PATH 解析顺序 ==='; which -a yzj-cli 2>/dev/null; echo; echo '=== type ==='; type -a yzj-cli 2>/dev/null; echo; echo '=== PATH 中相关目录 ==='; echo "$PATH" | tr ':' '\n' | grep -n 'yzj\|kteam\|node/bin\|homebrew\|\.local'`;
  const plan=diagnosticShell(command);

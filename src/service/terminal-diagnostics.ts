@@ -53,10 +53,10 @@ function approvalCommand(name:string,args:readonly string[]){
 const enterpriseReadRequest=(name:string,args:readonly string[])=>
  (name==='yzj-cli'||isAbsolute(name)&&basename(name)==='yzj-cli')&&yzjAccountReadIntent(args);
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
-function pathLookupArguments(args:Word[]){
- const [all,name]=args;
- return args.length===2&&all?.value==='-a'&&!all.unquotedGlob&&name&&!name.unquotedGlob&&
-  /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name.value)?name.value:undefined;
+function pathLookupArguments(name:string,args:Word[]){
+ const [option,executable]=args;
+ return args.length===2&&option?.value===(name==='command'?'-v':'-a')&&!option.unquotedGlob&&executable&&!executable.unquotedGlob&&
+  /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(executable.value)?executable.value:undefined;
 }
 function dateArguments(args:Token[]){
  if(!args.every(literal))return;
@@ -423,7 +423,7 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 }
 
 export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\biphone-control\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b)/.test(command))return;
+ if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\biphone-control\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b|\bcommand\b)/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
  const publicGitHub=publicGitHubPipeline(stages);
@@ -445,7 +445,7 @@ export function diagnosticShell(command:string){
   else if(name==='cd'){if(piped||stages[i]!.next!=='&&'||args.length!==1||args[0]?.unquotedGlob||!args[0]?.value)return;}
   else if(name==='echo'){if(!echoPath(name,args)&&args.some(word=>echoArgument(word)===undefined))return;}
   else if(name==='date'){if(!dateArguments(args))return;}
-  else if(name==='which'||name==='type'){if(piped||!pathLookupArguments(args))return;diagnostic=true;}
+  else if(name==='which'||name==='type'||name==='command'){if(piped||!pathLookupArguments(name,args))return;diagnostic=true;}
   else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
   else if(!piped&&args.every(word=>!word.unquotedGlob)&&deviceDiagnosticArguments(name,args.map(word=>word.value))){device=true;}
@@ -480,7 +480,7 @@ function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
  return output.length?output:[raw];
 }
 
-export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>,permittedDevicePath=permitted){
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>,permittedInventoryPath=permitted){
  try{
   if(plan.modelProbeBase&&!modelProbeBases?.has(plan.modelProbeBase))return;
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
@@ -513,10 +513,11 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    const runtimePath=insideDirectory(runtime,path)&&visibleRuntimePath.test(relative(runtime,path));
    const localLink=name==='ls'&&path===localBin&&actual===join(localPackage,'scripts','run.js');
    if(!localLink&&actual!==path)return false;
+   const applicationList=process.platform==='darwin'&&name==='ls'&&['/Applications','/System/Applications'].includes(path);
    if(!runtimePath&&!localLink&&!(path===npmNative&&['version','ls','file','stat','shasum'].includes(name))){
-    if(!permitted(path)||privatePath&&insideDirectory(privatePath,path))return false;
+    if(!(applicationList?permittedInventoryPath(path):permitted(path))||privatePath&&insideDirectory(privatePath,path))return false;
     const content=['cat','grep','head','tail'].includes(name);
-    if(!temp(path)&&!insideDirectory(workspace,path)&&(content||!insideDirectory(home,path)))return false;
+    if(!applicationList&&!temp(path)&&!insideDirectory(workspace,path)&&(content||!insideDirectory(home,path)))return false;
    }
    if(runtimePath&&['cat','grep','head','tail'].includes(name)&&kind!=='directory'&&!runtimeLauncher.test(relative(runtime,path)))return false;
    try{
@@ -524,7 +525,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     const info=lstatSync(path);
     if(temp(path)&&info.uid!==process.getuid?.()&&kind!=='directory'&&!(info.isDirectory()&&tmpRoots.includes(path)))return false;
     if(info.isFile()&&['cat','grep','head','tail'].includes(name)&&info.nlink!==1)return false;
-    return kind==='directory'?info.isDirectory():kind==='file'?info.isFile():info.isFile()||info.isDirectory();
+    return applicationList||kind==='directory'?info.isDirectory():kind==='file'?info.isFile():info.isFile()||info.isDirectory();
    }catch(error){
     return (error as NodeJS.ErrnoException).code==='ENOENT'&&kind!=='directory'&&(name==='ls'||outputs.has(path));
    }
@@ -565,10 +566,11 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation=echoPath(name,args)?'/usr/bin/printf '+quote('%s\n')+' "$PATH"':'/bin/echo'+args.map(word=>' '+echoArgument(word)).join('');
    }else if(name==='date'){
     invocation='/bin/date'+dateArguments(args)!.map(arg=>' '+quote(arg)).join('');
-   }else if(name==='which'||name==='type'){
-    const executable=quote(pathLookupArguments(args)!);
+   }else if(name==='which'||name==='type'||name==='command'){
+    const executable=quote(pathLookupArguments(name,args)!);
+    const lookup=name==='command'?'builtin command -v "$1"':'builtin type -a "$1"';
     invocation=name==='which'?'/usr/bin/which -a '+executable:
-     '/usr/bin/env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '+quote('builtin type -a "$1"')+' -- '+executable;
+     '/usr/bin/env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '+quote(lookup)+' -- '+executable;
     effective.push(invocation);
    }else if(name==='defaults'){
     const metadata=bundleMetadataArguments(args)!;
@@ -580,7 +582,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     invocation='/usr/bin/true';
    }else if(deviceDiagnosticArguments(name,args.map(word=>word.value))){
     const path=deviceDiagnosticPath(name,home),query=deviceDiagnosticArguments(name,args.map(word=>word.value))!;
-    if(!path||!permittedDevicePath(path)||privatePath&&insideDirectory(privatePath,path)||
+    if(!path||!permittedInventoryPath(path)||privatePath&&insideDirectory(privatePath,path)||
        canonicalFile(path)!==path||!lstatSync(path).isFile())return;
     touched.set(path,'read');
     effective.push(path+' '+query.join(' '),basename(path)+' '+query.join(' '));
