@@ -82,6 +82,7 @@
 .computer-control-label h3{margin:0 0 4px;font-size:14px;font-weight:600}
 .computer-control-label p{margin:0;color:var(--text-secondary);font-size:12px}
 .computer-control-label p[data-ready=true]{color:var(--green)}
+.computer-control-label .computer-control-version{margin-top:4px;font-variant-numeric:tabular-nums}
 .computer-control-actions{display:flex;justify-content:flex-end;align-items:center;gap:12px}
 .computer-control-actions .text-link{padding:8px 4px;font-size:12px}
 @media(max-width:540px){.computer-control-row{grid-template-columns:auto minmax(0,1fr)}.computer-control-actions{grid-column:1/-1}}
