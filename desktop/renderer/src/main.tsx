@@ -26,7 +26,7 @@ import {ComposerAttachmentList,useComposerAttachments} from './composer-attachme
 import {attachmentMessageView,messageDisplayText} from '../../../src/protocol/message-attachments';
 import {TeamRecipeDialog} from './team-recipes';
 import {executionFailure} from '../../../src/protocol/execution-failure';
-import React,{useCallback,useEffect,useRef,useState,useMemo} from 'react';
+import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useMemo} from 'react';
 import {createRoot} from 'react-dom/client';
 import {api,explain,type Bot,type Room,type Message} from './api';
 import {Sidebar,Avatar,GroupAvatar,MessageRow,Composer,Modal,Pause,Play,Plus,Users,RefreshCw} from './components';
@@ -167,7 +167,7 @@ function App(){
     const retained=live&&origins.length?[...new Set([...peerCache.current.get(roomId)?.values()??[]].map(exchange=>exchange.originId))].slice(-12):[];
     void loadPeers(roomId,[...retained,...origins],{live,epoch:focusEpoch,at:startedAt}).catch(()=>{});
    }
-   if(follow.current&&!readingRecords.current.size&&!cache.hasNewer&&!peerReturn.current)requestAnimationFrame(()=>{if(current()&&!peerReturn.current)scroll.current?.scrollTo({top:scroll.current.scrollHeight});});
+   if(follow.current&&!readingRecords.current.size&&!cache.hasNewer&&!peerReturn.current)requestAnimationFrame(()=>{if(current()&&follow.current&&!peerReturn.current)scroll.current?.scrollTo({top:scroll.current.scrollHeight});});
   }catch(error){
    if(!current())return;const code=error instanceof Error?error.message:String(error);
    const revoked=['team_scope_changed','conversation_not_managed','room_not_found','room_actor_forbidden','conversation_identity_changed'].includes(code);
@@ -302,16 +302,40 @@ function App(){
  const sendAttachmentMessage=async(input:any)=>{let result;try{result=await api.sendAttachments(input);}catch(error){const view=await attachments.refresh(input.roomId),known=view?.sends?.find((item:any)=>item.id===input.id&&item.status==='complete');if(!known)throw error;result={ok:true,messageId:known.messageId};}attachments.consume(input.roomId,input.uploadIds);void attachments.refresh(input.roomId).catch(()=>{});return result;};
  const splashOpening=useRef(false);
  const send=(mentions:string[]=[])=>{if(isPluginCommand(draft)){setNotice('请从斜杠菜单选择插件命令，确认草稿后再发送。');return;}if(spaceCommand(draft)){if(splashOpening.current)return;splashOpening.current=true;const text=draft,target=roomId;void runSpaceCommand(text,attachments.rows.length,input=>api.openSplash(input)).then(result=>{setNotice(result&&result.space?'已打开本机空间「'+result.space.title+'」。':'已打开本机空间工作台。此模式的链接仅本机可访问。');if(target)setDrafts(d=>d[target]===text?{...d,[target]:''}:d);}).catch(error=>setError(explain(error))).finally(()=>{splashOpening.current=false;});return;}if(skillCommandNeedsList(draft)){setError(room?.kind==='group'?'Skill 命令仅限单聊，请打开某位 Bot 的私聊。':'请在上方选择 Skill，再输入要处理的要求。');return;}if(parseSkillCommand(draft)&&!['assistant','direct'].includes(room?.kind??'')){setError('Skill 命令仅限单聊，请打开某位 Bot 的私聊。');return;}const uploadIds=attachments.rows.map(row=>row.id);if(!roomId||(!draft.trim()&&!uploadIds.length)||busy||sendingRoomsRef.current.has(roomId)||uploadIds.length&&!attachments.ready)return;const text=draft,target=roomId,replyToMessageId=reply?.messageId,previous=sendIdentity.current.get(roomId),id=JSON.stringify(previous?.mentions??[])===JSON.stringify(mentions)&&previous?.text===text&&previous.replyToMessageId===replyToMessageId&&JSON.stringify(previous.uploadIds??[])===JSON.stringify(uploadIds)?previous.id:'msg_'+crypto.randomUUID().replaceAll('-','');sendIdentity.current.set(roomId,{roomId,text,id,replyToMessageId,uploadIds,mentions});follow.current=true;latestAfterSend.current=true;cancelRecheck();const generation=navigation.current,epoch=recheckEpoch.current;const stillCurrent=()=>mounted.current&&recheckEpoch.current===epoch&&navigation.current===generation&&activeRoom.current===target&&sendIdentity.current.get(target)?.id===id;const scheduleIfManaged=(managed:boolean)=>{if(managed&&stillCurrent())sendRecheck.current!.schedule({roomId:target,id,text,replyToMessageId});};sendingRoomsRef.current.add(target);setSendingRooms(rows=>({...rows,[target]:true}));setError('');void (async()=>{try{if(uploadIds.length)await sendAttachmentMessage({roomId:target,text,id,replyToMessageId,uploadIds,mentions});else await api.send({roomId:target,text,id,replyToMessageId,mentions});}catch(error){if(!uploadIds.length&&isUnknownSendReceipt(error)&&stillCurrent()){if(settings)scheduleIfManaged(true);else void api.settings(target).then(s=>scheduleIfManaged(!!s?.settings)).catch(()=>{});}if(stillCurrent())throw error;return;}if(replyRef.current?.messageId===replyToMessageId)setReply(undefined);setDrafts(d=>d[target]===text?{...d,[target]:''}:d);if(sendIdentity.current.get(target)?.id===id)sendIdentity.current.delete(target);})().catch(error=>{if(activeRoom.current===target)setError(upstreamRejectionMessage(error,'send')??explain(error));}).finally(()=>{sendingRoomsRef.current.delete(target);setSendingRooms(rows=>({...rows,[target]:false}));void load().catch(()=>{});if(activeRoom.current===target)void refresh();});};
- const [loadingOlder,setLoadingOlder]=useState(false);const olderRequest=useRef(false);
+ const [loadingOlder,setLoadingOlder]=useState(false);
+ const olderRequest=useRef(false);
+ const historyAnchor=useRef<{roomId:string;navigation:number;windowGeneration:number;id:string;offset:number}|undefined>(undefined);
+ useLayoutEffect(()=>{
+  const pending=historyAnchor.current;
+  if(!pending)return;
+  historyAnchor.current=undefined;
+  const box=scroll.current,cache=roomCache.current.get(pending.roomId);
+  if(!box||activeRoom.current!==pending.roomId||navigation.current!==pending.navigation||cache?.generation!==pending.windowGeneration)return;
+  const anchor=box.querySelector<HTMLElement>('#'+CSS.escape('message-'+pending.id));
+  if(anchor)box.scrollTop+=anchor.getBoundingClientRect().top-box.getBoundingClientRect().top-pending.offset;
+ },[messages]);
  const older=async()=>{
-  if(!roomId||olderRequest.current)return;const target=roomId,generation=navigation.current,cache=roomCache.current.get(target),first=cache?.olderBefore;
-  if(!cache||!first)return;const windowGeneration=cache.generation;olderRequest.current=true;setLoadingOlder(true);follow.current=false;
-  const box=scroll.current,boxTop=box?.getBoundingClientRect().top??0,anchor=box?[...box.querySelectorAll<HTMLElement>('.message-row')].find(element=>element.getBoundingClientRect().bottom>boxTop+1):undefined,anchorId=anchor?.id,anchorOffset=anchor?anchor.getBoundingClientRect().top-boxTop:0;
-  try{const page=await api.conversationHistory({roomId:target,before:first,tail:true});if(activeRoom.current!==target||navigation.current!==generation||cache.generation!==windowGeneration)return;
-   Object.assign(cache,mergeConversationWindow(cache,page,'older',false));setMessages(cache.messages);setHasOlder(cache.hasOlder);setHasNewer(cache.hasNewer);setNewerCount(cache.newerCount);
+  if(!roomId||olderRequest.current)return;
+  const target=roomId,generation=navigation.current,cache=roomCache.current.get(target),first=cache?.olderBefore;
+  if(!cache||!first)return;
+  const windowGeneration=cache.generation;
+  olderRequest.current=true;setLoadingOlder(true);follow.current=false;
+  try{
+   const page=await api.conversationHistory({roomId:target,before:first,tail:true});
+   if(activeRoom.current!==target||navigation.current!==generation||cache.generation!==windowGeneration)return;
+   const box=scroll.current,bounds=box?.getBoundingClientRect();
+   const rows=box&&bounds?Array.from(box.querySelectorAll<HTMLElement>('.message-row[id]')).filter(row=>{
+    const rect=row.getBoundingClientRect();return rect.bottom>bounds.top&&rect.top<bounds.bottom;
+   }):[];
+   const firstRow=rows[0],lastRow=rows.at(-1),firstId=firstRow?.id.slice('message-'.length);
+   if(firstRow&&firstId&&bounds)historyAnchor.current={roomId:target,navigation:generation,windowGeneration,id:firstId,offset:firstRow.getBoundingClientRect().top-bounds.top};
+   const anchor=firstId&&lastRow?{first:firstId,last:lastRow.id.slice('message-'.length)}:undefined;
+   follow.current=false;
+   Object.assign(cache,mergeConversationWindow(cache,page,'older',false,anchor));
+   setMessages(cache.messages);setHasOlder(cache.hasOlder);setHasNewer(cache.hasNewer);setNewerCount(cache.newerCount);
    void loadPeers(target,page.messages.filter((message:Message)=>message.sender.kind==='user').map((message:Message)=>message.messageId)).catch(()=>{});
-   requestAnimationFrame(()=>{if(!scroll.current||navigation.current!==generation)return;const anchor=anchorId?document.getElementById(anchorId):undefined;if(anchor&&scroll.current.contains(anchor))scroll.current.scrollTop+=anchor.getBoundingClientRect().top-scroll.current.getBoundingClientRect().top-anchorOffset;});
-  }catch(error){if(activeRoom.current===target)setError(explain(error));}finally{olderRequest.current=false;setLoadingOlder(false);}
+  }catch(error){if(activeRoom.current===target)setError(explain(error));}
+  finally{olderRequest.current=false;setLoadingOlder(false);}
  };
  const recoveryIntent=useRef(new Map<string,string>());
  const continueWork=()=>{if(!roomId||!workRecovery?.canContinue)return;const target=roomId,jobId=workRecovery.jobId,key=target+':'+jobId,id=recoveryIntent.current.get(key)??crypto.randomUUID();recoveryIntent.current.set(key,id);void act(async()=>{await api.recoverWork({roomId:target,jobId,requestId:id});recoveryIntent.current.delete(key);});};
