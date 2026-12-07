@@ -20,6 +20,21 @@ function withoutLiteralCatBody(command:string){
  return end<0?command:[command.slice(0,lineEnd),...body.slice(end+1)].join('\n');
 }
 
+const quotedPythonDocument=/^[ \t]*(?:cd[ \t]+(?:"[^"\\$\x60\r\n]+"|'[^'\r\n]+'|[^\s"'\\$\x60<>;|&#()]+)[ \t]*&&[ \t]*)?(?:\/usr\/bin\/)?python3?[ \t]+-[ \t]+<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*$/;
+
+/** Approval display only. Interpreter input is code, but its strings are not shell redirects. */
+export function pythonDocumentDisplayFacts(input:Record<string,unknown>,cwd:string):OperationFact[]|undefined{
+ if(typeof input.command!=='string'||!cwd.startsWith('/')||cwd.startsWith('//'))return;
+ const firstBreak=input.command.indexOf('\n');
+ if(firstBreak<0)return;
+ const header=input.command.slice(0,firstBreak),match=quotedPythonDocument.exec(header);
+ if(!match)return;
+ const lines=input.command.slice(firstBreak+1).split('\n'),end=lines.indexOf(match[2]!);
+ if(end<0)return;
+ const shellFacts=inspectOperation('bash',{command:[header,...lines.slice(end+1)].join('\n')},cwd).facts;
+ return [{kind:'unknown',target:'从标准输入执行 Python 脚本',reason:'文件影响需要查看脚本内容'},...shellFacts];
+}
+
 export function inspectOperation(toolName:string,input:Record<string,unknown>,cwd:string){
  const paths=/^(?:[A-Za-z]:[\\/]|\\\\)/.test(cwd)?win32:cwd.startsWith('/')?posix:{resolve};
  const facts:OperationFact[]=[],add=(kind:OperationFact['kind'],target:string,reason:string)=>{if(target&&!facts.some(f=>f.kind===kind&&f.target===target))facts.push({kind,target,reason});};
