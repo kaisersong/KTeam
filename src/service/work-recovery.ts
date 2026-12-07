@@ -319,12 +319,15 @@ export class WorkRecovery {
   for(const roomId of new Set(readJobs().map(job=>job.roomId))){
    const jobs=readJobs(roomId),job=latestWork(jobs);
    if(!job||job.state!=='blocked'||!['harness_runtime_close_failed','harness_session_persist_failed','handoff_budget_exhausted'].includes(job.reason)||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+   const attempt='auto-checkpoint:'+digest(JSON.stringify([roomId,job.originId,job.reason]));
+   // A recovery has a new job ID, while the original turn and failure remain the same.
+   if(this.store.operation(attempt)||jobs.some(candidate=>candidate.originId===job.originId&&candidate.reason===job.reason&&this.store.operation('auto-checkpoint:'+candidate.id)))continue;
    if(job.reason==='harness_runtime_close_failed'&&!this.store.state('harness-fence:'+job.activeBotId))continue;
    try{
     if(!await this.reconcileCheckpointFence(roomId,job.activeBotId))continue;
     const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];
     if(!this.view(roomId,tasks)?.canContinue)continue;
-    await this.continue(roomId,{jobId:job.id,requestId:'auto-checkpoint:'+job.id},'auto-checkpoint:'+job.id);
+    await this.continue(roomId,{jobId:job.id,requestId:attempt},attempt);
    }catch{/* Retry observations on the next tick; no old model/tool action is replayed here. */}
   }
  }
