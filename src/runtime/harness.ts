@@ -430,7 +430,12 @@ export async function createHarness(input:HarnessContext){
     }
    }
    let card; if(name==='render_ui'&&bindingRoot){const value=JSON.parse(result);if(value.ok&&typeof value.artifactPath==='string'){const size=statSync(value.artifactPath).size;if(size>512*1024)throw new KTeamError('artifact_too_large');card={artifactId:value.artifactId,title:value.title,content:readFileSync(value.artifactPath,'utf8')};}}if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'completed',...(file?{file}:{}),...(card?{card}:{}),...(name==='read_connected_obsidian'?{}:{result:textPrefix(core.redactSecrets(typeof result==='string'?result:JSON.stringify(result)).text,2000)}),finishedAt:new Date().toISOString()});return result;
-  }catch(error){if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'failed',code:error instanceof KTeamError?error.code:'tool_execution_failed',finishedAt:new Date().toISOString()});throw error;} }};boundSet.add(wrapped);return wrapped;}; const tools=native.filter((tool:any)=>!integrations.tools.disabled.includes(tool.definition.name)&&(!input.transientReadOnly||observationToolAllowed(tool.definition.name))&&(!input.discussionOnly||discussionToolAllowed(tool.definition.name))).map((tool:any)=>bind(tool)),toolNames=[...new Set<string>(tools.flatMap((t:any)=>[t.definition.name,...(t.companionTools??[]).map((c:any)=>c.definition.name)]).concat('tool_search'))];
+  }catch(error){
+   const outsideWorkspace=input.transientReadOnly&&name==='read'&&error instanceof Error&&error.message.startsWith('Path outside workspace for read:');
+   const code=outsideWorkspace?'research_path_outside_workspace':error instanceof KTeamError?error.code:'tool_execution_failed';
+   if(!isMacPersonalTool(name))input.onTool?.({id:eventId,name,state:'failed',code,finishedAt:new Date().toISOString()});
+   throw error;
+  } }};boundSet.add(wrapped);return wrapped;}; const tools=native.filter((tool:any)=>!integrations.tools.disabled.includes(tool.definition.name)&&(!input.transientReadOnly||observationToolAllowed(tool.definition.name))&&(!input.discussionOnly||discussionToolAllowed(tool.definition.name))).map((tool:any)=>bind(tool)),toolNames=[...new Set<string>(tools.flatMap((t:any)=>[t.definition.name,...(t.companionTools??[]).map((c:any)=>c.definition.name)]).concat('tool_search'))];
  const onPromptForCwd=async(base:string,name:string,args:Record<string,unknown>,meta?:any)=>{
   await guard();
   const normalized=normalize(name,args,base),invocationId=meta?.context?.toolInvocationId;
