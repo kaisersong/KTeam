@@ -22,6 +22,25 @@ async function fixture(){
  const pending=async(count=1)=>{const until=Date.now()+5000;while(approvals.list().reduce((n,item)=>n+item.pendingOperationCount,0)<count){if(Date.now()>until)throw Error('approval_timeout');await pause();}return approvals.list()[0]!;};
  return {root,workspace,core,make,pending,get store(){return store;},get approvals(){return approvals;},restart(){approvals.close();for(const registry of registries)registry.dispose();store.close();store=new TeamStore(root);approvals=new ToolApprovals(store);},close(){controller.abort();approvals.close();for(const registry of registries)registry.dispose();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;rmSync(root,{recursive:true,force:true});}};
 }
+test('a directory listing can be filtered in a read-only pipe without approving a temporary file',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();try{
+  const materials=join(f.root,'materials');
+  mkdirSync(materials);
+  writeFileSync(join(materials,'release-v1125.md'),'fixture');
+  const {h,registry}=await f.make();
+  const filtered="ls -1 | grep -i 'v1125' | head -10";
+  assert.equal(await h.registryOptions.permissionManager.check('bash',{command:`cd "${materials}" && ${filtered}`}),'deny');
+  const query={command:filtered,workdir:materials,timeout_ms:5000};
+  assert.equal(await h.registryOptions.permissionManager.check('bash',query),'allow');
+  assert.match(await registry.executeTool('bash',query),/release-v1125\.md/);
+  assert.equal(f.approvals.list().length,0);
+  const scratch=join(f.root,'workls.txt');
+  const redirected=`ls -1 "${materials}" > "${scratch}"; grep -i 'v1125' "${scratch}" | head -10`;
+  assert.equal(await h.registryOptions.permissionManager.check('bash',{command:redirected}),'prompt');
+  assert.equal(existsSync(scratch),false);
+ }finally{f.close();}
+});
+
 test('Windows cd /d queries and changed writes reuse the actual project grant after restart',{skip:process.platform!=='win32'},async()=>{
  const f=await fixture();try{
   mkdirSync(join(f.workspace,'src'));writeFileSync(join(f.workspace,'src','proof.ts'),'// needle');

@@ -698,7 +698,7 @@ export class TeamAutomation {
      !['followup','regenerate','assistant-notice','recovery'].includes(job.trigger)&&!job.groupResponse?.planningBlocked;
     const inlineCardTask=job.id+'-'+botId;
     let inlineCard:ReturnType<typeof compileInlineCard>|undefined;
-    const showCardTool=canShowCard&&binding.kind==='xiaok-hosted'&&(!job.groupResponse||research);
+    const showCardTool=canShowCard&&binding.kind==='xiaok-hosted'&&!job.groupResponse;
     if(showCardTool)tools.push({
      permission:'safe' as const,
      definition:{name:'show_card',description:inlineCardInstructions+' 在当前对话内展示结构化卡片。',inputSchema:inlineCardSchema},
@@ -724,6 +724,7 @@ export class TeamAutomation {
     if(showCardTool)turnInput.system+='\n'+inlineCardInstructions+' 使用 show_card 在聊天中出卡；仅在明确需要卡片文件或兼容其他消息渠道时用 render_ui。';
     if(canShowCard&&!showCardTool){
      turnInput.system+=replyCardInstructions;
+     if(research)turnInput.system+=' 群内卡片是答复的一部分，直接用上述格式即可。读取资料被拒绝时，只说明哪份资料未能读取。';
      const onText=turnInput.onText;
      turnInput.onText=onText?text=>onText(hideNativeCard(text)):undefined;
     }

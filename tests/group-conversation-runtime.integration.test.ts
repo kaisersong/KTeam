@@ -17,6 +17,7 @@ import {TeamRoles} from '../src/service/team-roles.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
 import {ConversationService} from '../src/service/conversation.js';
+import {projectMessage} from '../src/service/conversation-pages.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
 
@@ -73,7 +74,21 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    if(!toolReply)call={name:'read',input:{file_path:role==='pm'?join(f.root,'outside-workspace.txt'):artifact}};
    else text=role==='pm'?'The evidence is unavailable.':'PARTIAL_RESULT: '+readFileSync(artifact,'utf8');
   }
-  else if(p?.groupDiscussion?.mode==='research'){assert(tools.includes('read'));assert(!tools.some((name:string)=>['write','edit','send_mail','delegate_work','contact_bot','render_ui'].includes(name)));if(p.currentMessage.startsWith('RESEARCH_EXHAUST')){researchBudgetReads++;call={name:'read',input:{file_path:artifact}};}else if(!toolReply&&!p.currentMessage.includes('NO_EVIDENCE'))call={name:'read',input:{file_path:artifact}};else text='RESEARCH_RESULT: '+(toolReply?'verified '+readFileSync(artifact,'utf8'):'I checked the source without reading it');}
+  else if(p?.groupDiscussion?.mode==='research'){
+   assert(tools.includes('read'));
+   assert(!tools.some((name:string)=>['write','edit','send_mail','delegate_work','contact_bot','render_ui','show_card'].includes(name)));
+   const system=body.messages.find((message:any)=>message.role==='system')?.content??'';
+   assert(!system.includes('render_ui'));
+   if(p.currentMessage.startsWith('RESEARCH_EXHAUST')){researchBudgetReads++;call={name:'read',input:{file_path:artifact}};}
+   else if(!toolReply&&!p.currentMessage.includes('NO_EVIDENCE'))call={name:'read',input:{file_path:artifact}};
+   else{
+    text='RESEARCH_RESULT: '+(toolReply?'verified '+readFileSync(artifact,'utf8'):'I checked the source without reading it');
+    if(p.currentMessage.startsWith('RESEARCH_SOURCE: read the original source')){
+     assert(toolReply&&system.includes('<kteam-card>'));
+     text+='\n<kteam-card>'+JSON.stringify({title:'Verified findings',sections:[{kind:'metric',label:'Sources checked',value:1}]})+'</kteam-card>';
+    }
+   }
+  }
   else if(p?.eligibleSpeakers&&['LANEFREE_READ','LANEFREE_SAME'].includes(p.message)){text=JSON.stringify({mode:'direct',members:[p.message==='LANEFREE_SAME'?ids[0]:ids[2]],reason:'Independent source read',stages:[]});}
   else if(p?.eligibleSpeakers&&p.message==='DISCUSSION_ONLY_SLOW'){text=JSON.stringify({mode:'discussion',members:[ids[0]],reason:'Coordinator reply',stages:[]});}
   else if(p?.eligibleSpeakers){
@@ -138,6 +153,14 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
   await researchSend('2','RESEARCH_SOURCE: read the original source and give me the result');
   const researchEnd=Date.now()+20000*(process.platform==='win32'?3:1);while(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2'&&j.state==='delivered').length<2&&Date.now()<researchEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
   const checks=store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2');assert.deepEqual(checks.map(j=>j.groupResponse.botId).sort(),[ids[0],ids[2]].sort());assert(checks.every(j=>j.state==='delivered'&&j.toolTrace.some((t:any)=>t.name==='read'&&t.state==='completed')));assert.equal(JSON.stringify(store.job(old.id)),oldSnapshot);assert.equal(store.jobs(roomId).filter(j=>j.trigger==='peer').length,peerCount);assert.deepEqual(errors,[]);
+  for(const check of checks){
+   const raw=(await f.upstream.conversationMessage(roomId,check.results[0].messageId)).message;
+   const reply=projectMessage(raw,store);
+   assert.equal(reply.inlineCard?.title,'Verified findings');
+   assert.match(reply.text,/^RESEARCH_RESULT: verified FRESH_SOURCE_/);
+   assert.doesNotMatch(reply.text,/<kteam-card>/);
+  }
+  assert.equal(approvals.list().length,0);
   await automation.close();automation=make();await automation.tick();assert.equal(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2').length,2);
   await researchSend('3','RESEARCH_NO_EVIDENCE: do not fabricate a checked result');
   const missingEnd=Date.now()+15000*(process.platform==='win32'?3:1);while(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-3'&&j.state==='blocked').length<2&&Date.now()<missingEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
