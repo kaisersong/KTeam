@@ -74,3 +74,57 @@ test('voice profiles keep independent protected credentials and use only the sel
   assert(!readFileSync(join(f.root,'config/integrations.json'),'utf8').includes('FICTIONAL_PROFILE_'));
  }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));f.close();}
 });
+
+test('saved human approval rules affect real tools, preserve ask-first precedence and pause in run-all',async()=>{
+ const f=fixture(),approved: string[]=[];
+ let owner:any,accept=false;
+ try{
+  const file=join(f.root,'report.txt'),other=join(f.root,'outside.txt');
+  writeFileSync(file,'original');
+  let state=await f.settings.view();
+  assert.equal(state.settings.approval.mode,'auto-review');
+  const rules=[
+   {id:'allow-file',decision:'allow',action:'file',target:file},
+   {id:'ask-file',decision:'ask',action:'file',target:f.root},
+   {id:'ask-read',decision:'ask',action:'tool',target:'read'},
+  ];
+  const toggle=async(mode:string,next=rules)=>{
+   state=await f.settings.save({expectedRevision:state.revision,section:'approval',value:{mode,rules:next}});
+  };
+  const open=async()=>{
+   const h=await createHarness({
+    workspace:f.root,scope:{root:join(f.root,'state'),botId:'fixture',roomId:'approval-rules',bindingRevision:1,fingerprint:'fixture',profileRevision:1},
+    signal:AbortSignal.timeout(25000),assertCurrent:async()=>{},
+    onPrompt:async(name,_args,meta)=>{assert.equal(meta.customAsk,true);approved.push(name);return accept;},
+   });
+   owner=await h.prepare!({getModelName:()=> 'fixture',getModelPolicy:()=>({contextLimit:200000,compactThreshold:0.85})},'fixture','test',[]);
+   return h;
+  };
+  await toggle('auto-review');
+  const h=await open();
+  assert.match(await owner.registry.executeTool('write',{file_path:file,content:'refused'}),/已取消/);
+  assert.equal(readFileSync(file,'utf8'),'original');
+  assert.match(await owner.registry.executeTool('read',{file_path:file}),/已取消/);
+  assert.deepEqual(approved,['write','read']);
+  accept=true;
+  await owner.registry.executeTool('write',{file_path:file,content:'approved'});
+  assert.equal(readFileSync(file,'utf8'),'approved');
+  await owner.close();owner=undefined;
+  await toggle('run-all');
+  assert.deepEqual(state.settings.approval.rules,rules);
+  await assert.rejects(h.assertCurrent(),/integration_changed/);
+  const runAll=await open();
+  assert.notEqual(await runAll.registryOptions.permissionManager.check('bash',{command:'rm -rf -- ./drafts',workdir:f.root}),'allow');
+  await owner.registry.executeTool('write',{file_path:other,content:'run all'});
+  assert.equal(readFileSync(other,'utf8'),'run all');
+  assert.doesNotMatch(await owner.registry.executeTool('read',{file_path:file}),/Error/);
+  assert.deepEqual(approved,['write','read','write']);
+  await owner.close();owner=undefined;
+  await toggle('auto-review',[rules[0]!]);
+  await open();
+  await owner.registry.executeTool('write',{file_path:file,content:'automatically allowed'});
+  assert.equal(readFileSync(file,'utf8'),'automatically allowed');
+  assert.deepEqual(approved,['write','read','write']);
+  await assert.rejects(toggle('auto-review',[{id:'unsafe',decision:'allow',action:'terminal',target:''}]),/approval_settings_invalid/);
+ }finally{await owner?.close();f.close();}
+});
