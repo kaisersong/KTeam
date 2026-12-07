@@ -5,10 +5,12 @@ const name=process.env.KTEAM_SERVICE_NAME,entry=name==='broker'?'intent-broker/s
 const pipeFile=process.env.KTEAM_MANAGED_PIPE_FILE;
 const pipe=process.platform==='win32'&&pipeFile?useManagedServicePipes(pipeFile,name as 'broker'|'kswarm'):undefined;
 const servicePort=Number(process.env[name==='broker'?'PORT':'KSWARM_PORT']);
-// Redirect the known bundled server's bind. Other numeric listeners remain loopback-only.
+// Installations that use pipes must not silently fall back to a TCP listener.
 const listen=Server.prototype.listen;
 Server.prototype.listen=function(...args:any[]){
- if(pipe&&args[0]===servicePort){
+ if(pipe){
+  const requestedPort=typeof args[0]==='number'?args[0]:args[0]?.port;
+  if(requestedPort!==servicePort)throw Error('managed_service_unexpected_bind');
   this.once('listening',()=>process.stdout.write(JSON.stringify({event:'managed_service_listening',service:name,transport:'named-pipe'})+'\n'));
   args=[pipe,...args.slice(1).filter(value=>typeof value!=='string')];
  }
