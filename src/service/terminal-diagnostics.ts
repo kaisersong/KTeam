@@ -215,8 +215,28 @@ export function terminalEnterpriseApproval(command:string){
 
 /** Recognizes a query inside an unverified shell sequence only to redirect it. */
 export function terminalEnterpriseReadRequest(command:string){
- return /\byzj-cli\b/.test(command)&&stagesOf(command)?.some(({words:[name,...args]})=>
-  name&&enterpriseReadRequest(name.value,args.map(word=>word.value)))===true;
+ if(!/\byzj-cli\b/.test(command))return false;
+ if(stagesOf(command)?.some(({words:[name,...args]})=>name&&enterpriseReadRequest(name.value,args.map(word=>word.value))))return true;
+
+ // Control flow and substitutions never become an executable diagnostic plan.
+ // Recognize their literal command positions only so the agent can retry the reads directly.
+ function containsRead(tokens:Token[]):boolean{
+  let commandPosition=true;
+  return tokens.some((token,index)=>{
+   if(token.kind==='op'){
+    if(separator.has(token.value))commandPosition=true;
+    return false;
+   }
+   if(token.subs.some(containsRead))return true;
+   if(!commandPosition)return false;
+   if(literal(token)&&['do','then','else','elif'].includes(token.raw))return false;
+   commandPosition=false;
+   if(!literal(token)||token.unquotedGlob)return false;
+   const args=tokens.slice(index+1,index+4).filter(literal).map(word=>word.value);
+   return enterpriseReadRequest(token.value,args);
+  });
+ }
+ try{return containsRead(scanShell(command));}catch{return false;}
 }
 
 function downloadOptions(words:Word[]){

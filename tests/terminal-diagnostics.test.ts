@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell} from '../src/service/terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
@@ -391,6 +391,26 @@ test('connector help and current account alias use the read-only route with a li
   assert.equal(diagnosticShell(candidate),undefined,candidate);
   assert.equal(reviewable(candidate),false,candidate);
  }
+});
+
+test('a connector read inside shell control flow replans without asking for approval',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-connector-replan-')));
+ let registry:any;
+ try{
+  const command=`cd "${realpathSync(homedir())}" && for k in "产品" "竞品" "KT"; do echo "=== $k ==="; yzj-cli im group search --keyword "$k" 2>&1 | head -40; done`;
+  assert.equal(diagnosticShell(command),undefined);
+  assert.equal(terminalEnterpriseReadRequest(command),true);
+  assert.equal(terminalEnterpriseReadRequest("echo 'yzj-cli im group search --keyword product'"),false);
+  assert.equal(terminalEnterpriseReadRequest('yzj-cli im message send --group-id fixture'),false);
+  assert.equal(terminalEnterpriseReadRequest("true; value=$(yzj-cli im group search --keyword fixture)"),true);
+  let prompts=0;
+  const harness=await createHarness({workspace,enterpriseAccountReads:true,recoveryReview:true,
+   signal:AbortSignal.timeout(10000),assertCurrent:async()=>{},onPrompt:async()=>{prompts++;return false;}});
+  const core=await sharedRuntime();
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  assert.match(await registry.executeTool('bash',{command,workdir:workspace}),/automation_action_unverified/);
+  assert.equal(prompts,0);
+ }finally{registry?.dispose();rmSync(workspace,{recursive:true,force:true});}
 });
 
 test('recent groups uses the managed CLI read path and accepts only bounded pagination',{skip:process.platform==='win32'},()=>{
