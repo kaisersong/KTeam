@@ -58,7 +58,12 @@ async function nativeTurnOwned(input:{modelId:string;fingerprint?:string;system:
  const signal=AbortSignal.any([input.signal,budgetAbort.signal]);
  const calendar=calendarWindow();
  const time=`当前主机时间：${new Date().toISOString()}。用户时区：${calendar.timeZone}。今天是${calendar.today}（${calendar.weekday}）。本周明确为${calendar.weekStart}至${calendar.weekEnd}，上周为${calendar.lastWeekStart}至${calendar.lastWeekEnd}。自然周为周一至周日，周日仍属于本周。用户说本周即使用上述本周日期，不自行改成上周，也不要求用户二选一。`;
- const runtime=new core.AgentRuntime({toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt:time+'\n'+(owner?.system??input.system),promptSnapshot:owner?.promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages())){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,finalAnswerInstruction:input.finalAnswerOnLimit?finalAnswerInstruction:undefined});
+ const systemPrompt = owner ? owner.system + '\n' + time : time + '\n' + input.system;
+ const snapshot = owner?.promptSnapshot;
+ const promptSnapshot = snapshot && {...snapshot,rendered:systemPrompt,segments:[
+  ...snapshot.segments,{key:'dynamic_context',title:'Host clock',kind:'background_context',text:time,cacheable:false},
+ ]};
+ const runtime=new core.AgentRuntime({toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages())){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,finalAnswerInstruction:input.finalAnswerOnLimit?finalAnswerInstruction:undefined});
  try{
   await input.onInputReady?.();
   await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:async()=>{try{await input.onRequest?.();}catch(error){budgetFailure=error;budgetAbort.abort(error);throw error;}}},()=>owner?owner.runOwned(()=>run()):run());

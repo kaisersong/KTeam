@@ -152,6 +152,7 @@ export interface RegistryOptions {
   capabilitySearch?: boolean;
   /** Filter model declarations only; registry execution and approval remain authoritative. */
   discloseMcpToolsOnDemand?: boolean;
+  initialModelTools?: readonly string[];
   permissionManager?: PermissionManager;
   autoMode?: boolean;
   dryRun?: boolean;
@@ -227,7 +228,7 @@ export class ToolRegistry {
   private readonly preparedInvocations = new WeakMap<PreparedToolInvocation, { execute(projectResult?: (nativeResult:string)=>Promise<string>): Promise<string>; context?: ToolExecutionContext; name: string }>();
   private tools = new Map<string, Tool>();
   private deferredTools = new Map<string, ToolDefinition>();
-  private disclosedMcpTools = new Set<string>();
+  private disclosedModelTools = new Set<string>();
   private descriptions=new Map<string,Readonly<ToolDescriptionMetadata>|undefined>();
   private deferredDescriptions=new Map<string,Readonly<ToolDescriptionMetadata>|undefined>();
   private canonicalToolNames = new Map<string, string>();
@@ -354,7 +355,7 @@ export class ToolRegistry {
         generation: this.toolGenerations.get(registeredName), schema: cloneToolInput(tool.definition.inputSchema) };
     });
     const forkDescriptions=new Map<Tool,ToolDescriptionMetadata>();
-    const fork = new ToolRegistry({ ...this.options, ...(this.#nativeReadonlyOnly ? { onPrompt: undefined, onToolObserved: undefined, protectedOutputGuard: undefined } : {}), ...(pendingCompound ? {compoundExecution:undefined} : {}), capabilityRegistry: undefined, capabilitySearch: false,
+    const fork = new ToolRegistry({ ...this.options, initialModelTools: undefined, ...(this.#nativeReadonlyOnly ? { onPrompt: undefined, onToolObserved: undefined, protectedOutputGuard: undefined } : {}), ...(pendingCompound ? {compoundExecution:undefined} : {}), capabilityRegistry: undefined, capabilitySearch: false,
       ...(task ? { onPrompt: task.onPrompt } : {}),
       permissionManager: task ? new IntersectedPermissionManager(this.permissionManager, task.mode) : this.permissionManager }, [...originals.map(entry => {const cloned={ ...entry.tool,
         companionTools: undefined, definition: freezeObservationDefinition({ ...entry.tool.definition, inputSchema: cloneToolInput(entry.schema) }) };inheritCompoundSandboxPreparation(entry.tool,cloned);inheritBuiltinToolIdentity(entry.tool,cloned);const metadata=this.descriptions.get(entry.registeredName);if(metadata)forkDescriptions.set(cloned,metadata);return cloned;}), ...extraTools],forkDescriptions);
@@ -373,11 +374,16 @@ export class ToolRegistry {
   }
 
   getModelToolDefinitions(): ToolDefinition[] {
-    const definitions=this.getToolDefinitions();
-    return this.options.discloseMcpToolsOnDemand
-      ? definitions.filter(tool=>(!this.allowedToolsFilter||this.allowedToolsFilter.has(getCanonicalToolId(tool.name)))&&
-        (!tool.name.startsWith('mcp__')||this.disclosedMcpTools.has(tool.name)))
-      : definitions;
+    const definitions = this.getToolDefinitions();
+    if (!this.options.discloseMcpToolsOnDemand) return definitions;
+    return definitions.filter(({name}) =>
+      (!this.allowedToolsFilter || this.allowedToolsFilter.has(getCanonicalToolId(name))) &&
+      (!this.isDeferredModelTool(name) || this.disclosedModelTools.has(name)));
+  }
+
+  private isDeferredModelTool(name: string): boolean {
+    const initial = this.options.initialModelTools;
+    return initial ? !initial.includes(name) : name.startsWith('mcp__');
   }
 
   discoverModelTools(query:string,offset:number) {
@@ -389,13 +395,13 @@ export class ToolRegistry {
     const matches=this.selectDiscoveries(selectable,selection);
     if(select){
       for(const {coreDefinition:{name}} of matches){
-        if(!name.startsWith('mcp__'))continue;
-        this.disclosedMcpTools.delete(name);
-        this.disclosedMcpTools.add(name);
+        if(!this.isDeferredModelTool(name))continue;
+        this.disclosedModelTools.delete(name);
+        this.disclosedModelTools.add(name);
       }
-      for(const name of this.disclosedMcpTools){
-        if(this.disclosedMcpTools.size<=pageSize)break;
-        this.disclosedMcpTools.delete(name);
+      for(const name of this.disclosedModelTools){
+        if(this.disclosedModelTools.size<=pageSize)break;
+        this.disclosedModelTools.delete(name);
       }
     }
     const start=select?0:offset,end=start+pageSize;
@@ -465,7 +471,7 @@ export class ToolRegistry {
     this.filterGeneration++;
     this.options.capabilityRegistry?.unregisterOwner(this);
     this.tools.clear();
-    this.disclosedMcpTools.clear();
+    this.disclosedModelTools.clear();
     this.deferredTools.clear();this.descriptions.clear();this.deferredDescriptions.clear();
     this.canonicalToolNames.clear();
     this.allowedToolsFilter = null;
@@ -480,7 +486,7 @@ export class ToolRegistry {
     if (expected && this.tools.get(name) !== expected) return;
     this.toolGenerations.set(name, (this.toolGenerations.get(name) ?? 0) + 1);
     this.tools.delete(name);
-    this.disclosedMcpTools.delete(name);
+    this.disclosedModelTools.delete(name);
     this.deferredTools.delete(name);this.descriptions.delete(name);this.deferredDescriptions.delete(name);
     this.options.capabilityRegistry?.unregister(name, this);
     const canonical = getCanonicalToolId(name);
