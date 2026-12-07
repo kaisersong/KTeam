@@ -456,3 +456,11 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 @media(max-width:650px){.routing-header-status{font-size:10px;padding-inline:4px;max-width:76px}}
 
 .staged-work{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.25rem 0 .65rem auto;max-width:85%;font-size:.83rem;overflow-wrap:anywhere}
+
+.message-work-record .workspace-section{margin:0 0 6px;padding:0;border:0}
+.message-work-record h4,.message-work-record p{margin:4px 0}
+.message-work-record .activity-event{margin:0;padding:2px 0;border:0}
+.message-work-record .activity-event>summary{min-height:20px;line-height:20px}
+.message-work-record .activity-event[open]>summary{margin-bottom:4px}
+.message-work-record .message-record-other{margin-top:4px}
+.message-work-record .message-record-other>summary{cursor:pointer}

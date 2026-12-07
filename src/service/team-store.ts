@@ -182,6 +182,17 @@ export class TeamStore {
  }
  waitingJobs():any[]{return this.db.prepare("SELECT value_json FROM team_jobs WHERE state='waiting' ORDER BY rowid").all().map(row=>JSON.parse(String(row.value_json)));}
  recordedJobs(roomId:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? ORDER BY rowid DESC LIMIT 10000').all(roomId).map(r=>JSON.parse(String(r.value_json)));}
+ messageIdsWithWorkRecords(roomId:string,messageIds:string[]):Set<string>{
+  if(!messageIds.length)return new Set();
+  const rows=this.db.prepare(`SELECT DISTINCT json_extract(result.value,'$.messageId') AS message_id
+   FROM team_jobs job, json_each(job.value_json,'$.results') result
+   WHERE job.room_id=?
+    AND json_extract(result.value,'$.messageId') IN (SELECT value FROM json_each(?))
+    AND (json_array_length(job.value_json,'$.toolTrace')>0
+     OR json_array_length(job.value_json,'$.workEvidence')>0
+     OR json_type(job.value_json,'$.artifactPeerReview')='object')`).all(roomId,JSON.stringify(messageIds));
+  return new Set(rows.map(row=>String(row.message_id)));
+ }
  jobForMessage(roomId:string,messageId:string){const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE room_id=? AND EXISTS(SELECT 1 FROM json_each(team_jobs.value_json,'$.results') WHERE json_extract(value,'$.messageId')=?) ORDER BY rowid DESC LIMIT 1").get(roomId,messageId);return row?JSON.parse(String(row.value_json)):null;}
  inboxJobs(){return this.db.prepare("SELECT id,room_id AS roomId,state,substr(json_extract(value_json,'$.reason'),1,512) AS reason FROM (SELECT * FROM team_jobs ORDER BY rowid DESC LIMIT 100) WHERE state IN ('unknown','blocked')").all();}
  jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs '+(roomId?'WHERE room_id=? ':'')+'ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}

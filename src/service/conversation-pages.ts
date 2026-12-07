@@ -17,12 +17,16 @@ export async function conversationPage(upstream:Upstreams,roomId:string,input:{a
  for(let page=1;;page++){
   const source=await ownerPage(upstream,roomId,{...input,before});
   const actual=(source.messages as any[]).sort((a,b)=>a.roomSequence-b.roomSequence);
+  const withRecords=store?.messageIdsWithWorkRecords(roomId,
+   actual.filter(message=>message.sender?.kind==='agent'&&message.sourceRef?.kind!=='aimp_event').map(message=>message.messageId));
   const scan=input.tail?[...actual].reverse():actual;
   let scanned=0;
   for(const raw of scan){
    if(raw.sourceRef?.kind!=='aimp_event'){
     if(selected.length>=limit)break;
-    const message=projectMessage(raw,store),count=Buffer.byteLength(JSON.stringify(message));
+    const message=projectMessage(raw,store);
+    if(withRecords?.has(raw.messageId))message.workRecordAvailable=true;
+    const count=Buffer.byteLength(JSON.stringify(message));
     if(count>MESSAGE_PAGE_BYTES)throw new KTeamError('conversation_message_too_large',413);
     if(bytes+count>MESSAGE_PAGE_BYTES)break;
     selected.push(message);bytes+=count;
