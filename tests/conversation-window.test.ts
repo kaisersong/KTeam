@@ -28,3 +28,16 @@ test('older history can advance across pages containing only internal records',(
  assert.equal(window.hasOlder,false);
  assert.equal(window.cursor,600);
 });
+
+test('older pages retain the viewport at the byte limit and keep trimmed history reachable',()=>{
+ const text='界'.repeat(15000);
+ const latest=mergeConversationWindow(conversationWindow('room'),{messages:messages(101,7,text),hasMoreBefore:true},'latest');
+ const older=mergeConversationWindow(latest,{messages:messages(94,7,text),fromSequence:94,hasMoreBefore:true},'older',false,{first:'message-106',last:'message-107'});
+ assert.ok(older.messages.some(message=>message.messageId==='message-106'));
+ assert.equal(older.messages.at(-1)?.messageId,'message-107');
+ assert.equal(older.hasNewer,false);
+ assert.equal(older.hasOlder,true);
+ assert.equal(older.olderBefore,older.messages[0]?.roomSequence);
+ assert.ok(older.olderBefore!>94);
+ assert.ok(new TextEncoder().encode(JSON.stringify(older.messages)).length<=WINDOW_BYTES);
+});
