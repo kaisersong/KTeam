@@ -28,13 +28,13 @@ test('the header renders a current timeout only until the conversation work resu
  const {createElement}=await import('react');
  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
  const {pathToFileURL}=await import('node:url');
- const output=await build({stdin:{contents:"export {ConversationWorkControls} from './desktop/renderer/src/conversation-work-controls';export {WorkRecoveryNotice} from './desktop/renderer/src/work-recovery';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
+ const output=await build({stdin:{contents:"export {stagedControlLabel} from './desktop/renderer/src/work-control-symbol';export {ConversationWorkControls} from './desktop/renderer/src/conversation-work-controls';export {WorkRecoveryNotice} from './desktop/renderer/src/work-recovery';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
  const directory=mkdtempSync(join(process.cwd(),'node_modules/.kteam-work-header-')),file=join(directory,'render.mjs');
  const previous=(globalThis as any).window;
  (globalThis as any).window={kteam:{}};
  try{
   writeFileSync(file,output.outputFiles[0]!.text);
-  const {ConversationWorkControls,WorkRecoveryNotice}=await import(pathToFileURL(file).href);
+  const {ConversationWorkControls,WorkRecoveryNotice,stagedControlLabel}=await import(pathToFileURL(file).href);
   const roomId='product',stop={id:'original',roomId,state:'blocked',stopNotice:{confirmed:true,cause:'timeout',lastProgressAt:'2026-12-03T00:59:43Z'}};
   const reply={id:'discussion-reply',roomId,state:'delivered',trigger:'group-response'};
   const recovery={jobId:stop.id};
@@ -57,11 +57,15 @@ test('the header renders a current timeout only until the conversation work resu
   const notice=(job:any)=>renderToStaticMarkup(createElement(WorkRecoveryNotice,{
    recovery:summary,job,bots:[],reconnecting:false,busy:false,onContinue(){},
   }));
-  assert.match(header(manual),/工作已手动停止/);
+  assert.match(header(manual),/role="img" aria-label="工作已手动停止"[^>]*>⏹️<\/span>/);
   assert.match(header(manual),/查看工作/);
-  assert.match(header(manual),/继续这项工作/);
+  assert.match(header(manual),/aria-label="继续这项工作"[^>]*>▶️<\/button>/);
   assert.match(header(manual),/查看已生成的文件/);
-  assert.match(header(manual,true),/disabled="">继续这项工作/);
+  assert.match(header(manual,true),/disabled="">▶️<\/button>/);
+  assert.match(renderToStaticMarkup(stagedControlLabel('stop')),/aria-label="已停止"[^>]*>⏹️<\/span>/);
+  for(const status of ['continue','resumed'])assert.match(renderToStaticMarkup(stagedControlLabel(status)),/>▶️<\/span>/);
+  assert.equal(stagedControlLabel('stop_requested'),'停止结果待确认');
+  assert.equal(stagedControlLabel('review'),'需核对执行结果');
   assert.equal(notice(manual),'');
   const uncertain={...manual,stopNotice:{...manual.stopNotice,confirmed:false}};
   assert.match(header(uncertain),/停止结果待核对/);

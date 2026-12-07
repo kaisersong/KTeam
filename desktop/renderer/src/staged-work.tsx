@@ -2,21 +2,6 @@ import {attachmentMessageView} from '../../../src/protocol/message-attachments';
 import type {Message} from './api';
 import {showGeneratedFile} from './artifact-viewer';
 
-const controlLabels:Record<string,string>={
- stop:'已停止',
- stop_requested:'停止结果待确认',
- narrowed:'已调整范围',
- scope_change_held:'请重新说明要查的范围',
- review:'需核对执行结果',
- paused:'团队已暂停',
- superseded:'请说明要继续哪项任务',
- finished:'任务已结束',
-};
-
-export function stagedControlLabel(status?:string){
- return status?controlLabels[status]:undefined;
-}
-
 export function StagedWork({jobs,message,library,onReply,onSource}:{jobs:any[];message:Message;library:any[];onReply:()=>void;onSource:(messageId:string)=>void}){
  const job=jobs[0];
  if(!job?.stagedDelivery||job.roomId!==message.roomId||job.originId!==message.messageId||message.sender.kind!=='user')return null;
