@@ -21,9 +21,10 @@ export async function conversationPage(upstream:Upstreams,roomId:string,input:{a
   let scanned=0;
   for(const raw of scan){
    if(raw.sourceRef?.kind!=='aimp_event'){
+    if(selected.length>=limit)break;
     const message=projectMessage(raw,store),count=Buffer.byteLength(JSON.stringify(message));
     if(count>MESSAGE_PAGE_BYTES)throw new KTeamError('conversation_message_too_large',413);
-    if(selected.length>=limit||bytes+count>MESSAGE_PAGE_BYTES)break;
+    if(bytes+count>MESSAGE_PAGE_BYTES)break;
     selected.push(message);bytes+=count;
    }
    const sequence=raw.roomSequence;
