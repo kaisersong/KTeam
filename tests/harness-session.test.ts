@@ -251,6 +251,6 @@ test('a hostname change during a save leaves no checkpoint lock behind',()=>{
    await store.save(snapshot);
    assert.deepEqual((await store.load(snapshot.sessionId)).messages,snapshot.messages);
    assert.equal(readdirSync(root).some(path=>path.endsWith('-lock')),false);
-  `,root]);
+  `,root],{env:{...process.env,KTEAM_MODEL_CONFIG_DIR:join(root,'profile')}});
  }finally{rmSync(root,{recursive:true,force:true});}
 });
