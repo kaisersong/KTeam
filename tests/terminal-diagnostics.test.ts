@@ -366,6 +366,26 @@ test('signed connector help accepts documented command groups and a literal sed 
  ])assert.equal(diagnosticShell(invalid),undefined,invalid);
 });
 
+test('the embedded connector skill catalog uses the read-only route with a literal directory change',{skip:process.platform==='win32'},async()=>{
+ const home=realpathSync(homedir());
+ const prefix=`cd "${home}" && yzj-cli `;
+ const command=prefix+'skills list 2>&1 | head -60';
+ const plan=diagnosticShell(command);
+ assert.equal(plan?.enterprise,false);
+ assert.deepEqual(plan?.stages.map(stage=>stage.words.map(word=>word.value)),[
+  ['cd',home],['yzj-cli','skills','list'],['head','-60'],
+ ]);
+ const core=await sharedRuntime();
+ const reviewable=(command:string)=>verifiableApprovalQuery(core,'bash',{command,workdir:home});
+ assert.equal(reviewable(command),true);
+ for(const action of ['skills install','skills list --profile alternate','skills list --endpoint https://fixture.invalid',
+  'skills list > output','skills list && touch output','skills list | head -60 > /etc/hosts']){
+  const candidate=prefix+action;
+  assert.equal(diagnosticShell(candidate),undefined,candidate);
+  assert.equal(reviewable(candidate),false,candidate);
+ }
+});
+
 test('recent groups uses the managed CLI read path and accepts only bounded pagination',{skip:process.platform==='win32'},()=>{
  const path='/fixture/runtime/tools/yzj-cli/darwin-arm64/yzj-cli';
  const command='Y='+path+'\n$Y im group recent 2>&1 | head -30';
