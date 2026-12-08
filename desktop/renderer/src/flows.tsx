@@ -14,12 +14,67 @@ import {SESSION_AGENT_SOURCES,isSessionAgentSource,sessionAgentLabel} from '../.
 
 export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:string;bot?:Bot;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onSave?:(id:string)=>Promise<void>}){
  const [name,setName]=useState(bot?.name.replace(/ · KTeam .+$/,'')??''),[driver,setDriver]=useState(bot?.connection?.driver&&isSessionAgentSource(bot.connection.driver)?bot.connection.driver:'workbuddy'),[invite,setInvite]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+ const [loadingInitial,setLoadingInitial]=useState(!!initial);
  const request=useRef(crypto.randomUUID());
- useEffect(()=>{if(initial)void api.agentInvitation(initial).then(v=>{if(!isSessionAgentSource(v.connection?.driver))throw Error('native_known_requires_direct');setDriver(v.connection.driver);setInvite(v);}).catch(e=>setError(explain(e)));},[initial]);
- useEffect(()=>{const id=invite?.connection?.id;if(!id)return;let live=true;const poll=()=>{if(document.visibilityState==='visible')void api.agentInvitation(id).then(v=>{if(live)setInvite(v);}).catch(e=>{if(live)setError(explain(e));});};const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[invite?.connection?.id]);
+ useEffect(()=>{
+  if(!initial)return;
+  let live=true;
+  void api.agentInvitation(initial).then(v=>{
+   if(!live)return;
+   if(!isSessionAgentSource(v.connection?.driver))throw Error('native_known_requires_direct');
+   setDriver(v.connection.driver);setName(v.connection.name);setInvite(v);
+  }).catch(e=>{if(live)setError(explain(e));}).finally(()=>{if(live)setLoadingInitial(false);});
+  return()=>{live=false;};
+ },[initial]);
+ useEffect(()=>{const id=invite?.connection?.id;if(!id)return;let live=true;const poll=()=>{if(document.visibilityState==='visible')void api.agentInvitation(id).then(v=>{if(live)setInvite((current:any)=>current?.connection?.id===v.connection.id&&current.connection.revision<=v.connection.revision?v:current);}).catch(e=>{if(live)setError(explain(e));});};const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[invite?.connection?.id]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();}catch(e){setError(explain(e));}finally{setBusy(false);}};
  const connection=invite?.connection;
- return <Modal title={bot?'更换外部 Agent 会话':'接入外部 Agent'} onClose={onClose}>{error&&<p className="flow-error" role="alert">{error}</p>}{!invite?<form onSubmit={e=>{e.preventDefault();void run(async()=>{const result=await api.inviteAgent({name,driver,requestId:request.current,...(bot?{botId:bot.id}:{})});setInvite(result);await onSave?.(result.connection.id);});}}><label>Bot 名字<input autoFocus value={name} disabled={!!bot} maxLength={60} placeholder="例如 产品经理" onChange={e=>setName(e.target.value)}/></label><label>使用哪个 Agent<select value={driver} onChange={e=>setDriver(e.target.value)}>{SESSION_AGENT_SOURCES.map(({id,label})=><option key={id} value={id}>{label}</option>)}</select></label><p className="form-note">请使用能在本机执行命令的 Agent 会话。接入后，原会话保持运行时才能收发消息。</p><button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button></form>:<><ol className="connect-steps"><li><strong>把这段话发给 {sessionAgentLabel(connection.driver)}</strong><p>让它在当前会话执行，并按返回的说明接收消息。</p><textarea aria-label="Agent 接入指令" readOnly value={invite.instruction} rows={6}/><button className="secondary" onClick={()=>void run(async()=>{await navigator.clipboard.writeText(invite.instruction);setCopied(true);})}>{copied?<Check size={16}/>:<Copy size={16}/>} {copied?'已复制':'复制整段指令'}</button></li><li><strong>核对后允许接入</strong>{connection.candidate?<div className="connection-candidate"><span>确认码 <b>{connection.candidate.confirmationCode}</b></span><p className="form-note">工作目录：{connection.candidate.workspace}</p><small>请与原 Agent 返回的确认码核对。</small>{['candidate','confirming'].includes(connection.status)&&<button className="primary full" disabled={busy} onClick={()=>void run(async()=>{const result=await api.approveAgent({id:connection.id,expectedHash:connection.approvalHash});setInvite({...invite,connection:result.connection});})}>允许这个会话接入<Check size={16}/></button>}</div>:<p className="connection-wait"><LoaderCircle size={15} className="spinner"/>等待 Agent 执行指令…</p>}</li></ol>{connection.status==='connected'?<div className="connection-ready"><Check size={20}/><h3>{connection.name} 已接入</h3><p>{connection.receiving?'原会话正在接收消息':'请让原 Agent 继续执行接入指令，开始接收消息。'}</p><button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button></div>:['expired','revoked'].includes(connection.status)?<><p className="form-note">这份邀请已失效。</p><button className="secondary" onClick={()=>{setInvite(undefined);request.current=crypto.randomUUID();}}>重新生成</button></>:<button className="text-button" disabled={busy} onClick={()=>void run(async()=>{await api.revokeAgent(connection.id);setInvite(undefined);request.current=crypto.randomUUID();})}>取消这份邀请</button>}</>}</Modal>;
+ const command=(label:string)=><>
+  <textarea aria-label={label} readOnly value={invite.instruction} rows={6}/>
+  <button className="secondary" onClick={()=>void run(async()=>{
+   await navigator.clipboard.writeText(invite.instruction);setCopied(true);
+  })}>{copied?<Check size={16}/>:<Copy size={16}/>} {copied?'已复制':label}</button>
+ </>;
+ return <Modal title={initial?'外部 Agent 连接':bot?'更换外部 Agent 会话':'接入外部 Agent'} onClose={onClose}>
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  {!invite?(loadingInitial?<p role="status">正在读取连接…</p>:<form onSubmit={e=>{
+   e.preventDefault();void run(async()=>{
+    const result=await api.inviteAgent({name,driver,requestId:request.current,...(bot?{botId:bot.id}:{})});
+    setInvite(result);await onSave?.(result.connection.id);
+   });
+  }}>
+   <label>Bot 名字<input autoFocus value={name} disabled={!!bot} maxLength={60} placeholder="例如 产品经理" onChange={e=>setName(e.target.value)}/></label>
+   <label>使用哪个 Agent<select value={driver} onChange={e=>setDriver(e.target.value)}>
+    {SESSION_AGENT_SOURCES.map(({id,label})=><option key={id} value={id}>{label}</option>)}
+   </select></label>
+   <p className="form-note">请使用能在本机执行命令的 Agent 会话。接入后，原会话运行时才能收发消息。</p>
+   <button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button>
+  </form>):connection.status==='connected'?<div className="connection-ready">
+   <h3>{connection.name} · {connection.receiving?'最近有接收':'等待原会话接收'}</h3>
+   <p>{connection.receiving?'原会话近期已请求消息。':'接入已确认。将继续接收指令发回原 Agent 会话，待回复的消息会保留在 KTeam。'}</p>
+   {!connection.receiving&&command('复制继续接收指令')}
+   <button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button>
+  </div>:<>
+   <ol className="connect-steps">
+    <li><strong>把这段话发给 {sessionAgentLabel(connection.driver)}</strong>{command('复制接入指令')}</li>
+    <li><strong>核对后允许接入</strong>{connection.candidate?<div className="connection-candidate">
+     <span>确认码 <b>{connection.candidate.confirmationCode}</b></span>
+     <p className="form-note">工作目录：{connection.candidate.workspace}</p>
+     <small>请与原 Agent 返回的确认码核对。</small>
+     {['candidate','confirming'].includes(connection.status)&&<button className="primary full" disabled={busy} onClick={()=>void run(async()=>{
+      await api.approveAgent({id:connection.id,expectedHash:connection.approvalHash});
+      setInvite(await api.agentInvitation(connection.id));setCopied(false);
+     })}>允许这个会话接入<Check size={16}/></button>}
+    </div>:<p className="connection-wait"><LoaderCircle size={15} className="spinner"/>等待 Agent 执行指令…</p>}</li>
+   </ol>
+   {['expired','revoked'].includes(connection.status)?<>
+    <p className="form-note">这份邀请已失效。</p>
+    <button className="secondary" onClick={()=>{setInvite(undefined);setCopied(false);request.current=crypto.randomUUID();}}>重新生成</button>
+   </>:<button className="text-button" disabled={busy} onClick={()=>void run(async()=>{
+    await api.revokeAgent(connection.id);setInvite(undefined);request.current=crypto.randomUUID();if(initial)onClose();
+   })}>取消这份邀请</button>}
+  </>}
+ </Modal>;
 }
 
 export function WelcomeFlow({state,onClose,onDone,onConnect,onPrepared}:{onPrepared?:(roomId:string)=>Promise<void>;state:any;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onConnect:(id?:string)=>void}){
