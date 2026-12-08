@@ -3,6 +3,7 @@ import {findCuaDriver,inspectCuaDriver,readCuaDriverVersions,type CuaControlActi
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {sharedRuntime} from '../runtime/native.js';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {defaultApprovalSettings} from '../protocol/approval-settings.js';
@@ -37,8 +38,51 @@ function safeView(value:any,paths:string[][]){const out=structuredClone(value),h
 export class IntegrationSettings{
  private busy=false;private disposed=false;private installer?:AbortController;private installation?:Promise<void>;
  private checks=new Map<string,any>();
+ private mcpChecks=new Map<AbortController,Promise<any>>();
  async view(){const snap=await snapshot();return {ok:true,cuaSupported:process.platform==='darwin',cuaDriver:findCuaDriver(),platform:process.platform,checks:Object.fromEntries([...this.checks].filter(([,v])=>v.revision===snap.digest)),revision:snap.digest,settings:safeView(snap.config,snap.credentialPaths)};}
- async close(){this.disposed=true;this.installer?.abort();await this.installation?.catch(()=>{});}
+ async close(){
+  this.disposed=true;
+  this.installer?.abort();
+  for(const controller of this.mcpChecks.keys())controller.abort();
+  await Promise.allSettled([...(this.installation?[this.installation]:[]),...this.mcpChecks.values()]);
+ }
+ private async probeMcpTools(core:any,config:any,revision:unknown,owned:boolean){
+  if(this.disposed)throw new KTeamError('integration_busy',409);
+  const controller=new AbortController();
+  const processes=new Map<string,string>();
+  const probe=async()=>{
+   const connection=await core.createMcpClientConnection('kteam-settings-test',config,{
+    startupSignal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),
+   });
+   try{return await connection.client.listTools(undefined,{signal:controller.signal,timeout:15000});}
+   finally{await connection.close();}
+  };
+  const check=async()=>{
+   try{
+    if(!owned)return await probe();
+    return await core.withHarnessProcessOwner({
+     cwd:process.cwd(),signal:controller.signal,
+     assertCurrent:async()=>{
+      controller.signal.throwIfAborted();
+      if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
+     },
+     record:({invocationId,state}:{invocationId:string;state:string})=>{processes.set(invocationId,state);},
+    },probe);
+   }finally{
+    controller.abort();
+    const deadline=Date.now()+4000;
+    // The SDK closes its immediate child. Require the supervisor's process-tree receipt as well.
+    while([...processes.values()].some(state=>state!=='stopped')){
+     if([...processes.values()].includes('unknown')||Date.now()>=deadline)throw new KTeamError('mcp_probe_stop_unconfirmed',503);
+     await delay(25);
+    }
+   }
+  };
+  const pending=check();
+  this.mcpChecks.set(controller,pending);
+  try{return await pending;}
+  finally{this.mcpChecks.delete(controller);}
+ }
  async controlCua(value:unknown){
   const input=record(value),action=input.action;
   if(action==='versions'){
@@ -131,7 +175,26 @@ export class IntegrationSettings{
  async test(value:unknown):Promise<any>{const input=record(value);fields(input,['expectedRevision','kind','id']);if(input.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);const core=await sharedRuntime(),config=await readIntegrations(String(input.kind),true);try{
   if(input.kind==='search'||input.kind==='fetch'){const registry=new core.ConnectorRegistry(config.web);const result=input.kind==='search'?await registry.runSearch({query:'KTeam',count:1,signal:AbortSignal.timeout(15000)}):await registry.runFetch({url:'https://example.com',maxChars:1000,signal:AbortSignal.timeout(15000)});if(result.fallback||result.effective!=='web_'+input.kind+'.'+(config.web as any)[input.kind].provider)throw new KTeamError('integration_provider_fallback',502);return {ok:true,provider:result.effective};}
   if(input.kind==='mail'){const account=config.mail[required(input.id,80)];if(!account)throw new KTeamError('integration_not_found',404);await verifyMail(account);return {ok:true};}
-  if(input.kind==='mcp'||input.kind==='cua'){const row=input.kind==='cua'?config.cua:config.mcp[required(input.id,80)];if(!row)throw new KTeamError('integration_not_found',404);const connection=await core.createMcpClientConnection('kteam-settings-test',input.kind==='cua'?{type:'stdio',command:row.command,args:row.args}:row,{startupSignal:AbortSignal.timeout(15000)});try{const list=await connection.client.listTools(undefined,{timeout:15000});if(input.kind==='cua')core.selectMacosCuaAbiProfile(core.macosCuaCatalog(list.tools));const secrets:string[]=[];for(const values of [row.env,row.headers])for(const value of Object.values(values??{}))if(typeof value==='string'&&value)secrets.push(value);const clean=(value:unknown)=>{let result=core.redactSecrets(String(value??'')).text;for(const secret of secrets)result=result.replaceAll(secret,'[redacted]');return result.slice(0,4000);};const tools=list.tools.slice(0,200).map((t:any)=>({name:clean(t.name),description:clean(t.description)})),report={ok:true,revision:input.expectedRevision,checkedAt:new Date().toISOString(),tools:list.tools.slice(0,200).map((t:any)=>clean(t.name)),catalog:tools};if(input.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);this.checks.set(String(input.kind)+':'+String(input.id??''),report);return report;}finally{await connection.close();}}
+  if(input.kind==='mcp'||input.kind==='cua'){
+   const row=input.kind==='cua'?config.cua:config.mcp[required(input.id,80)];
+   if(!row)throw new KTeamError('integration_not_found',404);
+   const target=input.kind==='cua'?{type:'stdio',command:row.command,args:row.args}:row;
+   const list=await this.probeMcpTools(core,target,input.expectedRevision,input.kind==='mcp'&&target.type==='stdio');
+   if(input.kind==='cua')core.selectMacosCuaAbiProfile(core.macosCuaCatalog(list.tools));
+   const secrets:string[]=[];
+   for(const values of [row.env,row.headers])for(const value of Object.values(values??{}))if(typeof value==='string'&&value)secrets.push(value);
+   const clean=(value:unknown)=>{
+    let result=core.redactSecrets(String(value??'')).text;
+    for(const secret of secrets)result=result.replaceAll(secret,'[redacted]');
+    return result.slice(0,4000);
+   };
+   const catalog=list.tools.slice(0,200).map((tool:any)=>({name:clean(tool.name),description:clean(tool.description)}));
+   if(input.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);
+   if(this.disposed)throw new KTeamError('integration_busy',409);
+   const report={ok:true,revision:input.expectedRevision,checkedAt:new Date().toISOString(),tools:catalog.map((tool:{name:string})=>tool.name),catalog};
+   this.checks.set(String(input.kind)+':'+String(input.id??''),report);
+   return report;
+  }
   if(input.kind==='memory'){const embedding=config.memory.embedding;if(embedding.provider!=='api')return {ok:true,provider:'local'};const response=await fetch(embedding.apiUrl+'/embeddings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:embedding.model,input:'KTeam memory connection test'}),redirect:'error',signal:AbortSignal.timeout(15000)});if(!response.ok)throw new KTeamError('integration_test_failed',502);const result:any=await response.json(),vector=result.data?.[0]?.embedding;if(!Array.isArray(vector)||vector.length!==embedding.dimensions||!vector.every((v:any)=>typeof v==='number'&&Number.isFinite(v)))throw new KTeamError('memory_embedding_dimensions');return {ok:true,dimensions:vector.length};}
   throw new KTeamError('integration_test_invalid');
  }catch(error){if(error instanceof KTeamError)throw error;throw new KTeamError('integration_test_failed',502);}}
