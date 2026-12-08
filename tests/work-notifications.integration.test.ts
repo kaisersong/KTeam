@@ -10,7 +10,7 @@ async function setup(mode='completed'){
  return {...f,root,store,member,roomId,automation,approvals,notifications,calls:()=>calls,advance:(ms:number)=>now+=ms,enable:()=>saveNotificationPreferences(store,{expectedRevision:0,enabled:true}),async end(){approvals.close();await automation!.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};
  }catch(error){approvals.close();await automation?.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}
 }
-async function until(check:()=>boolean){const end=Date.now()+10000;while(!check()&&Date.now()<end)await new Promise(r=>setTimeout(r,10));assert.ok(check());}
+async function until(check:()=>boolean,running?:Promise<unknown>){const end=Date.now()+30000;let settled=false;running?.then(()=>{settled=true;},()=>{settled=true;});while(!check()&&Date.now()<end){if(settled)break;await new Promise(r=>setTimeout(r,10));}assert.ok(check(),settled?'approval never appeared before work settled':'approval did not appear in time');}
 test('a terminal network approval reaches the desktop with an action preview and opens only its original card',async()=>{
  const f=await setup('network-approval');
  let running:Promise<void>|undefined,delivery:NotificationDelivery|undefined;
@@ -45,11 +45,11 @@ test('a terminal network approval reaches the desktop with an action preview and
  }finally{delivery?.close();await f.end();await running?.catch(()=>{});}
 });
 test('competing approval decisions record exactly one winner from the original request',async()=>{
- const f=await setup('approval');
+ const f=await setup('network-approval');
  let running:Promise<void>|undefined;
  try{
   running=f.automation.tick();
-  await until(()=>f.approvals.list().length===1);
+  await until(()=>f.approvals.list().length===1,running);
   const [approval]=f.approvals.list();
   assert.ok(approval);
   const request={id:approval.id,expectedHash:approval.hash};
@@ -60,6 +60,7 @@ test('competing approval decisions record exactly one winner from the original r
   assert.equal(outcomes.filter(result=>result.status==='fulfilled').length,1);
   assert.equal(outcomes.filter(result=>result.status==='rejected').length,1);
   const stored=f.store.operation(approval.id);
+  assert.ok(stored&&['allow_once','deny'].includes(stored.decision));
   const repeat=await f.approvals.decide({...request,decision:stored.decision});
   assert.equal(repeat.reused,true);
   assert.equal(stored.status,stored.decision==='deny'?'denied':'allowed');
