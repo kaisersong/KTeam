@@ -187,7 +187,8 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const dynamic=process.platform==='win32'?'mkdir "%USERPROFILE%\\escaped"':'mkdir "$HOME/escaped"';
   assert.notEqual(await permission.check('bash',{command:dynamic}),'allow');
   await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
-  const deadline=Date.now()+30000;
+  // Windows CI 慢机需要为真实写入、目录操作及拒批后恢复并投递回复留出时间。
+  const deadline=Date.now()+(process.platform==='win32'?90000:30000);
   let completed=false,checkedDirectoryApproval=false;
   while(Date.now()<deadline){
    const {approvals}=await api.toolApprovals();
@@ -205,7 +206,7 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
    await delay(70);
   }
   const jobs=(await api.work(assistant.roomId)).jobs;
-  assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
+  assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,results:job.results,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
   assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
   assert.equal(existsSync(join(botPath,'discarded.txt')),false);
   assert.equal(existsSync(join(botPath,'kept')),true);
