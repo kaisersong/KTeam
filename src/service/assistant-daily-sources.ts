@@ -52,7 +52,7 @@ type RecentSnapshot={items:DailyItem[];cursors:RecentGroupCursors};
 export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors};
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
-const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name}) else {} end),list:[(.data.list//.data.messages//.data.items//.data)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
+const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
 
 const mentionsUser=(entry:Record<string,unknown>,user:string)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
  .some(value=>Array.isArray(value)&&value.includes(user));
