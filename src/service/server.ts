@@ -466,7 +466,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/news')return send(res,200,await dailyWork.news(await body(req)));
           if(action==='/snooze')return send(res,200,await dailyWork.snooze(await body(req)));
           if(action==='/reply-draft')return send(res,200,await dailyWork.replyDraft(await body(req),automation.assistant.identity()!.botId));
-          if(action==='/original')return send(res,200,await dailyWork.original(await body(req)));
+          if(action==='/original'){
+           const input=record(await body(req));
+           return send(res,200,'messageId' in input?await dailyWork.cardOriginal(input,automation.assistant.identity()!):await dailyWork.original(input));
+          }
         }
         throw new KTeamError('route_not_found',404);
       }

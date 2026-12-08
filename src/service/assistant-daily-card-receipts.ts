@@ -47,7 +47,20 @@ export function setAssistantDailyAttention(store:TeamStore,identity:{roomId:stri
  return {ok:true,state};
 }
 
-type Receipt={replyFormat?:1;roomId:string;botId:string;taskRef:string;bodyHash:string;card:AssistantDailyCard};
+export type MessageOrigin={sourceKey:string;revision:string;groupId:string;messageId:string;at:number;excerpt:string};
+export type PublishedBriefCard=AssistantDailyCard&{originals?:Record<string,MessageOrigin>};
+export function messageOrigin(item:DailyItem):MessageOrigin|undefined{
+ const attention=item.messageAttention;
+ if(item.source.kind!=='yzj-message'||!attention||item.originalMessage?.truncated===false||attention.text.length<180)return;
+ const groupId=item.originalMessage?.groupId??item.replyTarget?.id,messageId=item.originalMessage?.messageId??item.originalId;
+ if(groupId&&messageId)return {sourceKey:dailySourceKey(item.source),revision:item.source.revision,groupId,messageId,at:attention.at,excerpt:attention.text};
+}
+function legacyLongMessage(row:NonNullable<AssistantDailyCard['brief']>['attention'][number]){
+ // Rendering a legacy excerpt trims a trailing normalized space at the 180-unit boundary.
+ const length=row.detail.match(/^云之家(?:单聊|群消息)? · [^·]+ · ([\s\S]+)$/u)?.[1]?.length;
+ return length===180||length===179;
+}
+type Receipt={originals?:Record<string,MessageOrigin>;replyFormat?:1;roomId:string;botId:string;taskRef:string;bodyHash:string;card:AssistantDailyCard};
 
 export function legacyReplyCard(store:TeamStore,identity:{roomId:string;botId:string},messageId:string){
  const receipt=store.state<Receipt>(key(messageId));
@@ -113,8 +126,23 @@ export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botI
  return {reply,attentionId:attention?.id};
 }
 
-export function rememberAssistantDailyCard(store:TeamStore,messageId:string,roomId:string,botId:string,taskRef:string,body:string,card:AssistantDailyCard){
- const receipt:Receipt={replyFormat:1,roomId,botId,taskRef,bodyHash:bodyHash(body),card};
+export function publishedMessageOrigin(store:TeamStore,identity:{roomId:string;botId:string},messageId:string,rowId:string){
+ const receipt=store.state<Receipt>(key(messageId));
+ const row=receipt?.card.brief?.attention.find(entry=>entry.id===rowId);
+ if(receipt?.roomId!==identity.roomId||receipt.botId!==identity.botId||!row||!(row.expandable??legacyLongMessage(row)))throw new KTeamError('daily_original_unavailable',404);
+ return receipt.originals?.[rowId];
+}
+
+// Once an older card has been verified, retain its locator beyond the rolling source scan.
+export function rememberMessageOrigin(store:TeamStore,messageId:string,rowId:string,origin:MessageOrigin){
+ store.transaction(()=>{
+  const receipt=store.state<Receipt>(key(messageId));
+  if(receipt&&!receipt.originals?.[rowId])store.setState(key(messageId),{...receipt,originals:{...receipt.originals,[rowId]:origin}});
+ });
+}
+
+export function rememberAssistantDailyCard(store:TeamStore,messageId:string,roomId:string,botId:string,taskRef:string,body:string,{originals,...card}:PublishedBriefCard){
+ const receipt:Receipt={originals,replyFormat:1,roomId,botId,taskRef,bodyHash:bodyHash(body),card};
  store.stateOnce(key(messageId),receipt);
 }
 
@@ -132,7 +160,7 @@ export function assistantDailyCardForMessage(store:TeamStore,message:any):Assist
   const restoreReplies=!receipt.replyFormat&&recent&&card.brief?.attention.some(needsDailyReplyTarget);
   return card.brief?{...card,...(restoreReplies?{restoreReplies:true}:{}),brief:{...card.brief,
    agenda:card.brief.agenda.map(withReply),
-   attention:card.brief.attention.map(item=>({...withReply(item),state:attentionState(store,item.id)})),
+   attention:card.brief.attention.map(item=>({...withReply(item),expandable:item.expandable??legacyLongMessage(item),state:attentionState(store,item.id)})),
   }}:card;
  }
 }

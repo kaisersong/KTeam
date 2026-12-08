@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
 import type {AssistantDailyCard,DailyReplyReceipt,DailyAttentionState,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
 import {isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
@@ -8,6 +8,36 @@ import {AssistantQuickReply} from './assistant-quick-reply';
 import {Markdown} from './Markdown';
 
 type Props={onReceipt?:(key:string,receipt:DailyReplyReceipt)=>void;messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
+
+function CardMessageText({messageId,row,preview=true}:{messageId:string;row:DailyCardAttentionItem;preview?:boolean}){
+ const id=useId();
+ const [expanded,setExpanded]=useState(false);
+ const [attempt,setAttempt]=useState(0);
+ const [original,setOriginal]=useState<{text:string;redacted:boolean}>();
+ const [failed,setFailed]=useState(false);
+ useEffect(()=>{
+  if(!expanded)return;
+  let current=true;
+  void api.dailyWorkOriginal({messageId,itemId:row.id}).then(result=>{
+   if(current)setOriginal(result);
+  }).catch(()=>{if(current)setFailed(true);});
+  return ()=>{current=false;};
+ },[expanded,attempt,messageId,row.id]);
+ const reset=()=>{setOriginal(undefined);setFailed(false);};
+ const prefix=row.detail.match(/^.*? · .*? · /u)?.[0]??'';
+ return <div className="brief-message">
+  {preview&&!(expanded&&original)&&<p>{row.detail}{row.expandable?'…':''}</p>}
+  {row.expandable&&<>
+   <div id={id} hidden={!expanded} aria-busy={expanded&&!original&&!failed}>
+    {expanded&&(original?<><p className="brief-message-full">{preview&&prefix}{original.text}</p>
+     {original.redacted&&<small>敏感凭据已隐藏</small>}</>:failed?<p role="status">暂时无法读取这条原消息。<button className="text-button" onClick={()=>{reset();setAttempt(n=>n+1);}}>重试</button></p>:<p role="status">正在读取原消息…</p>)}
+   </div>
+   <button type="button" className="brief-message-toggle" aria-controls={id} aria-expanded={expanded} onClick={()=>{reset();setExpanded(!expanded);}}>
+    {expanded?'收起全文':'展开完整消息'}<ChevronDown size={13} aria-hidden="true"/>
+   </button>
+  </>}
+ </div>;
+}
 
 export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceipt}:Props){
  const [states,setStates]=useState<Record<string,DailyAttentionState>>({});
@@ -94,7 +124,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
         <summary><span className={row.urgent&&!handled&&!sent?'brief-warning':'brief-status'}>{handled?'已处理':sent?'已回复':row.label}</span>
          <strong>{row.title}</strong><ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
         </summary>
-        <div className="brief-item-detail"><p>{row.detail}</p>{notes.map((value,index)=><p key={index}>{value}</p>)}
+        <div className="brief-item-detail"><CardMessageText key={row.id} messageId={messageId} row={row}/>{notes.map((value,index)=><p key={index}>{value}</p>)}
          {!handled&&needsTarget&&<p>{card.restoreReplies&&!restored?'正在核对原消息…':'暂时无法核对这条消息的发送目标，请到云之家原会话回复。'}</p>}</div>
        </details>
        {reviewButton(row)}
@@ -110,6 +140,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
    {brief.coverage.length>0&&<p className="brief-coverage">{brief.coverage.join(' · ')}</p>}
   </div>:<A2uiArtifactRenderer artifactContent={card.content} artifactRef={{key:card.artifactId,artifactId:card.artifactId}}
    fallback={<Markdown text={text}/>}/>}
+  {!rich&&attention.filter(row=>row.expandable).map(row=><CardMessageText key={row.id} messageId={messageId} row={row} preview={false}/>)}
   {!rich&&attention.map(row=>row.reply&&(!stateFor(row).handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
   <footer>
    {card.calendarCheckDraft

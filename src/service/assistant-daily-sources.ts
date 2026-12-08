@@ -10,8 +10,9 @@ import type {MailConnectors} from './mail-connectors.js';
 import {invitationTimeRange,messageCalendarDate} from './assistant-calendar-context.js';
 import type {DailyReplyAddress} from '../protocol/assistant-daily-card.js';
 import {peerKey,suggestedContactAddress} from './assistant-contact-address.js';
+import type {MessageOrigin} from './assistant-daily-card-receipts.js';
 import {replyIdValid} from './assistant-daily-replies.js';
-import {directMessageItems,messageAttention} from './assistant-message-attention.js';
+import {directMessageItems,messageAttention,messageText} from './assistant-message-attention.js';
 import {AssistantDailyEnterprise} from './assistant-daily-enterprise.js';
 
 const digest = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -55,6 +56,11 @@ export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:Re
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
 const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name,groupType}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
+
+function originalFor(groupId:string,id:string,content:unknown){
+ const length=messageText(content).length;
+ return length>=180?{originalMessage:{groupId,messageId:id,truncated:length>180}}:{};
+}
 
 const mentionsUser=(entry:Record<string,unknown>,user:string)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
  .some(value=>Array.isArray(value)&&value.includes(user));
@@ -203,7 +209,7 @@ export class AssistantDailySources {
     if(!id||!sender||sender===identity.user||!Number.isFinite(stamp)||stamp<from||!direct&&!addressed)return [];
     if(verifiedDirect&&contact===undefined)contact=directContact(messages,identity.user,name)??null;
     const title=addressed?'有人在云之家 @了你':'收到云之家私聊消息';
-    return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
+    return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{...originalFor(source.id,id,entry.content??entry.text),originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
      replyTarget:{kind:direct?'direct':'group',id:source.id,name,...(verifiedDirect&&contact?.peerId===sender?contact:{})},
      messageAttention:messageAttention({content:entry.content??entry.text,group:source.label,stamp,addressed,direct},text=>core.redactSecrets(text).text)})];
    }),partial:true};
@@ -276,7 +282,7 @@ export class AssistantDailySources {
  private async recentChats(source:DailySource,user:string,from:number,now:number,signal:AbortSignal,previous?:RecentSnapshot):Promise<DailySourceScan>{
   const core=await sharedRuntime();
   const direct=isDailyDirectChats(source);
-  const triageVersion=direct?9:5;
+  const triageVersion=direct?10:6;
   const groups=new Map<string,{lastId:string;lastAt:number;name:string}>();
   for(let page=1;page<=5&&groups.size<recentGroupsLimit;page++){
    signal.throwIfAborted();
@@ -326,9 +332,11 @@ export class AssistantDailySources {
      const items=directMessageItems(messages,name||'云之家单聊',source,id=>digest([key,id]),text=>core.redactSecrets(text).text);
      const contact=directContact(page,user,name);
      const address=contact?.suggestedAddress&&name?{peerId:contact.peerId,nickname:contact.suggestedAddress}:undefined;
+     const byItem=new Map(messages.map(m=>[digest([key,m.id]),m]));
      return {key,lastId,address,items:items.map(item=>{
-      if(!name||!item.originalId)return item;
-      return {...item,replyTarget:{kind:'direct' as const,id:groupId,name,...contact}};
+      const m=byItem.get(item.id);
+      return {...item,...(m?originalFor(groupId,m.id,m.content):{}),
+       ...(name&&item.originalId?{replyTarget:{kind:'direct' as const,id:groupId,name,...contact}}:{})};
      })};
     }
     const replied=new Set(page.filter(message=>messageAuthor(message)===user&&messageTime(message)<=now)
@@ -345,11 +353,12 @@ export class AssistantDailySources {
       stamp:messageTime(message),addressed:mentionsUser(message,user),mentionPresent:mentionsSomeone(message),
      },text=>core.redactSecrets(text).text);
      const id=field(message,'msgId','messageId','id');
-     return attention&&id&&!replied.has(id)?[{attention,id}]:[];
+     return attention&&id&&!replied.has(id)?[{attention,id,...originalFor(groupId,id,message.content??message.text)}]:[];
     })[0];
     const item:DailyItem|undefined=latestId?{
      id:digest([key,latestId]),source,title:actionable?.attention.group??'一个近期群有消息待查看',
      detail:actionable?.attention.text??'本次可见 '+messages.length+' 条其他成员的消息。',
+     ...(actionable?.originalMessage?{originalMessage:actionable.originalMessage}:{}),
      ...(actionable&&name?{originalId:actionable.id,replyTarget:{kind:'group' as const,id:groupId,name}}:{}),
      observedAt:messageTime(latest),messageAttention:actionable?.attention,
      urgent:messages.some(message=>mentionsUser(message,user)),
@@ -415,6 +424,42 @@ export class AssistantDailySources {
  }
  async sendReply(target:{openId:string}|{groupId:string;replyTo?:string},text:string,signal:AbortSignal){
   await this.enterprise.sendYzjReply(target,text,signal);
+ }
+ async fullMessage(origin:MessageOrigin,signal:AbortSignal){
+  const unavailable=()=>new KTeamError('daily_original_unavailable',404);
+  if(!replyIdValid(origin.groupId)||!replyIdValid(origin.messageId))throw unavailable();
+  // Keep unrelated bodies out of the process output, including while looking for an older message.
+  const filter='{success:.success,data:{groupId:(.data | if type=="object" then (.group.groupId//null) else null end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{id:(.msgId//.messageId//.id),sendTime:(.sendTime//.createTime//.timestamp),content:(if (.msgId//.messageId//.id)=='+JSON.stringify(origin.messageId)+' then (.content//.text) else null end)}]}}';
+  const page=async(mode:'newest'|'old'|'new',limit:number,anchor?:string)=>{
+   const data=object(await this.enterprise.dailyYzj(['im','message','list','--group-id',origin.groupId,'--type',mode,'--limit',String(limit),
+    ...(anchor?['--msg-id',anchor]:[]),'--jq',filter],signal,1024*1024));
+   if(data.groupId&&data.groupId!==origin.groupId)throw unavailable();
+   return messageRows(data);
+  };
+  const match=(messages:Record<string,unknown>[])=>messages.find(m=>field(m,'msgId','messageId','id')===origin.messageId);
+  const latest=await page('newest',20);
+  let original=match(latest);
+  // The CLI excludes its anchor. Step one message to the side, then read back across it.
+  for(const direction of ['old','new'] as const){
+   if(original)break;
+   const adjacent=await page(direction,1,origin.messageId);
+   original=match(adjacent);
+   const anchor=adjacent[0]&&field(adjacent[0],'msgId','messageId','id');
+   if(!original&&anchor&&replyIdValid(anchor))original=match(await page(direction==='old'?'new':'old',2,anchor));
+  }
+  if(!original||messageTime(original)!==origin.at||!messageText(original.content??original.text).startsWith(origin.excerpt))throw unavailable();
+  let body:unknown=original.content??original.text;
+  for(let i=0;i<4;i++){
+   if(typeof body==='string'&&body.trimStart().startsWith('{')){
+    try{const decoded=JSON.parse(body);if(decoded?.text===undefined&&decoded?.content===undefined)break;body=decoded;}catch{break;}
+   }
+   if(typeof body==='string')break;
+   body=object(body).text??object(body).content;
+  }
+  if(typeof body!=='string'||!body.trim())throw unavailable();
+  const core=await sharedRuntime();
+  const {text,redacted}=core.redactSecrets(body.replace(/\r\n?/g,'\n'));
+  return {text,redacted};
  }
  async original(item:DailyItem) {
   if(item.source.kind==='mail'&&item.originalId)return {mail:await this.mail.dailyRead(item.source.id,item.originalId)};

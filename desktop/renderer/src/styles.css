@@ -433,6 +433,10 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .brief-chevron{margin-inline-start:auto;flex:none;color:var(--text-secondary,#58665b)}
 .brief-body details[open]>summary .brief-chevron{transform:rotate(180deg)}
 .brief-agenda-detail,.brief-item-detail{display:grid;gap:4px;padding:0 4px 8px;color:var(--text-secondary,#58665b);font-size:12px;overflow-wrap:anywhere}
+.brief-message-full{white-space:pre-wrap;overflow-wrap:anywhere}
+.brief-message-toggle{display:inline-flex;align-items:center;gap:3px;margin-top:3px;padding:2px 0;color:var(--green);font-size:12px}
+.brief-message-toggle:hover{text-decoration:underline}
+.brief-message-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
 .brief-attention li{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
 .brief-attention li>details{flex:1;min-width:0}
 .brief-attention--done summary strong{color:var(--text-secondary,#58665b)}
@@ -454,7 +458,6 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .quick-reply-editor textarea{width:100%;box-sizing:border-box;resize:vertical;font:inherit;line-height:1.5;color:inherit;background:var(--surface-panel);border:1px solid var(--line);border-radius:8px;padding:8px}
 .quick-reply-controls{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
 .quick-reply-controls button{width:auto;gap:4px}
-.quick-reply-controls .quick-reply-forget{margin-inline-end:auto;font-size:12px}
 .assistant-quick-reply [role=status] p{white-space:pre-wrap}
 .assistant-quick-reply [role=status]{padding:7px 10px;border-left:2px solid var(--green)}
 .brief-review-inline{display:inline-flex;align-items:center;gap:6px;color:var(--text-secondary,#58665b);font-size:12px}

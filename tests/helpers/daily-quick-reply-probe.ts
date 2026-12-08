@@ -15,7 +15,7 @@ import type {TeamStore} from '../../src/service/team-store.js';
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 
 /** Exercise the desktop bridge, private transcript, actual connector child process and persistent receipt together. */
-export async function quickReplyProbe(input:{api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
+export async function quickReplyProbe(input:{api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;openFullMessage?:(messageId:string,text:string)=>Promise<void>;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
  const {api,store,modelRoot,roomId,publish}=input;
  const binDir=join(modelRoot,'tools','yzj-cli',process.platform+'-'+process.arch);
  const fixture=join(modelRoot,'reply-fixture.json'),effects=join(modelRoot,'reply-effects.jsonl');
@@ -27,7 +27,15 @@ let data;
 if(args[0]==='whoami')data={orgId:'org',openId:state.user};
 else if(cmd==='im group recent')data={list:[{groupType:state.groupType,groupId:state.chatId,groupName:'测试联系人',lastMsgId:state.messages[0].msgId,lastMsgSendTime:state.at}]};
 else if(cmd==='im message list'&&state.historyUnavailable)process.exit(1);
-else if(cmd==='im message list')data={group:{groupType:state.groupType,groupId:state.chatId,groupName:'测试联系人'},list:state.messages};
+else if(cmd==='im message list'){
+ let list=state.messages;
+ if(state.archive.length){
+  const history=[...state.archive,...state.messages],mode=args[args.indexOf('--type')+1],limit=Number(args[args.indexOf('--limit')+1]);
+  const index=history.findIndex(m=>m.msgId===args[args.indexOf('--msg-id')+1]);
+  list=mode==='newest'?history.slice(-limit):index<0?[]:mode==='old'?history.slice(Math.max(0,index-limit),index):history.slice(index+1,index+limit+1);
+ }
+ data={group:{groupType:state.groupType,groupId:state.chatId,groupName:'测试联系人'},list};
+}
 else if(cmd==='calendar event list')data={list:state.events};
 else if(cmd==='contact user search')data={list:state.directory.map(openId=>({openId,name:'测试联系人'}))};
 else if(cmd==='contact user get')data={list:[{name:'测试主持人',openId:'host-open-id'}]};
@@ -45,7 +53,7 @@ console.log(JSON.stringify({success:true,data}));
  const meeting={id:'conflict',title:'项目评审',startTime:start,endTime:end,meetOrganizers:['host-open-id']};
  const outgoing=['林姐，时间收到了。','林姐，材料发你了。'].map((content,index)=>({...message,msgId:'out-'+index,fromOpenId:user,sendTime:at-1000-index,content}));
  const incoming=['大哥，资料到了。','大哥，周一见。'].map((content,index)=>({...message,msgId:'earlier-'+index,sendTime:at-2000-index,content}));
- const state={at,user,historyUnavailable:false,groupType:1,directory:['wrong-peer'],chatId:'original-chat',messages:[message,...outgoing,...incoming],loseReceipt:false,events:[meeting,{...meeting,id:'other',title:'另一个会议',meetOrganizers:[]}]};
+ const state={at,user,archive:[] as typeof message[],historyUnavailable:false,groupType:1,directory:['wrong-peer'],chatId:'original-chat',messages:[message,...outgoing,...incoming],loseReceipt:false,events:[meeting,{...meeting,id:'other',title:'另一个会议',meetOrganizers:[]}]};
  const update=()=>writeFileSync(fixture,JSON.stringify(state));
  const sent=()=>existsSync(effects)?readFileSync(effects,'utf8').trim().split('\n').map(line=>JSON.parse(line) as string[]):[];
  update();
@@ -177,8 +185,8 @@ console.log(JSON.stringify({success:true,data}));
   state.historyUnavailable=true;
   state.messages[0]={...message,fromOpenId:user,msgId:'already-answered',sendTime:now};update();
   evictOriginal();
-  const editedText='许老师，我周四可以参加。\n请把地点发我。';
-  const editAction={...edit.action,editedText,addressRevision:1};
+  const editedText='山竹，我周四可以参加。\n请把地点发我。';
+  const editAction={...edit.action,editedText,editedSalutation:'山竹',addressRevision:1};
   const cached=await api.conversationHistory({roomId,tail:true});
   const cachedMessage=cached.messages.find((m:any)=>m.messageId===edit.action.messageId);
   const resume={roomId,resumeAfter:cached.toSequence,messageIds:[cachedMessage.messageId],dailyCardIds:[cachedMessage.messageId]};
@@ -201,7 +209,7 @@ console.log(JSON.stringify({success:true,data}));
   state.messages[0]={...message,msgId:'after-edited'};update();
   const readOffer=async(messageId:string)=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===messageId).assistantDailyCard.brief.attention[0].reply;
   const next=await makeCard(chats);
-  assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('许老师，'));
+  assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('山竹，'));
   // The assistant can also learn from its owner's delivered direct reply while there is no open reminder.
   state.chatId='second-chat';
   const external={...message,fromOpenId:'second-peer',msgId:'external-question'};
@@ -210,7 +218,7 @@ console.log(JSON.stringify({success:true,data}));
   state.messages.unshift({...external,msgId:'next-question',sendTime:at+2});update();
   const second=await makeCard(chats);
   assert.ok((await readOffer(second.action.messageId)).choices[0].startsWith('乔老师，'));
-  assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('许老师，'));
+  assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('山竹，'));
   // The last inbound was already scanned by a version that missed proposals without a time or question mark.
   const proposal={...external,msgId:'meeting-proposal',content:'好的，下周是不是可以咱们约个视频会议聊聊'};
   state.messages=[proposal];update();
@@ -226,9 +234,35 @@ console.log(JSON.stringify({success:true,data}));
   await api.refreshDailyWork();
   assert.equal((await proposalNotices()).length,1);
   state.groupType=2;state.chatId='group-chat';
-  const groupMessage={...message,atOpenIds:[user],msgId:'group-original',content:'请确认收到这份通知。'};
+  const groupMessage={...message,atOpenIds:[user],msgId:'group-original',content:'请确认收到这份通知。\n'+'本周进展🌱与下周计划。\n'.repeat(42)+'附件将由主持人补充。'};
   state.messages=[groupMessage];update();
   const groupCard=await makeCard(groups);
+  const groupId=groupCard.action.messageId;
+  const groupView=async()=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===groupId).assistantDailyCard;
+  const view=await groupView();
+  const fullAction={messageId:groupId,itemId:view.brief.attention[0].id};
+  const readFull=()=>api.dailyWorkOriginal(fullAction);
+  assert.equal(view.brief.attention[0].expandable,true);
+  assert.equal(view.originals,undefined);
+  assert.ok(!JSON.stringify(view).includes('附件将由主持人补充'));
+  assert.equal((await readFull()).text,groupMessage.content);
+  if(input.openFullMessage)await input.openFullMessage(groupId,groupMessage.content);
+  await assert.rejects(api.dailyWorkOriginal({...fullAction,itemId:'b'.repeat(64)}),/daily_original_unavailable/);
+  state.user='other-account';update();
+  await assert.rejects(readFull(),/daily_source_unavailable/);
+  state.user=user;
+  const oldKey='assistant-daily-card:'+groupId;
+  const legacyCard=store.state<{originals?:unknown;card:{brief:{attention:{expandable?:boolean}[]}}}>(oldKey)!;
+  delete legacyCard.originals;delete legacyCard.card.brief.attention[0]!.expandable;
+  store.setState(oldKey,legacyCard);
+  assert.equal((await groupView()).brief.attention[0].expandable,true);
+  state.archive=[{...groupMessage,msgId:'before'},groupMessage];
+  state.messages=Array.from({length:21},(_,i)=>({...groupMessage,msgId:'newer-'+i}));update();
+  assert.equal((await readFull()).text,groupMessage.content);
+  assert.ok(store.state<{originals?:unknown}>(oldKey)?.originals);
+  state.archive=[state.archive[0]!];update();
+  await assert.rejects(readFull(),/daily_original_unavailable/);
+  state.archive=[];
   state.messages=[{...groupMessage,msgId:'different'}];update();
   await assert.rejects(send(groupCard.action),/daily_reply_changed/);
   state.messages=[groupMessage];update();

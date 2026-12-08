@@ -10,7 +10,7 @@ const normalized=(value:string)=>value.normalize('NFKC').trim().replace(/\s+/gu,
 const sameName=(a:string,b:string)=>normalized(a)===normalized(b);
 
 // Accept an opening vocative only. Phrases later in the message can name a third person.
-export function openingContactAddress(text:string,name:string){
+export function openingContactAddress(text:string,name:string,editedSalutation?:string){
  const start=text.trimStart();
  const greeting=/^([\p{Script=Han}A-Za-z]{1,8})[，,\s]*(?:你好|您好)[，,！!。\s]/u.exec(start)?.[1];
  const prefix=greeting??/^([^，,、：:\s]{1,32})(?:[，,、：:]\s*|\s+)\S/u.exec(start)?.[1];
@@ -21,6 +21,9 @@ export function openingContactAddress(text:string,name:string){
     /^([哈呵嘿嘻嗯啊哦噢呃哎唉哼呀哇对行是好看等想问慢刚谢])\1$/u.test(prefix)||
     /^(?:小结|小组|小心|小事|小问题|老实|汇总|总总)$/u.test(prefix))return;
  if(greeting)return prefix;
+ // An exact substitution in the salutation slot is strong evidence even for an unfamiliar nickname.
+ if(prefix===editedSalutation&&/^[\p{L}\p{N}·-]{1,32}$/u.test(prefix)&&
+    !/^(?:收到|可以|明白|了解|知道了|行|行了|好|好吧|没问题|对了|另外|辛苦了|明天|今天|先这样)$/u.test(prefix))return prefix;
  // A two-character given name is common in direct conversation, including after a compound surname.
  if(/^[\p{Script=Han}]{2}$/u.test(prefix)&&/^[\p{Script=Han}]{3,4}$/u.test(name)&&name.endsWith(prefix)&&
     !/^(?:今天|明天|后天|昨天|周末|现在|收到|可以|好的)$/u.test(prefix))return prefix;

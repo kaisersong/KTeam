@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {DailyItem} from '../src/protocol/assistant-daily-types.js';
+import {replacedReplySalutation} from '../src/protocol/assistant-daily-card.js';
 import {dailyQuickReply} from '../src/service/assistant-daily-replies.js';
 import {changeContactAddress,openingContactAddress,rememberObservedAddress,personalizedReply,suggestedContactAddress} from '../src/service/assistant-contact-address.js';
 import {assistantDailyCardForMessage,rememberAssistantDailyCard} from '../src/service/assistant-daily-card-receipts.js';
@@ -23,6 +24,15 @@ test('learns distinct opening salutations from corroborated outgoing messages',(
  assert.equal(suggestedContactAddress([{id:'m',text:'山竹你好，材料到了。',toPeer:true}],'林云'),'山竹');
  for(const text of ['谢谢，明天见','哈哈，这次我来','嗯嗯，周五见','请汇总，晚点看','我和周总，稍后到','请问林姐，时间确定了吗？','阿云说“林姐，收到”','大家好，谢谢'])assert.equal(openingContactAddress(text,'林云'),undefined);
  assert.equal(suggest(['她说“林姐，收到”','收到，谢谢']),undefined);
+});
+
+test('recognizes a replaced opening nickname across subsequent body edits',()=>{
+ const edited=replacedReplySalutation('小林，周五见。','山竹，周五见。');
+ assert.equal(edited,'山竹');
+ assert.equal(openingContactAddress('山竹，改到周一。','林云',edited),'山竹');
+ assert.equal(openingContactAddress('收到，改到周一。','林云',edited),undefined);
+ assert.equal(openingContactAddress('收到，周五见。','林云','收到'),undefined);
+ assert.equal(replacedReplySalutation('小林，周五见。','收到，改到周一。'),undefined);
 });
 
 test('contact preferences use the private room, provider account and peer identity while preserving the recipient',()=>{

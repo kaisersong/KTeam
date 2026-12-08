@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
-import type {DailyQuickReply,DailyReplyAction,DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
+import {replacedReplySalutation,type DailyQuickReply,type DailyReplyAction,type DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import {changeContactAddress,contactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
@@ -64,7 +64,7 @@ export function dailyReplyReceipt(store:TeamStore,room:string,reply:DailyQuickRe
 }
 
 /** Reserve the external effect before the child process starts. A lost result stays reserved across restarts. */
-export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'|'editedText'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
+export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'|'editedText'|'editedSalutation'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
  const key=receiptKey(room,reply.key);
  const claim=store.transaction(()=>{
   const previous=dailyReplyReceipt(store,room,reply);
@@ -76,8 +76,9 @@ export async function dispatchDailyReply(store:TeamStore,room:string,reply:Daily
   const text=action.editedText??suggested;
   const receipt:DailyReplyReceipt={status:'unconfirmed',text};
   store.setState(key,receipt);
+  const editedSalutation=preview.address?.nickname?(replacedReplySalutation(suggested,text)??action.editedSalutation):undefined;
   const nickname=reply.address&&action.editedText!==undefined&&text!==suggested
-   ?openingContactAddress(text,reply.address.name):undefined;
+   ?openingContactAddress(text,reply.address.name,editedSalutation):undefined;
   return {owner:true,receipt,nickname};
  });
  if(!claim.owner)return claim.receipt;

@@ -11,7 +11,7 @@ import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-da
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
 import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply,type PublishedDailyReply} from './assistant-daily-replies.js';
-import {attentionState,dailyAttentionHandled,dailyAttentionId,legacyReplyCard,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
+import {attentionState,dailyAttentionHandled,dailyAttentionId,legacyReplyCard,messageOrigin,rememberMessageOrigin,publishedMessageOrigin,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
 import {assessWatchCalendar,watchText} from './assistant-watch-calendar.js';
 import type {WatchDraft} from '../protocol/assistant-watch.js';
@@ -80,7 +80,7 @@ export class AssistantDaily {
  private active?:Promise<void>;
  private controller=new AbortController();
  readonly watches:AssistantWatch;
- constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"legacyDirectPeer"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
+ constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"legacyDirectPeer"|"fullMessage"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
   this.watches=new AssistantWatch(store,async()=>{await this.verifyScope?.();},(id,scans,signal)=>this.watchEvidence(id,scans,signal),assistantRoom,now,
    async(draft,digest)=>{
     const current=await this.reviewWatch(draft);
@@ -374,6 +374,31 @@ export class AssistantDaily {
   await verify();
   return {ok:true,...result};
  }
+ async cardOriginal(raw:unknown,identity:{roomId:string;botId:string}){
+  const {messageId,itemId}=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),raw);
+  await this.verifyScope?.();
+  if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
+  const stored=publishedMessageOrigin(this.store,identity,messageId,itemId);
+  const plan=this.plan();
+  if(!plan)throw new KTeamError('daily_source_unavailable',404);
+  let origin=stored;
+  if(!origin){
+   const previous=this.storedItems(plan).find(item=>dailyAttentionId(item)===itemId);
+   if(previous)origin=messageOrigin(previous);
+  }
+  if(!origin||!this.sources.fullMessage)throw new KTeamError('daily_original_unavailable',404);
+  const source=plan.config.sources.find(s=>s.kind==='yzj-message'&&dailySourceKey(s)===origin.sourceKey&&s.revision===origin.revision);
+  const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
+  const verify=async()=>{
+   await this.verifyScope?.();
+   if(!source||!await this.sources.current(source,signal)||this.plan()?.revision!==plan.revision||identity.roomId!==this.assistantRoom())throw new KTeamError('daily_source_unavailable',403);
+  };
+  await verify();
+  const original=await this.sources.fullMessage(origin,signal);
+  await verify();
+  if(!stored)rememberMessageOrigin(this.store,messageId,itemId,origin);
+  return {ok:true,...original};
+ }
  async setReplyAddress(raw:unknown,identity:{roomId:string;botId:string}){
   const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),
    nickname:z.string().max(64),expectedRevision:z.number().int().nonnegative()}).strict(),raw);
@@ -406,7 +431,7 @@ export class AssistantDaily {
  }
  async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
   const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),
-   editedText:z.string().min(1).max(dailyReplyTextLimit).refine(value=>!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).optional(),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
+   editedSalutation:z.string().min(1).max(32).optional(),editedText:z.string().min(1).max(dailyReplyTextLimit).refine(value=>!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).optional(),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
   const {reply,attentionId}=publishedDailyReply(this.store,identity,input);

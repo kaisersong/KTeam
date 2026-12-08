@@ -53,17 +53,17 @@ export class EnterpriseConnectors{
   }).catch(()=>undefined);
  }
  dailyYzjConnectedAt(orgId:string,openId:string){return this.cloud.connectedAt(orgId,openId);}
- private async yzjResult(args:readonly string[],signal?:AbortSignal){
+ private async yzjResult(args:readonly string[],signal?:AbortSignal,maxOutputBytes?:number){
   const binary=this.seed();
-  const result=await connectorCommand(binary,[...args],signal);
+  const result=await connectorCommand(binary,[...args],signal,undefined,maxOutputBytes);
   if(args[0]==='whoami'&&result.code!==0&&yzjLoginRequired(result.code,result.stderr))throw new KTeamError('yzj_login_required',403);
   if(result.code!==0)throw new KTeamError('daily_source_unavailable',503);
   const envelope=JSON.parse(result.stdout);
   if(envelope?.success!==true)throw new KTeamError('daily_source_unavailable',503);
   return envelope.data as unknown;
  }
- async dailyYzj(args:readonly string[],signal?:AbortSignal):Promise<unknown>{
-  const data=await this.yzjResult(args,signal);
+ async dailyYzj(args:readonly string[],signal?:AbortSignal,maxOutputBytes?:number):Promise<unknown>{
+  const data=await this.yzjResult(args,signal,maxOutputBytes);
   if(typeof data!=='object'||data===null)throw new KTeamError('daily_source_unavailable',503);
   return data;
  }

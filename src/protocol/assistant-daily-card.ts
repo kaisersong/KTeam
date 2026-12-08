@@ -1,13 +1,19 @@
 export const dailyReplyTextLimit=2000;
 export type DailyAttentionState={handled:boolean;revision:number};
 export type DailyAttentionAction={messageId:string;itemId:string;handled:boolean;expectedRevision:number};
-export type DailyReplyAction={messageId:string;itemId:string;choice:number;editedText?:string;addressRevision?:number};
+export type DailyReplyAction={messageId:string;itemId:string;choice:number;editedText?:string;editedSalutation?:string;addressRevision?:number};
+// Track an edit confined to the opening address, even if the user subsequently rewrites the body.
+export function replacedReplySalutation(before:string,after:string){
+ const slot=/^([\p{L}\p{N}·-]{1,32})[，,]\s*([\s\S]+)$/u;
+ const previous=before.match(slot),current=after.match(slot);
+ if(previous&&current&&previous[1]!==current[1]&&previous[2]===current[2])return current[1];
+}
 export type DailyReplyReceipt={status:'sent'|'unconfirmed';text:string};
 export type DailyAddressAction={messageId:string;itemId:string;nickname:string;expectedRevision:number};
 export type DailyReplyAddress={key:string;account:string;name:string;revision:number;nickname?:string;suggestion?:string};
 export type DailyQuickReply={address?:DailyReplyAddress;itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt};
 export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
-export type DailyCardAttentionItem={reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
+export type DailyCardAttentionItem={expandable?:boolean;reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
 export function isDailyReplyHint(text:string){
  return /^(?:可选回复|回复草稿|可引用这条提醒)/.test(text);
 }

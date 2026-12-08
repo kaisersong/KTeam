@@ -12,7 +12,7 @@ import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
 import {isDailyReplyHint} from '../protocol/assistant-daily-card.js';
 import {dailyQuickReply} from './assistant-daily-replies.js';
-import {dailyAttentionId,rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
+import {dailyAttentionId,messageOrigin,rememberAssistantDailyCard,type PublishedBriefCard,type MessageOrigin} from './assistant-daily-card-receipts.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
 import {invitationCardContent} from './assistant-invitation-card.js';
 
@@ -141,7 +141,8 @@ export function dailyBriefMessage(day:string,slot:DailySlot,items:DailyItem[],ti
 export function dailyBriefCard(input:{
  id:string;title:string;items:DailyItem[];timeZone:string;redact:(text:string)=>string;
  evidence:ReadonlyMap<string,string|CalendarContext>;coverage:DailyCoverage[];
-}):AssistantDailyCard|undefined{
+}):PublishedBriefCard|undefined{
+ const originals:Record<string,MessageOrigin>={};
  const {id,title,items,timeZone,redact,evidence,coverage}=input;
  const times=dateAndTime(timeZone),sections:RenderUISection[]=[{kind:'heading',text:title,level:2}];
  const brief:DailyBriefSurface={title,agenda:[],attention:[],notes:[],coverage:[]};
@@ -171,7 +172,9 @@ export function dailyBriefCard(input:{
    const safe={...item,messageAttention:redacted};
    const attention=describeAttention(safe,times,evidence.get(item.id),value=>value);
    const reply=dailyQuickReply(item,redact,timeZone);
-   brief.attention.push({id:dailyAttentionId(item),...(reply?{reply}:{}),label:attention.label,title:group,
+   const rowId=dailyAttentionId(item),origin=messageOrigin(item);
+   if(origin)originals[rowId]=origin;
+   brief.attention.push({id:rowId,expandable:!!origin,...(reply?{reply}:{}),label:attention.label,title:group,
     detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!isDailyReplyHint(value)).map(value=>redact(value).slice(0,240)),
     urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){
@@ -231,7 +234,7 @@ export function dailyBriefCard(input:{
   const kind=singleKind==='schedule'?'schedule-change':singleKind==='invitation'?'meeting-invitation':undefined;
   const subjects=[...scheduleGroups].map(group=>'「'+group+'」').join('、');
   const calendarCheckDraft=[...invitationDrafts,...(subjects?['请核对日历里是否仍有 '+subjects+' 对应的安排。如仍保留，请列出时间范围和来源供我确认。']:[])].join('\n');
-  return {...card,brief,...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),
+  return {...card,brief,...(Object.keys(originals).length?{originals}:{}),...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),
    ...(calendarCheckDraft?{calendarCheckDraft,...(confirmMeetingDate?{confirmMeetingDate:true}:{})}:{})};
  }catch{
   // The original Markdown remains available even if the card fails validation.
