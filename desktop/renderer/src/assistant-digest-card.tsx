@@ -1,5 +1,5 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
-import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
+import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,CornerDownRight,MessageCircle,RotateCcw} from 'lucide-react';
 import type {AssistantDailyCard,DailyReplyReceipt,DailyCardUpdates,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
 import {completedAttentionLabel,completedReminderPreview,dailyMessageHeader,isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
@@ -43,16 +43,20 @@ function CompletedReminder({status,subject,rows,undo,error,children}:{status:str
  const [open,setOpen]=useState(false);
  const preview=completedReminderPreview(rows);
  const id=useId();
- return <section className="assistant-digest-card completed-reminder" aria-label="已完成的提醒">
+ return <section className="assistant-digest-card completed-reminder" aria-label="已完成的消息提醒">
   <div className="completed-reminder-heading">
    <button type="button" className="completed-reminder-toggle" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(!open)}>
-    <Check size={15} aria-hidden="true"/><span>{status}</span><strong>{subject}</strong><ChevronDown size={14} aria-hidden="true"/>
+    <MessageCircle size={16} strokeWidth={1.7} aria-hidden="true"/>
+    <strong>{subject}</strong><span className="completed-reminder-status"><Check size={11} aria-hidden="true"/>{status}</span>
+    <ChevronDown className="completed-reminder-chevron" size={14} aria-hidden="true"/>
    </button>
    {undo}
   </div>
   {!open&&preview&&(preview.message||preview.reply)&&<dl className="completed-reminder-preview">
-   {preview.message&&<><dt>原消息</dt><dd>{rows.length>1&&preview.contact+'：'}{preview.message}</dd></>}
-   {preview.reply&&<><dt>我回复</dt><dd>{preview.reply}</dd></>}
+   {preview.message&&<><dt>原消息</dt><dd><span>{rows.length>1&&preview.contact+'：'}{preview.message}</span></dd></>}
+   {preview.reply&&<><dt>我回复</dt><dd className="completed-reminder-reply">
+    <CornerDownRight size={13} strokeWidth={1.6} aria-hidden="true"/><span>{preview.reply}</span>
+   </dd></>}
   </dl>}
   {error&&<p role="alert" className="flow-error">{error}</p>}
   <div id={id} hidden={!open}>{open&&children}</div>
