@@ -251,6 +251,7 @@ export class MobileFacade {
           bots: result.bots.map((b: any) => ({
             id: b.id,
             name: b.name,
+            canContact: !!this.store.binding(b.id),
             isAssistant: d.automation.assistant.identity()?.botId === b.id,
           })),
         };

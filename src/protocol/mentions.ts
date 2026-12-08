@@ -1,5 +1,11 @@
 /** Mention selections are identities, never permissions or a writable roster. */
 export interface MentionMember {address:string;name:string}
+export function botMentionMembers(bots:ReadonlyArray<{id:string;name:string}>):MentionMember[]{
+ const names=bots.map(bot=>bot.name.replace(/ · KTeam .+$/u,''));
+ const counts=new Map<string,number>();
+ for(const name of names)counts.set(name,(counts.get(name)??0)+1);
+ return bots.map((bot,i)=>({address:mentionAgentAddress(bot.id),name:counts.get(names[i]!)===1?names[i]!:names[i]+' ('+bot.id+')'}));
+}
 export interface MentionToken extends MentionMember {start:number;end:number}
 export function rebaseMentions(before:string,after:string,tokens:MentionToken[]):MentionToken[]{
  if(before===after)return tokens;

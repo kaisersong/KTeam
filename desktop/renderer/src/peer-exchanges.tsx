@@ -5,7 +5,12 @@ import {api,explain,type Bot,type Message} from './api';
 import {Avatar,Modal} from './components';
 import {RuntimeMessageContent} from './harness-status';
 const name=(bot?:Bot)=>bot?.name.replace(/ · KTeam .+$/,'')??'成员';
-export const PeerExchangeNotice=memo(function PeerExchangeNotice({exchange,bots,workingBotIds,onOpen}:{exchange:PeerExchange;bots:Bot[];workingBotIds:string[];onOpen:(exchange:PeerExchange,botId:string)=>void}){
+export const PeerExchangeNotice=memo(function PeerExchangeNotice({exchange,bots,workingBotIds,onOpen}:{exchange:PeerExchange;bots:Bot[];workingBotIds:string[];onOpen:(exchange:PeerExchange,botId:string,focusMessageId?:string)=>void}){
+ const who=(id:string)=>name(bots.find(bot=>bot.id===id));
+ if(exchange.sentTo)return <div className="peer-exchange-notice"><MessagesSquare size={14} aria-hidden="true"/>已发消息给 {exchange.sentTo.botId?who(exchange.sentTo.botId):exchange.sentTo.groupName}</div>;
+ if(exchange.handoffs?.length)return <div className="peer-handoff-lines" aria-label="任务交接">{exchange.handoffs.map(line=><button type="button" key={line.messageId} onClick={()=>onOpen(exchange,line.from,line.messageId)}>
+  <span>{who(line.from)} → {who(line.to)}</span><span>{line.kind==='result'?'交回':'派工'} · {line.text}</span>
+ </button>)}</div>;
  return <div className="peer-exchange-notice" data-exchange-id={exchange.id} role="group" aria-label="成员消息往来"><MessagesSquare size={14} aria-hidden="true"/><span>{exchange.state==='unknown'?'消息往来待核对':exchange.messageCount?`${exchange.messageCount} 条消息往来：`:'正在交流：'}</span>{exchange.participantIds.map((id,index)=>{const bot=bots.find(b=>b.id===id);return <span className="peer-participant" key={id}>{index>0&&<span className="peer-and">和</span>}<button className="peer-name" aria-label={'查看'+name(bot)+'的消息往来'} onClick={()=>onOpen(exchange,id)}><Avatar {...bot} id={id} name={name(bot)} working={workingBotIds.includes(id)}/><span>{name(bot)}</span></button></span>;})}{exchange.state==='working'&&<LoaderCircle className="spinner" size={12} aria-label="正在交流"/>}</div>;
 });
 export function PeerExchangeDialog({sourceRoomId,sourceTitle,exchange,botId,bots,focusMessageId,onClose}:{focusMessageId?:string;sourceRoomId:string;sourceTitle:string;exchange:PeerExchange;botId:string;bots:Bot[];onClose:()=>void}){
