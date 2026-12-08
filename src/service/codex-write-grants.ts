@@ -11,6 +11,7 @@ export interface CodexWorkspacePlan {
  previousJobId?: string;
  originalMessageId?: string;
  expectedHead?: string;
+ approvedJobId?: string;
 }
 export interface CodexDispatch {botId: string; bindingRevision: number; allowWrite: boolean; grantRevision: number; path: string | null; workspace?: CodexWorkspacePlan}
 const grantKey = (botId: string) => 'codex-write-grant:'+botId;

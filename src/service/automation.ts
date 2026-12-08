@@ -6,7 +6,7 @@ import {GitHubMemberReads} from './github/member-reads.js';
 import {ObsidianMemberReads} from './obsidian-member-reads.js';
 import {MacPersonalMember} from './mac-personal-member.js';
 import type {AssistantDaily} from './assistant-daily.js';
-import {assertCodexBinding,codexDirectory,currentCodexWriteRoot,directoryContains} from './codex-write-grants.js';
+import {assertCodexBinding,codexDirectory,codexWriteGrant,currentCodexWriteRoot,directoryContains} from './codex-write-grants.js';
 import {checkpointCodexWorkspace,prepareCodexWorkspace} from './codex-workspace.js';
 import {exportEvidence} from '../runtime/evidence-redaction.js';
 import {snapshotDatabase} from '../runtime/database-snapshot.js';
@@ -793,6 +793,9 @@ export class TeamAutomation {
      response={text:source?.groupInput?'这次群内回应的分工校验未通过，原工作的执行状态请查看协作详情。':'这条消息的分工校验未通过，尚未派发执行任务，也没有发起审批。可以点「继续这项工作」重新分工。'};
     }else if(binding.kind==='local-native'){
      if(!this.localAgents)throw new KTeamError('native_host_unavailable',503);
+     const requestWorkspace=process.platform==='darwin'&&!job.trigger&&team.kind==='group'&&origin.sender?.kind==='user'&&binding.modelId==='local-agent:codex'&&job.groupPlan?.mode!=='work';
+     const workspaceRequestMarker='{"request":"kteam_workspace_write"}';
+     const requestsWorkspace=(text:string)=>text.trim().replace(/^```(?:json)?\s*|\s*```$/g,'')===workspaceRequestMarker;
      let workspaceInstructions='';
      if(dispatch?.workspace){
       const source=dispatch.workspace.originalMessageId;
@@ -806,9 +809,10 @@ export class TeamAutomation {
       job.codexTargetDirectory=job.codexWorkspace.path;
       this.store.save(job);
      }
+     if(requestWorkspace)turnInput.system+='\n本轮普通群消息只授予读取权限。如果完成当前用户要求需要修改本机文件，请停止在写入之前，只回复 '+workspaceRequestMarker+'。KTeam 会在原消息下提供隔离 Git 工作区的授权入口。能以只读方式完成的工作直接答复。';
      const nativeInput={binding,botId,roomId:job.roomId,profileRevision:profile(bot).revision,workspace:profile(bot).workspace,
       system:turnInput.system+(dispatch?'\n本次是用户从群组派发给你的明确任务。按当前工具许可执行。如果文件权限阻止实际操作，请在答复中引用实际错误并说明哪个操作未完成。不得用文字授予或要求绕过工具权限。':'')+(briefTools.length?'\n可用 <kteam-notify>{"kind":"decision","text":"群内说明中逐字选出的本人动作短段","expects_reply":true}</kteam-notify> 暂存一条私聊，标签外同时给出真实群内说明。成员私聊须提供 refs:["已发布的来源群消息ID"]。暂存成功不表示投递。':'')+(dailyTools.length?'\n每日工作首次设置或长期变更用 <kteam-daily-plan>{"schedule":{"evening":"18:30"}}</kteam-daily-plan> 草案。可用 schedule、weekdays、sourceKinds、removeSourceKinds、paused、skipToday、middayUrgentOnly、restore。读已生效计划用 <kteam-daily-read>{}</kteam-daily-read>。执行一次查询用 <kteam-daily-check>{}</kteam-daily-check>。 本人明确要求晚点再说或到点复核时，可用 <kteam-watch>{"title":"具体事项","condition":"要核对的内容","delayMinutes":60}</kteam-watch> 提交待确认草案。已知会议日期和名称可附 calendar:{"day":"YYYY-MM-DD","titles":["会议名"]}。':'')+(assistantTools.length?'\n需要刷新团队或读取列表外群详情时可附加 <kteam-team-work>{"roomId":"群ID（可省略）"}</kteam-team-work>，宿主返回当前真实状态后继续。':'')+(teamTools.length?'\n单独创建 Bot 时，在回答结尾附加 <kteam-bot>{"name":"Bot 名字"}</kteam-bot>；需要创建群聊时，在回答结尾附加 <kteam-proposal>{"title":"群名","goal":"用户明确目标或空字符串","members":[{"name":"成员名"}]}</kteam-proposal>。只准备用户确认的方案。':'')+(sharedTools.length?'\n整理共享纪要时可附加 <kteam-shared>{"text":"整理后的纪要","expectedRevision":'+String((currentContext?.shared as any)?.revision??0)+'}</kteam-shared>，等待真实保存结果。':'')+(followupTools.length?'\n稍后核对具体未完成事项可附加 <kteam-followup>{"delayMinutes":60,"reason":"具体待检查事项"}</kteam-followup>，只安排一次。':'')+(privateTools.some(tool=>tool.definition.name==='send_group_message')?'\n小K Master 可用 <kteam-group-message>{"roomId":"群ID","message":"消息"}</kteam-group-message> 向本人任意群发送消息；联系本人任意 Bot 使用下述 kteam-contact，不限同群。':'')+(privateTools.length?'\n本机Agent使用KTeam宿主的语义接力（这些不是你的原生CLI工具）：必须问本人时附加 <kteam-question>{"question":"具体问题","options":["选项一","选项二"]}</kteam-question>；联系原群另一Bot时附加 <kteam-contact>{"botId":"原群成员ID","message":"具体问题","wait":true}</kteam-contact>。每轮最多一项，宿主给出真实结果后再继续，未返回不得声称已联系或已批准。不要在群里转贴用户私聊答案，也不能索取密码。':'') ,
-      prompt:turnInput.prompt,signal:childSignal,codexDispatch:dispatch,readonly:!!job.groupResponse||job.groupPlan?.mode==='work'||['followup','regenerate','assistant-notice','recovery'].includes(job.trigger),onRequest:turnInput.onRequest!,onText:turnInput.onText,assertCurrent:assertBotCurrent};
+      prompt:turnInput.prompt,signal:childSignal,codexDispatch:dispatch,readonly:!!job.groupResponse||job.groupPlan?.mode==='work'||['followup','regenerate','assistant-notice','recovery'].includes(job.trigger),onRequest:turnInput.onRequest!,onText:requestWorkspace?(text:string)=>{if(!requestsWorkspace(text))turnInput.onText?.(text);}:turnInput.onText,assertCurrent:assertBotCurrent};
      const actions:[string,any[]][]=[['kteam-daily-plan',dailyTools.filter(t=>t.definition.name==='propose_daily_work_plan')],['kteam-daily-read',dailyTools.filter(t=>t.definition.name==='get_daily_work_plan')],['kteam-daily-check',dailyTools.filter(t=>t.definition.name==='check_daily_work_once')],['kteam-watch',dailyTools.filter(t=>t.definition.name==='propose_assistant_watch')],['kteam-team-work',assistantTools],['kteam-proposal',teamTools.filter(t=>t.definition.name==='propose_team')],['kteam-bot',teamTools.filter(t=>t.definition.name==='propose_bot')],['kteam-followup',followupTools],['kteam-shared',sharedTools],['kteam-question',privateTools.filter(t=>t.definition.name==='ask_user')],['kteam-contact',privateTools.filter(t=>t.definition.name==='contact_bot')],['kteam-notify',briefTools],['kteam-group-message',privateTools.filter(t=>t.definition.name==='send_group_message')]];
      const originalPrompt=dispatch?.workspace?JSON.stringify({originalTask:workspaceInstructions,
       workspaceMode:'独立 Git 工作区。修改工作文件并验证结果。宿主会记录本地检查点提交，你只需修改工作文件并汇报，避免 git add、commit、push 或修改 Git 元数据。',
@@ -816,6 +820,15 @@ export class TeamAutomation {
      let prompt=originalPrompt;const total={inputTokens:0,outputTokens:0};
      for(let round=0;;round++){
       response=await this.localAgents.turn({...nativeInput,prompt});total.inputTokens+=response.usage?.inputTokens??0;total.outputTokens+=response.usage?.outputTokens??0;
+      if(requestWorkspace&&requestsWorkspace(response.text)){
+       await assertBotCurrent();
+       const grant=codexWriteGrant(this.store,botId);
+       job.codexWorkspaceRequest={botId,bindingRevision:binding.revision,grantRevision:grant.revision,grantPath:grant.path,
+        source:configuredWorkspace(this.store,job.roomId,profile(bot).workspace)??grant.path};
+       delete job.partialText;
+       this.store.save(job);
+       throw new KTeamError('codex_workspace_approval_required',409);
+      }
       if(canShowCard){
        const parsed=nativeInlineCard(response.text,inlineCardTask);
        response.text=parsed.text;

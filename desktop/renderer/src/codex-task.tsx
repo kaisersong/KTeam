@@ -26,6 +26,27 @@ export function CodexWriteSettings({botId}:{botId:string}) {
 
 export interface CodexContinuation {jobId:string;messageId:string}
 
+export function CodexWorkspaceApproval({job,approved,onApproved,onSettings}:{job:any;approved:boolean;onApproved:()=>Promise<void>;onSettings:()=>void}) {
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const id=useRef('msg_'+crypto.randomUUID().replaceAll('-',''));
+ const proposal=job.codexWorkspaceRequest;
+ if(approved)return null;
+ const approve=async()=>{
+  setBusy(true);setError('');
+  try{await api.approveCodexWorkspace({roomId:job.roomId,jobId:job.id,id:id.current});await onApproved();}
+  catch(error){setError(explain(error));}finally{setBusy(false);}
+ };
+ return <section className="conversation-note" aria-label="独立 Git 工作区授权">
+  <p><strong>这项任务需要修改文件</strong></p>
+  {proposal.source&&<p className="form-note">{proposal.source}</p>}
+  {proposal.grantPath&&<p className="form-note">在本机独立 Git 工作区修改文件，完成后记录本地提交。</p>}
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  {proposal.grantPath
+   ?<button type="button" disabled={busy} onClick={()=>void approve()}>允许在独立工作区执行</button>
+   :<button type="button" onClick={onSettings}>设置成员写入目录</button>}
+ </section>;
+}
+
 export function CodexDispatchDialog({roomId,bots,initialText,initialBot,continuation,onClose,onSent}:{roomId:string;bots:Bot[];initialText:string;initialBot?:string;continuation?:CodexContinuation;onClose:()=>void;onSent:()=>void}) {
  const [botId,setBotId]=useState(initialBot??bots[0]?.id??''),[body,setBody]=useState(initialText),[allowWrite,setAllowWrite]=useState(!!continuation),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [isolated,setIsolated]=useState(!!continuation);

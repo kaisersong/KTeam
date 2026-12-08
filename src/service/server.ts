@@ -162,6 +162,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
               if(teamStore.operation(key))throw new KTeamError('codex_workspace_already_continued',409);
               teamStore.saveOperation({id:key,dispatchId},0);
             }
+            if(dispatch.workspace?.approvedJobId){
+              const key='codex-workspace-approval:'+dispatch.workspace.approvedJobId;
+              if(teamStore.operation(key))throw new KTeamError('codex_workspace_already_approved',409);
+              teamStore.saveOperation({id:key,dispatchId},0);
+            }
             teamStore.saveOperation({id:dispatchId,roomId:envelope.room_id,...dispatch},0);
           }
           teamStore.prepareSubmission(envelope.id,envelope.room_id,intentHash(envelope),envelope);
@@ -552,7 +557,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(input.allowWrite&&!existing&&input.expectedGrantRevision!==grant.revision)throw new KTeamError('codex_write_grant_changed',409);
         const dispatch:CodexDispatch={botId,bindingRevision:binding.revision,allowWrite:input.allowWrite,grantRevision:input.allowWrite?Number(input.expectedGrantRevision):grant.revision,path:grant.path};
         if(existing){
-          if(!!existing.workspace!==isolated||existing.workspace?.previousJobId!==previousJobId)throw new KTeamError('codex_dispatch_conflict',409);
+          if(!!existing.workspace!==isolated||existing.workspace?.previousJobId!==previousJobId||existing.workspace?.approvedJobId)throw new KTeamError('codex_dispatch_conflict',409);
           dispatch.workspace=existing.workspace;
         }else if(previousJobId){
           const prior=teamStore.job(previousJobId);
@@ -562,7 +567,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
              previous.botId!==botId||previous.bindingRevision!==binding.revision||previous.grantRevision!==grant.revision||
              !result?.messageId)throw new KTeamError('codex_workspace_continuation_invalid',409);
           if(teamStore.operation('codex-continuation:'+previousJobId))throw new KTeamError('codex_workspace_already_continued',409);
-          dispatch.workspace={...previous.workspace,previousJobId,originalMessageId:previous.workspace.originalMessageId??prior.originId,expectedHead:prior.codexWorkspace.head};
+          dispatch.workspace={...previous.workspace,approvedJobId:undefined,previousJobId,originalMessageId:previous.workspace.originalMessageId??prior.originId,expectedHead:prior.codexWorkspace.head};
           codexWorkspaceDirectory(teamStore,dispatch);
         }else if(isolated){
           const bot=((await upstream.listBots()).agents as any[]).find(item=>item.id===botId);
@@ -570,6 +575,36 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           const workspace=configuredWorkspace(teamStore,envelope.room_id,profile(bot).workspace);
           dispatch.workspace=await planCodexWorkspace(teamStore,dispatch,envelope.id,workspace);
         }
+        return send(res,201,await sendHumanMessage(envelope,dispatch));
+      }
+      if(url.pathname==='/v1/codex/workspace/approve'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
+        const input=record(await body(req));fields(input,['roomId','jobId','id']);
+        const roomId=text(input.roomId,'room_id'),jobId=text(input.jobId,'job_id'),id=text(input.id,'message_id');
+        const membership=await upstream.membership(roomId);
+        await coordinator.guardConversation(roomId,membership);
+        const job=teamStore.job(jobId),proposal=job?.codexWorkspaceRequest;
+        if(job?.roomId!==roomId||job.trigger||job.state!=='blocked'||job.failure?.code!=='codex_workspace_approval_required'||!proposal||
+           teamStore.settings(roomId)?.kind!=='group'||!(membership.members as any[]).some(member=>member.status==='active'&&member.subject?.logicalAgentId===proposal.botId)){
+          throw new KTeamError('codex_workspace_approval_invalid',409);
+        }
+        const source=(await upstream.conversationMessage(roomId,job.originId)).message as any;
+        if(source?.sender?.kind!=='user'||source.sender.userId!=='user.local'||typeof source.text!=='string')throw new KTeamError('codex_workspace_approval_invalid',409);
+        const envelope=validateL0({aimp:'1.0',id,room_id:roomId,thread_id:source.threadId,from:LOCAL_HUMAN,to:[],mentions:['agent://kteam.local/'+proposal.botId],
+          ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',reply_to:source.messageId,body:source.text});
+        const existing=teamStore.operation('codex-dispatch:'+id);
+        if(existing){
+          if(existing.workspace?.approvedJobId!==jobId)throw new KTeamError('codex_dispatch_conflict',409);
+          return send(res,201,await sendHumanMessage(envelope,existing));
+        }
+        const grant=codexWriteGrant(teamStore,proposal.botId),binding=assertCodexBinding(teamStore,proposal.botId);
+        if(grant.revision!==proposal.grantRevision||binding.revision!==proposal.bindingRevision)throw new KTeamError('codex_write_grant_changed',409);
+        const bot=((await upstream.listBots()).agents as any[]).find(item=>item.id===proposal.botId&&!item.archivedAt);
+        const sourceWorkspace=bot?configuredWorkspace(teamStore,roomId,profile(bot).workspace)??grant.path:undefined;
+        if(!sourceWorkspace||sourceWorkspace!==proposal.source)throw new KTeamError('codex_workspace_approval_invalid',409);
+        if(teamStore.operation('codex-workspace-approval:'+jobId))throw new KTeamError('codex_workspace_already_approved',409);
+        const dispatch:CodexDispatch={botId:proposal.botId,allowWrite:true,bindingRevision:binding.revision,grantRevision:grant.revision,path:grant.path};
+        dispatch.workspace={...await planCodexWorkspace(teamStore,dispatch,id,sourceWorkspace),approvedJobId:jobId};
         return send(res,201,await sendHumanMessage(envelope,dispatch));
       }
       if(url.pathname==='/v1/codex/workspace'&&req.method==='GET'){

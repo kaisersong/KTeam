@@ -17,7 +17,7 @@ import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamCoordinator} from './coordination.js';
 import type {TeamStore} from './team-store.js';
 
-const interrupted = (job: any) => job && !job.codexDispatch && !job.groupResponse&&!job.groupInput&& ['stopped','unknown','blocked'].includes(job.state) && !['peer','followup','assistant-notice','regenerate'].includes(job.trigger);
+const interrupted = (job: any) => job && !job.codexWorkspaceRequest && !job.codexDispatch && !job.groupResponse&&!job.groupInput&& ['stopped','unknown','blocked'].includes(job.state) && !['peer','followup','assistant-notice','regenerate'].includes(job.trigger);
 function latestWork(jobs:any[]){
  const latest=latestWorkRoot(jobs);
  return routingAcknowledgementDelivered(latest,jobs)?undefined:latest;

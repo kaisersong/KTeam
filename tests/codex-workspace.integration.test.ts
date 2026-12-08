@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {test} from 'node:test';
@@ -28,7 +28,7 @@ function sourceRepository(repo:string){
  return git(repo,'rev-parse','HEAD');
 }
 
-test('isolated Codex work continues on one branch across Host restart through the Desktop dispatch API',
+test('a normal group message requests workspace approval and continues on one branch across Host restart',
  {skip:process.platform!=='darwin',timeout:300_000},async()=>{
  const fixture=await realUpstreams();
  const home=realpathSync(privateTempDir(join(homedir(),'.kteam-ws-test-')));
@@ -46,6 +46,7 @@ if(args.includes('--version')) {console.log('codex-cli fixture 1.0');process.exi
 const prompt=args.at(-1);
 const nonce=prompt.match(/KTEAM_READY_[a-f0-9]+/)?.[0];
 let response=nonce;
+if(!response&&prompt.includes('本轮普通群消息只授予读取权限'))response='{"request":"kteam_workspace_write"}';
 if(!response){
  const prior=fs.readFileSync('marker.txt','utf8').trim();
  const next=prior==='initial'?'first':'second';
@@ -75,7 +76,7 @@ for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'ite
   const dispatch={roomId,botId:bot.id,allowWrite:true,isolatedWorkspace:true,expectedGrantRevision:grant.revision};
   const delivered=async(messageId:string)=>{
    for(let round=0;round<1000;round++){
-    const {jobs}=await api.work(roomId);
+    const {jobs}=await api.workRecords({roomId});
     const job=jobs.find((row:any)=>row.originId===messageId);
     if(job?.state==='delivered')return job;
     assert(!['blocked','unknown','stopped'].includes(job?.state),JSON.stringify({state:job?.state,reason:job?.reason,failure:job?.failure}));
@@ -83,8 +84,24 @@ for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'ite
    }
    assert.fail('workspace run did not deliver');
   };
-  const firstInput={...dispatch,id:'msg_'+'1'.repeat(32),text:fixturePrompt('first')};
-  const initial=await api.dispatchCodex(firstInput),first=await delivered(initial.messageId);
+  const message=await api.send({roomId,id:'msg_'+'0'.repeat(32),text:fixturePrompt('first'),mentions:['agent://kteam.local/'+bot.id]});
+  let proposed:any;
+  for(let round=0;round<600;round++){
+   const {jobs}=await api.workRecords({roomId});
+   const job=jobs.find((row:any)=>row.originId===message.messageId);
+   if(job?.state==='blocked'){proposed=job;break;}
+   assert(!['delivered','unknown','stopped','noop'].includes(job?.state),JSON.stringify({state:job?.state,reason:job?.reason}));
+   await wait(100);
+  }
+  assert.equal(proposed?.failure?.code,'codex_workspace_approval_required');
+  assert(!proposed.trigger);
+  assert.equal(proposed.codexWorkspaceRequest.source,repo);
+  assert.equal(existsSync(join(data,'codex-workspaces')),false);
+  assert.equal(git(repo,'rev-parse','HEAD'),base);
+  const approval={roomId,jobId:proposed.id,id:'msg_'+'1'.repeat(32)};
+  await assert.rejects(hostRequest(data,'kteam-companion','/v1/codex/workspace/approve',approval));
+  const initial=await api.approveCodexWorkspace(approval),first=await delivered(initial.messageId);
+  assert.equal(first.codexDispatch.approvedJobId,proposed.id);
   const {path,branch,head,taskId}=first.codexWorkspace;
   assert.notEqual(base,head);
   assert.equal(readFileSync(join(path,'marker.txt'),'utf8'),'first\n');
@@ -92,7 +109,8 @@ for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'ite
   assert.equal(git(path,'remote'),'');
   assert.equal(readFileSync(join(repo,'marker.txt'),'utf8'),'initial\n');
   assert.equal(git(repo,'rev-parse','HEAD'),base);
-  assert.equal((await api.dispatchCodex(firstInput)).messageId,initial.messageId);
+  assert.equal((await api.approveCodexWorkspace(approval)).messageId,initial.messageId);
+  await assert.rejects(api.approveCodexWorkspace({...approval,id:'msg_'+'f'.repeat(32)}),/codex_workspace_already_approved/);
   assert.deepEqual(readdirSync(join(data,'codex-workspaces')),[taskId]);
   assert.equal((await hostRequest(data,'kteam-main',`/v1/codex/workspace?roomId=${roomId}&jobId=${first.id}`)).path,path);
   await assert.rejects(hostRequest(data,'kteam-companion',`/v1/codex/workspace?roomId=${roomId}&jobId=${first.id}`));
@@ -115,7 +133,7 @@ for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'ite
   const revoked=await api.saveCodexWriteGrant({botId:bot.id,path:null,expectedRevision:grant.revision});
   await assert.rejects(api.dispatchCodex({...continuation,id:'msg_'+'4'.repeat(32),previousJobId:second.id,
    expectedGrantRevision:revoked.grant.revision,replyToMessageId:second.results[0].messageId}),/codex_workspace_continuation_invalid/);
-  assert.equal((await api.work(roomId)).jobs.length,2);
+  assert.equal((await api.work(roomId)).jobs.length,3);
  }finally{
   if(previousPath===undefined)delete process.env.PATH;else process.env.PATH=previousPath;
   await host?.close();
