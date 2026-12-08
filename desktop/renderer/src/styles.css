@@ -307,10 +307,43 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .assistant-daily-actions input{flex:1;min-width:11rem}
 .assistant-daily-today{display:grid;gap:.85rem}
 .assistant-daily-today pre{white-space:pre-wrap;overflow-wrap:anywhere}
-.assistant-daily-items{list-style:none;margin:0;padding:0;display:grid;gap:.65rem}
-.assistant-daily-items li{display:flex;align-items:flex-start;justify-content:space-between;gap:.7rem}
+.assistant-daily-items{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.assistant-daily-items>li{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.assistant-daily-items>li+li{border-top:1px solid var(--line);padding-top:10px}
 .assistant-daily-items li small{display:block;opacity:.8}
 .assistant-daily-items li p{margin:.2rem 0;overflow-wrap:anywhere}
+
+.assistant-daily-today :is(.assistant-daily-actions,.assistant-daily-plan-receipt){
+ gap:4px 6px;
+ margin:0;
+}
+.assistant-daily-today :is(.assistant-daily-actions,.assistant-daily-plan-receipt)>:is(.primary,.secondary){
+ min-height:26px;
+ padding:3px 8px;
+ gap:4px;
+ border-radius:6px;
+ font-size:12px;
+ line-height:18px;
+}
+.assistant-daily-today .assistant-daily-items .assistant-daily-actions>.secondary{
+ background:transparent;
+ border-color:transparent;
+ color:var(--text-secondary,#58665b);
+}
+.assistant-daily-today .assistant-daily-items .assistant-daily-actions>.daily-reply-action{
+ background:color-mix(in srgb,var(--green) 9%,transparent);
+ color:var(--green);
+}
+.assistant-daily-today .assistant-daily-items .assistant-daily-actions>.secondary:enabled:hover{
+ background:color-mix(in srgb,currentColor 12%,transparent);
+}
+.assistant-daily-today button:focus-visible{
+ outline:2px solid var(--green);
+ outline-offset:1px;
+}
+@media(pointer:coarse){
+ .assistant-daily-today :is(.assistant-daily-actions,.assistant-daily-plan-receipt)>:is(.primary,.secondary){min-height:34px}
+}
 
 .message-reply-preview{display:flex;align-items:center;gap:6px;width:fit-content;max-width:min(100%,350px);margin-bottom:5px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--text-secondary);font-size:11px;line-height:1.45;text-align:left}
 .message-reply-preview:hover{background:var(--surface-panel);color:var(--text-primary)}
