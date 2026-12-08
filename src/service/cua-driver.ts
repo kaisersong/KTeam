@@ -43,7 +43,10 @@ export async function readCuaDriverVersions(driver:string,refresh=false):Promise
  if(!driver)return unavailable;
  const checkArgs=['check-update','--json'];
  if(refresh)checkArgs.push('--no-cache');
- const run=(args:string[],timeout:number)=>exec(driver,args,{timeout,maxBuffer:64*1024}).then(result=>result.stdout.trim()).catch(()=>null);
+ const run=(args:string[],timeout:number)=>{
+  const js=/\.(?:[cm]?js)$/i.test(driver);
+  return exec(js?process.execPath:driver,js?[driver,...args]:args,{timeout,maxBuffer:64*1024}).then(result=>result.stdout.trim()).catch(()=>null);
+ };
  const [versionOutput,updateOutput]=await Promise.all([run(['--version'],2000),run(checkArgs,8000)]);
  const currentVersion=parseDriverVersion(versionOutput?.replace(/^cua-driver(?:-rs)?[ \t]+/i,''));
  const current={...unavailable,currentVersion};

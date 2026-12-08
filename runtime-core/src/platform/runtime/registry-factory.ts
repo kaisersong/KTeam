@@ -47,6 +47,7 @@ export function filterWorkflowToolsForAgent(tools: Tool[], agentId: string): Too
 export interface PlatformRegistryFactoryOptions {
   disableHooks?: boolean;
   discloseMcpToolsOnDemand?: boolean;
+  initialModelTools?: readonly string[];
   isToolEnabled?: (name:string) => boolean;
   notifyReminder?: (message: string) => void;
   runInteractiveBash?: Tool['execute'];
@@ -314,6 +315,7 @@ export function createPlatformRegistryFactory(options: PlatformRegistryFactoryOp
       capabilityRegistry: options.platform.capabilityRegistry,
       capabilitySearch: agentId === 'main',
       discloseMcpToolsOnDemand: options.discloseMcpToolsOnDemand,
+      initialModelTools: agentId === 'main' ? options.initialModelTools : undefined,
       permissionManager: options.permissionManagerForCwd?.(cwd) ?? options.permissionManager,
       dryRun: options.dryRun,
       hooksRunner,

@@ -13,10 +13,10 @@ test('compound terminal observations execute in a sandbox and preserve filesyste
  const root=realpathSync(mkdtempSync(join(tmpdir(),'kteam-local-observation-')));
  const home=join(root,'home'),workspace=join(home,'workspace'),other=join(root,'outside');
  const runtime=join(home,'.kteam','runtime'),tools=join(runtime,'tools','yzj-cli');
- const oldHome=process.env.HOME,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
+ const oldHome=process.env.HOME,oldProfile=process.env.USERPROFILE,oldConfig=process.env.KTEAM_MODEL_CONFIG_DIR;
  let registry:any;
  try{
-  process.env.HOME=home;process.env.KTEAM_MODEL_CONFIG_DIR=runtime;
+  process.env.HOME=home;process.env.USERPROFILE=home;process.env.KTEAM_MODEL_CONFIG_DIR=runtime;
   process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
   for(const path of [workspace,other,tools])mkdirSync(path,{recursive:true});
   const binary=join(tools,'yzj-cli');
@@ -67,6 +67,7 @@ test('compound terminal observations execute in a sandbox and preserve filesyste
  }finally{
   registry?.dispose();
   if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldProfile===undefined)delete process.env.USERPROFILE;else process.env.USERPROFILE=oldProfile;
   if(oldConfig===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=oldConfig;
   rmSync(root,{recursive:true,force:true});
  }
