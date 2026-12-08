@@ -96,8 +96,9 @@ export class MobileGateway {
     this.syncRelay();
     try {
       this.discovery = new Bonjour({}, () => {});
+      // Port keeps parallel/restarted gateways unique when installationId matches.
       this.discovery.publish({
-        name: "KTeam " + this.devices.installationId.slice(0, 8),
+        name: "KTeam " + this.devices.installationId.slice(0, 8) + "-" + this.actualPort,
         type: "kteam-mobile",
         port: this.actualPort,
         txt: { installationId: this.devices.installationId, v: "1" },
@@ -294,8 +295,18 @@ export class MobileGateway {
   }
   async close() {
     this.stopping = true;
-    this.discovery?.destroy();
-    this.discovery = undefined;
+    if (this.discovery) {
+      const discovery = this.discovery;
+      this.discovery = undefined;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          try { discovery.destroy(); } catch { /* ignore */ }
+          resolve();
+        };
+        try { discovery.unpublishAll(finish); }
+        catch { finish(); }
+      });
+    }
     this.relay?.close();
     this.relay = undefined;
     this.relayConfig = "";
