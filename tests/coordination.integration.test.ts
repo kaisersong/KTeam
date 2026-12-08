@@ -168,6 +168,10 @@ test('new Bot introduces its role in its own transcript once, even when the room
   const [designOpening]=(await chat.messages(designer.roomId,0,10)).messages;
   assert.match(String(designOpening?.text),/品牌视觉/);
   assert.ok(designOpening?.introductionSuggestions?.includes('帮我梳理产品界面'));
+  const specialty=await restarted.createMember({name:'园艺顾问',modelId:'fixture',requestId:'garden-introduction'},user);
+  const [gardenOpening]=(await chat.messages(specialty.roomId,0,10)).messages;
+  assert.match(String(gardenOpening?.text),/关于园艺/);
+  assert.ok(gardenOpening?.introductionSuggestions?.includes('梳理我的园艺目标'));
   const fresh=await restarted.newConversation({botId:first.bot.id,requestId:'study-new-conversation'},user);
   assert.deepEqual((await chat.messages(fresh.roomId,0,10)).messages,[]);
  }finally{store.close();await f.close();}

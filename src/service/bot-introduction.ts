@@ -48,12 +48,15 @@ const roles = [
 
 export function botIntroduction(name: string, kind: 'direct' | 'assistant', setup?: PlanReviewSetup) {
   const displayName = name.replace(/ · KTeam [a-f0-9]{6}$/i, '').replace(/\s+/g, ' ').trim();
+  const plain = (value:string) => value.replace(/[\\`*_~\[\]<>]/g, '\\$&');
+  const specialty = displayName.match(/^(.{2,}?)(?:小助手|助手|助理|顾问|教练|专家|专员|导师|老师|师)$/u)?.[1];
   const opening = kind === 'assistant' ? assistant : setup?.presetId === 'plan-review' ? review
-    : roles.find(role => role.name.test(displayName))?.opening ?? {
+    : roles.find(role => role.name.test(displayName))?.opening ?? (specialty ? {
+      question: '关于' + plain(specialty) + '，你现在最想解决哪个问题？说说你的目标，或者举个最近碰到的例子。',
+      suggestions: ['梳理我的' + specialty + '目标', '一起分析一个具体问题'],
+    } : {
       question: '你希望我先帮你做什么？可以给我一个要解决的问题、一份材料，或说说你想要的结果。',
       suggestions: ['一起梳理我的目标', '帮我看看一份材料'],
-    };
-  // The display name comes from the creator and is shown inside a Markdown message.
-  const plainName = displayName.replace(/[\\`*_~\[\]<>]/g, '\\$&');
-  return {text: '你好，我是' + plainName + '。' + opening.question, suggestions: opening.suggestions};
+    });
+  return {text: '你好，我是' + plain(displayName) + '。' + opening.question, suggestions: opening.suggestions};
 }
