@@ -1,12 +1,15 @@
 import importlib.util
 import json
+import threading
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 
 source = Path(__file__).resolve().parents[2] / 'desktop/skills/kteam-collaboration/build-inbox.py'
+sys.path.insert(0, str(source.parent))
 spec = importlib.util.spec_from_file_location('inbox', source)
 inbox = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inbox)
@@ -27,23 +30,23 @@ class Recovery(unittest.TestCase):
 
     def test_pause_cutover_and_room(self):
         self.worker.agent = Mock(return_value=self.page)
-        self.worker.handle = Mock()
+        self.worker.route_item = Mock()
         self.page['paused'] = True
         with patch.object(inbox.time, 'sleep'):
             self.worker.poll()
-        self.worker.handle.assert_not_called()
+        self.worker.route_item.assert_not_called()
         self.page['paused'] = False
         self.item['roomSequence'] = 12
         self.worker.poll()
-        self.worker.handle.assert_not_called()
+        self.worker.route_item.assert_not_called()
         self.item['roomSequence'] = 13
         self.page['roomId'] = 'different-room'
         with self.assertRaises(inbox.InboxError):
             self.worker.poll()
-        self.worker.handle.assert_not_called()
+        self.worker.route_item.assert_not_called()
         self.page['roomId'] = 'dm'
         self.worker.poll()
-        self.worker.handle.assert_called_once_with(self.item)
+        self.worker.route_item.assert_called_once_with(self.item)
 
     def test_dispatched_turn_and_ack_are_reconciled(self):
         client = Mock()
@@ -139,6 +142,106 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
         self.worker.agent.assert_called_with('listen', '--room', 'dm', '--after', '12', '--wait', '0')
         self.assertEqual(self.worker.state['cursor'], 12)
         self.assertNotIn('pending', self.worker.state)
+
+    def primary_worker(self):
+        self.config.update(desktopSession='original', desktopKeyHash='unused-in-local-test')
+        (self.directory / 'config.json').write_text(json.dumps(self.config))
+        return inbox.Inbox(self.directory)
+
+    def test_desktop_works_without_cli_or_login_and_keeps_one_receipt(self):
+        worker = self.primary_worker()  # No CLI executable, profile, or login.
+        worker.poll = Mock(side_effect=StopIteration)
+        with patch.object(inbox.subprocess, 'run', side_effect=AssertionError('CLI was invoked')):
+            with self.assertRaises(StopIteration):
+                worker.serve()
+        routes = worker.primary
+        self.assertIsNone(routes.route(self.item, now=100)['owner'])
+        self.assertIsNone(routes.claim('denied', lambda *_: False))
+        self.assertEqual(routes.claim('desktop-invocation', lambda *_: True)['body'], self.item['text'])
+        self.assertIsNone(routes.claim('other-invocation', lambda *_: True))
+        self.assertEqual(routes.route(self.item, now=9999)['owner'], 'desktop')
+        restarted = self.primary_worker()
+        restarted.reopen_routes()
+        self.assertEqual(restarted.primary.route(self.item)['owner'], 'desktop')
+        self.assertIsNone(routes.submit('new', '原任务答复'))
+        restarted.open_session = Mock(side_effect=AssertionError('CLI was invoked'))
+        restarted.agent = Mock(return_value={'ok': True, 'messageId': 'receipt'})
+        restarted.route_item(self.item)
+        self.assertEqual(routes.submit('new', '原任务答复'), 'receipt')
+        with self.assertRaises(ValueError):
+            routes.submit('new', '改过的正文')
+        self.assertEqual(restarted.state['lastDelivery']['owner'], 'desktop')
+        self.assertEqual(restarted.state['cursor'], 13)
+
+    def test_late_desktop_loses_atomic_race_but_wins_next_message(self):
+        routes = self.primary_worker().primary
+        routes.route(self.item, now=10)
+        entered, release = threading.Event(), threading.Event()
+        def delayed_authorization(*_):
+            entered.set()
+            return release.wait(4)
+        taken = []
+        thread = threading.Thread(target=lambda: taken.append(routes.claim('late', delayed_authorization)))
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(4))
+            self.assertIsNone(routes.route(self.item, now=29)['owner'])
+            self.assertEqual(routes.route(self.item, now=30)['owner'], 'cli')
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertEqual(taken, [None])
+        with self.assertRaises(ValueError):
+            routes.submit('new', 'late answer')
+        routes.finish('new', 'cli-receipt')
+        following = dict(self.item, messageId='following', roomSequence=14)
+        self.assertIsNone(routes.route(following)['owner'])
+        self.assertEqual(routes.claim('restored', lambda *_: True)['origin'], 'following')
+
+    def test_renew_grace_only_for_unclaimed_or_undispatched(self):
+        worker = self.primary_worker()
+        routes = worker.primary
+        routes.route(self.item, now=1)
+        self.assertEqual(routes.route(self.item, now=40)['owner'], 'cli')
+        worker.reopen_routes()
+        self.assertIsNone(routes.route(self.item)['owner'])
+        routes.route(self.item, now=10**12)
+        worker.state['pending'] = {'dispatched': True, 'origin': 'new'}
+        worker.reopen_routes()
+        self.assertEqual(routes.route(self.item)['owner'], 'cli')
+        self.assertIsNone(routes.claim('reconnected', lambda *_: True))
+
+    def test_unavailable_fallback_releases_reservation_and_unconfigured_never_dispatches(self):
+        with self.assertRaisesRegex(inbox.InboxError, 'desktop_binding_required'):
+            self.worker.serve()
+        worker = self.primary_worker()
+        worker.primary.route(self.item, now=1)
+        with self.assertRaisesRegex(inbox.InboxError, 'fallback_unavailable'):
+            worker.route_item(self.item)
+        self.assertIsNone(worker.primary.route(self.item)['owner'])
+        self.assertEqual(worker.primary.claim('returned', lambda *_: True)['origin'], 'new')
+
+    def test_wait_rejects_a_different_desktop_session_or_pairing(self):
+        import build_primary
+        self.primary_worker()
+        request = {'action': 'wait', 'session': 'other-session', 'link': 'approved', 'key': 'untrusted'}
+        with self.assertRaisesRegex(ValueError, 'binding_changed'):
+            build_primary.tool(self.directory, request)
+        request.update(session='original', link='other-link')
+        with self.assertRaisesRegex(ValueError, 'binding_changed'):
+            build_primary.tool(self.directory, request)
+
+    def test_only_the_desktop_process_tree_can_use_the_bound_project_tool(self):
+        import build_primary
+        from subprocess import CompletedProcess
+        terminal = self.directory / 'native'
+        terminal.touch()
+        def ps(result):
+            return CompletedProcess([], 0, stdout=result)
+        with patch.object(build_primary.subprocess, 'run', side_effect=[ps('42 /native/backend'), ps('1 '+str(terminal))]):
+            self.assertTrue(build_primary.desktop_parent(81, terminal))
+        with patch.object(build_primary.subprocess, 'run', return_value=ps('1 /independent/cli')):
+            self.assertFalse(build_primary.desktop_parent(81, terminal))
 
 
 if __name__ == '__main__':

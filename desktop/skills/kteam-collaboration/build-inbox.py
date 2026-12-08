@@ -5,12 +5,15 @@ import os
 import queue
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+from build_primary import Primary
 
 
 class InboxError(Exception):
@@ -139,10 +142,12 @@ class Inbox:
     def __init__(self, directory):
         self.dir = directory
         self.config = json.loads((directory / "config.json").read_text())
-        self.env = {**os.environ, "LINGEE_BUILD_DIR": self.config["buildDir"]}
+        self.env = {**os.environ, "KTEAM_BUILD_CLI_FALLBACK": "1"}
+        if self.config.get("buildDir"):
+            self.env["LINGEE_BUILD_DIR"] = self.config["buildDir"]
         if self.config.get("toolBin"):
             tool_bin = Path(self.config["toolBin"])
-            require(tool_bin.is_absolute() and tool_bin.is_dir(), "tool_directory_unavailable")
+            require(tool_bin.is_absolute(), "invalid_tool_directory")
             paths = [part for part in self.env.get("PATH", os.defpath).split(os.pathsep) if part]
             self.env["PATH"] = os.pathsep.join(dict.fromkeys([*paths, str(tool_bin)]))
         self.workspace = self.config["workspace"]
@@ -152,6 +157,7 @@ class Inbox:
         require(self.state["link"] == self.config["link"] and self.state["cursor"] >= self.config["cutover"],
                 "cutover_changed")
         self.last_status = None
+        self.primary = Primary(directory, self.config) if self.config.get("desktopSession") else None
 
     def status(self, phase):
         if self.last_status != phase:
@@ -166,6 +172,10 @@ class Inbox:
                       self.workspace, os.environ)
 
     def open_session(self):
+        require(self.config.get("provider") and os.access(self.config["provider"], os.X_OK), "fallback_unavailable")
+        login = subprocess.run([self.config["provider"], "auth", "status"], cwd=self.workspace,
+                               env=self.env, capture_output=True, timeout=30)
+        require(login.returncode == 0, "fallback_login_required")
         client = ACP(self.config, self.env)
         try:
             hello = client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {},
@@ -236,15 +246,45 @@ class Inbox:
                 del pending["answer"]
                 raise InboxError("waiting_for_confirmed_result")
             self.save()
+        self.send_answer(item, pending["answer"], "cli")
+
+    def send_answer(self, item, answer, owner):
+        origin = item["messageId"]
         with tempfile.NamedTemporaryFile(dir=self.dir, mode="w") as body:
-            body.write(pending["answer"])
+            body.write(answer)
             body.flush()
-            receipt = self.agent("reply", "--room", self.config["room"], "--origin", pending["origin"],
+            receipt = self.agent("reply", "--room", self.config["room"], "--origin", origin,
                                  "--text-file", body.name)
             require(receipt.get("ok") and receipt.get("messageId"), "receipt_unconfirmed")
-        self.state["cursor"] = pending["sequence"]
-        del self.state["pending"]
+        if self.primary:
+            self.primary.finish(origin, receipt["messageId"])
+        self.state["cursor"] = item["roomSequence"]
+        self.state["lastDelivery"] = {"origin": origin, "owner": owner, "receipt": receipt["messageId"]}
+        self.state.pop("pending", None)
         self.save()
+        self.status("listening")
+
+    def route_item(self, item):
+        require(self.primary is not None, "desktop_binding_required")
+        origin = item["messageId"]
+        pending = self.state.get("pending", {})
+        require(not pending or pending["origin"] == origin, "pending_origin_changed")
+        if pending.get("dispatched"):
+            self.handle(item)  # Includes work started before desktop-first routing was installed.
+            return
+        route = self.primary.route(item)
+        if route["owner"] == "cli":
+            try:
+                self.handle(item)
+            except Exception:
+                if not self.state.get("pending", {}).get("dispatched"):
+                    self.primary.release_unstarted_cli(origin)
+                raise
+        elif route["answer"] is not None:
+            self.send_answer(item, route["answer"], "desktop")
+        else:
+            self.status("desktop_processing" if route["owner"] else "waiting_for_desktop")
+            time.sleep(1)
 
     def poll(self):
         page = self.agent("listen", "--room", self.config["room"], "--after", str(self.state["cursor"]),
@@ -257,6 +297,9 @@ class Inbox:
             self.status("paused")
             time.sleep(2)
             return
+        if self.primary and self.last_status == "paused":
+            self.reopen_routes()
+            self.status("listening")
         requests = sorted((r for r in page["requests"] if r["roomSequence"] > self.state["cursor"]),
                           key=lambda r: r["roomSequence"])
         for item in requests:
@@ -264,12 +307,14 @@ class Inbox:
                 pending = self.state.get("pending")
                 require(not pending or pending["origin"] == item["messageId"], "pending_origin_changed")
                 self.state.pop("pending", None)
+                if self.primary:
+                    self.primary.finish(item["messageId"], "already_delivered")
                 self.state["cursor"] = item["roomSequence"]
                 self.save()
             else:
                 # A new listen rechecks pause, revocation, and prior receipts before each next item.
-                self.handle(item)
-                break
+                self.route_item(item)
+                return
         else:
             require(not self.state.get("pending"), "pending_origin_missing")
             cursor = max([self.state["cursor"]] + [m["roomSequence"] for m in page["messages"]])
@@ -278,16 +323,18 @@ class Inbox:
                 self.save()
         self.status("listening")
 
+    def reopen_routes(self):
+        pending = self.state.get("pending", {})
+        self.primary.reopen(pending.get("origin") if pending.get("dispatched") else None)
+
     def serve(self):
-        logged_in = subprocess.run([self.config["provider"], "auth", "status"], cwd=self.workspace, env=self.env,
-                                   capture_output=True, timeout=30)
-        require(logged_in.returncode == 0, "provider_login_required")
-        self.open_session().close()
-        self.status("session_ready")
+        require(self.primary is not None, "desktop_binding_required")
+        self.reopen_routes()
+        self.status("listening")
         while True:
             try:
                 self.poll()
-            except (InboxError, ValueError, OSError, subprocess.SubprocessError) as error:
+            except (InboxError, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
                 self.status(str(error) if isinstance(error, InboxError) else "service_unavailable")
                 time.sleep(5)
 
@@ -300,7 +347,7 @@ def main():
         worker = Inbox(directory)
         try:
             worker.serve()
-        except (InboxError, ValueError, OSError, subprocess.SubprocessError) as error:
+        except (InboxError, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
             worker.status(str(error) if isinstance(error, InboxError) else "service_unavailable")
             raise SystemExit(1) from None
 
