@@ -16,7 +16,7 @@ test('learns distinct opening salutations from corroborated outgoing messages',(
  assert.equal(suggest(['林姐，收到','林姐，谢谢','阿云，麻烦你']),undefined);
  assert.equal(suggest(['林姐，收到']),'林姐');
  assert.equal(suggestedContactAddress([{id:'m',text:'山竹你好，材料到了。',toPeer:true}],'林云'),'山竹');
- for(const text of ['谢谢，明天见','请问林姐，时间确定了吗？','阿云说“林姐，收到”','大家好，谢谢'])assert.equal(openingContactAddress(text,'林云'),undefined);
+ for(const text of ['谢谢，明天见','哈哈，这次我来','嗯嗯，周五见','请汇总，晚点看','我和周总，稍后到','请问林姐，时间确定了吗？','阿云说“林姐，收到”','大家好，谢谢'])assert.equal(openingContactAddress(text,'林云'),undefined);
  assert.equal(suggest(['她说“林姐，收到”','收到，谢谢']),undefined);
 });
 

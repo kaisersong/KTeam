@@ -13,10 +13,13 @@ export function openingContactAddress(text:string,name:string){
  const start=text.trimStart();
  const greeting=/^([\p{Script=Han}A-Za-z]{1,8})[，,\s]*(?:你好|您好)[，,！!。\s]/u.exec(start)?.[1];
  const prefix=greeting??/^([^，,、：:\s]{1,32})(?:[，,、：:]\s*|\s+)\S/u.exec(start)?.[1];
- if(!prefix||/[\p{C}@]/u.test(prefix)||/^(?:请问|麻烦|转告|我叫|谢谢|问问|好的|大家|各位)/u.test(prefix))return;
+ if(!prefix||/[\p{C}@]/u.test(prefix))return;
  if(sameName(prefix,name))return prefix;
+ // Laughter, acknowledgements and requests also routinely precede a comma in Chinese.
+ if(/^(?:请|麻烦|转告|我|谢谢|问问|好的|大家|各位)/u.test(prefix)||
+    /^([哈呵嘿嘻嗯啊哦噢呃哎唉哼呀哇对行是好看等想问慢刚谢])\1$/u.test(prefix)||
+    /^(?:小结|小组|小心|小事|小问题|老实|汇总|总总)$/u.test(prefix))return;
  if(greeting)return prefix;
- if(/^(?:谢谢|好好|看看|等等|慢慢|刚刚|想想|问问|小结|小组|小心|小事|小问题|老实|汇总|合计|总总)$/u.test(prefix))return;
  if(/^(?:[\p{Script=Han}A-Za-z]{1,3}(?:哥|姐|总|老师|师傅|师兄|师姐)|[小老阿][\p{Script=Han}]|([\p{Script=Han}])\1)$/u.test(prefix))return prefix;
 }
 
