@@ -75,10 +75,11 @@ export type DailyMessageAttention = {
  group:string;
  text:string;
  at:number;
- response?:{at:number;text?:string};
+ response?:{at:number;text?:string;inferred?:true};
 };
 
 export function dailyFollowUpStatus(attention:DailyMessageAttention) {
+ if(attention.response?.inferred)return '有后续进展待核对';
  return attention.response?'对方已回复':'暂未看到关联回复';
 }
 

@@ -570,7 +570,7 @@ export class AssistantDaily {
     !plan.config.sources.some(selected=>dailySourceKey(selected)===dailySourceKey(source)&&selected.revision===source.revision))continue;
    const fresh=scan.items.flatMap(item=>{
     const attention=item.messageAttention;
-    if(!attention||attention.kind==='follow-up'&&!attention.response||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item))return [];
+    if(!attention||attention.kind==='follow-up'&&(!attention.response||attention.response.inferred)||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item))return [];
     const at=attention.response?.at??attention.at;
     if(at<attentionCutoff||at>now)return [];
     const key=dailyMessageKey(item);

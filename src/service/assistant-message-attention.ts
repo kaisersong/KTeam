@@ -8,6 +8,8 @@ const resolved=/(?:已(?:经)?(?:回复|处理|解决|完成|提交|确认)|无�
 const broadcast=/@(?:all\b|所有人|全体成员)/i;
 const privateCredential=/(api.?key|access.?token|app.?secret|私钥|口令|验证码|密码|密钥|证件号码|身份证号|银行卡号)/i;
 const followUp=/催一下|再跟进一下|进展(?:怎么样|如何|到哪)|(?:现在|目前)?到哪一步|什么时候.{0,12}(?:完成|交付|给我|发我|回复|反馈|提交)|(?:请|麻烦|能否|可否).{0,20}(?:发我|发一下|发给我|给我|跟进|补充|更新|安排|同步|提交|提供|交付|推进|帮我看)|(?:any update|following up|when can you)/i;
+const progress=/目前|正在|准备|预计|排期|计划|待(?:验证|联调|确认)|(?:已(?:经)?|还没|尚未|未能).{0,8}(?:开始|确认|完成|交付|上线|提交|发|对接|处理)/;
+const genericTopic=/请问|可以|能否|麻烦|一下|帮忙|我的|你的|那边|这个|事情|进展|跟进|更新|同步|确认|完成|提交|反馈|回复|推进|目前|现在|时候|怎么样|需要|问题|安排|处理|计划|通过|今天|明天|什么时候/g;
 
 export function messageText(input:unknown):string {
  if(typeof input==='string'){
@@ -51,7 +53,25 @@ export function messageAttention(input:{content:unknown;group:string;stamp:numbe
 type DirectMessage={id:string;stamp:number;own:boolean;content:unknown;replyTo?:string};
 type DirectAttention={id:string;attention:DailyMessageAttention};
 
-/** Use reply references to connect a response to its request within the visible conversation. */
+function nearbyProgress(newestFirst:DirectMessage[],request:DirectMessage,text:string,redact:(text:string)=>string) {
+ const subject=text.replace(genericTopic,' ');
+ const terms=Array.from(subject.matchAll(/(?=([\p{Script=Han}]{2}))/gu),match=>match[1]!);
+ terms.push(...(subject.toLowerCase().match(/[a-z][a-z0-9-]{2,}/g)??[]));
+ const until=request.stamp+45*60000;
+ let response:DailyMessageAttention['response'];
+ for(const message of [...newestFirst].reverse()){
+  if(message.stamp<=request.stamp)continue;
+  if(message.stamp>until||message.own)break;
+  if(message.replyTo)continue;
+  const excerpt=transcriptExcerpt(message.content,redact,120);
+  if(excerpt&&progress.test(excerpt)&&terms.some(term=>excerpt.toLowerCase().includes(term))){
+   response={at:message.stamp,text:excerpt,inferred:true};
+  }
+ }
+ return response;
+}
+
+/** Keep explicitly linked responses and tentative progress from the same conversation distinct. */
 function directMessageAttention(messages:DirectMessage[],group:string,redact:(text:string)=>string) {
  const sorted=[...messages].sort((a,b)=>b.stamp-a.stamp);
  const replies=new Map<string,DirectMessage>();
@@ -78,7 +98,8 @@ function directMessageAttention(messages:DirectMessage[],group:string,redact:(te
   if(!text||resolved.test(body)&&!decision.test(body)&&!followUp.test(body))continue;
   const reply=replies.get(message.id);
   const attention:DailyMessageAttention={kind:'follow-up',group:who,text,at:message.stamp};
-  if(reply)attention.response={at:reply.stamp,text:transcriptExcerpt(reply.content,redact,120)};
+  attention.response=reply?{at:reply.stamp,text:transcriptExcerpt(reply.content,redact,120)}
+   :nearbyProgress(sorted,message,text,redact);
   items.push({id:message.id,attention});
   break;
  }
