@@ -10,6 +10,7 @@ import {invitationCalendar,invitationCalendarPending,invitationDateQuestion,type
 import {transcriptExcerpt} from './assistant-message-attention.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
+import {isDailyReplyHint} from '../protocol/assistant-daily-card.js';
 import {dailyQuickReply} from './assistant-daily-replies.js';
 import {dailyAttentionId,rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
@@ -47,7 +48,7 @@ function describeAttention(item:DailyItem,time:Intl.DateTimeFormat,evidence?:str
  const source=provider+(isDailyDirectChats(item.source)?'单聊':'')+' · '+time.format(attention.at);
  const label=attentionLabel(item);
  const context=label+' · '+escape(attention.group);
- const ask=attention.text.match(/(?:请(?:你|您)?|麻烦(?:你|您)?|等你)([^。！？\n]{2,100})/)?.[1]?.trim();
+ const ask=attention.text.match(/(?:(?<!申)请(?:你|您)?|麻烦(?:你|您)?|等你)([^。！？\n]{2,100})/)?.[1]?.trim();
  const ack=/请(?:你|您|大家)?(?:在群里)?回复[「“”'"]?收到|请确认收到/.test(attention.text);
  const meeting=typeof evidence==='object'?evidence:undefined;
  const followUp=attention.kind==='follow-up'
@@ -171,7 +172,7 @@ export function dailyBriefCard(input:{
    const attention=describeAttention(safe,times,evidence.get(item.id),value=>value);
    const reply=dailyQuickReply(item,redact,timeZone);
    brief.attention.push({id:dailyAttentionId(item),...(reply?{reply}:{}),label:attention.label,title:group,
-    detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!value.startsWith('可选回复')&&!value.startsWith('回复草稿')).map(value=>redact(value).slice(0,240)),
+    detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!isDailyReplyHint(value)).map(value=>redact(value).slice(0,240)),
     urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){
     const {at}=item.messageAttention;

@@ -1,6 +1,7 @@
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
-import type {AssistantDailyCard,DailyAttentionState,DailyCardAttentionItem} from '../../../src/protocol/assistant-daily-card';
+import type {AssistantDailyCard,DailyAttentionState,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
+import {isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {api} from './api';
 import {AssistantQuickReply} from './assistant-quick-reply';
@@ -17,7 +18,17 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
  const label=invitation?'会议邀请':card.kind==='schedule-change'?'日程变更':undefined;
  const Icon=invitation?CalendarDays:CalendarClock;
  const brief=card.brief;
- const attention=brief?.attention??[];
+ const [recovery,setRecovery]=useState<{messageId:string;replies:Record<string,DailyQuickReply>}>();
+ useEffect(()=>{
+  if(!card.restoreReplies)return;
+  let active=true;
+  void api.restoreDailyReplies({messageId}).then(({replies})=>{
+   if(active)setRecovery({messageId,replies});
+  }).catch(()=>{if(active)setRecovery({messageId,replies:{}});});
+  return ()=>{active=false;};
+ },[messageId,card.restoreReplies]);
+ const restored=recovery?.messageId===messageId?recovery.replies:undefined;
+ const attention=(brief?.attention??[]).map(row=>!row.reply&&restored?.[row.id]?{...row,reply:restored[row.id]}:row);
  const stateFor=(row:DailyCardAttentionItem)=>(states[row.id]?.revision??-1)>row.state.revision?states[row.id]!:row.state;
  const remaining=attention.filter(row=>!stateFor(row).handled).length;
  const act=async(row:DailyCardAttentionItem)=>{
@@ -75,12 +86,15 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
     <ul className="brief-attention">
      {attention.map(row=>{
       const handled=stateFor(row).handled;
+      const needsTarget=needsDailyReplyTarget(row);
+      const notes=row.reply||needsTarget?row.next.filter(value=>!isDailyReplyHint(value)):row.next;
       return <li key={row.id} className={handled?'brief-attention--done':''}>
        <details open={row.reply&&!handled?true:undefined}>
         <summary><span className={row.urgent&&!handled?'brief-warning':'brief-status'}>{handled?'已处理':row.label}</span>
          <strong>{row.title}</strong><ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
         </summary>
-        <div className="brief-item-detail"><p>{row.detail}</p>{row.next.map((value,index)=><p key={index}>{value}</p>)}</div>
+        <div className="brief-item-detail"><p>{row.detail}</p>{notes.map((value,index)=><p key={index}>{value}</p>)}
+         {!handled&&needsTarget&&<p>{card.restoreReplies&&!restored?'正在核对原消息…':'暂时无法核对这条消息的发送目标，请到云之家原会话回复。'}</p>}</div>
        </details>
        {reviewButton(row)}
        {row.reply&&(!handled||row.reply.receipt)&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>}

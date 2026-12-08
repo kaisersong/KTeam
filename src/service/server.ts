@@ -451,6 +451,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/restore-replies')return send(res,200,await dailyWork.restoreCardReplies(await body(req),automation.assistant.identity()!));
           if(action==='/reply-address')return send(res,200,await dailyWork.setReplyAddress(await body(req),automation.assistant.identity()!));
           if(action==='/send-reply')return send(res,200,await dailyWork.sendCardReply(await body(req),automation.assistant.identity()!));
           if(action==='/attention'){

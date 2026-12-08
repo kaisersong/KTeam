@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {AssistantDailyCard,DailyAttentionState,DailyReplyAction,DailyQuickReply} from '../protocol/assistant-daily-card.js';
+import {isDailyReplyHint,needsDailyReplyTarget} from '../protocol/assistant-daily-card.js';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
@@ -46,7 +47,41 @@ export function setAssistantDailyAttention(store:TeamStore,identity:{roomId:stri
  return {ok:true,state};
 }
 
-type Receipt={roomId:string;botId:string;taskRef:string;bodyHash:string;card:AssistantDailyCard};
+type Receipt={replyFormat?:1;roomId:string;botId:string;taskRef:string;bodyHash:string;card:AssistantDailyCard};
+
+export function legacyReplyCard(store:TeamStore,identity:{roomId:string;botId:string},messageId:string){
+ const receipt=store.state<Receipt>(key(messageId));
+ if(!receipt||receipt.roomId!==identity.roomId||receipt.botId!==identity.botId||receipt.replyFormat)
+  throw new KTeamError('daily_reply_changed',409);
+ return receipt;
+}
+
+function visibleReply(store:TeamStore,roomId:string,base:DailyQuickReply){
+ const reply=personalizedReply(store,roomId,base);
+ const state=dailyReplyReceipt(store,roomId,reply);
+ return state?{...reply,receipt:state}:reply;
+}
+
+export function restoreLegacyDailyReplies(store:TeamStore,identity:{roomId:string;botId:string},messageId:string,offers:Map<string,DailyQuickReply>){
+ return store.transaction(()=>{
+  const receipt=legacyReplyCard(store,identity,messageId);
+  const brief=receipt.card.brief;
+  if(!brief)return {replies:{}};
+  let changed=false;
+  const replies:Record<string,DailyQuickReply>={};
+  const attention=brief.attention.map(row=>{
+   const added=needsDailyReplyTarget(row)?offers.get(row.id):undefined;
+   const reply=row.reply??added;
+   if(!reply)return row;
+   replies[row.id]=visibleReply(store,identity.roomId,reply);
+   if(!added)return row;
+   changed=true;
+   return {...row,reply:added,next:row.next.filter(value=>!isDailyReplyHint(value))};
+  });
+  if(changed)store.setState(key(messageId),{...receipt,card:{...receipt.card,brief:{...brief,attention}}});
+  return {replies};
+ });
+}
 
 export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botId:string},input:Pick<DailyReplyAction,'itemId'|'messageId'>){
  const receipt=store.state<Receipt>(key(input.messageId));
@@ -58,7 +93,7 @@ export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botI
 }
 
 export function rememberAssistantDailyCard(store:TeamStore,messageId:string,roomId:string,botId:string,taskRef:string,body:string,card:AssistantDailyCard){
- const receipt:Receipt={roomId,botId,taskRef,bodyHash:bodyHash(body),card};
+ const receipt:Receipt={replyFormat:1,roomId,botId,taskRef,bodyHash:bodyHash(body),card};
  store.stateOnce(key(messageId),receipt);
 }
 
@@ -70,11 +105,11 @@ export function assistantDailyCardForMessage(store:TeamStore,message:any):Assist
   const card=upgradeInvitationCard(receipt.card,Date.parse(message.createdAt))??receipt.card;
   const withReply=<T extends {reply?:DailyQuickReply}>(item:T):T=>{
    if(!item.reply)return item;
-   const reply=personalizedReply(store,receipt.roomId,item.reply);
-   const state=dailyReplyReceipt(store,receipt.roomId,reply);
-   return {...item,reply:state?{...reply,receipt:state}:reply};
+   return {...item,reply:visibleReply(store,receipt.roomId,item.reply)};
   };
-  return card.brief?{...card,brief:{...card.brief,
+  const recent=Date.parse(message.createdAt)>=Date.now()-86400000;
+  const restoreReplies=!receipt.replyFormat&&recent&&card.brief?.attention.some(needsDailyReplyTarget);
+  return card.brief?{...card,...(restoreReplies?{restoreReplies:true}:{}),brief:{...card.brief,
    agenda:card.brief.agenda.map(withReply),
    attention:card.brief.attention.map(item=>({...withReply(item),state:attentionState(store,item.id)})),
   }}:card;

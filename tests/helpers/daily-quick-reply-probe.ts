@@ -14,7 +14,7 @@ import type {TeamStore} from '../../src/service/team-store.js';
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 
 /** Exercise the desktop bridge, private transcript, actual connector child process and persistent receipt together. */
-export async function quickReplyProbe(input:{api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;publish:(input:BriefDelivery)=>Promise<string>}){
+export async function quickReplyProbe(input:{api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;clickLegacy?:(messageId:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
  const {api,store,modelRoot,roomId,publish}=input;
  const binDir=join(modelRoot,'tools','yzj-cli',process.platform+'-'+process.arch);
  const fixture=join(modelRoot,'reply-fixture.json'),effects=join(modelRoot,'reply-effects.jsonl');
@@ -111,6 +111,50 @@ console.log(JSON.stringify({success:true,data}));
   assert.equal(sent().length,2);
   const history=await api.conversationHistory({roomId,tail:true});
   assert.deepEqual(history.messages.find((row:any)=>row.messageId===later.action.messageId).assistantDailyCard.brief.attention[0].reply.receipt,replay);
-  return {event:event.action,chat:later.action,original:chat.action,count:()=>sent().length};
+  state.loseReceipt=false;
+  state.messages[0]={...message,msgId:'trial-request',content:'请问产品有试用版本了吗？我想申请试用，看看能否用于英语访谈。'};
+  update();
+  const snapshot=await sources.scan(chats,at-60000,now,'UTC',signal);
+  const item=snapshot.items[0]!;
+  const older={...item,replyTarget:undefined};
+  // An older card can contain the same display name from another source revision.
+  const other={...older,source:{...chats,revision:'revoked'}};
+  const id='assistant-daily-brief:legacy-evening';
+  const card=dailyBriefCard({id,title:'测试晚报',items:[older,other],timeZone:'UTC',redact:text=>text,evidence:new Map(),coverage:[]})!;
+  const [row,unmatched]=card.brief!.attention;
+  assert.ok(row&&unmatched&&!row.reply&&!unmatched.reply);
+  row.next=['可选回复  我核对后再确认 / 请先把相关材料发我'];
+  const messageId=await publish({id,roomId,body:'测试晚报 · 两项待处理',card,deadline:Date.now()+60000,guard:async()=>{}});
+  const receiptKey='assistant-daily-card:'+messageId;
+  const published=store.state<{replyFormat?:1}>(receiptKey)!;
+  delete published.replyFormat;
+  store.setState(receiptKey,published);
+  const snapshotKey='assistant-daily-source:'+hash(dailySourceKey(chats));
+  store.setState(snapshotKey,{at:now,waterline:now,coverage:{source:chats,state:'partial',from:at-60000,checkedAt:now},items:[older],
+   recentCursors:{[hash(JSON.stringify([chats.account,'original-chat']))]:{lastId:'inbound',itemId:item.id,triageVersion:3}}});
+  const legacy={messageId,itemId:item.id,choice:0,addressRevision:1};
+  const readLegacy=async()=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===messageId).assistantDailyCard;
+  assert.equal((await readLegacy()).restoreReplies,true);
+  await assert.rejects(api.sendDailyReply(legacy),/daily_reply_changed/);
+  await assert.rejects(api.restoreDailyReplies({messageId:chat.action.messageId}),/daily_reply_changed/);
+  await assert.rejects(api.restoreDailyReplies({messageId,roomId:'another-room'}),/daily_invalid_input/);
+  if(input.clickLegacy)await input.clickLegacy(messageId);
+  else{
+   const {replies}=await api.restoreDailyReplies({messageId});
+   assert.deepEqual(Object.keys(replies),[row.id]);
+   const preview=replies[row.id].choices[0];
+   assert.match(preview,/能否安排试用/);
+   assert.equal(sent().length,2);
+   assert.deepEqual(await api.sendDailyReply(legacy),{status:'sent',text:preview});
+  }
+  const restored=(await readLegacy()).brief.attention;
+  assert.equal(restored[1].reply,undefined);
+  assert.equal(restored[0].next.some((line:string)=>line.startsWith('可选回复')),false);
+  assert.equal(restored[0].reply.receipt.status,'sent');
+  assert.equal(restored[0].reply.receipt.text,restored[0].reply.choices[0]);
+  assert.deepEqual(sent()[2],['im','message','send','--group-id','original-chat','--reply-msg-id','trial-request','--msg-type','text','--content',restored[0].reply.receipt.text]);
+  assert.equal((await api.sendDailyReply(legacy)).status,'sent');
+  assert.equal(sent().length,3);
+  return {event:event.action,chat:later.action,original:chat.action,legacy,count:()=>sent().length};
  }finally{await enterprise.close();}
 }

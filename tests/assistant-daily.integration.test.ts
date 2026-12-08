@@ -244,6 +244,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.doesNotMatch(notice.text,/private (title|content)/);
    assert.deepEqual(projectMessage(notice,store).assistantDailyCard,noticeCard);
    reviewAction={messageId:noticeId,itemId:noticeCard.brief!.attention[0]!.id,handled:true,expectedRevision:0};
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/restore-replies',{}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/reply-address',{}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/send-reply',{messageId:noticeId,itemId:noticeItem.id,choice:0}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/attention',reviewAction),/assistant_scope_required/);
@@ -395,7 +396,8 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    assert.equal(forgotten.reply.address.nickname,undefined);
    assert.equal(forgotten.reply.address.suggestion,undefined);
    assert.ok((await api.sendDailyReply(probe.chat)).text.startsWith('林姐，'));
-   assert.equal(probe.count(),2);
+   assert.equal((await api.sendDailyReply(probe.legacy)).status,'sent');
+   assert.equal(probe.count(),3);
   }
  }finally{
   await daily?.close();

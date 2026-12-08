@@ -52,6 +52,7 @@ export interface KTeamAPI {
  snoozeDailyWork(input:{id:string}):Promise<any>;
  dailyWorkReplyDraft(input:{id:string;allowModel:true}):Promise<{text:string}>;
  setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
+ restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
  sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
  setDailyAttention(input:DailyAttentionAction):Promise<{state:DailyAttentionState;conflict?:boolean}>;
  dailyWorkOriginal(input:{id:string}):Promise<any>;

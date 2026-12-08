@@ -9,7 +9,7 @@ import type {TeamStore} from './team-store.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const replyIdValid=(id:string)=>/^[\w.][\w.:-]{0,127}$/.test(id);
 
-export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string):DailyQuickReply|undefined{
+export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string,publishedChoices?:string[]):DailyQuickReply|undefined{
  const target=item.replyTarget,original=item.originalId;
  if(!target||!original||!replyIdValid(original)||!replyIdValid(target.id))return;
  const name=redact(target.name).trim();
@@ -25,7 +25,9 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
  }else{
   const attention=item.messageAttention;
   if(item.source.kind!=='yzj-message'||!attention||attention.kind==='follow-up')return;
-  switch(attention.kind){
+  if((attention.kind==='decision'||attention.kind==='reply')&&/(?:申请|想|能否|可以).{0,8}试用|有.{0,4}试用(?:版|名额)/u.test(attention.text)){
+   choices=['我先确认一下能否安排试用，再回复你。','你计划什么时候开始试用？我一起确认一下。'];
+  }else switch(attention.kind){
    case 'invitation': {
     const date=messageCalendarDate(attention.text,attention.at,timeZone,'invitation');
     choices=[date?'我会参加这场会议。':'请确认一下会议日期和时间，我核对后再答复。','这场会议我无法参加，麻烦会后把需要我确认的事项发我。',
@@ -38,6 +40,8 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
    case 'reply': choices=['收到，谢谢。','请再说明一下需要我跟进的事项。'];break;
   }
  }
+ // Revalidate the exact wording bound to an already published button across template updates.
+ if(publishedChoices)choices=publishedChoices;
  const version=hash([key,recipient,item.source.revision,item.messageAttention??[item.title,item.deadline,item.calendarEnd,item.detail],choices]);
  const address=contactAddress(item);
  return {itemId:item.id,key,version,recipient,choices,...(address?{address}:{})};
