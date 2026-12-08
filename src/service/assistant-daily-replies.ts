@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import type {DailyQuickReply,DailyReplyAction,DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
+import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import {changeContactAddress,contactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
 import {messageCalendarDate} from './assistant-calendar-context.js';
@@ -9,7 +10,11 @@ import type {TeamStore} from './team-store.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const replyIdValid=(id:string)=>/^[\w.][\w.:-]{0,127}$/.test(id);
 
-export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string,publishedChoices?:string[]):DailyQuickReply|undefined{
+export type DirectRecipient={openId:string}|{groupId:string};
+export type DirectDelivery={sourceKey:string;revision:string;recipient:DirectRecipient};
+export type PublishedDailyReply=DailyQuickReply&{direct?:DirectDelivery};
+
+export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string,publishedChoices?:string[]):PublishedDailyReply|undefined{
  const target=item.replyTarget,original=item.originalId;
  if(!target||!original||!replyIdValid(original)||!replyIdValid(target.id))return;
  const name=redact(target.name).trim();
@@ -44,7 +49,9 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
  if(publishedChoices)choices=publishedChoices;
  const version=hash([key,recipient,item.source.revision,item.messageAttention??[item.title,item.deadline,item.calendarEnd,item.detail],choices]);
  const address=contactAddress(item);
- return {itemId:item.id,key,version,recipient,choices,...(address?{address}:{})};
+ const direct:DirectDelivery|undefined=target.kind==='direct'?{sourceKey:dailySourceKey(item.source),revision:item.source.revision,
+  recipient:target.peerId&&replyIdValid(target.peerId)?{openId:target.peerId}:{groupId:target.id}}:undefined;
+ return {itemId:item.id,key,version,recipient,choices,...(direct?{direct}:{}),...(address?{address}:{})};
 }
 
 const receiptKey=(room:string,key:string)=>'assistant-daily-reply:'+room+':'+key;

@@ -398,7 +398,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    assert.ok((await api.sendDailyReply(probe.chat)).text.startsWith('林姐，'));
    assert.equal((await api.sendDailyReply(probe.legacy)).status,'sent');
    assert.equal((await api.sendDailyReply(probe.edit)).text,probe.edit.editedText);
-   assert.equal(probe.count(),4);
+   assert.equal(probe.count(),5);
   }
  }finally{
   await daily?.close();

@@ -7,7 +7,7 @@ import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import type {TeamStore} from './team-store.js';
 import {personalizedReply} from './assistant-contact-address.js';
-import {dailyReplyReceipt} from './assistant-daily-replies.js';
+import {dailyReplyReceipt,type PublishedDailyReply} from './assistant-daily-replies.js';
 import {upgradeInvitationCard} from './assistant-invitation-card.js';
 
 const key=(messageId:string)=>'assistant-daily-card:'+messageId;
@@ -24,7 +24,7 @@ export function dailyAttentionId(item:DailyItem){
  return bodyHash(JSON.stringify([dailySourceKey(item.source),item.source.revision,item.id,item.messageAttention?.at??item.observedAt,item.messageAttention?.kind,item.messageAttention?.text,item.deadline??null]));
 }
 
-function attentionState(store:TeamStore,id:string):DailyAttentionState{
+export function attentionState(store:TeamStore,id:string):DailyAttentionState{
  return store.state<DailyAttentionState>(reviewKey(id))??{handled:false,revision:0};
 }
 
@@ -87,9 +87,10 @@ export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botI
  const receipt=store.state<Receipt>(key(input.messageId));
  if(receipt?.roomId!==identity.roomId||receipt.botId!==identity.botId)throw new KTeamError('daily_reply_changed',409);
  const brief=receipt.card.brief;
- const reply=brief&&[...brief.attention,...brief.agenda].find(row=>row.reply?.itemId===input.itemId)?.reply;
+ const attention=brief?.attention.find(row=>row.reply?.itemId===input.itemId);
+ const reply:PublishedDailyReply|undefined=attention?.reply??brief?.agenda.find(row=>row.reply?.itemId===input.itemId)?.reply;
  if(!reply)throw new KTeamError('daily_reply_changed',409);
- return reply;
+ return {reply,attentionId:attention?.id};
 }
 
 export function rememberAssistantDailyCard(store:TeamStore,messageId:string,roomId:string,botId:string,taskRef:string,body:string,card:AssistantDailyCard){

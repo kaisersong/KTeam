@@ -9,7 +9,6 @@ import {ensureBundledYzjCli,getYzjCliLaunchArgs,configureBundledYzjCli} from '..
 import {getConfigDir} from '../runtime/connector-paths.js';
 import {connectorCommand} from '../runtime/connector-command.js';
 import {record,fields,KTeamError} from '../errors.js';
-import type {DailyReplyTarget} from '../protocol/assistant-daily-types.js';
 import type {EnterpriseCliProvider} from '../protocol/enterprise-cli.js';
 const working=new Set(['installing','checking','opening','waiting','cancelling','stopPending']);
 export class EnterpriseConnectors{
@@ -68,8 +67,9 @@ export class EnterpriseConnectors{
   if(typeof data!=='object'||data===null)throw new KTeamError('daily_source_unavailable',503);
   return data;
  }
- async sendYzjReply(target:DailyReplyTarget,originalId:string,text:string,signal:AbortSignal){
-  const destination=target.kind==='organizer'?['--to-open-id',target.id]:['--group-id',target.id,'--reply-msg-id',originalId];
+ async sendYzjReply(target:{openId:string}|{groupId:string;replyTo?:string},text:string,signal:AbortSignal){
+  const destination='openId' in target?['--to-open-id',target.openId]:
+   ['--group-id',target.groupId,...(target.replyTo?['--reply-msg-id',target.replyTo]:[])];
   await this.yzjResult(['im','message','send',...destination,'--msg-type','text','--content',text],signal);
  }
  async dailyEnterpriseIdentity(provider:EnterpriseCliProvider,signal?:AbortSignal){

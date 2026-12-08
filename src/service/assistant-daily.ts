@@ -6,12 +6,12 @@ import {invitationCalendar,invitationContext,messageCalendarDate,type CalendarCo
 import {calendarWindow} from '../runtime/calendar.js';
 import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,defaultDaily,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailySource} from '../protocol/assistant-daily.js';
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
-import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
+import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyDirectChats,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
 import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
-import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply} from './assistant-daily-replies.js';
-import {dailyAttentionHandled,dailyAttentionId,legacyReplyCard,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
+import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply,type PublishedDailyReply} from './assistant-daily-replies.js';
+import {attentionState,dailyAttentionHandled,dailyAttentionId,legacyReplyCard,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
 import {assessWatchCalendar,watchText} from './assistant-watch-calendar.js';
 import type {WatchDraft} from '../protocol/assistant-watch.js';
@@ -80,7 +80,7 @@ export class AssistantDaily {
  private active?:Promise<void>;
  private controller=new AbortController();
  readonly watches:AssistantWatch;
- constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
+ constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"legacyDirectPeer"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
   this.watches=new AssistantWatch(store,async()=>{await this.verifyScope?.();},(id,scans,signal)=>this.watchEvidence(id,scans,signal),assistantRoom,now,
    async(draft,digest)=>{
     const current=await this.reviewWatch(draft);
@@ -322,11 +322,14 @@ export class AssistantDaily {
   }
   return this.view();
  }
+ private storedItems(plan:Plan):DailyItem[]{
+  return [...this.retained(plan).flatMap(scan=>scan.items),...this.store.operationsWithPrefix(briefPrefix).slice(0,20).flatMap(brief=>brief.items as DailyItem[])];
+ }
  private async accessibleItem(id:string) {
   const plan=this.plan();
   if(!plan)throw new KTeamError('daily_source_unavailable',404);
   const allowed=(item:DailyItem)=>plan.config.sources.some(source=>dailySourceKey(source)===dailySourceKey(item.source)&&source.revision===item.source.revision);
-  const item=[...this.retained(plan).flatMap(scan=>scan.items),...this.store.operationsWithPrefix(briefPrefix).slice(0,20).flatMap(brief=>brief.items as DailyItem[])].find(item=>item.id===id&&allowed(item));
+  const item=this.storedItems(plan).find(item=>item.id===id&&allowed(item));
   const verify=async()=>{
    await this.verifyScope?.();
    if(!item||this.plan()?.revision!==plan.revision||!await this.current(item.source,new Map()))throw new KTeamError('daily_source_unavailable',404);
@@ -376,7 +379,7 @@ export class AssistantDaily {
    nickname:z.string().max(64),expectedRevision:z.number().int().nonnegative()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
-  const reply=publishedDailyReply(this.store,identity,input);
+  const {reply}=publishedDailyReply(this.store,identity,input);
   if(!reply.address)throw new KTeamError('daily_address_unavailable',409);
   if(input.nickname==='')return changeContactAddress(this.store,identity.roomId,reply,'',input.expectedRevision);
   const plan=this.plan();
@@ -386,12 +389,27 @@ export class AssistantDaily {
   if(this.plan()?.revision!==plan?.revision||identity.roomId!==this.assistantRoom())throw new KTeamError('daily_address_unavailable',409);
   return changeContactAddress(this.store,identity.roomId,reply,input.nickname,input.expectedRevision);
  }
+ private async directDelivery(reply:PublishedDailyReply,plan:Plan,signal:AbortSignal){
+  if(reply.direct)return reply.direct;
+  // Earlier cards stored the digest of the peer identity. Names can narrow a lookup, never select the destination.
+  for(const item of this.storedItems(plan)){
+   if(item.id!==reply.itemId||item.replyTarget?.kind!=='direct')continue;
+   const saved=dailyQuickReply(item,text=>text,plan.config.timeZone,reply.choices);
+   if(saved?.direct&&saved.key===reply.key&&(!reply.address||saved.address?.key===reply.address.key))return saved.direct;
+  }
+  const address=reply.address;
+  const source=plan.config.sources.find(s=>s.kind==='yzj-message'&&isDailyDirectChats(s)&&s.account===address?.account);
+  if(!source||!address||!this.sources.legacyDirectPeer)throw new KTeamError('daily_recipient_unavailable',409);
+  if(!await this.sources.current(source,signal))throw new KTeamError('daily_source_unavailable',409);
+  const openId=await this.sources.legacyDirectPeer(address,signal);
+  return {sourceKey:dailySourceKey(source),revision:source.revision,recipient:{openId}};
+ }
  async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
   const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),
    editedText:z.string().min(1).max(dailyReplyTextLimit).refine(value=>!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).optional(),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
-  const reply=publishedDailyReply(this.store,identity,input);
+  const {reply,attentionId}=publishedDailyReply(this.store,identity,input);
   if(!reply.choices[input.choice])throw new KTeamError('daily_reply_changed',409);
   const previous=dailyReplyReceipt(this.store,identity.roomId,reply);
   if(previous)return previous;
@@ -402,17 +420,30 @@ export class AssistantDaily {
     throw new KTeamError('daily_reply_changed',409);
   };
   check();
+  const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
+  if(reply.direct||(attentionId&&reply.recipient.startsWith('云之家单聊 · '))){
+   const route=await this.directDelivery(reply,plan,signal);
+   const source=plan.config.sources.find(s=>s.kind==='yzj-message'&&dailySourceKey(s)===route.sourceKey&&s.revision===route.revision);
+   if(!source||!await this.sources.current(source,signal))throw new KTeamError('daily_source_unavailable',409);
+   await this.verifyScope?.();
+   check();
+   if(!this.sources.sendReply||!attentionId||attentionState(this.store,attentionId).handled)
+    throw new KTeamError('daily_reply_changed',409);
+   signal.throwIfAborted();
+   return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(route.recipient,text,this.controller.signal));
+  }
   const {item,verify}=await this.accessibleItem(input.itemId);
   const current=dailyQuickReply(item,text=>text,plan.config.timeZone,reply.choices);
   if(current?.version!==reply.version||(reply.address&&current.address?.key!==reply.address.key)||!this.sources.verifyReply||!this.sources.sendReply)
    throw new KTeamError('daily_reply_changed',409);
-  const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
   await this.sources.verifyReply(item,this.now(),plan.config.timeZone,signal);
   await verify();
   check();
   if(dailyAttentionHandled(this.store,item))throw new KTeamError('daily_reply_changed',409);
   signal.throwIfAborted();
-  return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(item,text,this.controller.signal));
+  const target=item.replyTarget!;
+  const destination=target.kind==='organizer'?{openId:target.id}:{groupId:target.id,replyTo:item.originalId!};
+  return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(destination,text,this.controller.signal));
  }
  async replyDraft(raw:unknown,botId:string,assertCurrent?:()=>void) {
   const {id}=this.parse(actionId.extend({allowModel:z.literal(true)}),raw);

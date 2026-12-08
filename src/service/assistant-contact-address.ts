@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import type {PublishedDailyReply} from './assistant-daily-replies.js';
 import {KTeamError} from '../errors.js';
 import type {DailyQuickReply,DailyReplyAddress} from '../protocol/assistant-daily-card.js';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
@@ -23,7 +24,7 @@ export function openingContactAddress(text:string,name:string){
  if(/^(?:[\p{Script=Han}A-Za-z]{1,3}(?:哥|姐|总|老师|师傅|师兄|师姐)|[小老阿][\p{Script=Han}]|([\p{Script=Han}])\1)$/u.test(prefix))return prefix;
 }
 
-const peerKey=(account:string,id:string)=>createHash('sha256').update(JSON.stringify(['yzj',account,id])).digest('hex');
+export const peerKey=(account:string,id:string)=>createHash('sha256').update(JSON.stringify(['yzj',account,id])).digest('hex');
 
 /** An authenticated reply, a name-based salutation, or independent outgoing examples can establish a preference. */
 export function suggestedContactAddress(outgoing:ReadonlyArray<{id:string;text:unknown;toPeer?:boolean}>,name:string){
@@ -64,7 +65,7 @@ export function rememberObservedAddress(store:TeamStore,roomId:string,account:st
 }
 
 /** Project the current preference onto the original, unpersonalized offer. */
-export function personalizedReply(store:TeamStore,roomId:string,reply:DailyQuickReply):DailyQuickReply{
+export function personalizedReply(store:TeamStore,roomId:string,{direct:_routing,...reply}:PublishedDailyReply):DailyQuickReply{
  if(!reply.address)return reply;
  const preference=store.state<Preference>(storageKey(roomId,reply.address.key));
  if(!preference)return reply;

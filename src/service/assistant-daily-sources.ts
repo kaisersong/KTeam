@@ -8,7 +8,8 @@ import {isYzjRecentGroups,isDailyDirectChats,recentDirectChatsId,yzjRecentGroups
 import type {EnterpriseConnectors} from './enterprise-connectors.js';
 import type {MailConnectors} from './mail-connectors.js';
 import {invitationTimeRange,messageCalendarDate} from './assistant-calendar-context.js';
-import {suggestedContactAddress} from './assistant-contact-address.js';
+import type {DailyReplyAddress} from '../protocol/assistant-daily-card.js';
+import {peerKey,suggestedContactAddress} from './assistant-contact-address.js';
 import {replyIdValid} from './assistant-daily-replies.js';
 import {directMessageItems,messageAttention} from './assistant-message-attention.js';
 import {AssistantDailyEnterprise} from './assistant-daily-enterprise.js';
@@ -368,10 +369,18 @@ export class AssistantDailySources {
   if(targets.length&&!checkedCount)throw new KTeamError('daily_source_unavailable',503);
   return {items,partial:true,recentCursors:cursors,...(addresses.length?{addresses}:{})};
  }
+ async legacyDirectPeer(address:DailyReplyAddress,signal:AbortSignal){
+  const result=await this.enterprise.dailyYzj(['contact','user','search','--keyword',address.name],signal);
+  const matches=new Set(rows(result,'list').map(row=>field(row,'openId','openid','oId')).filter(id=>replyIdValid(id)&&peerKey(address.account,id)===address.key));
+  if(matches.size!==1)throw new KTeamError('daily_recipient_unavailable',409);
+  return [...matches][0]!;
+ }
  async verifyReply(item:DailyItem,now:number,timeZone:string,signal:AbortSignal){
   const stale=()=>new KTeamError('daily_reply_changed',409);
   const identity=await this.yzjIdentity(signal),target=item.replyTarget;
-  if(!target||!item.originalId||item.source.account!==identity.account||item.source.revision!==identity.revision)throw stale();
+  if(!target||item.source.account!==identity.account||item.source.revision!==identity.revision)throw stale();
+  if(target.kind==='direct')return;
+  if(!item.originalId)throw stale();
   if(target.kind==='organizer'){
    if(target.id===identity.user||!item.deadline||now>=item.deadline)throw stale();
    const day=calendarWindow(new Date(item.deadline),timeZone).today;
@@ -396,16 +405,16 @@ export class AssistantDailySources {
   const original=messages.find(row=>field(row,'msgId','messageId','id')===item.originalId);
   if(!original)throw stale();
   const author=messageAuthor(original);
-  if(target.peerId&&(author!==target.peerId||group.groupType!=null&&Number(group.groupType)!==1))throw stale();
+  if(group.groupType!=null&&Number(group.groupType)!==2)throw stale();
   if(!author||author===identity.user||messageTime(original)!==attention.at||
-   messages.some(row=>messageAuthor(row)===identity.user&&(field(row,'replyMsgId')===item.originalId||target.kind==='direct'&&messageTime(row)>attention.at)))throw stale();
+   messages.some(row=>messageAuthor(row)===identity.user&&field(row,'replyMsgId')===item.originalId))throw stale();
   const core=await sharedRuntime();
-  const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,direct:target.kind==='direct',
+  const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,
    addressed:mentionsUser(original,identity.user),mentionPresent:mentionsSomeone(original)},text=>core.redactSecrets(text).text);
   if(!current||current.text!==attention.text||current.kind!==attention.kind)throw stale();
  }
- async sendReply(item:DailyItem,text:string,signal:AbortSignal){
-  await this.enterprise.sendYzjReply(item.replyTarget!,item.originalId!,text,signal);
+ async sendReply(target:{openId:string}|{groupId:string;replyTo?:string},text:string,signal:AbortSignal){
+  await this.enterprise.sendYzjReply(target,text,signal);
  }
  async original(item:DailyItem) {
   if(item.source.kind==='mail'&&item.originalId)return {mail:await this.mail.dailyRead(item.source.id,item.originalId)};
