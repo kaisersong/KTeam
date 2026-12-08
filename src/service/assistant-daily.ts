@@ -294,7 +294,7 @@ export class AssistantDaily {
   const now=this.now();
   const scans=this.retained(plan);
   const items=scans.flatMap(scan=>scan.items.filter(item=>eligible(item.source)&&scan.coverage.state!=='unavailable'&&scan.at>=now-maxAge&&(item.deadline??Infinity)>=now)).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||(a.deadline??Infinity)-(b.deadline??Infinity)||b.observedAt-a.observedAt||a.id.localeCompare(b.id));
-  const visible=items.filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item));
+  const visible=items.filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item,this.assistantRoom()));
   const coverage=plan.config.sources.map(source=>{
    const latest=scans.find(scan=>dailySourceKey(scan.coverage.source)===dailySourceKey(source)&&scan.coverage.source.revision===source.revision)?.coverage;
    return eligible(source)&&latest?{...latest,state:dailyCoverageState(latest)}:{source,checkedAt:latest?.checkedAt??0,from:latest?.from??0,state:'unavailable' as const};
@@ -356,7 +356,7 @@ export class AssistantDaily {
     for(const item of scan.items){
      if(!item.messageAttention||item.messageAttention.at<now-maxAge||dailySourceKey(item.source)!==dailySourceKey(source)||item.source.revision!==source.revision)continue;
      const id=dailyAttentionId(item);
-     if(!ids.has(id)||dailyAttentionHandled(this.store,item))continue;
+     if(!ids.has(id)||attentionState(this.store,id).handled)continue;
      const reply=dailyQuickReply(item,text=>core.redactSecrets(text).text,plan.config.timeZone);
      if(reply)offers.set(id,reply);
     }
@@ -464,7 +464,7 @@ export class AssistantDaily {
   await this.sources.verifyReply(item,this.now(),plan.config.timeZone,signal);
   await verify();
   check();
-  if(dailyAttentionHandled(this.store,item))throw new KTeamError('daily_reply_changed',409);
+  if(dailyAttentionHandled(this.store,item,this.assistantRoom()))throw new KTeamError('daily_reply_changed',409);
   signal.throwIfAborted();
   const target=item.replyTarget!;
   const destination=target.kind==='organizer'?{openId:target.id}:{groupId:target.id,replyTo:item.originalId!};
@@ -601,7 +601,7 @@ export class AssistantDaily {
    const previous=this.store.operationsWithPrefix(briefPrefix).slice(0,10) as Brief[];
    const known=new Set((previous[0]?.items??[]).map(item=>item.id));
    const recentKnown=new Set(previous.filter(brief=>brief.at>=now-maxAge).flatMap(brief=>brief.items.filter(item=>isDailyRecentChats(item.source)).map(dailyBriefItemKey)));
-   const candidates=scans.flatMap(scan=>scan.items).filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item)&&(next?.slot!=='midday'||!plan.config.middayUrgentOnly||item.urgent)&&(isDailyCalendar(item.source)||!(isDailyRecentChats(item.source)?recentKnown.has(dailyBriefItemKey(item)):known.has(item.id)))).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||b.observedAt-a.observedAt);
+   const candidates=scans.flatMap(scan=>scan.items).filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item,this.assistantRoom())&&(next?.slot!=='midday'||!plan.config.middayUrgentOnly||item.urgent)&&(isDailyCalendar(item.source)||!(isDailyRecentChats(item.source)?recentKnown.has(dailyBriefItemKey(item)):known.has(item.id)))).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||b.observedAt-a.observedAt);
    const core=candidates.length?await sharedRuntime():undefined;
    const items=core?dailyBriefItems(candidates,now,text=>core.redactSecrets(text).text).slice(0,32):[];
    guard();
@@ -711,7 +711,7 @@ export class AssistantDaily {
     !plan.config.sources.some(selected=>dailySourceKey(selected)===dailySourceKey(source)&&selected.revision===source.revision))continue;
    const fresh=scan.items.flatMap(item=>{
     const attention=item.messageAttention;
-    if(!attention||attention.kind==='follow-up'&&(!attention.response||attention.response.inferred)||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item))return [];
+    if(!attention||attention.kind==='follow-up'&&(!attention.response||attention.response.inferred)||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item,this.assistantRoom()))return [];
     const at=attention.response?.at??attention.at;
     if(at<attentionCutoff||at>now)return [];
     const key=dailyMessageKey(item);
@@ -819,7 +819,7 @@ export class AssistantDaily {
    const now=this.now();
    const core=visible.length?await sharedRuntime():undefined;
    const redact=(text:string)=>core?.redactSecrets(text).text??text;
-   const selected=dailyBriefItems(visible.filter(item=>!dailyAttentionHandled(this.store,item)),now,redact).slice(0,5);
+   const selected=dailyBriefItems(visible.filter(item=>!dailyAttentionHandled(this.store,item,this.assistantRoom())),now,redact).slice(0,5);
    const {calendarEvidence,usedCalendars}=await this.messageCalendarEvidence(selected,plan,now,allowed,signal);
    const body=dailyBriefMessage(brief.day,brief.slot,selected,plan.config.timeZone,redact,calendarEvidence);
    const card=body?dailyBriefCard({id:brief.id,title:brief.day+' '+dailySlotLabels[brief.slot],items:selected,

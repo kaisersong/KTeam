@@ -15,13 +15,17 @@ export type DirectRecipient={openId:string}|{groupId:string};
 export type DirectDelivery={sourceKey:string;revision:string;recipient:DirectRecipient};
 export type PublishedDailyReply=DailyQuickReply&{direct?:DirectDelivery};
 
+export function dailyReplyKey(item:DailyItem){
+ const target=item.replyTarget;
+ if(target&&item.originalId)return hash([item.source.account,target.kind==='organizer'?'event':'message',target.id,item.originalId,target.kind==='organizer'?item.deadline:null]);
+}
+
 export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string,publishedChoices?:string[]):PublishedDailyReply|undefined{
- const target=item.replyTarget,original=item.originalId;
- if(!target||!original||!replyIdValid(original)||!replyIdValid(target.id))return;
+ const target=item.replyTarget,original=item.originalId,key=dailyReplyKey(item);
+ if(!target||!original||!key||!replyIdValid(original)||!replyIdValid(target.id))return;
  const name=redact(target.name).trim();
  if(!name||name!==target.name||name.length>100||/[\p{C}]/u.test(name))return;
  const recipient=({direct:'云之家单聊',group:'云之家群聊',organizer:'云之家单聊 · 会议主持人'})[target.kind]+' · '+name;
- const key=hash([item.source.account,target.kind==='organizer'?'event':'message',target.id,original,target.kind==='organizer'?item.deadline:null]);
  let choices:string[];
  if(target.kind==='organizer'){
   if(item.source.kind!=='yzj-calendar'||!item.deadline||!item.calendarEnd||!item.detail.includes(' · 冲突 '))return;
@@ -58,7 +62,7 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
 }
 
 const receiptKey=(room:string,key:string)=>'assistant-daily-reply:'+room+':'+key;
-export function dailyReplyReceipt(store:TeamStore,room:string,reply:DailyQuickReply):DailyReplyReceipt|undefined{
+export function dailyReplyReceipt(store:TeamStore,room:string,reply:Pick<DailyQuickReply,'key'>):DailyReplyReceipt|undefined{
  const row=store.state<DailyReplyReceipt>(receiptKey(room,reply.key));
  if(row)return {status:row.status,text:row.text};
 }

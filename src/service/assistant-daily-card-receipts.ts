@@ -7,7 +7,7 @@ import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
-import {dailyReplyReceipt,type PublishedDailyReply} from './assistant-daily-replies.js';
+import {dailyReplyKey,dailyReplyReceipt,type PublishedDailyReply} from './assistant-daily-replies.js';
 import {upgradeInvitationCard} from './assistant-invitation-card.js';
 
 const key=(messageId:string)=>'assistant-daily-card:'+messageId;
@@ -28,8 +28,11 @@ export function attentionState(store:TeamStore,id:string):DailyAttentionState{
  return store.state<DailyAttentionState>(reviewKey(id))??{handled:false,revision:0};
 }
 
-export function dailyAttentionHandled(store:TeamStore,item:DailyItem){
- return !!item.messageAttention&&attentionState(store,dailyAttentionId(item)).handled;
+export function dailyAttentionHandled(store:TeamStore,item:DailyItem,roomId:string|undefined){
+ if(!item.messageAttention)return false;
+ if(attentionState(store,dailyAttentionId(item)).handled)return true;
+ const key=dailyReplyKey(item);
+ return !!roomId&&!!key&&dailyReplyReceipt(store,roomId,{key})?.status==='sent';
 }
 
 export function setAssistantDailyAttention(store:TeamStore,identity:{roomId:string;botId:string},raw:unknown){
@@ -102,18 +105,23 @@ export function restoreLegacyDailyReplies(store:TeamStore,identity:{roomId:strin
 }
 
 /** Cached messages keep their original sequence when local reply state changes. */
-export function cachedDailyReplyReceipts(store:TeamStore,roomId:string,messageIds:Iterable<string>){
- const receipts:Record<string,NonNullable<DailyQuickReply['receipt']>>={};
+export function cachedDailyCardUpdates(store:TeamStore,roomId:string,messageIds:Iterable<string>){
+ const replyReceipts:Record<string,NonNullable<DailyQuickReply['receipt']>>={};
+ const attentionStates:Record<string,DailyAttentionState>={};
  for(const messageId of messageIds){
   const stored=store.state<Receipt>(key(messageId));
   if(stored?.roomId!==roomId||!stored.card.brief)continue;
+  for(const row of stored.card.brief.attention){
+   const state=attentionState(store,row.id);
+   if(state.revision>0)attentionStates[row.id]=state;
+  }
   for(const {reply} of [...stored.card.brief.attention,...stored.card.brief.agenda]){
-   if(!reply||receipts[reply.key])continue;
+   if(!reply||replyReceipts[reply.key])continue;
    const receipt=dailyReplyReceipt(store,roomId,reply);
-   if(receipt)receipts[reply.key]=receipt;
+   if(receipt)replyReceipts[reply.key]=receipt;
   }
  }
- return receipts;
+ return {...(Object.keys(replyReceipts).length?{replyReceipts}:{}),...(Object.keys(attentionStates).length?{attentionStates}:{})};
 }
 
 export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botId:string},input:Pick<DailyReplyAction,'itemId'|'messageId'>){

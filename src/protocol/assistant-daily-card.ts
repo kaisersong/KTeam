@@ -14,6 +14,10 @@ export type DailyReplyAddress={key:string;account:string;name:string;revision:nu
 export type DailyQuickReply={address?:DailyReplyAddress;itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt};
 export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
 export type DailyCardAttentionItem={expandable?:boolean;reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
+export function completedAttentionLabel(row:DailyCardAttentionItem){
+ if(row.reply?.receipt?.status==='sent')return '已回复';
+ if(row.state.handled)return '已处理';
+}
 export function isDailyReplyHint(text:string){
  return /^(?:可选回复|回复草稿|可引用这条提醒)/.test(text);
 }
@@ -40,21 +44,28 @@ export type AssistantDailyCard={
  showOriginal?:boolean;
  brief?:DailyBriefSurface;
 };
-/** Apply the host's receipt to every visible suggestion for the same outgoing action. */
-export function applyDailyReplyReceipts<T extends {assistantDailyCard?:AssistantDailyCard}>(messages:T[],receipts:ReadonlyMap<string,DailyReplyReceipt>):T[]{
- if(!receipts.size)return messages;
+export type DailyCardUpdates={replyReceipts?:Record<string,DailyReplyReceipt>;attentionStates?:Record<string,DailyAttentionState>};
+/** Apply confirmed actions to every copy of the same item in the room's cached messages. */
+export function applyDailyCardUpdates<T extends {assistantDailyCard?:AssistantDailyCard}>(messages:T[],{replyReceipts,attentionStates}:DailyCardUpdates):T[]{
+ if(!replyReceipts&&!attentionStates)return messages;
  let changed=false;
  const updated=messages.map(message=>{
   const card=message.assistantDailyCard;
   if(!card?.brief)return message;
   let cardChanged=false;
   const update=<R extends {reply?:DailyQuickReply}>(row:R):R=>{
-   const reply=row.reply,receipt=reply&&receipts.get(reply.key);
+   const reply=row.reply,receipt=reply&&replyReceipts?.[reply.key];
    if(!reply||!receipt||reply.receipt?.status==='sent'||reply.receipt?.status===receipt.status&&reply.receipt.text===receipt.text)return row;
    cardChanged=true;
    return {...row,reply:{...reply,receipt}};
   };
-  const attention=card.brief.attention.map(update),agenda=card.brief.agenda.map(update);
+  const attention=card.brief.attention.map(row=>{
+   const next=update(row),state=attentionStates?.[row.id];
+   if(!state||state.revision<=row.state.revision)return next;
+   cardChanged=true;
+   return {...next,state};
+  });
+  const agenda=card.brief.agenda.map(update);
   if(!cardChanged)return message;
   changed=true;
   return {...message,assistantDailyCard:{...card,brief:{...card.brief,attention,agenda}}};

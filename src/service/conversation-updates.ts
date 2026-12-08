@@ -10,7 +10,7 @@ import type {AgentLinks} from './agent-links.js';
 import type {WorkRecovery} from './work-recovery.js';
 import type {TeamRoles} from './team-roles.js';
 import {ConversationService} from './conversation.js';
-import {cachedDailyReplyReceipts} from './assistant-daily-card-receipts.js';
+import {cachedDailyCardUpdates} from './assistant-daily-card-receipts.js';
 import {conversationPage} from './conversation-pages.js';
 import {sharedRuntime} from '../runtime/native.js';
 import {generatedFilePath} from '../runtime/generated-files.js';
@@ -123,8 +123,8 @@ export class ConversationUpdates {
   const view={settings:this.store.settings(roomId),seen:this.store.seenWithin(roomId,[...sequences]),members:current.members},settingsHash=digest(view);
   if(reset||input.force||settingsHash!==prior?.settings)settings=view;
   const cursor=this.seal({v:1,room:roomId,epoch:this.epoch,seq:observed,work:workVersion,shared:sharedHash,settings:settingsHash,global,tasksAt:taskStamp});
-  const replyReceipts=cardIds?.length&&(reset||input.force||global!==prior?.global)?cachedDailyReplyReceipts(this.store,roomId,cardIds):undefined;
-  const response={ok:true,roomId,cursor,...(replyReceipts&&Object.keys(replyReceipts).length?{replyReceipts}:{}),previousCursor:input.cursor??null,reset,messages,work,shared,settings,roles,proposals,errors,globalChanged:reset||global!==prior?.global};
+  const cardUpdates=cardIds?.length&&(reset||input.force||global!==prior?.global)?cachedDailyCardUpdates(this.store,roomId,cardIds):undefined;
+  const response={ok:true,roomId,cursor,...cardUpdates,previousCursor:input.cursor??null,reset,messages,work,shared,settings,roles,proposals,errors,globalChanged:reset||global!==prior?.global};
   if(Buffer.byteLength(JSON.stringify(response))>1750*1024)throw new KTeamError('conversation_projection_too_large',413);
   return response;
  }

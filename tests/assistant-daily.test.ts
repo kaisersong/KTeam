@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {dailyQuickReply,dispatchDailyReply} from '../src/service/assistant-daily-replies.js';
+import {applyDailyCardUpdates,completedAttentionLabel,type DailyCardAttentionItem} from '../src/protocol/assistant-daily-card.js';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
 import {invitationContext} from '../src/service/assistant-calendar-context.js';
 import {yzjRecentGroupsId} from '../src/protocol/assistant-daily-types.js';
@@ -13,6 +14,19 @@ import type {BriefDelivery} from '../src/service/assistant-daily-delivery.js';
 
 const mail:DailySource={kind:'mail',id:'synthetic-mail',label:'fixture@example.test',account:'synthetic-mail',revision:'1'};
 const at='2026-11-23T07:10:00Z';
+test('confirmed replies and manual reviews resolve only their own attention rows',()=>{
+ const row=(id:string):DailyCardAttentionItem=>({id,label:'待回复',title:'测试联系人',detail:'',next:[],urgent:false,
+  state:{handled:false,revision:0},reply:{key:id,itemId:id,version:'1',recipient:'测试联系人',choices:['收到。']}});
+ const brief={title:'晚报',agenda:[],notes:[],coverage:[],attention:['one','two','three'].map(row)};
+ const messages=[{assistantDailyCard:{artifactId:'first',content:'',brief}},{assistantDailyCard:{artifactId:'second',content:'',brief}}];
+ const first=applyDailyCardUpdates(messages,{replyReceipts:{one:{status:'sent',text:'周五见。'},two:{status:'unconfirmed',text:'收到。'}},
+  attentionStates:{three:{handled:true,revision:1}}});
+ for(const message of first)assert.deepEqual(message.assistantDailyCard.brief.attention.map(completedAttentionLabel),['已回复',undefined,'已处理']);
+ const undone=applyDailyCardUpdates(first,{attentionStates:{three:{handled:false,revision:2}}});
+ assert.deepEqual(undone[0]!.assistantDailyCard.brief.attention.map(completedAttentionLabel),['已回复',undefined,undefined]);
+ assert.equal(applyDailyCardUpdates(undone,{attentionStates:{three:{handled:true,revision:1}},replyReceipts:{one:{status:'unconfirmed',text:'周五见。'}}}),undone);
+});
+
 test('an abbreviated invitation excludes only an unambiguous calendar match',()=>{
  const source:DailySource={kind:'yzj-calendar',id:'calendar',label:'样例日历',account:'fixture',revision:'1'};
  const start=Date.parse('2026-12-01T06:30:00Z'),end=Date.parse('2026-12-01T08:00:00Z');

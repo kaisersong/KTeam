@@ -300,8 +300,13 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   assert.equal(history.messages.find((row:any)=>row.messageId===legacyInvitationId)?.assistantDailyCard.kind,'meeting-invitation');
   assert.ok(reviewAction);
   assert.deepEqual(history.messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:true,revision:1});
+  const resume={roomId:assistant.roomId,resumeAfter:history.toSequence,messageIds:[reviewAction.messageId],dailyCardIds:[reviewAction.messageId]};
+  const beforeUndo=await api.conversationUpdates(resume);
+  assert.deepEqual(beforeUndo.attentionStates[reviewAction.itemId],{handled:true,revision:1});
   const undone=await api.setDailyAttention({...reviewAction,handled:false,expectedRevision:1});
   assert.deepEqual(undone.state,{handled:false,revision:2});
+  const afterUndo=await api.conversationUpdates({...resume,cursor:beforeUndo.cursor});
+  assert.deepEqual(afterUndo.attentionStates[reviewAction.itemId],undone.state);
   assert.deepEqual((await api.conversationHistory({roomId:assistant.roomId,tail:true})).messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:false,revision:2});
 
   const analysisMessage=await api.send({roomId:assistant.roomId,text:'A2UI 服务验收，用指标卡显示已完成 3 项，待验收 1 项。',id:'msg_'+'9'.repeat(32)});

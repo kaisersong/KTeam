@@ -1,4 +1,4 @@
-import {applyDailyReplyReceipts,type DailyReplyReceipt} from '../../src/protocol/assistant-daily-card.js';
+import {applyDailyCardUpdates,completedAttentionLabel} from '../../src/protocol/assistant-daily-card.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {dispatchDesktop,type createDesktopAPI} from '../../desktop/semantic-api.js';
 import {dailySourceKey,defaultDaily,type DailySource} from '../../src/protocol/assistant-daily.js';
 import {recentDirectChatsId,yzjRecentGroupsId} from '../../src/protocol/assistant-daily-types.js';
+import {dailyAttentionHandled} from '../../src/service/assistant-daily-card-receipts.js';
 import {dailyBriefCard,type BriefDelivery} from '../../src/service/assistant-daily-delivery.js';
 import {AssistantDailySources} from '../../src/service/assistant-daily-sources.js';
 import {EnterpriseConnectors} from '../../src/service/enterprise-connectors.js';
@@ -201,14 +202,17 @@ console.log(JSON.stringify({success:true,data}));
   // The room window survives navigation. Returning may deliver zero new messages and a new receipt.
   const resumed=await api.conversationUpdates(resume);
   assert.equal(resumed.messages.messages.length,0);
-  const receipts=new Map(Object.entries<DailyReplyReceipt>(resumed.replyReceipts));
-  const projected=applyDailyReplyReceipts([cachedMessage],receipts)[0]!;
+  const projected=applyDailyCardUpdates([cachedMessage],resumed)[0]!;
+  assert.equal(completedAttentionLabel(projected.assistantDailyCard!.brief!.attention[0]!),'已回复');
   assert.deepEqual(projected.assistantDailyCard!.brief!.attention[0]!.reply!.receipt,{status:'sent',text:editedText});
   assert.equal(cachedMessage.assistantDailyCard.brief.attention[0].reply.receipt,undefined);
+  assert.equal(dailyAttentionHandled(store,edit.item,roomId),true);
+  assert.equal(dailyAttentionHandled(store,edit.item,'another-room'),false);
   state.historyUnavailable=false;
   state.messages[0]={...message,msgId:'after-edited'};update();
   const readOffer=async(messageId:string)=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===messageId).assistantDailyCard.brief.attention[0].reply;
   const next=await makeCard(chats);
+  assert.equal(dailyAttentionHandled(store,next.item,roomId),false);
   assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('山竹，'));
   // The assistant can also learn from its owner's delivered direct reply while there is no open reminder.
   state.chatId='second-chat';

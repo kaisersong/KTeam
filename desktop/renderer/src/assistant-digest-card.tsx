@@ -1,13 +1,13 @@
-import {useEffect,useId,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
-import type {AssistantDailyCard,DailyReplyReceipt,DailyAttentionState,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
-import {isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
+import type {AssistantDailyCard,DailyReplyReceipt,DailyCardUpdates,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
+import {completedAttentionLabel,isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {api} from './api';
 import {AssistantQuickReply} from './assistant-quick-reply';
 import {Markdown} from './Markdown';
 
-type Props={onReceipt?:(key:string,receipt:DailyReplyReceipt)=>void;messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
+type Props={onUpdate:(update:DailyCardUpdates)=>void;messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
 
 function CardMessageText({messageId,row,preview=true}:{messageId:string;row:DailyCardAttentionItem;preview?:boolean}){
  const id=useId();
@@ -39,8 +39,22 @@ function CardMessageText({messageId,row,preview=true}:{messageId:string;row:Dail
  </div>;
 }
 
-export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceipt}:Props){
- const [states,setStates]=useState<Record<string,DailyAttentionState>>({});
+function CompletedReminder({status,subject,undo,error,children}:{status:string;subject:string;undo?:ReactNode;error:string;children:ReactNode}){
+ const [open,setOpen]=useState(false);
+ const id=useId();
+ return <section className="assistant-digest-card completed-reminder" aria-label="已完成的提醒">
+  <div className="completed-reminder-heading">
+   <button type="button" className="completed-reminder-toggle" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(!open)}>
+    <Check size={15} aria-hidden="true"/><span>{status}</span><strong>{subject}</strong><ChevronDown size={14} aria-hidden="true"/>
+   </button>
+   {undo}
+  </div>
+  {error&&<p role="alert" className="flow-error">{error}</p>}
+  <div id={id} hidden={!open}>{open&&children}</div>
+ </section>;
+}
+
+export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onUpdate}:Props){
  const [pending,setPending]=useState<string>();
  const pendingRef=useRef(false);
  const [error,setError]=useState('');
@@ -59,17 +73,22 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
  },[messageId,card.restoreReplies]);
  const restored=recovery?.messageId===messageId?recovery.replies:undefined;
  const attention=(brief?.attention??[]).map(row=>!row.reply&&restored?.[row.id]?{...row,reply:restored[row.id]}:row);
- const stateFor=(row:DailyCardAttentionItem)=>(states[row.id]?.revision??-1)>row.state.revision?states[row.id]!:row.state;
- const remaining=attention.filter(row=>!stateFor(row).handled).length;
+ const remaining=attention.filter(row=>!completedAttentionLabel(row)).length;
+ const complete=!!brief&&attention.length>0&&remaining===0&&!brief.agenda.length&&!brief.notes.length;
+ const onReceipt=(key:string,receipt:DailyReplyReceipt)=>{
+  // A restored legacy reply can still be absent from the original conversation window.
+  if(restored)setRecovery({messageId,replies:Object.fromEntries(Object.entries(restored).map(([id,reply])=>[id,reply.key===key?{...reply,receipt}:reply]))});
+  onUpdate({replyReceipts:{[key]:receipt}});
+ };
  const act=async(row:DailyCardAttentionItem)=>{
   if(pendingRef.current)return;
   pendingRef.current=true;
   setPending(row.id);
   setError('');
-  const state=stateFor(row);
+  const state=row.state;
   try{
    const receipt=await api.setDailyAttention({messageId,itemId:row.id,handled:!state.handled,expectedRevision:state.revision});
-   setStates(current=>({...current,[row.id]:receipt.state}));
+   onUpdate({attentionStates:{[row.id]:receipt.state}});
    if(receipt.conflict)setError('这项状态已更新，请核对后再操作。');
   }catch{
    setError('处理状态暂未确认。可以重试或重新打开会话核对。');
@@ -79,7 +98,8 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
   }
  };
  const reviewButton=(row:DailyCardAttentionItem)=>{
-  const {handled}=stateFor(row);
+  const {handled}=row.state;
+  if(!handled&&row.reply?.receipt?.status==='sent')return null;
   return <button type="button" className={'brief-review'+(handled?' brief-review--done':'')}
    disabled={pending!==undefined} onClick={()=>void act(row)}
    aria-label={(handled?'撤销处理 ':'标为已处理 ')+row.title+' '+row.label}>
@@ -88,13 +108,13 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
   </button>;
  };
  const rich=brief&&!label;
- return <section className={'assistant-digest-card'+(label?' assistant-digest-card--schedule':'')+(invitation?' assistant-digest-card--invitation':'')+(rich?' assistant-digest-card--brief':'')} aria-label={label??'小 K 简报'}>
+ const detail=<section className={'assistant-digest-card'+(label?' assistant-digest-card--schedule':'')+(invitation?' assistant-digest-card--invitation':'')+(rich?' assistant-digest-card--brief':'')} aria-label={label??'小 K 简报'}>
   {label&&<header><Icon size={16} aria-hidden="true"/>{label}{invitation&&!attention.some(row=>row.reply)&&<span className="assistant-invitation-status">参会待确认</span>}</header>}
   {rich?<div className="brief-body">
-   <h3>{brief.title}</h3>
-   {(brief.agenda.length>0||attention.length>0)&&<div className="brief-counts">
+   {!complete&&<h3>{brief.title}</h3>}
+   {(brief.agenda.length>0||remaining>0)&&<div className="brief-counts">
     {brief.agenda.length>0&&<div><span><CalendarDays size={14} aria-hidden="true"/>日程</span><strong>{brief.agenda.length}</strong></div>}
-    {attention.length>0&&<div className={remaining?'brief-counts-attention':''}>
+    {remaining>0&&<div className="brief-counts-attention">
      <span><CalendarClock size={14} aria-hidden="true"/>待处理</span><strong aria-live="polite">{remaining}</strong>
     </div>}
    </div>}
@@ -112,23 +132,26 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
     </ol>
    </section>}
    {attention.length>0&&<section className="brief-section">
-    <h4>需要关注</h4>
+    {!complete&&<h4>{remaining?'需要关注':'已处理事项'}</h4>}
     <ul className="brief-attention">
      {attention.map(row=>{
-      const handled=stateFor(row).handled;
-      const sent=row.reply?.receipt?.status==='sent';
+      const status=completedAttentionLabel(row);
       const needsTarget=needsDailyReplyTarget(row);
       const notes=row.reply||needsTarget?row.next.filter(value=>!isDailyReplyHint(value)):row.next;
-      return <li key={row.id} className={handled?'brief-attention--done':''}>
-       <details open={row.reply&&!handled?true:undefined}>
-        <summary><span className={row.urgent&&!handled&&!sent?'brief-warning':'brief-status'}>{handled?'已处理':sent?'已回复':row.label}</span>
+      const body=<>
+       <div className="brief-item-detail"><CardMessageText key={row.id} messageId={messageId} row={row}/>{notes.map((value,index)=><p key={index}>{value}</p>)}
+        {!status&&needsTarget&&<p>{card.restoreReplies&&!restored?'正在核对原消息…':'暂时无法核对这条消息的发送目标，请到云之家原会话回复。'}</p>}</div>
+       {status&&row.reply?.receipt&&<AssistantQuickReply onReceipt={onReceipt} messageId={messageId} reply={row.reply}/>}
+      </>;
+      return <li key={row.id} className={status?'brief-attention--done':''}>
+       {complete&&attention.length===1?<div className="completed-reminder-detail">{body}</div>:<details open={row.reply&&!status?true:undefined}>
+        <summary><span className={row.urgent&&!status?'brief-warning':'brief-status'}>{status??row.label}</span>
          <strong>{row.title}</strong><ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
         </summary>
-        <div className="brief-item-detail"><CardMessageText key={row.id} messageId={messageId} row={row}/>{notes.map((value,index)=><p key={index}>{value}</p>)}
-         {!handled&&needsTarget&&<p>{card.restoreReplies&&!restored?'正在核对原消息…':'暂时无法核对这条消息的发送目标，请到云之家原会话回复。'}</p>}</div>
-       </details>
-       {reviewButton(row)}
-       {row.reply&&(!handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}
+        {body}
+       </details>}
+       {(!complete||attention.length>1)&&reviewButton(row)}
+       {row.reply&&!status&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}
       </li>;
      })}
     </ul>
@@ -141,17 +164,22 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceip
   </div>:<A2uiArtifactRenderer artifactContent={card.content} artifactRef={{key:card.artifactId,artifactId:card.artifactId}}
    fallback={<Markdown text={text}/>}/>}
   {!rich&&attention.filter(row=>row.expandable).map(row=><CardMessageText key={row.id} messageId={messageId} row={row} preview={false}/>)}
-  {!rich&&attention.map(row=>row.reply&&(!stateFor(row).handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
+  {!rich&&attention.map(row=>row.reply&&(!row.state.handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
   <footer>
    {card.calendarCheckDraft
     ? <button type="button" className="secondary assistant-card-action" onClick={onDraft}><CalendarSearch size={15} aria-hidden="true"/>{card.confirmMeetingDate?'确认会议日期':invitation?'核对我的日程':'准备日历核对'}<ArrowRight size={14} aria-hidden="true"/></button>
     : <button type="button" className="secondary assistant-card-action" onClick={onOpen}>查看简报<ArrowRight size={14} aria-hidden="true"/></button>}
-   {!rich&&attention.map(row=><span key={row.id} className="brief-review-inline">
-    {stateFor(row).handled&&<span role="status">已处理</span>}{reviewButton(row)}
+   {!rich&&(!complete||attention.length>1)&&attention.map(row=><span key={row.id} className="brief-review-inline">
+    {row.state.handled&&<span role="status">已处理</span>}{reviewButton(row)}
    </span>)}  </footer>
-  {error&&<p className="flow-error" role="alert">{error}</p>}
+  {!complete&&error&&<p className="flow-error" role="alert">{error}</p>}
   {(invitation||card.showOriginal||rich)&&<details className="assistant-invitation-original">
    <summary>{rich?'查看文字简报':'查看通知详情'}</summary><div><Markdown text={text}/></div>
   </details>}
  </section>;
+ if(!complete)return detail;
+ const single=attention.length===1?attention[0]:undefined;
+ const status=single?completedAttentionLabel(single)!:attention.every(row=>row.reply?.receipt?.status==='sent')?'已回复':'已处理';
+ return <CompletedReminder status={status} subject={single?.title??attention.length+' 项'} error={error}
+  undo={single?.state.handled?reviewButton(single):undefined}>{detail}</CompletedReminder>;
 }
