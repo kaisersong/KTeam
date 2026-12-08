@@ -6,7 +6,7 @@ function isFixtureProcessAlive(pid:number){
  if(process.platform==='win32'){try{process.kill(pid,0);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return false;throw error;}}
  try{const state=execFileSync('/bin/ps',['-p',String(pid),'-o','stat='],{encoding:'utf8'}).trim();return !!state&&!state.startsWith('Z');}catch(error){const value=error as any;if(value.status===1&&!String(value.stdout??'').trim()&&!String(value.stderr??'').trim())return false;throw error;}
 }
-async function setup(launcher?:{path:string;target:string}){const f=await realUpstreams(),store=new TeamStore(f.root),calls:any[]=[];let mode='normal',fingerprint='installed-fixture',version='codex-cli 1.0.0',path=launcher?.path??resolve('tests/fixtures/local-native-fixture.mjs');const local=new LocalAgents(f.root,store,f.upstream,async id=>({id,label:id,path,target:launcher?.target,fingerprint,version,machine:'fixture'}),async(command,args,input)=>{calls.push({command,args,cwd:input.cwd,mode,stdin:input.stdin});return runLocal(command,args,{...input,env:{...input.env,KTEAM_FIXTURE_MODE:mode,KTEAM_FIXTURE_DRIVER:args.includes('exec')?'codex':args.includes('--input-format')?'antigravity':args.includes('--prompt-file')?'grok':args.includes('--print')?'codebuddy':args.includes('--output-format')?'kimi':'xiaok-cli'}});});const c=new TeamCoordinator(f.upstream,store,1,{catalog:async()=>({defaultModelId:'fixture'}),identity:id=>id.startsWith('local-agent:')?local.identity(id):Promise.resolve({model:'fixture',fingerprint:'fixture'}),boundIdentity:b=>b.modelId.startsWith('local-agent:')?local.boundIdentity(b):Promise.resolve({model:'fixture',fingerprint:'fixture'})});return {...f,store,local,c,calls,setMode:(value:string)=>{mode=value;},changeInstallation:()=>{fingerprint='changed-fixture';},upgrade:()=>{fingerprint='upgraded-fixture';version='codex-cli 1.1.0';},changeLauncher:()=>{path=resolve('synthetic-different-launcher');fingerprint='changed-fixture';},async close(){await local.close();store.close();await f.close();}};}
+async function setup(launcher?:{path:string;target:string},afterProbe?:(fingerprint:string)=>string){const f=await realUpstreams(),store=new TeamStore(f.root),calls:any[]=[];let mode='normal',fingerprint='installed-fixture',version='codex-cli 1.0.0',path=launcher?.path??resolve('tests/fixtures/local-native-fixture.mjs');const local=new LocalAgents(f.root,store,f.upstream,async id=>({id,label:id,path,target:launcher?.target,fingerprint,version,machine:'fixture'}),async(command,args,input)=>{calls.push({command,args,cwd:input.cwd,mode,stdin:input.stdin});const result=await runLocal(command,args,{...input,env:{...input.env,KTEAM_FIXTURE_MODE:mode,KTEAM_FIXTURE_DRIVER:args.includes('exec')?'codex':args.includes('--input-format')?'antigravity':args.includes('--prompt-file')?'grok':args.includes('--print')?'codebuddy':args.includes('--output-format')?'kimi':'xiaok-cli'}});if(args.includes('--no-session-persistence')&&afterProbe)fingerprint=afterProbe(fingerprint);return result;});const c=new TeamCoordinator(f.upstream,store,1,{catalog:async()=>({defaultModelId:'fixture'}),identity:id=>id.startsWith('local-agent:')?local.identity(id):Promise.resolve({model:'fixture',fingerprint:'fixture'}),boundIdentity:b=>b.modelId.startsWith('local-agent:')?local.boundIdentity(b):Promise.resolve({model:'fixture',fingerprint:'fixture'})});return {...f,store,local,c,calls,setMode:(value:string)=>{mode=value;},changeInstallation:()=>{fingerprint='changed-fixture';},upgrade:()=>{fingerprint='upgraded-fixture';version='codex-cli 1.1.0';},changeLauncher:()=>{path=resolve('synthetic-different-launcher');fingerprint='changed-fixture';},async close(){await local.close();store.close();await f.close();}};}
 async function ready(f:Awaited<ReturnType<typeof setup>>,driver='codex'){await f.local.startProbe({driver});for(let n=0;n<(process.platform==='win32'?2000:200);n++){const value=f.local.probeView(driver as any);if(value.state!=='running'){assert.equal(value.state,'ready',JSON.stringify(value));return value;}await new Promise(r=>setTimeout(r,5));}throw Error('probe did not finish');}
 async function say(f:any,roomId:string,text='请处理当前合成材料'){return new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+randomBytes(16).toString('hex'),room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:text});}
 test('a Codex upgrade probes once and delivers queued work without switching the Bot binding or resuming the old CLI session',async()=>{
@@ -134,6 +134,31 @@ test('CodeBuddy requires a successful login probe and returns replies only from 
   await automation.tick();
   assert.equal(f.calls.length,5);
  }finally{await automation?.close();await f.close();}
+});
+test('CodeBuddy retries only the probe when settings change during same-entry verification',async()=>{
+ let changes=0;
+ const f=await setup(undefined,fingerprint=>{
+  if(changes===0)return fingerprint;
+  changes--;
+  return fingerprint+'-updated';
+ });
+ try{
+  await ready(f,'codebuddy');
+  const bot=await f.local.create({name:'配置刷新测试',driver:'codebuddy',requestId:'codebuddy-probe-refresh'},f.c);
+  const binding=f.store.binding(bot.bot.id)!;
+  const turn=()=>f.local.turn({binding,botId:bot.bot.id,roomId:bot.roomId,profileRevision:1,
+   system:'fixture',prompt:'fixture',signal:new AbortController().signal,onRequest:()=>{},assertCurrent:()=>{}});
+  f.changeInstallation();
+  changes=2;
+  await assert.rejects(turn(),/native_installation_refresh_required/);
+  assert.equal(f.calls.length,3);
+  changes=1;
+  const result=await turn();
+  assert.equal(result.text,'SYNTHETIC_NATIVE_REPLY');
+  assert.equal(result.fingerprint,'changed-fixture-updated-updated-updated');
+  assert.deepEqual(f.calls.map(call=>call.args.includes('--no-session-persistence')),[true,true,true,true,true,false]);
+  assert.deepEqual(f.store.binding(bot.bot.id),binding);
+ }finally{await f.close();}
 });
 test('Grok Build rejects a probe that used tools and resumes only the Bot session with private prompt files',async()=>{
  const f=await setup();

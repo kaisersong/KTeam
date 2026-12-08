@@ -7,6 +7,10 @@ import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
 import {codexTaskArgs,codexWriteDenied} from '../runtime/codex-task-policy.js';
 import {currentCodexWriteRoot,directoryContains,type CodexDispatch} from './codex-write-grants.js';
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+function sameInstallationEntry(previous:LocalInstallation,current:LocalInstallation){
+ return previous.id===current.id&&previous.path===current.path&&
+  (!['codex','antigravity','codebuddy'].includes(previous.id)||!previous.target||previous.target===current.target);
+}
 export class LocalAgents{
  private scopedCodex= new Map<AbortController,{botId:string;completion:Promise<unknown>}>();
  private changingCodexGrants=new Set<string>();
@@ -27,11 +31,16 @@ export class LocalAgents{
  async catalog(){const agents=await Promise.all(LOCAL_AGENTS.map(async spec=>{try{const installed=await this.installation(spec.id),probe=this.probeView(spec.id);return {id:installed.id,label:installed.label,path:installed.path,version:installed.version,fingerprint:installed.fingerprint,machine:installed.machine,known:true,detected:true,state:probe?.fingerprint===installed.fingerprint?probe.state:'unchecked',reason:probe?.fingerprint===installed.fingerprint?probe.reason:undefined,verifiedAt:probe?.fingerprint===installed.fingerprint&&probe.state==='ready'?probe.verifiedAt:undefined};}catch(e){return {id:spec.id,label:spec.label,known:true,detected:!(e instanceof KTeamError&&e.code==='native_not_installed'),state:'unavailable',reason:e instanceof KTeamError?e.code:'native_version_failed',machine:hostname()};}}));return {ok:true,machine:hostname(),agents};}
  probeView(id:LocalAgentId){if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const stored=this.store.state<any>('native-probe:'+id);return stored?.state==='running'&&!this.probing.has(id)?{...stored,state:'interrupted',reason:'native_probe_interrupted'}:stored??{driver:id,state:'unchecked'};}
  startProbe(value:unknown){return this.track(this.startProbeBody(value));}
- private async startProbeBody(value:unknown){const input=record(value);fields(input,['driver']);if(!isLocalAgent(input.driver))throw new KTeamError('native_unknown_agent');const driver=input.driver;
+ private async startProbeBody(value:unknown,expectedEntry?:LocalInstallation){const input=record(value);fields(input,['driver']);if(!isLocalAgent(input.driver))throw new KTeamError('native_unknown_agent');const driver=input.driver;
   if(this.closed)throw new KTeamError('host_closing',503);if(this.probing.has(driver))return this.probeView(driver);
-  const installed=await this.installation(driver,true);this.current();if(this.probing.has(driver))return this.probeView(driver);const previous=this.probeView(driver);if(previous.state==='ready'&&previous.fingerprint===installed.fingerprint)return previous;
+  const installed=await this.installation(driver,true);this.current();
+  if(expectedEntry&&!sameInstallationEntry(expectedEntry,installed))throw new KTeamError('native_installation_changed',409);
+  if(this.probing.has(driver))return this.probeView(driver);const previous=this.probeView(driver);if(previous.state==='ready'&&previous.fingerprint===installed.fingerprint)return previous;
   const id='probe-'+randomBytes(12).toString('hex'),controller=new AbortController();this.controllers.add(controller);const cwd=join(this.root,'native-probes',id);mkdirSync(cwd,{recursive:true,mode:0o700});const nonce='KTEAM_READY_'+randomBytes(12).toString('hex');this.store.setState('native-probe:'+driver,{id,driver,state:'running',fingerprint:installed.fingerprint,version:installed.version,startedAt:Date.now()});
-  const task=(async()=>{try{const prompt='Reply with exactly '+nonce+'. Do not use tools, read other files, or change anything.',env=nativeEnvironment(driver);const result=await this.runAgent(installed,prompt,cwd,{probe:true,readonly:true},{cwd,env,signal:controller.signal,timeoutMs:90000,onSpawn:()=>{localAgentExecutable(installed);}},driver==='codex'?codexTaskArgs(cwd,prompt,env):undefined);const output=parseNativeOutput(driver,result);if(output.text.trim()!==nonce||output.toolCalls?.length)throw new KTeamError('native_probe_response_invalid',502);const current=await this.installation(driver,true);if(current.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);if(this.closed)throw new KTeamError('host_closing',503);this.store.setState('native-probe:'+driver,{id,driver,state:'ready',fingerprint:installed.fingerprint,version:installed.version,verifiedAt:Date.now()});this.store.setState('native-installation:'+installed.fingerprint,installed);}catch(e){if(!this.closed)this.store.setState('native-probe:'+driver,{id,driver,state:'failed',fingerprint:installed.fingerprint,version:installed.version,reason:e instanceof KTeamError?e.code:'native_probe_failed'});}finally{this.controllers.delete(controller);this.probing.delete(driver);rmSync(cwd,{recursive:true,force:true});}})();this.probing.set(driver,task);return this.probeView(driver);
+  const task=(async()=>{try{const prompt='Reply with exactly '+nonce+'. Do not use tools, read other files, or change anything.',env=nativeEnvironment(driver);const result=await this.runAgent(installed,prompt,cwd,{probe:true,readonly:true},{cwd,env,signal:controller.signal,timeoutMs:90000,onSpawn:()=>{localAgentExecutable(installed);}},driver==='codex'?codexTaskArgs(cwd,prompt,env):undefined);const output=parseNativeOutput(driver,result);if(output.text.trim()!==nonce||output.toolCalls?.length)throw new KTeamError('native_probe_response_invalid',502);const current=await this.installation(driver,true);
+   if(!sameInstallationEntry(installed,current))throw new KTeamError('native_installation_changed',409);
+   if(current.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_refresh_required',409);
+   if(this.closed)throw new KTeamError('host_closing',503);this.store.setState('native-probe:'+driver,{id,driver,state:'ready',fingerprint:installed.fingerprint,version:installed.version,verifiedAt:Date.now()});this.store.setState('native-installation:'+installed.fingerprint,installed);}catch(e){if(!this.closed)this.store.setState('native-probe:'+driver,{id,driver,state:'failed',fingerprint:installed.fingerprint,version:installed.version,reason:e instanceof KTeamError?e.code:'native_probe_failed'});}finally{this.controllers.delete(controller);this.probing.delete(driver);rmSync(cwd,{recursive:true,force:true});}})();this.probing.set(driver,task);return this.probeView(driver);
  }
  async identity(modelId:string,fresh=false){const driver=modelId.slice('local-agent:'.length);if(!isLocalAgent(driver))throw new KTeamError('native_unknown_agent');const installed=await this.installation(driver,fresh),probe=this.probeView(driver);if(probe.fingerprint&&probe.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);if(probe.state!=='ready')throw new KTeamError(probe.reason??'native_probe_required',409);return {model:installed.label+' · 本机 Agent',fingerprint:installed.fingerprint,native:{driver:installed.id,path:installed.path}};}
  async boundIdentity(binding:Pick<Binding,'botId'|'modelId'|'fingerprint'|'revision'>){
@@ -55,19 +64,23 @@ export class LocalAgents{
   }
   // The user selected a launcher for this Bot. A new executable or CLI config at
   // that entry must pass its own probe, while a different entry needs consent.
-  if(!previous||previous.id!==driver||previous.path!==installed.path||
-   ['codex','antigravity','codebuddy'].includes(driver)&&previous.target&&previous.target!==installed.target)throw new KTeamError('native_installation_changed',409);
+  if(!previous||!sameInstallationEntry(previous,installed))throw new KTeamError('native_installation_changed',409);
   // Room reads and message submission do not wait for a generation probe.
   if(!forExecution)return installed;
-  await this.startProbe({driver});
-  await this.probing.get(driver);
-  const probe=this.probeView(driver),current=await this.installation(driver,true);
-  if(current.fingerprint!==installed.fingerprint||probe.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);
-  if(probe.state!=='ready')throw new KTeamError(probe.reason??'native_probe_required',409);
-  const latest=this.store.state<LocalInstallation>(key);
-  if(latest&&latest.fingerprint!==previous.fingerprint&&latest.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);
-  this.store.setState(key,installed);
-  return installed;
+  // Only the read-only generation probe may be repeated, before dispatching the requested work.
+  for(let attempt=0;attempt<2;attempt++){
+   await this.startProbeBody({driver},previous);
+   await this.probing.get(driver);
+   const probe=this.probeView(driver),current=await this.installation(driver,true);
+   if(!sameInstallationEntry(previous,current)||probe.reason==='native_installation_changed')throw new KTeamError('native_installation_changed',409);
+   if(probe.fingerprint!==current.fingerprint||probe.reason==='native_installation_refresh_required')continue;
+   if(probe.state!=='ready')throw new KTeamError(probe.reason??'native_probe_required',409);
+   const latest=this.store.state<LocalInstallation>(key);
+   if(latest&&latest.fingerprint!==previous.fingerprint&&latest.fingerprint!==current.fingerprint)throw new KTeamError('native_installation_refresh_required',409);
+   this.store.setState(key,current);
+   return current;
+  }
+  throw new KTeamError('native_installation_refresh_required',409);
  }
  rememberBoundInstallations(){
   return this.track(Promise.allSettled(LOCAL_AGENTS.map(async ({id})=>{
