@@ -11,7 +11,7 @@ type Today=Plan&{items:DailyItem[];coverage:DailyCoverage[];briefs:{id:string;sl
 type RoomTarget={roomId:string;title:string;kind?:string};
 const sourceLabel:Record<DailySource["kind"],string>={mail:"邮件","yzj-message":"云之家消息","yzj-calendar":"云之家日程","yzj-doc":"云之家知识库",news:"公开资讯","enterprise-message":"企业消息","enterprise-calendar":"企业日程"};
 const attentionLabels:Record<DailyMessageAttention["kind"],string>={
- schedule:"日程变更",invitation:"参会待确认",deadline:"截止或到期",decision:"需要确认",reply:"待回复",
+ schedule:"日程变更",invitation:"参会待确认",deadline:"截止或到期",decision:"需要确认",reply:"待回复","follow-up":"待跟进",
 };
 const errors:Record<string,string>={
  upstream_rejected:"电脑暂时无法完成这项简报操作。",
