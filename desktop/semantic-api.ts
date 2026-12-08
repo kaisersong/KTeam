@@ -6,14 +6,25 @@ const room=(value:unknown)=>encodeURIComponent(text(value));
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const messageEnvelope=(input:any)=>({aimp:'1.0',id:input.id??'msg_'+randomBytes(16).toString('hex'),room_id:text(input.roomId),thread_id:'thread-'+text(input.roomId),from:'human://kteam.local/user.local',to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(input.replyToMessageId?{reply_to:text(input.replyToMessageId)}:{}),body:text(input.text)});
 export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agentLauncherShell?:'powershell'|'electron-posix';nativeActions?:Record<string,(input?:any)=>Promise<any>>}={}){
+ const powershell=options.agentLauncherShell==='powershell';
+ const commandLine=(args:string[])=>{
+  const parts=[...(options.agentLauncher??['kteam']),'agent',...args];
+  return powershell
+   ?"$env:ELECTRON_RUN_AS_NODE = '1'; & "+parts.map(value=>"'"+value.replaceAll("'","''")+"'").join(' ')
+   :(options.agentLauncherShell==='electron-posix'?'ELECTRON_RUN_AS_NODE=1 ':'')+parts.map(quote).join(' ');
+ };
  const invitation=(result:any)=>{
-  const args=[...(options.agentLauncher??['kteam']),'agent','connect','--root',result.dataRoot,'--invite',result.connection.id];
-  const powershell=options.agentLauncherShell==='powershell';
-  const command=powershell
-   ?"$env:ELECTRON_RUN_AS_NODE = '1'; & "+args.map(value=>"'"+value.replaceAll("'","''")+"'").join(' ')
-   :(options.agentLauncherShell==='electron-posix'?'ELECTRON_RUN_AS_NODE=1 ':'')+args.map(quote).join(' ');
-  const instruction='请在当前 Agent 的本机工作会话中执行以下'+(powershell?' PowerShell':'')+'命令，保留现有工作区和权限。\n\n'
-   +command+'\n\n将返回的确认码告诉我，我会在 KTeam 核对并确认。确认后阅读命令返回的 Skill 文件，在原会话执行 listen 接收消息，处理后用 reply 回复。请保管连接文件，不要输出其中的令牌。';
+  const {connection,dataRoot}=result;
+  const common=['--root',dataRoot,'--invite',connection.id];
+  if(connection.status==='connected'&&connection.candidate?.clientId){
+   const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);
+   const instruction='KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。\n\n'
+    +command+'\n\n如果原会话保留了同一连接的 connectionFile，也可以直接复用。阅读 skillFile，运行 listen 接收待回复的消息，处理后用 reply 回传。请保持接收，不要输出连接文件的令牌。';
+   return {...result,command,instruction};
+  }
+  const command=commandLine(['connect',...common]);
+  const instruction='请在当前 Agent 的本机工作会话执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
+   +command+'\n\n先告诉我返回的确认码，然后在当前任务用同一个连接文件运行 agent await-approval --connection CONNECTION_FILE --wait 60，等待我在 KTeam 确认。确认后阅读 Skill，立刻用 listen/reply 开始收发。连接文件的令牌应保留在本机。';
   return {...result,command,instruction};
  };
  return {
