@@ -20,6 +20,7 @@ import {compileRenderUiToA2ui} from '../runtime-core/src/a2ui/compiler.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {startHost} from '../src/service/server.js';
+import {quickReplyProbe} from './helpers/daily-quick-reply-probe.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 
 test('conversation drafts reach the authenticated desktop bridge and persist only after user confirmation',async()=>{
@@ -243,6 +244,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.doesNotMatch(notice.text,/private (title|content)/);
    assert.deepEqual(projectMessage(notice,store).assistantDailyCard,noticeCard);
    reviewAction={messageId:noticeId,itemId:noticeCard.brief!.attention[0]!.id,handled:true,expectedRevision:0};
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/send-reply',{messageId:noticeId,itemId:noticeItem.id,choice:0}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/attention',reviewAction),/assistant_scope_required/);
    await assert.rejects(api.setDailyAttention({...reviewAction,messageId:cardMessageId}),/daily_attention_not_found/);
    await assert.rejects(api.setDailyAttention({...reviewAction,itemId:'a'.repeat(64)}),/daily_attention_not_found/);
@@ -337,7 +339,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
  }
 });
 
-test('a calendar-only meeting reminder reaches the private assistant transcript through the real broker',async()=>{
+test('private meeting reminders reach the transcript and confirmed replies survive host restart',async()=>{
  const upstream=await realUpstreams();
  const root=join(upstream.root,'host'),modelRoot=join(upstream.root,'model');
  mkdirSync(root,{mode:0o700});
@@ -378,6 +380,15 @@ test('a calendar-only meeting reminder reaches the private assistant transcript 
   assert.equal(reminders.length,1);
   assert.match(reminders[0]!.text,/样例产品周会/);
   assert.doesNotMatch(reminders[0]!.text,/私有备注/);
+  if(process.platform!=='win32'){
+   await daily.close();
+   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish});
+   await host.close();
+   host=await startHost({root,upstream:options});
+   assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
+   assert.equal((await api.sendDailyReply(probe.chat)).status,'sent');
+   assert.equal(probe.count(),2);
+  }
  }finally{
   await daily?.close();
   store?.close();

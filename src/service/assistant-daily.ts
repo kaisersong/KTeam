@@ -8,7 +8,8 @@ import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,d
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
 import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
 import type {TeamStore} from './team-store.js';
-import {dailyAttentionHandled} from './assistant-daily-card-receipts.js';
+import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply} from './assistant-daily-replies.js';
+import {dailyAttentionHandled,publishedDailyReply} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
 import {assessWatchCalendar,watchText} from './assistant-watch-calendar.js';
 import type {WatchDraft} from '../protocol/assistant-watch.js';
@@ -77,7 +78,7 @@ export class AssistantDaily {
  private active?:Promise<void>;
  private controller=new AbortController();
  readonly watches:AssistantWatch;
- constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
+ constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief){
   this.watches=new AssistantWatch(store,async()=>{await this.verifyScope?.();},(id,scans,signal)=>this.watchEvidence(id,scans,signal),assistantRoom,now,
    async(draft,digest)=>{
     const current=await this.reviewWatch(draft);
@@ -296,12 +297,13 @@ export class AssistantDaily {
    const latest=scans.find(scan=>dailySourceKey(scan.coverage.source)===dailySourceKey(source)&&scan.coverage.source.revision===source.revision)?.coverage;
    return eligible(source)&&latest?{...latest,state:dailyCoverageState(latest)}:{source,checkedAt:latest?.checkedAt??0,from:latest?.from??0,state:'unavailable' as const};
   });
+  const publicItem=({replyTarget,...item}:DailyItem)=>item;
   const briefs=this.store.operationsWithPrefix(briefPrefix).slice(0,20).map(brief=>({
    id:brief.id,slot:brief.slot,day:brief.day,at:brief.at,
-   missed:brief.missed===true,delivery:brief.delivery,items:(brief.items as DailyItem[]).filter(item=>eligible(item.source)),
+   missed:brief.missed===true,delivery:brief.delivery,items:(brief.items as DailyItem[]).filter(item=>eligible(item.source)).map(publicItem),
    coverage:(brief.coverage as DailyCoverage[]).filter(row=>eligible(row.source)).map(row=>({...row,state:dailyCoverageState(row)})),
   }));
-  return {ok:true,...this.summary(),draft:draft?.committedRevision?undefined:draft,items:visible,coverage,briefs};
+  return {ok:true,...this.summary(),draft:draft?.committedRevision?undefined:draft,items:visible.map(publicItem),coverage,briefs};
  }
  private isSnoozed(item:DailyItem,now:number){
   const row=this.store.state<{until:number;observedAt:number;deadline?:number;revision:string}>(snoozePrefix+item.id);
@@ -338,6 +340,31 @@ export class AssistantDaily {
   const result=await this.sources.original(item);
   await verify();
   return {ok:true,...result};
+ }
+ async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
+  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2)}).strict(),raw);
+  await this.verifyScope?.();
+  if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
+  const {reply,text}=publishedDailyReply(this.store,identity,input);
+  const previous=dailyReplyReceipt(this.store,identity.roomId,reply);
+  if(previous)return previous;
+  const plan=this.plan();
+  if(!plan||plan.config.paused)throw new KTeamError('daily_reply_changed',409);
+  const check=()=>{
+   if(this.blocked()||this.plan()?.revision!==plan.revision||identity.roomId!==this.assistantRoom())
+    throw new KTeamError('daily_reply_changed',409);
+  };
+  check();
+  const {item,verify}=await this.accessibleItem(input.itemId);
+  if(dailyQuickReply(item,text=>text,plan.config.timeZone)?.version!==reply.version||!this.sources.verifyReply||!this.sources.sendReply)
+   throw new KTeamError('daily_reply_changed',409);
+  const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
+  await this.sources.verifyReply(item,this.now(),plan.config.timeZone,signal);
+  await verify();
+  check();
+  if(dailyAttentionHandled(this.store,item))throw new KTeamError('daily_reply_changed',409);
+  signal.throwIfAborted();
+  return dispatchDailyReply(this.store,identity.roomId,reply,text,()=>this.sources.sendReply!(item,text,this.controller.signal));
  }
  async replyDraft(raw:unknown,botId:string,assertCurrent?:()=>void) {
   const {id}=this.parse(actionId.extend({allowModel:z.literal(true)}),raw);
@@ -518,7 +545,9 @@ export class AssistantDaily {
    receipts[id]={start,titleKey,status:'attempted'};
    this.store.setState(meetingReminderKey,receipts);
    try{
-    const messageId=await this.publishBrief({kind:'meeting-reminder',id,roomId,body,deadline:start,guard:assertEligible});
+    const card=dailyQuickReply(item,text=>core.redactSecrets(text).text,plan.config.timeZone)?dailyBriefCard({id,title:'会前提醒',items:[item],
+     timeZone:plan.config.timeZone,redact:text=>core.redactSecrets(text).text,evidence:new Map(),coverage:[]}):undefined;
+    const messageId=await this.publishBrief({kind:'meeting-reminder',id,roomId,body,...(card?{card}:{}),deadline:start,guard:assertEligible});
     receipts[id]={start,titleKey,status:'sent',messageId};
    }catch{
     receipts[id]={start,titleKey,status:'unconfirmed'};

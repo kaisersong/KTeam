@@ -7,6 +7,8 @@ import {readIntegrations, runtimeIntegrationRevision} from './integration-settin
 import {isYzjRecentGroups,isDailyDirectChats,recentDirectChatsId,yzjRecentGroupsId,recentGroupsLimit} from '../protocol/assistant-daily-types.js';
 import type {EnterpriseConnectors} from './enterprise-connectors.js';
 import type {MailConnectors} from './mail-connectors.js';
+import {invitationTimeRange,messageCalendarDate} from './assistant-calendar-context.js';
+import {replyIdValid} from './assistant-daily-replies.js';
 import {directMessageItems,messageAttention} from './assistant-message-attention.js';
 import {AssistantDailyEnterprise} from './assistant-daily-enterprise.js';
 
@@ -44,13 +46,13 @@ function urlFor(value:string,domains?:string[]) {
 }
 const yzjDomains=['yunzhijia.com','yunzhijia.cn','kdweibo.com','kdweibo.cn'];
 
-type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4};
+type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6};
 export type RecentGroupCursors=Record<string,RecentCursor>;
 type RecentSnapshot={items:DailyItem[];cursors:RecentGroupCursors};
 export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors};
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
-const recentMessageFields='{success:.success,data:{list:[(.data.list//.data.messages//.data.items//.data)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
+const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name}) else {} end),list:[(.data.list//.data.messages//.data.items//.data)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
 
 const mentionsUser=(entry:Record<string,unknown>,user:string)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
  .some(value=>Array.isArray(value)&&value.includes(user));
@@ -184,6 +186,7 @@ export class AssistantDailySources {
     if(!id||!sender||sender===identity.user||!Number.isFinite(stamp)||stamp<from||!direct&&!addressed)return [];
     const title=addressed?'有人在云之家 @了你':'收到云之家私聊消息';
     return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
+     replyTarget:{kind:direct?'direct':'group',id:source.id,name:field(conversation,'groupName','name')||source.label},
      messageAttention:messageAttention({content:entry.content??entry.text,group:source.label,stamp,addressed,direct},text=>core.redactSecrets(text).text)})];
    }),partial:true};
   }
@@ -200,16 +203,54 @@ export class AssistantDailySources {
    return [{entry,start,end,id,title}];
   }).sort((a,b)=>a.start-b.start);
   // A complete response from this CLI command only covers its visible event feed.
-  return {items:meetings.map(meeting=>{
-   const busy=(e:Record<string,unknown>)=>e.allDay!==true&&e.isAllDay!==true&&e.transparency!=='transparent';
+  const participants=new Map<string,Promise<string>>();
+  let activeIdentity:ReturnType<AssistantDailySources['yzjIdentity']>|undefined;
+  const busy=(e:Record<string,unknown>)=>e.allDay!==true&&e.isAllDay!==true&&e.transparency!=='transparent';
+  const items:DailyItem[]=[];
+  for(const meeting of meetings){
    const conflicts=busy(meeting.entry)?meetings.filter(other=>other.id!==meeting.id&&busy(other.entry)&&other.start<meeting.end&&meeting.start<other.end):[];
    const formatter=new Intl.DateTimeFormat('zh-CN',{timeZone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
    const range=formatter.formatRange(meeting.start,meeting.end);
-   return item(meeting.id,meeting.title,conflicts.length?range+' · 冲突 '+conflicts.map(other=>other.title).join('、'):range,now,{
+   let replyTarget:DailyItem['replyTarget'];
+   if(conflicts.length&&meeting.start>now){
+    const organizer=await this.meetingOrganizer(meeting.id,meeting.entry,participants,signal);
+    if(organizer){
+     activeIdentity??=this.yzjIdentity(signal);
+     const identity=await activeIdentity.catch(()=>undefined);
+     if(identity?.account===source.account&&identity.revision===source.revision&&identity.user!==organizer.id)replyTarget=organizer;
+    }
+   }
+   items.push(item(meeting.id,meeting.title,conflicts.length?range+' · 冲突 '+conflicts.map(other=>other.title).join('、'):range,now,{
     urgent:conflicts.length>0&&meeting.start<=now+2*3600000,
-    deadline:meeting.start,calendarEnd:meeting.end,calendarBusy:busy(meeting.entry), originalId:meeting.id, url:urlFor(field(meeting.entry,'webUrl','url'),yzjDomains),
-   });
-  }),partial:true};
+    ...(replyTarget?{replyTarget}:{}),deadline:meeting.start,calendarEnd:meeting.end,calendarBusy:busy(meeting.entry), originalId:meeting.id, url:urlFor(field(meeting.entry,'webUrl','url'),yzjDomains),
+   }));
+  }
+  return {items,partial:true};
+ }
+ private async meetingOrganizer(eventId:string,entry:Record<string,unknown>,contacts:Map<string,Promise<string>>,signal:AbortSignal):Promise<DailyItem['replyTarget']>{
+  let hosts=entry.meetOrganizers;
+  if(hosts===undefined&&replyIdValid(eventId)){
+   try{
+    const detail=object(await this.enterprise.dailyYzj(['calendar','event','get','--id',eventId],signal));
+    if(field(detail,'id','eventId')===eventId)hosts=detail.meetOrganizers;
+   }catch{return;}
+  }
+  if(!Array.isArray(hosts)||hosts.length!==1)return;
+  const host=object(hosts[0]),id=typeof hosts[0]==='string'?hosts[0]:field(host,'openid','openId');
+  if(!replyIdValid(id))return;
+  let name=field(host,'name','userName');
+  if(!name){
+   let lookup=contacts.get(id);
+   if(!lookup){
+    lookup=this.enterprise.dailyYzj(['contact','user','get','--open-id',id],signal).then(value=>{
+     const matches=rows(value,'list').filter(contact=>field(contact,'openId','openid','oId')===id);
+     return matches.length===1?field(matches[0]!,'name','userName'):'';
+    }).catch(()=>'');
+    contacts.set(id,lookup);
+   }
+   name=await lookup;
+  }
+  if(name)return {kind:'organizer',id,name};
  }
  private messagePage(groupId:string,signal:AbortSignal,bounded=false){
   return this.enterprise.dailyYzj(['im','message','list','--group-id',groupId,'--type','newest','--limit','20',...(bounded?['--jq',recentMessageFields]:[])],signal);
@@ -241,7 +282,7 @@ export class AssistantDailySources {
    const checked=await Promise.allSettled(targets.slice(index,index+4).map(async([groupId,{lastId,lastAt,name}])=>{
     const key=digest([source.account,groupId]);
     const cursor=previous?.cursors[key];
-    const triageVersion=direct?4:3;
+    const triageVersion=direct?6:5;
     if(Number.isFinite(lastAt)&&lastAt<cut)return {key,lastId,items:[]};
     if(lastId&&cursor?.lastId===lastId&&cursor.triageVersion===triageVersion){
      const ids=cursor.itemIds??(cursor.itemId?[cursor.itemId]:[]);
@@ -260,7 +301,7 @@ export class AssistantDailySources {
       return [{id,stamp,own:author===user,content:message.content??message.text,replyTo:field(message,'replyMsgId')}];
      });
      const items=directMessageItems(messages,name||'云之家单聊',source,id=>digest([key,id]),text=>core.redactSecrets(text).text);
-     return {key,lastId,items};
+     return {key,lastId,items:items.map(item=>name&&item.originalId?{...item,replyTarget:{kind:'direct' as const,id:groupId,name}}:item)};
     }
     const replied=new Set(page.filter(message=>messageAuthor(message)===user&&messageTime(message)<=now)
      .map(message=>field(message,'replyMsgId')).filter(Boolean));
@@ -281,6 +322,7 @@ export class AssistantDailySources {
     const item:DailyItem|undefined=latestId?{
      id:digest([key,latestId]),source,title:actionable?.attention.group??'一个近期群有消息待查看',
      detail:actionable?.attention.text??'本次可见 '+messages.length+' 条其他成员的消息。',
+     ...(actionable&&name?{originalId:actionable.id,replyTarget:{kind:'group' as const,id:groupId,name}}:{}),
      observedAt:messageTime(latest),messageAttention:actionable?.attention,
      urgent:messages.some(message=>mentionsUser(message,user)),
     }:undefined;
@@ -290,13 +332,49 @@ export class AssistantDailySources {
    for(const result of checked)if(result.status==='fulfilled'){
     checkedCount++;
     const {key,lastId,items:found}=result.value;
-    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:4}
-     :{lastId,itemId:found[0]?.id,triageVersion:3};
+    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:6}
+     :{lastId,itemId:found[0]?.id,triageVersion:5};
     items.push(...found);
    }
   }
   if(targets.length&&!checkedCount)throw new KTeamError('daily_source_unavailable',503);
   return {items,partial:true,recentCursors:cursors};
+ }
+ async verifyReply(item:DailyItem,now:number,timeZone:string,signal:AbortSignal){
+  const stale=()=>new KTeamError('daily_reply_changed',409);
+  const identity=await this.yzjIdentity(signal),target=item.replyTarget;
+  if(!target||!item.originalId||item.source.account!==identity.account||item.source.revision!==identity.revision)throw stale();
+  if(target.kind==='organizer'){
+   if(target.id===identity.user||!item.deadline||now>=item.deadline)throw stale();
+   const day=calendarWindow(new Date(item.deadline),timeZone).today;
+   const scan=await this.scan(item.source,now,now,timeZone,signal,undefined,day);
+   const current=scan.items.find(row=>row.id===item.id);
+   if(current?.replyTarget?.id!==target.id||current.replyTarget.name!==target.name||
+    current.title!==item.title||current.deadline!==item.deadline||current.calendarEnd!==item.calendarEnd||current.detail!==item.detail)throw stale();
+   return;
+  }
+  const attention=item.messageAttention;
+  if(!attention||now-attention.at>86400000)throw stale();
+  if(attention.kind==='invitation'){
+   const day=messageCalendarDate(attention.text,attention.at,timeZone,'invitation');
+   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
+   const end=invitationTimeRange(attention.text)?.end??'23:59';
+   if(day&&day+' '+end<clock)throw stale();
+  }
+  const page=await this.messagePage(target.id,signal,true);
+  const group=object(object(page).group),name=field(group,'groupName','name');
+  if((name&&name!==target.name)||(field(group,'groupId')&&field(group,'groupId')!==target.id))throw stale();
+  const messages=messageRows(page);
+  const original=messages.find(row=>field(row,'msgId','messageId','id')===item.originalId);
+  if(!original||!messageAuthor(original)||messageAuthor(original)===identity.user||messageTime(original)!==attention.at||
+   messages.some(row=>messageAuthor(row)===identity.user&&(field(row,'replyMsgId')===item.originalId||target.kind==='direct'&&messageTime(row)>attention.at)))throw stale();
+  const core=await sharedRuntime();
+  const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,direct:target.kind==='direct',
+   addressed:mentionsUser(original,identity.user),mentionPresent:mentionsSomeone(original)},text=>core.redactSecrets(text).text);
+  if(!current||current.text!==attention.text||current.kind!==attention.kind)throw stale();
+ }
+ async sendReply(item:DailyItem,text:string,signal:AbortSignal){
+  await this.enterprise.sendYzjReply(item.replyTarget!,item.originalId!,text,signal);
  }
  async original(item:DailyItem) {
   if(item.source.kind==='mail'&&item.originalId)return {mail:await this.mail.dailyRead(item.source.id,item.originalId)};

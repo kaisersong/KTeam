@@ -10,6 +10,7 @@ import {invitationCalendar,invitationCalendarPending,invitationDateQuestion,type
 import {transcriptExcerpt} from './assistant-message-attention.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
+import {dailyQuickReply} from './assistant-daily-replies.js';
 import {dailyAttentionId,rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
 import {invitationCardContent} from './assistant-invitation-card.js';
@@ -153,7 +154,8 @@ export function dailyBriefCard(input:{
    const title=transcriptExcerpt(item.title,redact,90);
    if(!title)return [];
    const detail=transcriptExcerpt(item.detail,redact,120);
-   brief.agenda.push({id:item.id,start:times.format(item.deadline!),
+   const reply=dailyQuickReply(item,redact,timeZone);
+   brief.agenda.push({id:item.id,...(reply?{reply}:{}),start:times.format(item.deadline!),
     ...(Number.isFinite(item.calendarEnd)?{end:times.format(item.calendarEnd!)}:{}),
     title,...(detail?{detail}:{}),conflict:detail?.includes('冲突')===true});
    return [[times.format(item.deadline!),title+(detail?.includes('冲突')?' · '+detail.slice(detail.indexOf('冲突')):'')]];
@@ -167,8 +169,9 @@ export function dailyBriefCard(input:{
    const safeGroup=group!=='原会话';
    const safe={...item,messageAttention:redacted};
    const attention=describeAttention(safe,times,evidence.get(item.id),value=>value);
-   brief.attention.push({id:dailyAttentionId(item),label:attention.label,title:group,
-    detail:attention.source+' · '+snippet,next:attention.followUp.map(value=>redact(value).slice(0,240)),
+   const reply=dailyQuickReply(item,redact,timeZone);
+   brief.attention.push({id:dailyAttentionId(item),...(reply?{reply}:{}),label:attention.label,title:group,
+    detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!value.startsWith('可选回复')&&!value.startsWith('回复草稿')).map(value=>redact(value).slice(0,240)),
     urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){
     const {at}=item.messageAttention;
@@ -197,6 +200,7 @@ export function dailyBriefCard(input:{
     if(singleKind==='invitation')sections[0]={kind:'heading',text:invitation.title,level:2};
     else sections.push({kind:'heading',text:'会议邀请 · '+invitation.title,level:3});
     sections.push(...invitation.sections);
+    if(singleKind==='invitation'&&reply)sections.push({kind:'text',content:'原消息 · '+snippet});
     if(safeGroup)invitationDrafts.add(invitation.draft);
     hasInvitation=true;
     continue;

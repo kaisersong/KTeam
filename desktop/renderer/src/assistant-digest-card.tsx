@@ -3,6 +3,7 @@ import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,R
 import type {AssistantDailyCard,DailyAttentionState,DailyCardAttentionItem} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {api} from './api';
+import {AssistantQuickReply} from './assistant-quick-reply';
 import {Markdown} from './Markdown';
 
 type Props={messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
@@ -47,7 +48,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
  };
  const rich=brief&&!label;
  return <section className={'assistant-digest-card'+(label?' assistant-digest-card--schedule':'')+(invitation?' assistant-digest-card--invitation':'')+(rich?' assistant-digest-card--brief':'')} aria-label={label??'小 K 简报'}>
-  {label&&<header><Icon size={16} aria-hidden="true"/>{label}{invitation&&<span className="assistant-invitation-status">参会待确认</span>}</header>}
+  {label&&<header><Icon size={16} aria-hidden="true"/>{label}{invitation&&!attention.some(row=>row.reply)&&<span className="assistant-invitation-status">参会待确认</span>}</header>}
   {rich?<div className="brief-body">
    <h3>{brief.title}</h3>
    {(brief.agenda.length>0||attention.length>0)&&<div className="brief-counts">
@@ -59,14 +60,14 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
    {brief.agenda.length>0&&<section className="brief-section">
     <h4>日程安排</h4>
     <ol className="brief-agenda">
-     {brief.agenda.map(row=><li key={row.id}><details>
+     {brief.agenda.map(row=><li key={row.id}><details open={row.reply?true:undefined}>
       <summary><span className="brief-time">{row.start}</span><strong>{row.title}</strong>
        {row.conflict&&<span className="brief-warning">有冲突</span>}<ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
       </summary>
       <div className="brief-agenda-detail">{row.end&&<p>{row.start} 至 {row.end}</p>}{row.detail&&<p>{row.detail}</p>}
        {!row.end&&!row.detail&&<p>开始时间 {row.start}</p>}
       </div>
-     </details></li>)}
+     </details>{row.reply&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>}</li>)}
     </ol>
    </section>}
    {attention.length>0&&<section className="brief-section">
@@ -75,13 +76,14 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
      {attention.map(row=>{
       const handled=stateFor(row).handled;
       return <li key={row.id} className={handled?'brief-attention--done':''}>
-       <details>
+       <details open={row.reply&&!handled?true:undefined}>
         <summary><span className={row.urgent&&!handled?'brief-warning':'brief-status'}>{handled?'已处理':row.label}</span>
          <strong>{row.title}</strong><ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
         </summary>
         <div className="brief-item-detail"><p>{row.detail}</p>{row.next.map((value,index)=><p key={index}>{value}</p>)}</div>
        </details>
        {reviewButton(row)}
+       {row.reply&&(!handled||row.reply.receipt)&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>}
       </li>;
      })}
     </ul>
@@ -93,6 +95,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
    {brief.coverage.length>0&&<p className="brief-coverage">{brief.coverage.join(' · ')}</p>}
   </div>:<A2uiArtifactRenderer artifactContent={card.content} artifactRef={{key:card.artifactId,artifactId:card.artifactId}}
    fallback={<Markdown text={text}/>}/>}
+  {!rich&&attention.map(row=>row.reply&&(!stateFor(row).handled||row.reply.receipt)&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
   <footer>
    {card.calendarCheckDraft
     ? <button type="button" className="secondary assistant-card-action" onClick={onDraft}><CalendarSearch size={15} aria-hidden="true"/>{card.confirmMeetingDate?'确认会议日期':invitation?'核对我的日程':'准备日历核对'}<ArrowRight size={14} aria-hidden="true"/></button>

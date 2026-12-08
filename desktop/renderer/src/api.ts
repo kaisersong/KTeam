@@ -12,7 +12,7 @@ export interface Bot {isAssistant?:boolean;id:string;name:string;binding?:{model
 export interface CodexGrantView {supported:boolean;grant:{path:string|null;revision:number}}
 export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
-import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState} from '../../../src/protocol/assistant-daily-card';
+import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState,DailyReplyAction,DailyReplyReceipt} from '../../../src/protocol/assistant-daily-card';
 export interface Message {inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 export interface KTeamAPI {
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
@@ -51,6 +51,7 @@ export interface KTeamAPI {
  dailyWorkNews(input:{topic:string}):Promise<any>;
  snoozeDailyWork(input:{id:string}):Promise<any>;
  dailyWorkReplyDraft(input:{id:string;allowModel:true}):Promise<{text:string}>;
+ sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
  setDailyAttention(input:DailyAttentionAction):Promise<{state:DailyAttentionState;conflict?:boolean}>;
  dailyWorkOriginal(input:{id:string}):Promise<any>;
  assistantWorkbench():Promise<any>;locateAttention(input:{id:string;expectedRevision:number;expectedHash?:string}):Promise<any>;

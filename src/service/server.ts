@@ -451,6 +451,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/send-reply')return send(res,200,await dailyWork.sendCardReply(await body(req),automation.assistant.identity()!));
           if(action==='/attention'){
             const input=await body(req);
             await automation.assistant.verifyDailyScope();

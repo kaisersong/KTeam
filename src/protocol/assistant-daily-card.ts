@@ -1,7 +1,10 @@
 export type DailyAttentionState={handled:boolean;revision:number};
 export type DailyAttentionAction={messageId:string;itemId:string;handled:boolean;expectedRevision:number};
-export type DailyCardAgendaItem={id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
-export type DailyCardAttentionItem={id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
+export type DailyReplyAction={messageId:string;itemId:string;choice:number};
+export type DailyReplyReceipt={status:'sent'|'unconfirmed';text:string};
+export type DailyQuickReply={itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt};
+export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
+export type DailyCardAttentionItem={reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
 export type DailyBriefSurface={
  title:string;
  agenda:DailyCardAgendaItem[];

@@ -68,6 +68,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  dailyWorkNews:(input:unknown)=>call('/v1/assistant/daily/news',input),
  snoozeDailyWork:(input:unknown)=>call('/v1/assistant/daily/snooze',input),
  dailyWorkReplyDraft:(input:unknown)=>call('/v1/assistant/daily/reply-draft',input),
+ sendDailyReply:(input:unknown)=>call('/v1/assistant/daily/send-reply',input),
  setDailyAttention:(input:unknown)=>call('/v1/assistant/daily/attention',input),
  dailyWorkOriginal:(input:unknown)=>call('/v1/assistant/daily/original',input),
  assistantWorkbench:()=>call('/v1/assistant/workbench'),locateAttention:(input:unknown)=>call('/v1/assistant/workbench/locate',input),

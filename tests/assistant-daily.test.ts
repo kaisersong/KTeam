@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {dailyQuickReply,dispatchDailyReply} from '../src/service/assistant-daily-replies.js';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
 import {invitationContext} from '../src/service/assistant-calendar-context.js';
 import {yzjRecentGroupsId} from '../src/protocol/assistant-daily-types.js';
@@ -628,4 +629,29 @@ for(const scenario of invitationDates)test('meeting invitation '+scenario.name,a
   }
   assert.doesNotMatch(body,/确认参加/);
  }finally{await daily.close();store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('two published suggestions for the same incoming message share one durable send across cards',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-reply-claim-')),first=new TeamStore(root),second=new TeamStore(root);
+ try{
+  const at=Date.now(),source:DailySource={kind:'yzj-message',id:'recent-groups-30',account:'one',revision:'1',label:'近期群聊'};
+  const item:DailyItem={source,id:'first-item',title:'项目组',detail:'请确认收到',urgent:true,observedAt:at,originalId:'incoming',
+   messageAttention:{kind:'decision',group:'项目组',at,text:'请确认收到这份通知。'},replyTarget:{kind:'group',id:'source-group',name:'项目组'}};
+  const suggest=(row:DailyItem)=>dailyQuickReply(row,text=>text,'UTC');
+  assert.equal(suggest({...item,replyTarget:undefined}),undefined);
+  assert.equal(suggest({...item,source:mail}),undefined);
+  assert.equal(suggest({...item,replyTarget:{kind:'group',id:'--other',name:'项目组'}}),undefined);
+  const reply=suggest(item)!,later=suggest({...item,id:'other-item',source:{...source,id:'source-group'}})!;
+  assert.equal(reply.choices[0],'收到，谢谢通知。');
+  assert.equal(reply.key,later.key);
+  assert.notEqual(reply.key,suggest({...item,source:{...source,account:'two'}})?.key);
+  let release!:()=>void,count=0;
+  const started=dispatchDailyReply(first,'private-room',reply,reply.choices[0]!,async()=>{count++;await new Promise<void>(done=>{release=done});});
+  const concurrent=await dispatchDailyReply(second,'private-room',later,later.choices[1]!,async()=>{count++;});
+  assert.deepEqual(concurrent,{status:'unconfirmed',text:reply.choices[0]});
+  release();
+  assert.deepEqual(await started,{status:'sent',text:reply.choices[0]});
+  assert.equal(count,1);
+ }finally{first.close();second.close();rmSync(root,{recursive:true,force:true});}
 });

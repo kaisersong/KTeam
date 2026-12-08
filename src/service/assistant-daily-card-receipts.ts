@@ -1,10 +1,11 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import type {AssistantDailyCard,DailyAttentionState} from '../protocol/assistant-daily-card.js';
+import type {AssistantDailyCard,DailyAttentionState,DailyReplyAction,DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import type {TeamStore} from './team-store.js';
+import {dailyReplyReceipt} from './assistant-daily-replies.js';
 import {upgradeInvitationCard} from './assistant-invitation-card.js';
 
 const key=(messageId:string)=>'assistant-daily-card:'+messageId;
@@ -46,6 +47,16 @@ export function setAssistantDailyAttention(store:TeamStore,identity:{roomId:stri
 
 type Receipt={roomId:string;botId:string;taskRef:string;bodyHash:string;card:AssistantDailyCard};
 
+export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botId:string},input:DailyReplyAction){
+ const receipt=store.state<Receipt>(key(input.messageId));
+ if(receipt?.roomId!==identity.roomId||receipt.botId!==identity.botId)throw new KTeamError('daily_reply_changed',409);
+ const brief=receipt.card.brief;
+ const reply=brief&&[...brief.attention,...brief.agenda].find(row=>row.reply?.itemId===input.itemId)?.reply;
+ const text=reply?.choices[input.choice];
+ if(!reply||!text)throw new KTeamError('daily_reply_changed',409);
+ return {reply,text};
+}
+
 export function rememberAssistantDailyCard(store:TeamStore,messageId:string,roomId:string,botId:string,taskRef:string,body:string,card:AssistantDailyCard){
  const receipt:Receipt={roomId,botId,taskRef,bodyHash:bodyHash(body),card};
  store.stateOnce(key(messageId),receipt);
@@ -57,8 +68,13 @@ export function assistantDailyCardForMessage(store:TeamStore,message:any):Assist
  if(receipt&&receipt.roomId===message.roomId&&receipt.botId===message.sender.logicalAgentId
   &&receipt.taskRef===message.sourceRef.taskRef&&receipt.bodyHash===bodyHash(message.text)){
   const card=upgradeInvitationCard(receipt.card,Date.parse(message.createdAt))??receipt.card;
+  const withReply=<T extends {reply?:DailyQuickReply}>(item:T):T=>{
+   const state=item.reply&&dailyReplyReceipt(store,receipt.roomId,item.reply);
+   return state?{...item,reply:{...item.reply,receipt:state}}:item;
+  };
   return card.brief?{...card,brief:{...card.brief,
-   attention:card.brief.attention.map(item=>({...item,state:attentionState(store,item.id)})),
+   agenda:card.brief.agenda.map(withReply),
+   attention:card.brief.attention.map(item=>({...withReply(item),state:attentionState(store,item.id)})),
   }}:card;
  }
 }

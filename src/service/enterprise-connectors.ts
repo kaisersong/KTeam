@@ -9,6 +9,7 @@ import {ensureBundledYzjCli,getYzjCliLaunchArgs,configureBundledYzjCli} from '..
 import {getConfigDir} from '../runtime/connector-paths.js';
 import {connectorCommand} from '../runtime/connector-command.js';
 import {record,fields,KTeamError} from '../errors.js';
+import type {DailyReplyTarget} from '../protocol/assistant-daily-types.js';
 import type {EnterpriseCliProvider} from '../protocol/enterprise-cli.js';
 const working=new Set(['installing','checking','opening','waiting','cancelling','stopPending']);
 export class EnterpriseConnectors{
@@ -53,14 +54,23 @@ export class EnterpriseConnectors{
   }).catch(()=>undefined);
  }
  dailyYzjConnectedAt(orgId:string,openId:string){return this.cloud.connectedAt(orgId,openId);}
- async dailyYzj(args:readonly string[],signal?:AbortSignal){
+ private async yzjResult(args:readonly string[],signal?:AbortSignal){
   const binary=this.seed();
   const result=await connectorCommand(binary,[...args],signal);
   if(args[0]==='whoami'&&result.code!==0&&yzjLoginRequired(result.code,result.stderr))throw new KTeamError('yzj_login_required',403);
   if(result.code!==0)throw new KTeamError('daily_source_unavailable',503);
   const envelope=JSON.parse(result.stdout);
-  if(envelope?.success!==true||typeof envelope.data!=='object'||envelope.data===null)throw new KTeamError('daily_source_unavailable',503);
+  if(envelope?.success!==true)throw new KTeamError('daily_source_unavailable',503);
   return envelope.data as unknown;
+ }
+ async dailyYzj(args:readonly string[],signal?:AbortSignal):Promise<unknown>{
+  const data=await this.yzjResult(args,signal);
+  if(typeof data!=='object'||data===null)throw new KTeamError('daily_source_unavailable',503);
+  return data;
+ }
+ async sendYzjReply(target:DailyReplyTarget,originalId:string,text:string,signal:AbortSignal){
+  const destination=target.kind==='organizer'?['--to-open-id',target.id]:['--group-id',target.id,'--reply-msg-id',originalId];
+  await this.yzjResult(['im','message','send',...destination,'--msg-type','text','--content',text],signal);
  }
  async dailyEnterpriseIdentity(provider:EnterpriseCliProvider,signal?:AbortSignal){
   return this.enterprise.get(provider)?.dailyIdentity(signal);
