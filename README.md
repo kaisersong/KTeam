@@ -30,53 +30,29 @@ Reference: **[AIMP Design Specification v3.2](spec/aimp/aimp-design-spec-v3.2.md
 
 ## Capabilities
 
-### Connectors
+Boundaries in three buckets: **shipped / limited / explicitly out**. Undelivered items are never listed as supported.
 
-| Category | Supported | Notes |
-|---|---|---|
-| Mail | Gmail, Outlook, QQ Mail, NetEase 163, other IMAP/SMTP | Read-only queries and human-approved send; Gmail/Outlook via OAuth; QQ/163/IMAP via auth codes |
-| Enterprise IM | Yunzhijia, WeCom, DingTalk, Feishu | Install/login enterprise CLIs; managed per connector |
-| Source control | GitHub | OAuth + repo read/write; **Connect stays unavailable until the official Client ID is configured** |
-| Messaging | Telegram Bot | Connect your own bot for in-session send/receive |
-| Local knowledge | Obsidian | Authorize a local vault, then read/write by grant |
-| Mac personal data | Calendar, Reminders, Places | Apple silicon macOS only; writes need desktop review |
+### Shipped
 
-**Not delivered as full connectors:** WhatsApp, iMessage, local Mail/Notes apps.
+| Category | Contents |
+|---|---|
+| Collaboration | Multi-bot group chat / DMs, AIMP discussion and approval cards, dispatch and delivery, desktop drafts, status board (manual refresh), phone pairing for shared session/approval flows |
+| Local agents | Built-in, xiaok CLI, Codex, Kimi, ZCode, Antigravity, Grok Build, CodeBuddy (discover → bind only after login and a real call succeed) |
+| Connectors | Mail: Gmail, Outlook, QQ, NetEase 163, other IMAP/SMTP; enterprise IM: Yunzhijia, WeCom, DingTalk, Feishu; Telegram Bot; Obsidian vault; Mac calendar / reminders / places (Apple silicon) |
+| Tools | Web search and read, skills, plugins, MCP |
+| CUA (computer use) | After the computer-use driver is installed, operate the local UI inside authorized windows; tools page shows driver version and updates; task-scoped grants or long-lived member grants after signature checks (revocable) |
 
-### Tools and CUA (computer use)
+### Limited
 
-Tool management exposes five tabs:
+- **Approval boundary:** Outbound, dangerous writes, and out-of-scope paths still need approval and cannot be bypassed by voice or any other channel; ordinary files inside the default KTeamSpace can skip repeat confirms.
+- **GitHub Connect:** Unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID.
+- **Local agents:** Depend on each CLI’s protocol and login state; Windows discovery uses native executables and npm shim paths.
+- **Pilots and status board:** Staged-delivery pilot is room-gated; status board has no scheduled refresh, unattended commands, separate mobile home, or “ready for your review” queue.
+- **Platforms:** macOS is Apple silicon only; Windows packages are unsigned for now.
 
-- **Web search and read** — search and fetch pages under approval and scope rules
-- **Computer use (CUA)** — after the computer-use driver is installed and enabled, operate the local UI inside authorized windows; the tools page shows the installed driver version and available updates; apps can be granted for the current task or, after signature checks, as long-lived member grants (revocable in Settings)
-- **Skills** — install, enable, and manage skills
-- **Plugins** — declarative plugins and draft commands ([plugin manifest](spec/plugins.md))
-- **MCP servers** — configure and toggle MCP alongside plugins and skills
+### Explicitly out (this release and near term)
 
-Outbound, dangerous, and out-of-scope writes still need approval; read-only queries and ordinary file work in agreed scopes can skip repeat confirms (see release notes).
-
-### Local agents
-
-One entry discovers and binds installed local runtimes (only after login and a real call succeed):
-
-- KTeam built-in
-- xiaok CLI
-- Codex
-- Kimi
-- ZCode
-- Antigravity
-- Grok Build
-- CodeBuddy
-
-Availability depends on each CLI’s protocol and login state. Windows discovery uses native executables and npm shim paths.
-
-### Collaboration core
-
-- Long-lived bots with per-member role, initiative, and model
-- Group discussion, dispatch, delivery, and acceptance; DMs and team recipes
-- Approval modes (including saved rules), authorization management, work records, and artifact preview
-- Desktop and paired phone share selected session and approval flows
-- On macOS, closing the window can leave background work running; on Windows, closing the window quits KTeam
+Cloud desktops, a public skill marketplace, scheduled shell jobs, unofficial WhatsApp / iMessage, full local Mail / Notes connectors, and a chart library.
 
 ---
 
