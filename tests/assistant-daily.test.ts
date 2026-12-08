@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {dailyQuickReply,dispatchDailyReply} from '../src/service/assistant-daily-replies.js';
-import {applyDailyCardUpdates,completedAttentionLabel,type DailyCardAttentionItem} from '../src/protocol/assistant-daily-card.js';
+import {applyDailyCardUpdates,completedAttentionLabel,completedReminderPreview,type DailyCardAttentionItem} from '../src/protocol/assistant-daily-card.js';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
 import {invitationContext} from '../src/service/assistant-calendar-context.js';
 import {yzjRecentGroupsId} from '../src/protocol/assistant-daily-types.js';
@@ -25,6 +25,17 @@ test('confirmed replies and manual reviews resolve only their own attention rows
  const undone=applyDailyCardUpdates(first,{attentionStates:{three:{handled:false,revision:2}}});
  assert.deepEqual(undone[0]!.assistantDailyCard.brief.attention.map(completedAttentionLabel),['已回复',undefined,undefined]);
  assert.equal(applyDailyCardUpdates(undone,{attentionStates:{three:{handled:true,revision:1}},replyReceipts:{one:{status:'unconfirmed',text:'周五见。'}}}),undone);
+});
+
+test('collapsed reminders pair a published message excerpt only with its own confirmed wording',()=>{
+ const first:DailyCardAttentionItem={id:'one',title:'测试甲',detail:'材料 · 附件 · 版本三',label:'待回复',next:[],urgent:false,state:{handled:true,revision:1}};
+ const second:DailyCardAttentionItem={...first,id:'two',title:'测试乙',expandable:true,detail:'云之家单聊 · 12/8 20:24 · 周五可以评审吗？',
+  reply:{itemId:'two',key:'two',version:'1',recipient:'测试乙',choices:['草拟中的建议'],receipt:{status:'sent',text:'可以。\\n下午见。'}}};
+ assert.deepEqual(completedReminderPreview([first]),{contact:first.title,message:first.detail,reply:undefined});
+ assert.deepEqual(completedReminderPreview([first,second]),{contact:second.title,message:'周五可以评审吗？…',reply:'可以。\\n下午见。'});
+ const uncertain={...second,reply:{...second.reply!,receipt:{status:'unconfirmed' as const,text:'未核实'}}};
+ assert.equal(completedReminderPreview([uncertain])?.reply,undefined);
+ assert.equal(completedReminderPreview([]),undefined);
 });
 
 test('an abbreviated invitation excludes only an unambiguous calendar match',()=>{

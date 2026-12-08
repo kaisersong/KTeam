@@ -412,7 +412,7 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .from-bot .message-text:has(>.assistant-digest-card--brief),.from-bot .message-text:has(>.assistant-digest-card--schedule){padding:0;border:0;background:transparent}
 .assistant-digest-card--brief{width:100%;box-sizing:border-box;padding:clamp(12px,3vw,20px)}
 .assistant-digest-card footer{gap:8px;flex-wrap:wrap}
-.completed-reminder{width:fit-content;max-width:100%;box-sizing:border-box;padding:2px 6px;border-radius:9px}
+.completed-reminder{width:fit-content;max-width:min(620px,100%);box-sizing:border-box;padding:2px 6px;border-radius:9px}
 .completed-reminder-heading{display:flex;align-items:center;gap:8px}
 .completed-reminder-toggle{display:flex;align-items:center;gap:6px;min-width:0;min-height:32px;padding:4px 6px;color:var(--text-secondary);font-size:13px;text-align:start}
 .completed-reminder-toggle:hover{color:var(--text-primary)}
@@ -421,6 +421,9 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .completed-reminder-toggle strong{color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .completed-reminder-toggle[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
 .completed-reminder-heading .brief-review{margin:0}
+.completed-reminder-preview{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;align-items:baseline;margin:0 6px 6px;font-size:13px;line-height:1.5}
+.completed-reminder-preview dt{color:var(--text-secondary);font-size:12px;white-space:nowrap}
+.completed-reminder-preview dd{margin:0;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .completed-reminder-detail{min-width:0;width:100%}
 .completed-reminder .brief-section:first-child{margin-top:0}
 .completed-reminder:has(.completed-reminder-toggle[aria-expanded=true]){width:min(620px,100%)}

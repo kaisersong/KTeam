@@ -1,7 +1,7 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
 import type {AssistantDailyCard,DailyReplyReceipt,DailyCardUpdates,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
-import {completedAttentionLabel,isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
+import {completedAttentionLabel,completedReminderPreview,dailyMessageHeader,isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {api} from './api';
 import {AssistantQuickReply} from './assistant-quick-reply';
@@ -24,7 +24,7 @@ function CardMessageText({messageId,row,preview=true}:{messageId:string;row:Dail
   return ()=>{current=false;};
  },[expanded,attempt,messageId,row.id]);
  const reset=()=>{setOriginal(undefined);setFailed(false);};
- const prefix=row.detail.match(/^.*? · .*? · /u)?.[0]??'';
+ const prefix=dailyMessageHeader(row.detail);
  return <div className="brief-message">
   {preview&&!(expanded&&original)&&<p>{row.detail}{row.expandable?'…':''}</p>}
   {row.expandable&&<>
@@ -39,8 +39,9 @@ function CardMessageText({messageId,row,preview=true}:{messageId:string;row:Dail
  </div>;
 }
 
-function CompletedReminder({status,subject,undo,error,children}:{status:string;subject:string;undo?:ReactNode;error:string;children:ReactNode}){
+function CompletedReminder({status,subject,rows,undo,error,children}:{status:string;subject:string;rows:DailyCardAttentionItem[];undo?:ReactNode;error:string;children:ReactNode}){
  const [open,setOpen]=useState(false);
+ const preview=completedReminderPreview(rows);
  const id=useId();
  return <section className="assistant-digest-card completed-reminder" aria-label="已完成的提醒">
   <div className="completed-reminder-heading">
@@ -49,6 +50,10 @@ function CompletedReminder({status,subject,undo,error,children}:{status:string;s
    </button>
    {undo}
   </div>
+  {!open&&preview&&(preview.message||preview.reply)&&<dl className="completed-reminder-preview">
+   {preview.message&&<><dt>原消息</dt><dd>{rows.length>1&&preview.contact+'：'}{preview.message}</dd></>}
+   {preview.reply&&<><dt>我回复</dt><dd>{preview.reply}</dd></>}
+  </dl>}
   {error&&<p role="alert" className="flow-error">{error}</p>}
   <div id={id} hidden={!open}>{open&&children}</div>
  </section>;
@@ -180,6 +185,6 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onUpdate
  if(!complete)return detail;
  const single=attention.length===1?attention[0]:undefined;
  const status=single?completedAttentionLabel(single)!:attention.every(row=>row.reply?.receipt?.status==='sent')?'已回复':'已处理';
- return <CompletedReminder status={status} subject={single?.title??attention.length+' 项'} error={error}
+ return <CompletedReminder status={status} rows={attention} subject={single?.title??attention.length+' 项'} error={error}
   undo={single?.state.handled?reviewButton(single):undefined}>{detail}</CompletedReminder>;
 }

@@ -14,6 +14,19 @@ export type DailyReplyAddress={key:string;account:string;name:string;revision:nu
 export type DailyQuickReply={address?:DailyReplyAddress;itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt};
 export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
 export type DailyCardAttentionItem={expandable?:boolean;reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
+export function dailyMessageHeader(detail:string){
+ return detail.match(/^[^·\r\n]+ · (?:\d{4}\/)?\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2} · /u)?.[0]??'';
+}
+export function attentionMessageExcerpt(row:DailyCardAttentionItem){
+ const text=row.detail.slice(dailyMessageHeader(row.detail).length).trim();
+ return text&&row.expandable&&!text.endsWith('…')?text+'…':text;
+}
+export function completedReminderPreview(rows:readonly DailyCardAttentionItem[]){
+ const row=rows.find(item=>item.reply?.receipt?.status==='sent')??rows[0];
+ if(!row)return;
+ const receipt=row.reply?.receipt;
+ return {contact:row.title,message:attentionMessageExcerpt(row),reply:receipt?.status==='sent'?receipt.text:undefined};
+}
 export function completedAttentionLabel(row:DailyCardAttentionItem){
  if(row.reply?.receipt?.status==='sent')return '已回复';
  if(row.state.handled)return '已处理';

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {AssistantDailyCard,DailyAttentionState,DailyReplyAction,DailyQuickReply} from '../protocol/assistant-daily-card.js';
-import {isDailyReplyHint,needsDailyReplyTarget} from '../protocol/assistant-daily-card.js';
+import {attentionMessageExcerpt,isDailyReplyHint,needsDailyReplyTarget} from '../protocol/assistant-daily-card.js';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
@@ -154,11 +154,30 @@ export function rememberAssistantDailyCard(store:TeamStore,messageId:string,room
  store.stateOnce(key(messageId),receipt);
 }
 
-export function assistantDailyCardForMessage(store:TeamStore,message:any):AssistantDailyCard|undefined{
+function verifiedCardReceipt(store:TeamStore,message:any){
  if(message.sender?.kind!=='agent'||message.sourceRef?.kind!=='aimp_reply'||typeof message.text!=='string'||typeof message.messageId!=='string')return;
  const receipt=store.state<Receipt>(key(message.messageId));
  if(receipt&&receipt.roomId===message.roomId&&receipt.botId===message.sender.logicalAgentId
-  &&receipt.taskRef===message.sourceRef.taskRef&&receipt.bodyHash===bodyHash(message.text)){
+  &&receipt.taskRef===message.sourceRef.taskRef&&receipt.bodyHash===bodyHash(message.text))return receipt;
+}
+
+export function dailySidebarPreview(store:TeamStore,message:Record<string,unknown>){
+ const brief=verifiedCardReceipt(store,message)?.card.brief;
+ const attention=brief?.attention[0];
+ if(attention)return [attention.title,attentionMessageExcerpt(attention)].filter(Boolean).join('：');
+ const agenda=brief?.agenda[0];
+ if(agenda)return [agenda.start,agenda.title].filter(Boolean).join(' ');
+ if(brief?.notes[0])return brief.notes[0].title;
+ // Older notices can contain only the published Markdown body.
+ if(typeof message.threadId!=='string'||!/^assistant-daily-[a-f0-9]{24}$/u.test(message.threadId)||
+    (message.sender as any)?.kind!=='agent'||(message.sourceRef as any)?.kind!=='aimp_reply'||typeof message.text!=='string')return;
+ const entry=/^\*\*消息里需要关注的事项\*\*\n+\*\*(?:对方找我 · |我催办 · )?[^·\n]+ · (.+?)\*\*\n+[^\n]+\n+消息要点「([^\n]*)」(?:\n|$)/u.exec(message.text);
+ if(entry)return (entry[1]+'：'+entry[2]).replace(/\\([\\\x60*_{}\[\]()#!|~])/gu,'$1');
+}
+
+export function assistantDailyCardForMessage(store:TeamStore,message:any):AssistantDailyCard|undefined{
+ const receipt=verifiedCardReceipt(store,message);
+ if(receipt){
   const card=upgradeInvitationCard(receipt.card,Date.parse(message.createdAt))??receipt.card;
   const withReply=<T extends {reply?:DailyQuickReply}>(item:T):T=>{
    if(!item.reply)return item;

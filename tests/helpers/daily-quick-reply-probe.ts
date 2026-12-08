@@ -1,4 +1,4 @@
-import {applyDailyCardUpdates,completedAttentionLabel} from '../../src/protocol/assistant-daily-card.js';
+import {applyDailyCardUpdates,attentionMessageExcerpt,completedAttentionLabel} from '../../src/protocol/assistant-daily-card.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -7,7 +7,7 @@ import {dispatchDesktop,type createDesktopAPI} from '../../desktop/semantic-api.
 import {dailySourceKey,defaultDaily,type DailySource} from '../../src/protocol/assistant-daily.js';
 import {recentDirectChatsId,yzjRecentGroupsId} from '../../src/protocol/assistant-daily-types.js';
 import {dailyAttentionHandled} from '../../src/service/assistant-daily-card-receipts.js';
-import {dailyBriefCard,type BriefDelivery} from '../../src/service/assistant-daily-delivery.js';
+import {dailyBriefCard,dailyMessageNotice,type BriefDelivery} from '../../src/service/assistant-daily-delivery.js';
 import {AssistantDailySources} from '../../src/service/assistant-daily-sources.js';
 import {EnterpriseConnectors} from '../../src/service/enterprise-connectors.js';
 import {MailConnectors} from '../../src/service/mail-connectors.js';
@@ -244,6 +244,10 @@ console.log(JSON.stringify({success:true,data}));
   const groupId=groupCard.action.messageId;
   const groupView=async()=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===groupId).assistantDailyCard;
   const view=await groupView();
+  const lastInSidebar=async()=>(await api.teams()).rooms.find((r:any)=>r.roomId===roomId).lastMessage;
+  const sidebar=await lastInSidebar();
+  assert.equal(sidebar.messageId,groupId);
+  assert.equal(sidebar.text,view.brief.attention[0].title+'：'+attentionMessageExcerpt(view.brief.attention[0]));
   const fullAction={messageId:groupId,itemId:view.brief.attention[0].id};
   const readFull=()=>api.dailyWorkOriginal(fullAction);
   assert.equal(view.brief.attention[0].expandable,true);
@@ -273,6 +277,12 @@ console.log(JSON.stringify({success:true,data}));
   assert.equal((await send(groupCard.action)).status,'sent');
   assert.deepEqual(sent()[4],['im','message','send','--group-id','group-chat','--reply-msg-id','group-original','--msg-type','text','--content',groupCard.reply.choices[0]]);
   assert.equal(sent().length,5);
+  const plain='[图片] 版本二 · 还请确认。';
+  const legacyBody=dailyMessageNotice([{...groupCard.item,messageAttention:{...groupCard.item.messageAttention!,text:plain}}],'UTC')!;
+  const bodyId=await publish({id:'assistant-daily-message-'+hash('legacy-sidebar'),roomId,body:legacyBody,deadline:Date.now()+60000,guard:async()=>{}});
+  const legacySidebar=await lastInSidebar();
+  assert.equal(legacySidebar.messageId,bodyId);
+  assert.equal(legacySidebar.text,groupCard.item.messageAttention!.group+'：'+plain);
   return {event:event.action,chat:later.action,original:chat.action,legacy,edit:editAction,next:next.action,count:()=>sent().length};
  }finally{await enterprise.close();}
 }

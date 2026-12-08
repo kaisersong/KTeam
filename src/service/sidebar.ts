@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {Upstreams} from '../adapters/upstream.js';
 import {TeamStore} from './team-store.js';
-import {CollaborationService} from './collaboration.js';
+import {projectMessage,visibleRoomPage} from './collaboration.js';
+import {dailySidebarPreview} from './assistant-daily-card-receipts.js';
 
 type SidebarState={revision:number;pinnedAt:string|null;manualUnread:boolean;readThrough:number};
 /** Personal presentation state only; rooms and message content remain broker-owned. */
@@ -21,8 +22,11 @@ export class ConversationSidebar{
  async preview(roomId:string){
   let before:number|undefined;
   for(let page=0;page<10;page++){
-   const result=await new CollaborationService(this.upstream).messages(roomId,0,100,before,true),last=result.messages.at(-1);
-   if(last)return {messageId:last.messageId,roomSequence:last.roomSequence,text:String(messagePreviewText(last)).replace(/\s+/g,' ').slice(0,240),sender:last.sender,createdAt:last.createdAt};
+   const result=await visibleRoomPage(this.upstream,roomId,0,100,before,true),last=result.messages.at(-1);
+   if(last){
+    const preview=this.store.settings(roomId)?.kind==='assistant'?dailySidebarPreview(this.store,last):undefined;
+    return {messageId:last.messageId,roomSequence:last.roomSequence,text:String(preview??messagePreviewText(projectMessage(last))).replace(/\s+/g,' ').slice(0,240),sender:last.sender,createdAt:last.createdAt};
+   }
    if(!result.hasMoreBefore||!result.previousSequence||result.previousSequence===before)break;
    before=result.previousSequence;
   }
