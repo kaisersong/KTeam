@@ -591,7 +591,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const source=(await upstream.conversationMessage(roomId,job.originId)).message as any;
         if(source?.sender?.kind!=='user'||source.sender.userId!=='user.local'||typeof source.text!=='string')throw new KTeamError('codex_workspace_approval_invalid',409);
         const envelope=validateL0({aimp:'1.0',id,room_id:roomId,thread_id:source.threadId,from:LOCAL_HUMAN,to:[],mentions:['agent://kteam.local/'+proposal.botId],
-          ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',reply_to:source.messageId,body:source.text});
+          ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',
+          reply_to:source.messageId,body:'同意在独立 Git 工作区执行这项任务。'});
         const existing=teamStore.operation('codex-dispatch:'+id);
         if(existing){
           if(existing.workspace?.approvedJobId!==jobId)throw new KTeamError('codex_dispatch_conflict',409);
@@ -604,7 +605,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(!sourceWorkspace||sourceWorkspace!==proposal.source)throw new KTeamError('codex_workspace_approval_invalid',409);
         if(teamStore.operation('codex-workspace-approval:'+jobId))throw new KTeamError('codex_workspace_already_approved',409);
         const dispatch:CodexDispatch={botId:proposal.botId,allowWrite:true,bindingRevision:binding.revision,grantRevision:grant.revision,path:grant.path};
-        dispatch.workspace={...await planCodexWorkspace(teamStore,dispatch,id,sourceWorkspace),approvedJobId:jobId};
+        dispatch.workspace={...await planCodexWorkspace(teamStore,dispatch,id,sourceWorkspace),approvedJobId:jobId,originalMessageId:source.messageId};
         return send(res,201,await sendHumanMessage(envelope,dispatch));
       }
       if(url.pathname==='/v1/codex/workspace'&&req.method==='GET'){

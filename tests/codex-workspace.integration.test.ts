@@ -102,6 +102,9 @@ for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'ite
   await assert.rejects(hostRequest(data,'kteam-companion','/v1/codex/workspace/approve',approval));
   const initial=await api.approveCodexWorkspace(approval),first=await delivered(initial.messageId);
   assert.equal(first.codexDispatch.approvedJobId,proposed.id);
+  const approvalMessage=(await fixture.upstream.conversationMessage(roomId,initial.messageId)).message;
+  assert.equal(approvalMessage.replyToMessageId,message.messageId);
+  assert.match(approvalMessage.text,/^同意在独立 Git 工作区执行/);
   const {path,branch,head,taskId}=first.codexWorkspace;
   assert.notEqual(base,head);
   assert.equal(readFileSync(join(path,'marker.txt'),'utf8'),'first\n');
