@@ -244,6 +244,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.doesNotMatch(notice.text,/private (title|content)/);
    assert.deepEqual(projectMessage(notice,store).assistantDailyCard,noticeCard);
    reviewAction={messageId:noticeId,itemId:noticeCard.brief!.attention[0]!.id,handled:true,expectedRevision:0};
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/reply-address',{}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/send-reply',{messageId:noticeId,itemId:noticeItem.id,choice:0}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/attention',reviewAction),/assistant_scope_required/);
    await assert.rejects(api.setDailyAttention({...reviewAction,messageId:cardMessageId}),/daily_attention_not_found/);
@@ -387,6 +388,13 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    host=await startHost({root,upstream:options});
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
    assert.equal((await api.sendDailyReply(probe.chat)).status,'sent');
+   const change={messageId:probe.original.messageId,itemId:probe.original.itemId};
+   const renamed=await api.setDailyReplyAddress({...change,nickname:'阿林',expectedRevision:1});
+   assert.equal(renamed.reply.address.nickname,'阿林');
+   const forgotten=await api.setDailyReplyAddress({...change,nickname:'',expectedRevision:2});
+   assert.equal(forgotten.reply.address.nickname,undefined);
+   assert.equal(forgotten.reply.address.suggestion,undefined);
+   assert.ok((await api.sendDailyReply(probe.chat)).text.startsWith('林姐，'));
    assert.equal(probe.count(),2);
   }
  }finally{

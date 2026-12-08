@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import type {DailyItem} from '../src/protocol/assistant-daily-types.js';
+import {dailyQuickReply} from '../src/service/assistant-daily-replies.js';
+import {changeContactAddress,personalizedReply,suggestedContactAddress} from '../src/service/assistant-contact-address.js';
+import {TeamStore} from '../src/service/team-store.js';
+
+test('only repeated and unambiguous outgoing salutations suggest a distinct nickname',()=>{
+ const suggest=(texts:string[],name='林云')=>suggestedContactAddress(texts.map((text,id)=>({id:String(id),text})),name);
+ assert.equal(suggest(['林姐，收到','林姐，谢谢']),'林姐');
+ assert.equal(suggest(['林姐，收到','林姐，谢谢'],'林姐'),undefined);
+ assert.equal(suggest(['林姐，收到','林姐，收到']),undefined);
+ assert.equal(suggest(['林姐，收到','林姐，谢谢','阿云，麻烦你']),undefined);
+ assert.equal(suggest(['她说“林姐，收到”','收到，谢谢']),undefined);
+});
+
+test('contact preferences use the private room, provider account and peer identity while preserving the recipient',()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-address-')),store=new TeamStore(root);
+ const item:DailyItem={source:{kind:'yzj-message',id:'recent-direct-chats-30',account:'account',revision:'v1',label:'单聊'},
+  id:'item',originalId:'incoming',title:'Alice',detail:'需要回复',urgent:true,observedAt:1,
+  replyTarget:{kind:'direct',name:'Alice',id:'conversation',peerId:'peer'},
+  messageAttention:{kind:'reply',group:'Alice',at:1,text:'请问时间？'}};
+ const offer=(input:DailyItem)=>dailyQuickReply(input,text=>text,'UTC')!;
+ try{
+  const original=offer(item);
+  const save=(value:string,revision:number)=>changeContactAddress(store,'room',original,value,revision);
+  assert.equal(save(' ＡＬＩＣＥ ',0).reply.address?.nickname,undefined);
+  assert.equal(store.stateEntries('assistant-contact-address:').length,0);
+  assert.throws(()=>save('林姐\n@all',0),/daily_address_invalid/);
+  assert.equal(save('小林',0).reply.choices[0],'小林，'+original.choices[0]);
+  assert.equal(personalizedReply(store,'room',original).recipient,original.recipient);
+  const withTarget=(target:NonNullable<DailyItem['replyTarget']>)=>personalizedReply(store,'room',offer({...item,replyTarget:target}));
+  assert.equal(withTarget({...item.replyTarget!,id:'new-chat'}).address?.nickname,'小林');
+  assert.equal(withTarget({...item.replyTarget!,peerId:'other'}).address?.nickname,undefined);
+  assert.equal(withTarget({...item.replyTarget!,kind:'group'}).address,undefined);
+  assert.equal(withTarget({...item.replyTarget!,peerId:undefined}).address,undefined);
+  assert.equal(personalizedReply(store,'other-room',original).address?.nickname,undefined);
+  const other=offer({...item,source:{...item.source,account:'other-account'}});
+  assert.equal(personalizedReply(store,'room',other).address?.nickname,undefined);
+  const organizer=offer({...item,source:{...item.source,kind:'yzj-calendar'},deadline:2,calendarEnd:3,detail:'会议 · 冲突 例会',
+   replyTarget:{kind:'organizer',id:'peer',name:'Alice'}});
+  assert.equal(personalizedReply(store,'room',organizer).address?.nickname,'小林');
+  assert.equal(save('Alice',1).reply.address?.nickname,undefined);
+  assert.equal(save('过期称呼',1).conflict,true);
+  assert.deepEqual(personalizedReply(store,'room',original).choices,original.choices);
+ }finally{store.close();rmSync(root,{recursive:true,force:true});}
+});

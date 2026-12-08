@@ -8,6 +8,7 @@ import {isYzjRecentGroups,isDailyDirectChats,recentDirectChatsId,yzjRecentGroups
 import type {EnterpriseConnectors} from './enterprise-connectors.js';
 import type {MailConnectors} from './mail-connectors.js';
 import {invitationTimeRange,messageCalendarDate} from './assistant-calendar-context.js';
+import {suggestedContactAddress} from './assistant-contact-address.js';
 import {replyIdValid} from './assistant-daily-replies.js';
 import {directMessageItems,messageAttention} from './assistant-message-attention.js';
 import {AssistantDailyEnterprise} from './assistant-daily-enterprise.js';
@@ -46,19 +47,27 @@ function urlFor(value:string,domains?:string[]) {
 }
 const yzjDomains=['yunzhijia.com','yunzhijia.cn','kdweibo.com','kdweibo.cn'];
 
-type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6};
+type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6|7};
 export type RecentGroupCursors=Record<string,RecentCursor>;
 type RecentSnapshot={items:DailyItem[];cursors:RecentGroupCursors};
 export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors};
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
-const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
+const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name,groupType}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
 
 const mentionsUser=(entry:Record<string,unknown>,user:string)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
  .some(value=>Array.isArray(value)&&value.includes(user));
 const mentionsSomeone=(entry:Record<string,unknown>)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
  .some(value=>Array.isArray(value)&&value.length>0);
 const messageAuthor=(entry:Record<string,unknown>)=>field(entry,'senderOpenId','fromOpenId','openId');
+function directContact(messages:Record<string,unknown>[],user:string,name:string){
+ const peers=new Set(messages.map(messageAuthor).filter(id=>id&&id!==user));
+ if(peers.size!==1)return;
+ const [peerId]=peers;
+ const outgoing=messages.filter(row=>messageAuthor(row)===user)
+  .map(row=>({id:field(row,'msgId','messageId','id'),text:row.content??row.text}));
+ return {peerId,suggestedAddress:suggestedContactAddress(outgoing,name)};
+}
 function yzjMessageTime(value:unknown){
  // The CLI serializes local IM timestamps without an offset. The same response
  // pairs forwarded local times with epoch timestamps at UTC+08:00.
@@ -178,15 +187,20 @@ export class AssistantDailySources {
    const core=await sharedRuntime();
    const conversation=object(object(value).group);
    const directConversation=conversation.groupType===1||source.id.startsWith(identity.user+'-')||source.id.endsWith('-'+identity.user);
-   return {items:messageRows(value).flatMap(entry=>{
+   const messages=messageRows(value);
+   const name=field(conversation,'groupName','name')||source.label;
+   const contact=directContact(messages,identity.user,name);
+   return {items:messages.flatMap(entry=>{
     const id=field(entry,'msgId','messageId','id'),sender=messageAuthor(entry);
     const stamp=messageTime(entry);
     const direct=directConversation||entry.groupType===1||entry.groupType==='private'||entry.chatType==='private';
+    const verifiedDirect=conversation.groupType!==2&&(conversation.groupType===1||entry.groupType===1||
+     entry.groupType==='private'||entry.chatType==='private'||source.id===identity.user+'-'+sender||source.id===sender+'-'+identity.user);
     const addressed=mentionsUser(entry,identity.user);
     if(!id||!sender||sender===identity.user||!Number.isFinite(stamp)||stamp<from||!direct&&!addressed)return [];
     const title=addressed?'有人在云之家 @了你':'收到云之家私聊消息';
     return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
-     replyTarget:{kind:direct?'direct':'group',id:source.id,name:field(conversation,'groupName','name')||source.label},
+     replyTarget:{kind:direct?'direct':'group',id:source.id,name,...(verifiedDirect&&contact?.peerId===sender?contact:{})},
      messageAttention:messageAttention({content:entry.content??entry.text,group:source.label,stamp,addressed,direct},text=>core.redactSecrets(text).text)})];
    }),partial:true};
   }
@@ -282,7 +296,7 @@ export class AssistantDailySources {
    const checked=await Promise.allSettled(targets.slice(index,index+4).map(async([groupId,{lastId,lastAt,name}])=>{
     const key=digest([source.account,groupId]);
     const cursor=previous?.cursors[key];
-    const triageVersion=direct?6:5;
+    const triageVersion=direct?7:5;
     if(Number.isFinite(lastAt)&&lastAt<cut)return {key,lastId,items:[]};
     if(lastId&&cursor?.lastId===lastId&&cursor.triageVersion===triageVersion){
      const ids=cursor.itemIds??(cursor.itemId?[cursor.itemId]:[]);
@@ -301,7 +315,11 @@ export class AssistantDailySources {
       return [{id,stamp,own:author===user,content:message.content??message.text,replyTo:field(message,'replyMsgId')}];
      });
      const items=directMessageItems(messages,name||'云之家单聊',source,id=>digest([key,id]),text=>core.redactSecrets(text).text);
-     return {key,lastId,items:items.map(item=>name&&item.originalId?{...item,replyTarget:{kind:'direct' as const,id:groupId,name}}:item)};
+     const contact=directContact(page,user,name);
+     return {key,lastId,items:items.map(item=>{
+      if(!name||!item.originalId)return item;
+      return {...item,replyTarget:{kind:'direct' as const,id:groupId,name,...contact}};
+     })};
     }
     const replied=new Set(page.filter(message=>messageAuthor(message)===user&&messageTime(message)<=now)
      .map(message=>field(message,'replyMsgId')).filter(Boolean));
@@ -332,7 +350,7 @@ export class AssistantDailySources {
    for(const result of checked)if(result.status==='fulfilled'){
     checkedCount++;
     const {key,lastId,items:found}=result.value;
-    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:6}
+    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:7}
      :{lastId,itemId:found[0]?.id,triageVersion:5};
     items.push(...found);
    }
@@ -366,7 +384,10 @@ export class AssistantDailySources {
   if((name&&name!==target.name)||(field(group,'groupId')&&field(group,'groupId')!==target.id))throw stale();
   const messages=messageRows(page);
   const original=messages.find(row=>field(row,'msgId','messageId','id')===item.originalId);
-  if(!original||!messageAuthor(original)||messageAuthor(original)===identity.user||messageTime(original)!==attention.at||
+  if(!original)throw stale();
+  const author=messageAuthor(original);
+  if(target.peerId&&(author!==target.peerId||group.groupType===2))throw stale();
+  if(!author||author===identity.user||messageTime(original)!==attention.at||
    messages.some(row=>messageAuthor(row)===identity.user&&(field(row,'replyMsgId')===item.originalId||target.kind==='direct'&&messageTime(row)>attention.at)))throw stale();
   const core=await sharedRuntime();
   const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,direct:target.kind==='direct',

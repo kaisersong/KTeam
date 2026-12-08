@@ -8,6 +8,7 @@ import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,d
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
 import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
 import type {TeamStore} from './team-store.js';
+import {changeContactAddress} from './assistant-contact-address.js';
 import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply} from './assistant-daily-replies.js';
 import {dailyAttentionHandled,publishedDailyReply} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
@@ -341,11 +342,27 @@ export class AssistantDaily {
   await verify();
   return {ok:true,...result};
  }
- async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
-  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2)}).strict(),raw);
+ async setReplyAddress(raw:unknown,identity:{roomId:string;botId:string}){
+  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),
+   nickname:z.string().max(64),expectedRevision:z.number().int().nonnegative()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
-  const {reply,text}=publishedDailyReply(this.store,identity,input);
+  const reply=publishedDailyReply(this.store,identity,input);
+  if(!reply.address)throw new KTeamError('daily_address_unavailable',409);
+  if(input.nickname==='')return changeContactAddress(this.store,identity.roomId,reply,'',input.expectedRevision);
+  const plan=this.plan();
+  const source=plan?.config.sources.find(row=>(row.kind==='yzj-message'||row.kind==='yzj-calendar')&&row.account===reply.address!.account);
+  if(!source||!await this.current(source,new Map()))throw new KTeamError('daily_source_unavailable',409);
+  await this.verifyScope?.();
+  if(this.plan()?.revision!==plan?.revision||identity.roomId!==this.assistantRoom())throw new KTeamError('daily_address_unavailable',409);
+  return changeContactAddress(this.store,identity.roomId,reply,input.nickname,input.expectedRevision);
+ }
+ async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
+  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
+  await this.verifyScope?.();
+  if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
+  const reply=publishedDailyReply(this.store,identity,input);
+  if(!reply.choices[input.choice])throw new KTeamError('daily_reply_changed',409);
   const previous=dailyReplyReceipt(this.store,identity.roomId,reply);
   if(previous)return previous;
   const plan=this.plan();
@@ -356,7 +373,8 @@ export class AssistantDaily {
   };
   check();
   const {item,verify}=await this.accessibleItem(input.itemId);
-  if(dailyQuickReply(item,text=>text,plan.config.timeZone)?.version!==reply.version||!this.sources.verifyReply||!this.sources.sendReply)
+  const current=dailyQuickReply(item,text=>text,plan.config.timeZone);
+  if(current?.version!==reply.version||(reply.address&&current.address?.key!==reply.address.key)||!this.sources.verifyReply||!this.sources.sendReply)
    throw new KTeamError('daily_reply_changed',409);
   const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
   await this.sources.verifyReply(item,this.now(),plan.config.timeZone,signal);
@@ -364,7 +382,7 @@ export class AssistantDaily {
   check();
   if(dailyAttentionHandled(this.store,item))throw new KTeamError('daily_reply_changed',409);
   signal.throwIfAborted();
-  return dispatchDailyReply(this.store,identity.roomId,reply,text,()=>this.sources.sendReply!(item,text,this.controller.signal));
+  return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(item,text,this.controller.signal));
  }
  async replyDraft(raw:unknown,botId:string,assertCurrent?:()=>void) {
   const {id}=this.parse(actionId.extend({allowModel:z.literal(true)}),raw);

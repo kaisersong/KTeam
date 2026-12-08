@@ -1,6 +1,8 @@
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
-import type {DailyQuickReply,DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
+import type {DailyQuickReply,DailyReplyAction,DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
+import {KTeamError} from '../errors.js';
+import {contactAddress,personalizedReply} from './assistant-contact-address.js';
 import {messageCalendarDate} from './assistant-calendar-context.js';
 import type {TeamStore} from './team-store.js';
 
@@ -37,7 +39,8 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
   }
  }
  const version=hash([key,recipient,item.source.revision,item.messageAttention??[item.title,item.deadline,item.calendarEnd,item.detail],choices]);
- return {itemId:item.id,key,version,recipient,choices};
+ const address=contactAddress(item);
+ return {itemId:item.id,key,version,recipient,choices,...(address?{address}:{})};
 }
 
 const receiptKey=(room:string,key:string)=>'assistant-daily-reply:'+room+':'+key;
@@ -47,13 +50,22 @@ export function dailyReplyReceipt(store:TeamStore,room:string,reply:DailyQuickRe
 }
 
 /** Reserve the external effect before the child process starts. A lost result stays reserved across restarts. */
-export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,text:string,send:()=>Promise<void>):Promise<DailyReplyReceipt>{
- const key=receiptKey(room,reply.key),attempt=randomUUID();
- const pending:DailyReplyReceipt={status:'unconfirmed',text};
- const claim=store.stateOnce(key,{...pending,attempt});
- if(claim.attempt!==attempt)return {status:claim.status,text:claim.text};
- try{await send();}catch{return pending;}
- const receipt:DailyReplyReceipt={status:'sent',text};
+export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
+ const key=receiptKey(room,reply.key);
+ const claim=store.transaction(()=>{
+  const previous=dailyReplyReceipt(store,room,reply);
+  if(previous)return {owner:false,receipt:previous};
+  const preview=personalizedReply(store,room,reply);
+  if((preview.address?.revision??0)!==(action.addressRevision??0))throw new KTeamError('daily_address_changed',409);
+  const text=preview.choices[action.choice];
+  if(!text)throw new KTeamError('daily_reply_changed',409);
+  const receipt:DailyReplyReceipt={status:'unconfirmed',text};
+  store.setState(key,receipt);
+  return {owner:true,receipt};
+ });
+ if(!claim.owner)return claim.receipt;
+ try{await send(claim.receipt.text);}catch{return claim.receipt;}
+ const receipt:DailyReplyReceipt={status:'sent',text:claim.receipt.text};
  store.setState(key,receipt);
  return receipt;
 }

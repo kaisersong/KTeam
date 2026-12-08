@@ -647,8 +647,8 @@ test('two published suggestions for the same incoming message share one durable 
   assert.equal(reply.key,later.key);
   assert.notEqual(reply.key,suggest({...item,source:{...source,account:'two'}})?.key);
   let release!:()=>void,count=0;
-  const started=dispatchDailyReply(first,'private-room',reply,reply.choices[0]!,async()=>{count++;await new Promise<void>(done=>{release=done});});
-  const concurrent=await dispatchDailyReply(second,'private-room',later,later.choices[1]!,async()=>{count++;});
+  const started=dispatchDailyReply(first,'private-room',reply,{choice:0},async()=>{count++;await new Promise<void>(done=>{release=done});});
+  const concurrent=await dispatchDailyReply(second,'private-room',later,{choice:1},async()=>{count++;});
   assert.deepEqual(concurrent,{status:'unconfirmed',text:reply.choices[0]});
   release();
   assert.deepEqual(await started,{status:'sent',text:reply.choices[0]});
