@@ -211,6 +211,20 @@ console.log(JSON.stringify({success:true,data}));
   const second=await makeCard(chats);
   assert.ok((await readOffer(second.action.messageId)).choices[0].startsWith('乔老师，'));
   assert.ok((await readOffer(next.action.messageId)).choices[0].startsWith('许老师，'));
+  // The last inbound was already scanned by a version that missed proposals without a time or question mark.
+  const proposal={...external,msgId:'meeting-proposal',content:'好的，下周是不是可以咱们约个视频会议聊聊'};
+  state.messages=[proposal];update();
+  const contactCursor=hash(JSON.stringify([chats.account,state.chatId]));
+  store.setState(directScanKey,{at:now,replyFormat:1,coverage:{source:chats,state:'partial',from:at-60000,checkedAt:now},items:[],
+   recentCursors:{[contactCursor]:{lastId:proposal.msgId,itemIds:[],triageVersion:8}}});
+  const proposalNotices=async()=>(await api.conversationHistory({roomId,tail:true})).messages.flatMap((m:any)=>
+   (m.assistantDailyCard?.brief?.attention??[]).filter((r:any)=>r.detail.includes(proposal.content)&&r.reply));
+  await api.refreshDailyWork();
+  const notices=await proposalNotices();
+  assert.equal(notices.length,1);
+  assert.ok(notices[0].reply.choices[0].includes('什么时间方便'));
+  await api.refreshDailyWork();
+  assert.equal((await proposalNotices()).length,1);
   state.groupType=2;state.chatId='group-chat';
   const groupMessage={...message,atOpenIds:[user],msgId:'group-original',content:'请确认收到这份通知。'};
   state.messages=[groupMessage];update();

@@ -48,7 +48,7 @@ function urlFor(value:string,domains?:string[]) {
 }
 const yzjDomains=['yunzhijia.com','yunzhijia.cn','kdweibo.com','kdweibo.cn'];
 
-type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6|7|8};
+type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:number};
 export type RecentGroupCursors=Record<string,RecentCursor>;
 type RecentSnapshot={items:DailyItem[];cursors:RecentGroupCursors};
 export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors;addresses?:{peerId:string;nickname:string}[]};
@@ -276,6 +276,7 @@ export class AssistantDailySources {
  private async recentChats(source:DailySource,user:string,from:number,now:number,signal:AbortSignal,previous?:RecentSnapshot):Promise<DailySourceScan>{
   const core=await sharedRuntime();
   const direct=isDailyDirectChats(source);
+  const triageVersion=direct?9:5;
   const groups=new Map<string,{lastId:string;lastAt:number;name:string}>();
   for(let page=1;page<=5&&groups.size<recentGroupsLimit;page++){
    signal.throwIfAborted();
@@ -301,7 +302,6 @@ export class AssistantDailySources {
    const checked=await Promise.allSettled(targets.slice(index,index+4).map(async([groupId,{lastId,lastAt,name}])=>{
     const key=digest([source.account,groupId]);
     const cursor=previous?.cursors[key];
-    const triageVersion=direct?8:5;
     if(Number.isFinite(lastAt)&&lastAt<cut)return {key,lastId,items:[]};
     if(lastId&&cursor?.lastId===lastId&&cursor.triageVersion===triageVersion){
      const ids=cursor.itemIds??(cursor.itemId?[cursor.itemId]:[]);
@@ -361,8 +361,8 @@ export class AssistantDailySources {
     checkedCount++;
     if(result.value.address)addresses.push(result.value.address);
     const {key,lastId,items:found}=result.value;
-    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:8}
-     :{lastId,itemId:found[0]?.id,triageVersion:5};
+    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion}
+     :{lastId,itemId:found[0]?.id,triageVersion};
     items.push(...found);
    }
   }

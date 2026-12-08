@@ -4,6 +4,7 @@ import type {DailyQuickReply,DailyReplyAction,DailyReplyReceipt} from '../protoc
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import {changeContactAddress,contactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
+import {isMeetingProposal} from './assistant-message-attention.js';
 import {messageCalendarDate} from './assistant-calendar-context.js';
 import type {TeamStore} from './team-store.js';
 
@@ -42,7 +43,9 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
    case 'schedule': choices=['收到，谢谢告知安排变更。','请再确认一下最新的时间安排。'];break;
    case 'decision': choices=[/请(?:确认收到|.{0,12}回复[「“]?收到)/.test(attention.text)?'收到，谢谢通知。':'收到，我核对后再确认。','请把需要我确认的选项和相关材料发我。'];break;
    case 'deadline': choices=['收到，请问最晚需要我什么时候反馈？','我看到了，会按提到的截止时间反馈。'];break;
-   case 'reply': choices=['收到，谢谢。','请再说明一下需要我跟进的事项。'];break;
+   case 'reply': choices=target.kind==='direct'&&isMeetingProposal(attention.text)
+    ?['可以，你看什么时间方便？','先把想讨论的问题发我，我看完再约时间。']
+    :['收到，谢谢。','请再说明一下需要我跟进的事项。'];break;
   }
  }
  // Revalidate the exact wording bound to an already published button across template updates.
