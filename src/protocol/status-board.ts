@@ -1,3 +1,4 @@
+import {attentionJobIds} from './conversation-work.js';
 import {toolApprovalSummary} from './tool-approval-summary.js';
 
 /** Read-only projection over existing work, approval and inbox records. The board never owns task state. */
@@ -38,17 +39,23 @@ const blockCap = 50;
 /** Group the canonical records into the four board blocks. Item titles stay out of the shareable page. */
 export function statusBoardSnapshot(source: StatusBoardSource): StatusBoardSnapshot {
   const jobs = source.jobs.filter(job => job && typeof job.id === 'string' && typeof job.roomId === 'string');
+  const at=Date.parse(source.run.at);
+  const current=(item:any)=>(!item.status||item.status==='pending')&&(!Number.isFinite(item.expiresAt)||item.expiresAt>at);
+  const approvals=source.approvals.filter(current);
+  const questions=source.questions.filter(current);
+  const awaiting=new Set([...approvals,...questions].flatMap(attentionJobIds));
   const inProgress: StatusBoardWorkItem[] = [];
   const blocked: StatusBoardBlockedItem[] = [];
   for (const job of jobs) {
+    if(awaiting.has(job.id))continue;
     const base = { roomId: job.roomId, roomTitle: source.rooms[job.roomId], jobId: job.id, state: String(job.state), label: workLabels[String(job.state)] ?? String(job.state), memberName: memberName(source.bots, typeof job.activeBotId === 'string' ? job.activeBotId : undefined) };
     if (activeStates.has(String(job.state))) inProgress.push({ ...base, createdAt: typeof job.createdAt === 'string' ? job.createdAt : undefined });
     else if (blockedStates.has(String(job.state))) blocked.push({ ...base, reason: typeof job.reason === 'string' && job.reason ? job.reason.slice(0, 200) : undefined });
     else if (job.state === 'delivered' && job.needsReview === true) blocked.push({ ...base, state: 'needs_review', label: '交付有未完成项，需核对' });
   }
   const needsYou: StatusBoardNeedsItem[] = [
-    ...source.approvals.map((item: any) => ({ kind: 'approval' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')], label: needsLabels.approval, title: toolApprovalSummary(String(item.toolName ?? ''), String(item.display ?? '')).summary, memberName: memberName(source.bots, typeof item.botId === 'string' ? item.botId : undefined), expiresAt: Number.isFinite(item.expiresAt) ? Number(item.expiresAt) : undefined })),
-    ...source.questions.map((item: any) => ({ kind: 'question' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')] ?? (typeof item.sourceRoomTitle === 'string' ? item.sourceRoomTitle : undefined), label: needsLabels.question, title: typeof item.question === 'string' ? item.question.slice(0, 120) : undefined, memberName: memberName(source.bots, typeof item.botId === 'string' ? item.botId : undefined), expiresAt: Number.isFinite(item.expiresAt) ? Number(item.expiresAt) : undefined })),
+    ...approvals.map((item: any) => ({ kind: 'approval' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')], label: needsLabels.approval, title: toolApprovalSummary(String(item.toolName ?? ''), String(item.display ?? '')).summary, memberName: memberName(source.bots, typeof item.botId === 'string' ? item.botId : undefined), expiresAt: Number.isFinite(item.expiresAt) ? Number(item.expiresAt) : undefined })),
+    ...questions.map((item: any) => ({ kind: 'question' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')] ?? (typeof item.sourceRoomTitle === 'string' ? item.sourceRoomTitle : undefined), label: needsLabels.question, title: typeof item.question === 'string' ? item.question.slice(0, 120) : undefined, memberName: memberName(source.bots, typeof item.botId === 'string' ? item.botId : undefined), expiresAt: Number.isFinite(item.expiresAt) ? Number(item.expiresAt) : undefined })),
     ...source.proposals.map((item: any) => ({ kind: 'proposal' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')], label: needsLabels.proposal, title: typeof item.title === 'string' ? item.title.slice(0, 120) : undefined, memberName: undefined, expiresAt: Number.isFinite(item.expiresAt) ? Number(item.expiresAt) : undefined })),
     ...source.creations.map((item: any) => ({ kind: 'creation' as const, roomId: String(item.roomId ?? ''), roomTitle: source.rooms[String(item.roomId ?? '')], label: needsLabels.creation, title: typeof item.title === 'string' ? item.title.slice(0, 120) : undefined, memberName: undefined })),
   ];

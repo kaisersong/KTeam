@@ -91,7 +91,7 @@ export function MobileSettings() {
         <Smartphone size={22} /> 手机连接
       </h2>
       <p className="settings-description">
-        打开手机 KTeam，点“扫码连接电脑”。未保存远程中继时，手机只连接这台电脑公布的局域网地址，不会改连其他中继。
+        在手机 KTeam 扫码，经这台电脑批准后访问本机同步的会话。未配置远程中继时，手机通过局域网连接。
       </p>
       {error && (
         <p role="alert" className="flow-error">

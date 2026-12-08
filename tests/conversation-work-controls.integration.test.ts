@@ -15,11 +15,11 @@ test('conversation header shows each active job once and prioritizes its existin
  const rows=conversationWork('one',[
   {id:'running',roomId:'one',state:'running',toolTrace:[{name:'read',state:'completed'}]},
   {id:'model',roomId:'one',state:'running',toolTrace:[{name:'model_request_started',state:'running'}]},
-  {id:'waiting',roomId:'one',state:'waiting'},
+  {id:'waiting',roomId:'one',state:'waiting',toolTrace:[{name:'run_suspended',type:'run_suspended',state:'waiting'}]},
   {id:'done',roomId:'one',state:'delivered'},
   {id:'other',roomId:'two',state:'running'},
  ],[{id:'approval',roomId:'peer',rootJobId:'waiting'}]);
- assert.deepEqual(rows.map(row=>[row.job.id,row.attention?.id,row.progress]),[['waiting','approval',undefined],['running',undefined,'read'],['model',undefined,'正在等待模型响应']]);
+ assert.deepEqual(rows.map(row=>[row.job.id,row.attention?.id,row.progress]),[['waiting','approval',undefined],['running',undefined,'查阅资料'],['model',undefined,'正在等待模型响应']]);
 });
 
 test('the header renders a current timeout only until the conversation work resumes or is delivered',async()=>{
@@ -45,7 +45,7 @@ test('the header renders a current timeout only until the conversation work resu
   assert.match(render([reply,stop]),/工作已停止 · 执行超时/);
   assert.match(render([reply,stop]),/查看工作/);
   const running=render([{id:'retry',roomId,state:'running',trigger:'recovery'},reply,stop]);
-  assert.match(running,/1 项工作进行中/);
+  assert.match(running,/正在运行/);
   assert.doesNotMatch(running,/执行超时/);
   assert.equal(render([reply,{id:'retry',roomId,state:'delivered',trigger:'recovery'},stop]),'');
   const manual={...stop,state:'stopped',reason:'team_stopped',stopNotice:{...stop.stopNotice,cause:'manual'}};

@@ -1,20 +1,29 @@
-const activeStates = new Set(['routing', 'running', 'waiting', 'stopping']);
+import {activityEventLabel} from './activity-records.js';
 
-type Work = {id:string;roomId:string;state:string;activeBotId?:string;toolTrace?:{name?:string;state?:string}[]};
-type Attention = {id:string;roomId:string;jobId?:string;workJobId?:string;rootJobId?:string};
+const activeStates = new Set(['queued', 'routing', 'running', 'waiting', 'stopping']);
 
-export function conversationWork<T extends Work>(roomId:string,jobs:T[],attention:Attention[]) {
- const byJob = new Map(attention.flatMap(item => [item.jobId,item.workJobId,item.rootJobId]
-  .filter((id):id is string=>!!id).map(id=>[id,item] as const)));
+type Work = {id:string;roomId:string;state:string;activeBotId?:string;toolTrace?:{name?:string;type?:string;state?:string}[]};
+export type WorkAttention = {id:string;roomId:string;jobId?:string;workJobId?:string;rootJobId?:string;relatedJobIds?:string[];toolName?:string;question?:string};
+export const attentionJobIds = (item:Pick<WorkAttention,'jobId'|'workJobId'|'rootJobId'|'relatedJobIds'>) =>
+ [item.jobId,item.workJobId,item.rootJobId,...(item.relatedJobIds??[])].filter((id):id is string=>!!id);
+export const workAttentionLabel = (item: WorkAttention) =>
+ item.toolName ? '等待你批准' : item.question ? '等待你回复' : '等待你处理';
+
+export function conversationWork<T extends Work>(roomId:string,jobs:T[],attention:WorkAttention[]) {
+ const byJob = new Map<string,WorkAttention>();
+ for(const item of attention)for(const id of attentionJobIds(item))if(!byJob.has(id))byJob.set(id,item);
  return jobs.filter(job=>job.roomId===roomId&&activeStates.has(job.state))
   .map(job=>{
-   const progress=[...(job.toolTrace??[])].reverse().find(event=>event.name&&event.state!=='failed')?.name;
-   return {job,attention:byJob.get(job.id),progress:progress==='model_request_started'?'正在等待模型响应':progress};
+   const pending=byJob.get(job.id);
+   const latest=[...(job.toolTrace??[])].reverse().find(event=>event.name&&event.state!=='failed'&&(!event.type||event.type==='model_request_started'));
+   const progress=pending||job.state!=='running'||!latest?.name?undefined:
+    latest.name==='model_request_started'?'正在等待模型响应':activityEventLabel({id:'',name:latest.name,state:latest.state??'',previewTruncated:false});
+   return {job,attention:pending,progress:progress===latest?.name?undefined:progress};
   })
   .sort((a,b)=>Number(!!b.attention)-Number(!!a.attention));
 }
 
-export const activeWorkLabels:Record<string,string>={routing:'正在安排',running:'正在运行',waiting:'等待结果',stopping:'正在停止'};
+export const activeWorkLabels:Record<string,string>={queued:'等待执行',routing:'正在安排',running:'正在运行',waiting:'等待结果',stopping:'正在停止'};
 
 export function stageStatus(stage:{witness?:string;review?:{decision:string};requests:{state:string;evidence?:unknown}[]}) {
  if(stage.review?.decision==='pass')return '已通过';

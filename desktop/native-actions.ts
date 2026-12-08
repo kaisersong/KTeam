@@ -66,8 +66,13 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
     if(error instanceof KTeamError)throw error;
     return fail('clipboard_read_failed');
    });
-   if(files.length&&(view.uploads as any[]).length+files.length>4)fail('attachment_limit');
-   for(const file of files)await hostRequest(root,'kteam-main','/v1/composer-attachments/upload',{roomId,id:'upload_'+randomBytes(16).toString('hex'),...file});return {ok:true,count:files.length,directories};
+   const duplicates:string[]=[];let count=0;
+   for(const file of files){
+    const result=await hostRequest(root,'kteam-main','/v1/composer-attachments/upload',{roomId,id:'upload_'+randomBytes(16).toString('hex'),...file}) as {duplicateOf?:string;upload?:unknown};
+    if(result.duplicateOf)duplicates.push(result.duplicateOf);
+    else if(result.upload)count++;
+   }
+   return {ok:true,count,directories,duplicates};
   },
   openMemberWorkspace:async(input:any)=>{const value=record(input);fields(value,['botId','roomId','expectedProfileRevision']);if(!Number.isSafeInteger(value.expectedProfileRevision))fail('member_workspace_changed');const result=await hostRequest(root,'kteam-main','/v1/member-workspace/folder?botId='+encodeURIComponent(field(value.botId))+'&roomId='+encodeURIComponent(field(value.roomId))+'&expectedProfileRevision='+String(value.expectedProfileRevision));const error=await shell.openPath(String(result.path));if(error)fail('member_workspace_unavailable');return {ok:true};},
   voiceOptions:async()=>{if(process.platform!=='darwin')return {ok:true,voices:[],available:false};const result=await promisify(execFile)('/usr/bin/say',['-v','?'],{timeout:5000,maxBuffer:512*1024});return {ok:true,available:true,voices:parseSystemVoices(result.stdout)};},

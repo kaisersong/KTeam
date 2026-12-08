@@ -37,7 +37,7 @@ function describePlan(config:DailyConfiguration) {
  return schedule.length?schedule.join(' · '):'未设置简报时段';
 }
 
-export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=false}:{onPlan:()=>void;onConnect?:(connector:keyof AssistantConnectorSetup)=>void;showConfirmed?:boolean;onApplied?:()=>void}){
+export function AssistantDailyPlan({onPlan,onConnect,onApplied,onOpenSetup,conversation=false,showConfirmed=false}:{onPlan:()=>void;onConnect?:(connector:keyof AssistantConnectorSetup)=>void;onApplied?:()=>void;onOpenSetup?:()=>void;conversation?:boolean;showConfirmed?:boolean}){
  const [data,setData]=useState<Plan>();
  const [loadError,setLoadError]=useState('');
  const [choiceError,setChoiceError]=useState('');
@@ -78,8 +78,9 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   <span>云之家需要重新登录，小 K 暂时无法读取已选来源。</span>
   {onConnect&&<button type="button" className="secondary" onClick={()=>onConnect('enterprise')}>前往登录</button>}
  </aside>:connect}
-  <AssistantWatchPrompts proposal={data.watchProposal} prompts={data.watchPrompts} onUpdate={load}/>
+  {conversation&&<AssistantWatchPrompts proposal={data.watchProposal} prompts={data.watchPrompts} onUpdate={load}/>}
  </>;
+ if(conversation)return <>{guide}{data.draft&&<button type="button" className="secondary" onClick={onOpenSetup}>查看待确认的简报安排<ChevronRight size={15}/></button>}</>;
  if(showChoices||!data.config&&!data.draft)return <>{guide}<section className="proposal-card assistant-daily-choices" aria-label="选择每日工作方案">
   <h3>选一个简报安排</h3>
   {!data.config&&<p>默认在周一到周五运行。选好后可以添加读取来源。</p>}

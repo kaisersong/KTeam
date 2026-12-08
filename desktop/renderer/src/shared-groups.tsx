@@ -121,8 +121,8 @@ export function SharedGroupsSettings(){
    </div>)}
   </section>
   <section className="settings-block">
-   <h2>设备配对</h2>
-   <p className="settings-description">通过可信渠道核对协调端公钥和证书指纹，再粘贴受信材料与邀请。</p>
+   <h2>配对协作电脑</h2>
+   <p className="settings-description">配对后可访问受邀的共享群。请先通过可信渠道核对协调端公钥和证书指纹，再粘贴受信材料与邀请。</p>
    {state?.connection&&<p>当前会话 · <code>{state.connection.deviceId}</code> · 签发代际 {state.connection.generation}</p>}
    <label className="shared-field">受信协调端材料<textarea rows={5} value={trustText} onChange={event=>setTrustText(event.target.value)}/></label>
    <label className="shared-field">邀请材料<textarea rows={4} value={inviteText} onChange={event=>setInviteText(event.target.value)}/></label>
