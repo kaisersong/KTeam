@@ -16,6 +16,10 @@ const sending=new Set<string>();
 const uploadId=(value:unknown)=>{const id=text(value,'upload_id',64);if(!/^upload_[a-f0-9]{32}$/.test(id))throw new KTeamError('attachment_invalid');return id;};
 const equalFile=(a:any,b:any)=>['fileId','name','bytes','sha256','hostId','extension'].every(key=>a?.[key]===b?.[key]);
 /** Private pending bytes; published files and message bodies retain their original owners. */
+function unlinkIfPresent(path:string){
+ try{unlinkSync(path);}
+ catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+}
 export class ComposerAttachments {
  constructor(private root:string,private upstream:Upstreams,private store:TeamStore,private conversations:ConversationService,private reconcile:(roomId:string)=>Promise<void>=async()=>{},private acceptMessage?:(roomId:string,id:string,messageId:string)=>Promise<void>){}
  private save(op:any,changes:any){return this.store.saveOperation({...op,...changes},op.revision);}
@@ -23,7 +27,7 @@ export class ComposerAttachments {
  private directory(){const path=join(this.root,'composer-uploads');mkdirSync(path,{recursive:true,mode:0o700});if(realpathSync(path)!==path)throw new KTeamError('attachment_storage_invalid',403);return path;}
  private path(id:string){return join(this.directory(),uploadId(id)+'.bin');}
  private bytes(op:any){const fd=openSync(this.path(op.uploadId),constants.O_RDONLY|constants.O_NOFOLLOW|(constants.O_NONBLOCK??0));try{const stat=fstatSync(fd);if(!stat.isFile()||stat.nlink!==1||stat.size!==op.file.bytes||stat.size>4*1024*1024)throw new KTeamError('attachment_changed',409);const bytes=readFileSync(fd);if(sha(bytes)!==op.file.sha256)throw new KTeamError('attachment_changed',409);return bytes;}finally{closeSync(fd);}}
- private cleanup(id:string){try{unlinkSync(this.path(id));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+ private cleanup(id:string){unlinkIfPresent(this.path(id));}
  private project(op:any){return {id:op.uploadId,status:op.status,file:op.file,sendId:op.sendId,createdAt:op.createdAt};}
  async stage(value:unknown){
   const input=record(value);fields(input,['roomId','id','name','data']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.owner(roomId);const decoded=decodeLibraryUpload({name:input.name,data:input.data}),checksum=sha(decoded.bytes),intent=digest([roomId,decoded.name,checksum]);let op=this.store.operation('composer-upload:'+id);
@@ -31,7 +35,7 @@ export class ComposerAttachments {
   const hostId=hostname();
   const file:MessageAttachment={fileId:libraryFileIdentity(roomId,decoded.name,checksum,hostId),name:decoded.name,extension:decoded.extension,hostId,bytes:decoded.bytes.length,sha256:checksum};
   op=this.store.transaction(()=>{const usage=this.store.composerUploadUsage(roomId);if(!op&&(usage.roomCount>=4||usage.totalCount>=64||usage.totalBytes+decoded.bytes.length>64*1024*1024))throw new KTeamError('attachment_limit',409);return op?this.save(op,{status:'writing'}):this.store.saveOperation({id:'composer-upload:'+id,uploadId:id,roomId,intent,file,status:'writing',createdAt:Date.now()},0);});
-  const path=this.path(id),temporary=path+'.'+randomUUID();let fd:number|undefined;try{fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,decoded.bytes);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temporary,path);}finally{if(fd!==undefined)closeSync(fd);try{unlinkSync(temporary);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+  const path=this.path(id),temporary=path+'.'+randomUUID();let fd:number|undefined;try{fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,decoded.bytes);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temporary,path);}finally{if(fd!==undefined)closeSync(fd);unlinkIfPresent(temporary);}
   await this.conversations.scope(roomId);const current=this.entry(id,roomId);if(current.status==='cancelled'){this.cleanup(id);return {ok:true,cancelled:true};}op=this.save(current,{status:'staged'});return {ok:true,upload:this.project(op)};
  }
  async cancel(value:unknown){const input=record(value);fields(input,['roomId','id']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.scope(roomId);const op=this.store.operation('composer-upload:'+id);if(op&&op.roomId!==roomId)throw new KTeamError('attachment_not_found',404);if(op?.status==='attached'||op?.sendId)throw new KTeamError('attachment_already_used',409);if(!op)this.store.saveOperation({id:'composer-upload:'+id,uploadId:id,roomId,status:'cancelled',createdAt:Date.now()},0);else if(op.status!=='cancelled')this.save(op,{status:'cancelled'});this.cleanup(id);return {ok:true};}
