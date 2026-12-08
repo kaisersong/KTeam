@@ -47,10 +47,10 @@ function urlFor(value:string,domains?:string[]) {
 }
 const yzjDomains=['yunzhijia.com','yunzhijia.cn','kdweibo.com','kdweibo.cn'];
 
-type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6|7};
+type RecentCursor={lastId:string;itemId?:string;itemIds?:string[];triageVersion?:3|4|5|6|7|8};
 export type RecentGroupCursors=Record<string,RecentCursor>;
 type RecentSnapshot={items:DailyItem[];cursors:RecentGroupCursors};
-export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors};
+export type DailySourceScan={items:DailyItem[];partial:boolean;recentCursors?:RecentGroupCursors;addresses?:{peerId:string;nickname:string}[]};
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
 const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//{} | {groupId,groupName,name,groupType}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
@@ -64,8 +64,10 @@ function directContact(messages:Record<string,unknown>[],user:string,name:string
  const peers=new Set(messages.map(messageAuthor).filter(id=>id&&id!==user));
  if(peers.size!==1)return;
  const [peerId]=peers;
+ if(!peerId)return;
+ const peerMessages=new Set(messages.filter(row=>messageAuthor(row)===peerId).map(row=>field(row,'msgId','messageId','id')).filter(Boolean));
  const outgoing=messages.filter(row=>messageAuthor(row)===user)
-  .map(row=>({id:field(row,'msgId','messageId','id'),text:row.content??row.text}));
+  .map(row=>({id:field(row,'msgId','messageId','id'),text:row.content??row.text,toPeer:peerMessages.has(field(row,'replyMsgId'))}));
  return {peerId,suggestedAddress:suggestedContactAddress(outgoing,name)};
 }
 function yzjMessageTime(value:unknown){
@@ -288,6 +290,7 @@ export class AssistantDailySources {
   }
   const cut=Math.max(from,now-86400000);
   const cursors:RecentGroupCursors={};
+  const addresses:NonNullable<DailySourceScan['addresses']>=[];
   const items:DailyItem[]=[];
   const known=new Map(previous?.items.map(item=>[item.id,item]));
   const targets=[...groups];
@@ -297,7 +300,7 @@ export class AssistantDailySources {
    const checked=await Promise.allSettled(targets.slice(index,index+4).map(async([groupId,{lastId,lastAt,name}])=>{
     const key=digest([source.account,groupId]);
     const cursor=previous?.cursors[key];
-    const triageVersion=direct?7:5;
+    const triageVersion=direct?8:5;
     if(Number.isFinite(lastAt)&&lastAt<cut)return {key,lastId,items:[]};
     if(lastId&&cursor?.lastId===lastId&&cursor.triageVersion===triageVersion){
      const ids=cursor.itemIds??(cursor.itemId?[cursor.itemId]:[]);
@@ -308,7 +311,11 @@ export class AssistantDailySources {
       return observedAt>=cut?[prior]:[];
      })};
     }
-    const page=messageRows(await this.messagePage(groupId,signal,true));
+    const response=await this.messagePage(groupId,signal,true);
+    const group=object(object(response).group);
+    if(field(group,'groupId')&&field(group,'groupId')!==groupId||group.groupType!=null&&Number(group.groupType)!==(direct?1:2))
+     throw new KTeamError('daily_source_changed',409);
+    const page=messageRows(response);
     if(direct){
      const messages=page.flatMap(message=>{
       const id=field(message,'msgId','messageId','id'),author=messageAuthor(message),stamp=messageTime(message);
@@ -317,7 +324,8 @@ export class AssistantDailySources {
      });
      const items=directMessageItems(messages,name||'云之家单聊',source,id=>digest([key,id]),text=>core.redactSecrets(text).text);
      const contact=directContact(page,user,name);
-     return {key,lastId,items:items.map(item=>{
+     const address=contact?.suggestedAddress&&name?{peerId:contact.peerId,nickname:contact.suggestedAddress}:undefined;
+     return {key,lastId,address,items:items.map(item=>{
       if(!name||!item.originalId)return item;
       return {...item,replyTarget:{kind:'direct' as const,id:groupId,name,...contact}};
      })};
@@ -350,14 +358,15 @@ export class AssistantDailySources {
    signal.throwIfAborted();
    for(const result of checked)if(result.status==='fulfilled'){
     checkedCount++;
+    if(result.value.address)addresses.push(result.value.address);
     const {key,lastId,items:found}=result.value;
-    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:7}
+    if(lastId)cursors[key]=direct?{lastId,itemIds:found.map(item=>item.id),triageVersion:8}
      :{lastId,itemId:found[0]?.id,triageVersion:5};
     items.push(...found);
    }
   }
   if(targets.length&&!checkedCount)throw new KTeamError('daily_source_unavailable',503);
-  return {items,partial:true,recentCursors:cursors};
+  return {items,partial:true,recentCursors:cursors,...(addresses.length?{addresses}:{})};
  }
  async verifyReply(item:DailyItem,now:number,timeZone:string,signal:AbortSignal){
   const stale=()=>new KTeamError('daily_reply_changed',409);
@@ -387,7 +396,7 @@ export class AssistantDailySources {
   const original=messages.find(row=>field(row,'msgId','messageId','id')===item.originalId);
   if(!original)throw stale();
   const author=messageAuthor(original);
-  if(target.peerId&&(author!==target.peerId||group.groupType===2))throw stale();
+  if(target.peerId&&(author!==target.peerId||group.groupType!=null&&Number(group.groupType)!==1))throw stale();
   if(!author||author===identity.user||messageTime(original)!==attention.at||
    messages.some(row=>messageAuthor(row)===identity.user&&(field(row,'replyMsgId')===item.originalId||target.kind==='direct'&&messageTime(row)>attention.at)))throw stale();
   const core=await sharedRuntime();

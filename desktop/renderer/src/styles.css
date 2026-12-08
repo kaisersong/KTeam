@@ -442,12 +442,17 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .quick-reply-recipient{font-weight:600;color:var(--text-secondary,#58665b)}
 .assistant-quick-reply button{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:8px 10px;text-align:left;white-space:normal;line-height:1.5;border:1px solid var(--line);border-radius:8px;background:var(--surface-panel,#fff);color:inherit}
 .assistant-quick-reply button:hover:not(:disabled),.assistant-quick-reply button:focus-visible{border-color:var(--green)}
-.quick-reply-heading,.quick-reply-address>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.assistant-quick-reply .quick-reply-edit,.assistant-quick-reply .quick-reply-hint,.quick-reply-address button{width:fit-content;padding:3px 7px;font-size:12px}
-.assistant-quick-reply .quick-reply-edit{margin-inline-start:auto}
-.quick-reply-address{display:grid;gap:6px}
-.quick-reply-address label{display:grid;gap:3px}
-.quick-reply-address input{width:100%;box-sizing:border-box}
+.quick-reply-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
+.quick-reply-choice>button:first-child>span:first-child{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.assistant-quick-reply .quick-reply-rewrite{width:auto;gap:4px;font-size:12px}
+.quick-reply-editor{display:grid;gap:6px}
+.quick-reply-editor label{display:grid;gap:4px}
+.quick-reply-editor textarea{width:100%;box-sizing:border-box;resize:vertical;font:inherit;line-height:1.5;color:inherit;background:var(--surface-panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+.quick-reply-controls{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
+.quick-reply-controls button{width:auto;gap:4px}
+.quick-reply-controls .quick-reply-forget{margin-inline-end:auto;font-size:12px}
+.quick-reply-controls .quick-reply-submit{color:var(--green);font-weight:600}
+.assistant-quick-reply [role=status] p{white-space:pre-wrap}
 .quick-reply-send{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:12px;color:var(--green)}
 .assistant-quick-reply [role=status]{padding:7px 10px;border-left:2px solid var(--green)}
 .brief-review-inline{display:inline-flex;align-items:center;gap:6px;color:var(--text-secondary,#58665b);font-size:12px}

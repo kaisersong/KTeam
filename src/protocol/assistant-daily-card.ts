@@ -1,6 +1,7 @@
+export const dailyReplyTextLimit=2000;
 export type DailyAttentionState={handled:boolean;revision:number};
 export type DailyAttentionAction={messageId:string;itemId:string;handled:boolean;expectedRevision:number};
-export type DailyReplyAction={messageId:string;itemId:string;choice:number;addressRevision?:number};
+export type DailyReplyAction={messageId:string;itemId:string;choice:number;editedText?:string;addressRevision?:number};
 export type DailyReplyReceipt={status:'sent'|'unconfirmed';text:string};
 export type DailyAddressAction={messageId:string;itemId:string;nickname:string;expectedRevision:number};
 export type DailyReplyAddress={key:string;account:string;name:string;revision:number;nickname?:string;suggestion?:string};

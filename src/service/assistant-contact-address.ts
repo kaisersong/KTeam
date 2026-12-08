@@ -8,40 +8,62 @@ import type {TeamStore} from './team-store.js';
 const normalized=(value:string)=>value.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
 const sameName=(a:string,b:string)=>normalized(a)===normalized(b);
 
-/** Only a recurring opening salutation in the owner's own, distinct messages is offered for confirmation. */
-export function suggestedContactAddress(outgoing:ReadonlyArray<{id:string;text:unknown}>,name:string){
+// Accept an opening vocative only. Phrases later in the message can name a third person.
+export function openingContactAddress(text:string,name:string){
+ const start=text.trimStart();
+ const greeting=/^([\p{Script=Han}A-Za-z]{1,8})[，,\s]*(?:你好|您好)[，,！!。\s]/u.exec(start)?.[1];
+ const prefix=greeting??/^([^，,、：:\s]{1,32})(?:[，,、：:]\s*|\s+)\S/u.exec(start)?.[1];
+ if(!prefix||/[\p{C}@]/u.test(prefix)||/^(?:请问|麻烦|转告|我叫|谢谢|问问|好的|大家|各位)/u.test(prefix))return;
+ if(sameName(prefix,name))return prefix;
+ if(greeting)return prefix;
+ if(/^(?:谢谢|好好|看看|等等|慢慢|刚刚|想想|问问|小结|小组|小心|小事|小问题|老实|汇总|合计|总总)$/u.test(prefix))return;
+ if(/^(?:[\p{Script=Han}A-Za-z]{1,3}(?:哥|姐|总|老师|师傅|师兄|师姐)|[小老阿][\p{Script=Han}]|([\p{Script=Han}])\1)$/u.test(prefix))return prefix;
+}
+
+const peerKey=(account:string,id:string)=>createHash('sha256').update(JSON.stringify(['yzj',account,id])).digest('hex');
+
+/** An authenticated reply, a name-based salutation, or independent outgoing examples can establish a preference. */
+export function suggestedContactAddress(outgoing:ReadonlyArray<{id:string;text:unknown;toPeer?:boolean}>,name:string){
  const evidence=new Map<string,Set<string>>();
  const seen=new Set<string>();
+ let corroborated=false;
  for(const message of outgoing){
   if(!message.id||seen.has(message.id))continue;
   seen.add(message.id);
   const text=messageText(message.text);
-  const address=/^([\p{Script=Han}A-Za-z]{1,4}(?:哥|姐|总|老师|师傅|师兄|师姐)|[小老阿][\p{Script=Han}]|([\p{Script=Han}])\2)[，,]\s*\S/u.exec(text)?.[1];
+  const address=openingContactAddress(text,name);
   if(!address)continue;
+  const stem=address.replace(/(?:老师|师傅|师兄|师姐|哥|姐|总)$/u,'').replace(/^[小老阿]/u,'');
+  if(message.toPeer||stem&&name.includes(stem))corroborated=true;
   const examples=evidence.get(address)??new Set<string>();
   examples.add(text);
   evidence.set(address,examples);
  }
  if(evidence.size!==1)return;
  const [address,examples]=[...evidence][0]!;
- if(examples.size>=2&&!sameName(address,name))return address;
+ if((corroborated||examples.size>=2)&&!sameName(address,name))return address;
 }
 
 export function contactAddress(item:DailyItem):DailyReplyAddress|undefined{
  const target=item.replyTarget;
  const id=target?.kind==='organizer'?target.id:target?.kind==='direct'?target.peerId:undefined;
  if(!target||!id||!/^\w[\w.:-]{0,127}$/u.test(id))return;
- const key=createHash('sha256').update(JSON.stringify(['yzj',item.source.account,id])).digest('hex');
+ const key=peerKey(item.source.account,id);
  return {key,account:item.source.account,name:target.name,revision:0,...(target.suggestedAddress?{suggestion:target.suggestedAddress}:{})};
 }
 
 type Preference={revision:number;nickname?:string};
-const storageKey=(roomId:string,address:DailyReplyAddress)=>'assistant-contact-address:'+roomId+':'+address.key;
+const storageKey=(roomId:string,key:string)=>'assistant-contact-address:'+roomId+':'+key;
+
+export function rememberObservedAddress(store:TeamStore,roomId:string,account:string,peerId:string,nickname:string){
+ if(/^\w[\w.:-]{0,127}$/u.test(peerId))
+  store.stateOnce(storageKey(roomId,peerKey(account,peerId)),{nickname,revision:1});
+}
 
 /** Project the current preference onto the original, unpersonalized offer. */
 export function personalizedReply(store:TeamStore,roomId:string,reply:DailyQuickReply):DailyQuickReply{
  if(!reply.address)return reply;
- const preference=store.state<Preference>(storageKey(roomId,reply.address));
+ const preference=store.state<Preference>(storageKey(roomId,reply.address.key));
  if(!preference)return reply;
  const {key,account,name}=reply.address;
  const nickname=preference.nickname&&!sameName(preference.nickname,name)?preference.nickname:undefined;
@@ -55,7 +77,7 @@ export function changeContactAddress(store:TeamStore,roomId:string,reply:DailyQu
  if(/[\p{C}@]/u.test(input)||input.trim().length>32)throw new KTeamError('daily_address_invalid',400);
  const nickname=sameName(input,address.name)?undefined:input.trim()||undefined;
  return store.transaction(()=>{
-  const key=storageKey(roomId,address),previous=store.state<Preference>(key);
+  const key=storageKey(roomId,address.key),previous=store.state<Preference>(key);
   const revision=previous?.revision??0;
   if(revision!==expectedRevision)return {conflict:true,reply:personalizedReply(store,roomId,reply)};
   if(nickname!==previous?.nickname)store.setState(key,{nickname,revision:revision+1});

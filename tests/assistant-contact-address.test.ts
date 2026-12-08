@@ -5,15 +5,18 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {DailyItem} from '../src/protocol/assistant-daily-types.js';
 import {dailyQuickReply} from '../src/service/assistant-daily-replies.js';
-import {changeContactAddress,personalizedReply,suggestedContactAddress} from '../src/service/assistant-contact-address.js';
+import {changeContactAddress,openingContactAddress,rememberObservedAddress,personalizedReply,suggestedContactAddress} from '../src/service/assistant-contact-address.js';
 import {TeamStore} from '../src/service/team-store.js';
 
-test('only repeated and unambiguous outgoing salutations suggest a distinct nickname',()=>{
+test('learns distinct opening salutations from corroborated outgoing messages',()=>{
  const suggest=(texts:string[],name='林云')=>suggestedContactAddress(texts.map((text,id)=>({id:String(id),text})),name);
  assert.equal(suggest(['林姐，收到','林姐，谢谢']),'林姐');
  assert.equal(suggest(['林姐，收到','林姐，谢谢'],'林姐'),undefined);
- assert.equal(suggest(['林姐，收到','林姐，收到']),undefined);
+ assert.equal(suggest(['林姐，收到','林姐，收到'],'其他人'),undefined);
  assert.equal(suggest(['林姐，收到','林姐，谢谢','阿云，麻烦你']),undefined);
+ assert.equal(suggest(['林姐，收到']),'林姐');
+ assert.equal(suggestedContactAddress([{id:'m',text:'山竹你好，材料到了。',toPeer:true}],'林云'),'山竹');
+ for(const text of ['谢谢，明天见','请问林姐，时间确定了吗？','阿云说“林姐，收到”','大家好，谢谢'])assert.equal(openingContactAddress(text,'林云'),undefined);
  assert.equal(suggest(['她说“林姐，收到”','收到，谢谢']),undefined);
 });
 
@@ -44,6 +47,7 @@ test('contact preferences use the private room, provider account and peer identi
    replyTarget:{kind:'organizer',id:'peer',name:'Alice'}});
   assert.equal(personalizedReply(store,'room',organizer).address?.nickname,'小林');
   assert.equal(save('Alice',1).reply.address?.nickname,undefined);
+  rememberObservedAddress(store,'room','account','peer','小林');
   assert.equal(save('过期称呼',1).conflict,true);
   assert.deepEqual(personalizedReply(store,'room',original).choices,original.choices);
  }finally{store.close();rmSync(root,{recursive:true,force:true});}

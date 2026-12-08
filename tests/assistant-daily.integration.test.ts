@@ -390,14 +390,15 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
    assert.equal((await api.sendDailyReply(probe.chat)).status,'sent');
    const change={messageId:probe.original.messageId,itemId:probe.original.itemId};
-   const renamed=await api.setDailyReplyAddress({...change,nickname:'阿林',expectedRevision:1});
+   const renamed=await api.setDailyReplyAddress({...change,nickname:'阿林',expectedRevision:2});
    assert.equal(renamed.reply.address.nickname,'阿林');
-   const forgotten=await api.setDailyReplyAddress({...change,nickname:'',expectedRevision:2});
+   const forgotten=await api.setDailyReplyAddress({...change,nickname:'',expectedRevision:3});
    assert.equal(forgotten.reply.address.nickname,undefined);
    assert.equal(forgotten.reply.address.suggestion,undefined);
    assert.ok((await api.sendDailyReply(probe.chat)).text.startsWith('林姐，'));
    assert.equal((await api.sendDailyReply(probe.legacy)).status,'sent');
-   assert.equal(probe.count(),3);
+   assert.equal((await api.sendDailyReply(probe.edit)).text,probe.edit.editedText);
+   assert.equal(probe.count(),4);
   }
  }finally{
   await daily?.close();

@@ -1,7 +1,9 @@
 import {useRef,useState} from 'react';
-import {Send} from 'lucide-react';
-import type {DailyQuickReply,DailyReplyReceipt} from '../../../src/protocol/assistant-daily-card';
+import {Pencil,Send} from 'lucide-react';
+import {dailyReplyTextLimit,type DailyQuickReply,type DailyReplyReceipt} from '../../../src/protocol/assistant-daily-card';
 import {api} from './api';
+
+type Draft={choice:number;text:string;addressRevision:number};
 
 export function AssistantQuickReply({messageId,reply:published}:{messageId:string;reply:DailyQuickReply}){
  const locked=useRef(false);
@@ -9,71 +11,57 @@ export function AssistantQuickReply({messageId,reply:published}:{messageId:strin
  const [result,setResult]=useState<DailyReplyReceipt>();
  const [error,setError]=useState('');
  const [updated,setUpdated]=useState<DailyQuickReply>();
- const [editor,setEditor]=useState<{value:string;revision:number}>();
- const [saving,setSaving]=useState(false);
- const [nameError,setNameError]=useState('');
- const reply=updated?.address&&(updated.address.revision>(published.address?.revision??-1))?updated:published;
+ const [draft,setDraft]=useState<Draft>();
+ const [forgetting,setForgetting]=useState(false);
+ const reply=updated?.address&&updated.address.revision>(published.address?.revision??-1)?updated:published;
  const address=reply.address;
  const receipt=published.receipt?.status==='sent'?published.receipt:result??published.receipt;
- async function saveAddress(nickname:string,revision:number){
-  if(!address||locked.current)return;
-  locked.current=true;
-  setSaving(true);
-  setNameError('');
+ const busy=pending!==undefined||forgetting;
+ async function forget(){
+  if(!draft||!address?.nickname||locked.current)return;
+  locked.current=true;setForgetting(true);setError('');
   try{
-   const saved=await api.setDailyReplyAddress({messageId,itemId:reply.itemId,nickname,expectedRevision:revision});
+   const saved=await api.setDailyReplyAddress({messageId,itemId:reply.itemId,nickname:'',expectedRevision:draft.addressRevision});
    setUpdated(saved.reply);
-   setEditor(undefined);
-   setError('');
-   if(saved.conflict)setNameError('称呼已在别处更新，请核对当前称呼。');
-  }catch(e){
-   setNameError(String(e).includes('daily_address_invalid')?'请输入 32 字以内的单行称呼。':'暂时无法保存称呼，请重新打开会话核对。');
-  }finally{locked.current=false;setSaving(false);}
+   if(saved.conflict||!saved.reply.address){setError('称呼已更新，请重新打开这条回复核对。');return;}
+   const prefix=address.nickname+'，';
+   setDraft({...draft,text:draft.text.startsWith(prefix)?draft.text.slice(prefix.length):draft.text,addressRevision:saved.reply.address.revision});
+  }catch{setError('暂时无法忘记这个称呼，请重新打开会话核对。');}
+  finally{locked.current=false;setForgetting(false);}
  }
- async function send(choice:number){
+ async function send(choice:number,edit?:Draft){
   if(locked.current||receipt)return;
-  locked.current=true;
-  setPending(choice);
-  setError('');
+  locked.current=true;setPending(choice);setError('');
   try{
-   setResult(await api.sendDailyReply({messageId,itemId:reply.itemId,choice,...(address?{addressRevision:address.revision}:{})}));
-  }catch(error){
-   const code=error instanceof Error?error.message:String(error);
-   if(code.includes('daily_address_changed')){
-    setError('称呼已更新，请重新打开会话核对新的回复正文。');
-   }else if(/daily_reply_changed|daily_source_unavailable|assistant_scope_required|yzj_login_required/.test(code)){
+   setResult(await api.sendDailyReply({messageId,itemId:reply.itemId,choice,
+    ...(address?{addressRevision:edit?.addressRevision??address.revision}:{}),...(edit?{editedText:edit.text}:{})}));
+  }catch(e){
+   const code=e instanceof Error?e.message:String(e);
+   if(code.includes('daily_address_changed'))setError('称呼已更新，请重新打开会话核对新的回复正文。');
+   else if(/daily_reply_changed|daily_source_unavailable|assistant_scope_required|yzj_login_required/.test(code))
     setError('原消息、日程或账号已变化，请刷新简报后再回复。');
-   }else{
-    setError('暂时无法确认发送结果，请重新打开会话或到云之家核对。');
-   }
-  }finally{
-   locked.current=false;
-   setPending(undefined);
-  }
+   else setError('暂时无法确认发送结果，请重新打开会话或到云之家核对。');
+  }finally{locked.current=false;setPending(undefined);}
  }
  return <div className="assistant-quick-reply" role="group" aria-label={'快捷回复 · '+reply.recipient}>
-  <div className="quick-reply-heading"><p className="quick-reply-recipient">{reply.recipient}</p>
-   {address&&<button className="quick-reply-edit" type="button" disabled={saving||pending!==undefined}
-    aria-expanded={!!editor} onClick={()=>{setNameError('');setEditor(editor?undefined:{value:address.nickname??address.suggestion??'',revision:address.revision});}}>
-    {address.nickname?'称呼：'+address.nickname:'设置称呼'}
-   </button>}
-  </div>
-  {address&&editor&&<form className="quick-reply-address" onSubmit={e=>{e.preventDefault();void saveAddress(editor.value,editor.revision);}}>
-   <label>我对{address.name}的称呼<input autoFocus disabled={saving} maxLength={32} value={editor.value} placeholder="输入平时使用的称呼"
-    onChange={e=>setEditor({...editor,value:e.target.value})}/></label>
-   <div><button type="submit" disabled={saving}>保存称呼</button>
-    {address.nickname&&<button type="button" disabled={saving} onClick={()=>void saveAddress('',editor.revision)}>忘记称呼</button>}
-    <button type="button" disabled={saving} onClick={()=>setEditor(undefined)}>取消</button></div>
-  </form>}
-  {address?.suggestion&&!editor&&!address.nickname&&<button className="quick-reply-hint" type="button" disabled={saving||pending!==undefined}
-   onClick={()=>void saveAddress(address.suggestion!,address.revision)}>记住我叫对方“{address.suggestion}”</button>}
-  {nameError&&<p role="alert">{nameError}</p>}
+  <p className="quick-reply-recipient">{reply.recipient}</p>
   {receipt?<div role="status"><strong>{receipt.status==='sent'?'已发送':'发送结果待核对'}</strong><p>{receipt.text}</p>
    {receipt.status==='unconfirmed'&&<p>请到云之家查看这条消息。</p>}</div>:
-   reply.choices.map((text,index)=><button key={text} type="button" disabled={pending!==undefined||saving||!!editor||!!error}
-    aria-label={'发送给'+reply.recipient+'：'+text} onClick={()=>void send(index)}>
-    <span>{text}</span><span className="quick-reply-send"><Send size={13} aria-hidden="true"/>{pending===index?'发送中…':'发送'}</span>
-   </button>)}
+   draft?<form className="quick-reply-editor" onSubmit={e=>{e.preventDefault();if(draft.text.trim()&&!error)void send(draft.choice,draft);}}>
+    <label>改写回复<textarea autoFocus rows={3} maxLength={dailyReplyTextLimit} value={draft.text} disabled={busy}
+     onChange={e=>setDraft({...draft,text:e.target.value})}/></label>
+    <div className="quick-reply-controls">
+     {address?.nickname&&<button type="button" className="quick-reply-forget" disabled={busy} onClick={()=>void forget()}>忘记称呼「{address.nickname}」</button>}
+     <button type="button" disabled={busy} onClick={()=>setDraft(undefined)}>取消</button>
+     <button type="submit" className="quick-reply-submit" disabled={busy||!draft.text.trim()||!!error}><Send size={14} aria-hidden="true"/>{pending!==undefined?'发送中…':'发送改写后的回复'}</button>
+    </div>
+   </form>:reply.choices.map((text,index)=><div key={index} className="quick-reply-choice">
+    <button type="button" disabled={busy||!!error} aria-label={'发送给'+reply.recipient+'：'+text} onClick={()=>void send(index)}>
+     <span>{text}</span><span className="quick-reply-send"><Send size={13} aria-hidden="true"/>{pending===index?'发送中…':'发送'}</span>
+    </button>
+    <button className="quick-reply-rewrite" type="button" disabled={busy||!!error} aria-label={'改写：'+text}
+     onClick={()=>setDraft({choice:index,text,addressRevision:address?.revision??0})}><Pencil size={13} aria-hidden="true"/>改写</button>
+   </div>)}
   {error&&!receipt&&<p role="alert">{error}</p>}
  </div>;
 }

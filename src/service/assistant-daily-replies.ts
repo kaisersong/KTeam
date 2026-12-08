@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import type {DailyQuickReply,DailyReplyAction,DailyReplyReceipt} from '../protocol/assistant-daily-card.js';
 import {KTeamError} from '../errors.js';
-import {contactAddress,personalizedReply} from './assistant-contact-address.js';
+import {changeContactAddress,contactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
 import {messageCalendarDate} from './assistant-calendar-context.js';
 import type {TeamStore} from './team-store.js';
 
@@ -54,22 +54,28 @@ export function dailyReplyReceipt(store:TeamStore,room:string,reply:DailyQuickRe
 }
 
 /** Reserve the external effect before the child process starts. A lost result stays reserved across restarts. */
-export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
+export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'|'editedText'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
  const key=receiptKey(room,reply.key);
  const claim=store.transaction(()=>{
   const previous=dailyReplyReceipt(store,room,reply);
   if(previous)return {owner:false,receipt:previous};
   const preview=personalizedReply(store,room,reply);
   if((preview.address?.revision??0)!==(action.addressRevision??0))throw new KTeamError('daily_address_changed',409);
-  const text=preview.choices[action.choice];
-  if(!text)throw new KTeamError('daily_reply_changed',409);
+  const suggested=preview.choices[action.choice];
+  if(!suggested)throw new KTeamError('daily_reply_changed',409);
+  const text=action.editedText??suggested;
   const receipt:DailyReplyReceipt={status:'unconfirmed',text};
   store.setState(key,receipt);
-  return {owner:true,receipt};
+  const nickname=reply.address&&action.editedText!==undefined&&text!==suggested
+   ?openingContactAddress(text,reply.address.name):undefined;
+  return {owner:true,receipt,nickname};
  });
  if(!claim.owner)return claim.receipt;
  try{await send(claim.receipt.text);}catch{return claim.receipt;}
  const receipt:DailyReplyReceipt={status:'sent',text:claim.receipt.text};
- store.setState(key,receipt);
+ store.transaction(()=>{
+  store.setState(key,receipt);
+  if(claim.nickname)changeContactAddress(store,room,reply,claim.nickname,action.addressRevision??0);
+ });
  return receipt;
 }

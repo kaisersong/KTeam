@@ -7,15 +7,15 @@ import {calendarWindow} from '../runtime/calendar.js';
 import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,defaultDaily,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailySource} from '../protocol/assistant-daily.js';
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
 import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
-import type {DailyQuickReply} from '../protocol/assistant-daily-card.js';
+import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {TeamStore} from './team-store.js';
-import {changeContactAddress} from './assistant-contact-address.js';
+import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
 import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply} from './assistant-daily-replies.js';
 import {dailyAttentionHandled,dailyAttentionId,legacyReplyCard,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
 import {assessWatchCalendar,watchText} from './assistant-watch-calendar.js';
 import type {WatchDraft} from '../protocol/assistant-watch.js';
-import type {AssistantDailySources,RecentGroupCursors} from './assistant-daily-sources.js';
+import type {AssistantDailySources,DailySourceScan,RecentGroupCursors} from './assistant-daily-sources.js';
 
 const planKey='assistant-daily-plan';
 const sourcePrefix='assistant-daily-source:';
@@ -387,7 +387,8 @@ export class AssistantDaily {
   return changeContactAddress(this.store,identity.roomId,reply,input.nickname,input.expectedRevision);
  }
  async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
-  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
+  const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),
+   editedText:z.string().min(1).max(dailyReplyTextLimit).refine(value=>!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).optional(),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
   const reply=publishedDailyReply(this.store,identity,input);
@@ -487,7 +488,7 @@ export class AssistantDaily {
    }
    await this.updateYzjLoginNotice(login,plan,guard,controller.signal);
   }
-  const activePlan=plan;
+  const activePlan=plan,scanRoom=this.assistantRoom();
   const times=dailyTimes(plan.config,now);
   const due=times.flatMap(row=>{
    if(row.due==null||row.due<activePlan.changedAt||activePlan.skips.includes(row.day+':'+row.slot))return [];
@@ -516,16 +517,20 @@ export class AssistantDaily {
     &&now-same.at<(retry?briefSourceRetryInterval:interval??checkInterval))continue;
    const from=Math.max(now-7*maxAge,same?.waterline!==undefined?same.waterline-maxAge:same?.coverage.from??now-maxAge);
    let state:DailyCoverage['state']='unavailable',items:DailyItem[]=[],recentCursors:RecentGroupCursors|undefined;
+   let addresses:DailySourceScan['addresses'];
    try {
     if(!await this.current(source,checks,controller.signal))throw new KTeamError('daily_source_changed',409);
     const result=await this.sources.scan(source,from,now,plan.config.timeZone,controller.signal,same?.recentCursors?{items:same.items,cursors:same.recentCursors}:undefined);
     if(!await this.current(source,new Map(),controller.signal))throw new KTeamError('daily_source_changed',409);
     state=result.partial?'partial':'ok';
     recentCursors=result.recentCursors;
+    addresses=result.addresses;
     items=[...new Map(result.items.map(item=>[item.id,item])).values()].slice(0,100);
    }catch{ /* A failed account is never interpreted as an empty successful source. */ }
    await this.verifyScope?.();
    guard();
+   if(source.kind==='yzj-message'&&scanRoom&&this.assistantRoom()===scanRoom)
+    for(const address of addresses??[])rememberObservedAddress(this.store,scanRoom,source.account,address.peerId,address.nickname);
    this.store.setState(key,{...(source.kind==='yzj-message'?{replyFormat:1}:{}),at:now,waterline:state==='ok'?now:same?.waterline,coverage:{source,state,checkedAt:now,from},items,recentCursors});
   }
   if(due.length) {
