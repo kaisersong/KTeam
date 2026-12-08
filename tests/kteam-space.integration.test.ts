@@ -187,8 +187,8 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const dynamic=process.platform==='win32'?'mkdir "%USERPROFILE%\\escaped"':'mkdir "$HOME/escaped"';
   assert.notEqual(await permission.check('bash',{command:dynamic}),'allow');
   await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
-  // Windows CI 慢机需要为真实写入、目录操作及拒批后恢复并投递回复留出时间。
-  const deadline=Date.now()+(process.platform==='win32'?90000:30000);
+  // CI 慢机（含 macOS / Windows）需要为真实写入、目录操作及拒批后恢复并投递回复留出时间。
+  const deadline=Date.now()+90000;
   let completed=false,checkedDirectoryApproval=false;
   while(Date.now()<deadline){
    const {approvals}=await api.toolApprovals();
