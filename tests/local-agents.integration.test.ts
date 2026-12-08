@@ -123,6 +123,8 @@ test('CodeBuddy requires a successful login probe and returns replies only from 
   }
   const [,probe,first,second]=f.calls;
   assert.ok(probe.args.includes('--no-session-persistence')&&probe.args.includes('--strict-mcp-config'));
+  assert.equal(probe.args[probe.args.indexOf('--setting-sources')+1],'user');
+  assert.equal(probe.args[probe.args.indexOf('--tools')+1],'');
   assert.ok(first.args.includes('dontAsk')&&!first.args.includes('--resume'));
   assert.deepEqual(second.args.slice(-2),['--resume','bc58d476-ef9a-4d49-bedd-5130251c004d']);
   assert.match(second.stdin,/合成测试消息 1/);

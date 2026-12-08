@@ -8,7 +8,8 @@ export function codeBuddyArgs({sessionId,readonly,probe}:{
  const restricted=readonly||probe;
  return [
   '--print','--output-format','stream-json','--verbose',
-  '--setting-sources',restricted?'':'user',
+  // CLI sign-in can save the enterprise endpoint in user settings.
+  '--setting-sources','user',
   '--settings','{"disableAllHooks":true}',
   '--permission-mode',restricted?'plan':'dontAsk',
   ...(restricted?['--tools','','--strict-mcp-config','--mcp-config','{"mcpServers":{}}']:[]),
