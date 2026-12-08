@@ -233,16 +233,17 @@ export function readOnlyNetworkAllowed(command:string,urls:readonly string[]){
  if(!/curl|dscacheutil|nslookup/.test(command))return true;
  return readOnlyExecutors(command)?.probes.every(({probe})=>probeWithinRequest(probe,urls))??true;
 }
-export function readOnlyDirectoryListingsAllowed(command:string,cwd:string,permits:(target:string)=>boolean=()=>true){
+export function readOnlyDirectoryListingsAllowed(command:string,cwd:string,permits:(target:string)=>boolean=()=>true,workspace?:string){
  const listings:Word[][]=[],directories:Word[][]=[],checksums:Word[][]=[];
  if(process.platform==='win32'||!/\b(?:ls|shasum|sha256sum)\b/.test(command)||!inspectShell(command,()=>true,()=>{},false,undefined,(name,words)=>{
   if(name==='ls')listings.push(words.slice(1));
   if(name==='cd')directories.push(words.slice(1));
   if(Object.hasOwn(digestExecutors,name))checksums.push(checksumOperands(name,words)!);
  })||!listings.length&&!checksums.length)return true;
+ const root=workspace&&insideDirectory(workspace,cwd)?workspace:cwd;
  const scoped=(path:string)=>{
   const target=canonicalFile(path);
-  return target&&insideDirectory(cwd,target)&&permits(target)?target:undefined;
+  return target&&insideDirectory(root,target)&&permits(target)?target:undefined;
  };
  const bases=new Set([cwd]);
  for(const [word] of directories){

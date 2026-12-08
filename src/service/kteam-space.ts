@@ -69,6 +69,14 @@ export function spaceSettings(store:TeamStore):SpaceSettings{
  return {...current,defaultPath:defaultPath(store),available};
 }
 
+/** The built-in space owns routine file work for its root and descendants. */
+export function defaultWorkspaceRoot(store:TeamStore,workspace:string|undefined):string|undefined {
+ if(!workspace)return;
+ const root=defaultPath(store);
+ if(settings(store).path!==root||!within(root,workspace))return;
+ try{if(spaceDirectory(store,root,false)===root&&realpathSync(workspace)===workspace)return root;}catch{/* A changed or unavailable directory is not trusted. */}
+}
+
 export function saveSpaceSettings(store:TeamStore,value:unknown):SpaceSettings{
  const input=record(value);fields(input,['path','expectedRevision']);
  const current=settings(store);
