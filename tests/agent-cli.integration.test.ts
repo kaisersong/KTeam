@@ -1,8 +1,13 @@
 import {assertPrivateMode} from './helpers/private-temp.js';
 import{test}from'node:test';import assert from'node:assert/strict';import{spawn}from'node:child_process';import{mkdirSync,readFileSync,statSync}from'node:fs';import{resolve,join}from'node:path';
-import {SESSION_AGENT_SOURCES} from '../src/session-agent-sources.js';import{realUpstreams}from'./helpers/real-upstreams.js';import{initConfig}from'../src/service/config.js';import{startHost}from'../src/service/server.js';import{hostRequest}from'../src/service/client.js';
+import {createDesktopAPI} from '../desktop/semantic-api.js';
+import {LINGEE_SESSION_AGENT,SESSION_AGENT_SOURCES} from '../src/session-agent-sources.js';import{realUpstreams}from'./helpers/real-upstreams.js';import{initConfig}from'../src/service/config.js';import{startHost}from'../src/service/server.js';import{hostRequest}from'../src/service/client.js';
 function command(root:string,args:string[]){return new Promise<{code:number|null;stdout:string;stderr:string}>(resolvePromise=>{const child=spawn(process.execPath,[resolve('dist/src/agent-cli.js'),'agent',...args],{cwd:root,env:{...process.env,KTEAM_AGENT_STATE_DIR:join(root,'private-connections')},stdio:['ignore','pipe','pipe']});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('exit',code=>resolvePromise({code,stdout,stderr}));});}
-for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for approval, listens and replies via private scoped credentials',async()=>{const f=await realUpstreams(),root=join(f.root,'client');let host:Awaited<ReturnType<typeof startHost>>|undefined;try{mkdirSync(root,{mode:0o700});const options=(f.upstream as any).options;initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});host=await startHost({root,upstream:options});const invite:any=await hostRequest(root,'kteam-main','/v1/agent-links',{name:'CLI原会话',driver,requestId:'cli-fixture'});const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
+for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for approval, listens and replies via private scoped credentials',async()=>{const f=await realUpstreams(),root=join(f.root,'client');let host:Awaited<ReturnType<typeof startHost>>|undefined;try{mkdirSync(root,{mode:0o700});const options=(f.upstream as any).options;initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});host=await startHost({root,upstream:options});const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+ const invite=await api.inviteAgent({name:'CLI原会话',driver,requestId:'cli-fixture'});
+ assert.equal(invite.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
+ assert.match(invite.command,/'agent' 'connect'/);
+ const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
  const resume=['resume','--root',root,'--invite',invite.connection.id,'--client-id',result.connection.candidate.clientId];
  const premature=await command(root,resume);
  assert.match(premature.stderr,/agent_approval_required/);
@@ -11,6 +16,9 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  const online=await waiting;
  assert.equal(online.code,0,online.stderr);
  assert.equal(JSON.parse(online.stdout).connection.status,'connected');
+ const recovery=await api.agentInvitation(invite.connection.id);
+ assert.equal(recovery.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
+ assert.match(recovery.command,/'agent' 'resume'/);
  const resumed=await command(root,resume);
  assert.equal(resumed.code,0,resumed.stderr);
  assert.equal(JSON.parse(resumed.stdout).connectionFile,connection);

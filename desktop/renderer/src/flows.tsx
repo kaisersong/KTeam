@@ -10,10 +10,11 @@ import {api,explain,type Bot,type Room} from './api';
 import {Modal,Avatar} from './components';
 import{LocalAgentSelect,BUILTIN,localDriver,ensureLocalAgent,ensureBuiltinAgent}from'./local-agents';
 import type {LocalDiscoveryCatalog} from '../../../src/service/local-discovery.js';
-import {SESSION_AGENT_SOURCES,isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
+import {LINGEE_SESSION_AGENT,SESSION_AGENT_SOURCES,isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
 
 export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:string;bot?:Bot;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onSave?:(id:string)=>Promise<void>}){
- const [name,setName]=useState(bot?.name.replace(/ · KTeam .+$/,'')??''),[driver,setDriver]=useState(bot?.connection?.driver&&isSessionAgentSource(bot.connection.driver)?bot.connection.driver:'workbuddy'),[invite,setInvite]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+ const [name,setName]=useState(bot?.name.replace(/ · KTeam .+$/,'')??''),[invite,setInvite]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+ const [driver,setDriver]=useState(bot?.connection?.driver&&isSessionAgentSource(bot.connection.driver)?bot.connection.driver:'workbuddy');
  const [loadingInitial,setLoadingInitial]=useState(!!initial);
  const request=useRef(crypto.randomUUID());
  useEffect(()=>{
@@ -29,6 +30,7 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
  useEffect(()=>{const id=invite?.connection?.id;if(!id)return;let live=true;const poll=()=>{if(document.visibilityState==='visible')void api.agentInvitation(id).then(v=>{if(live)setInvite((current:any)=>current?.connection?.id===v.connection.id&&current.connection.revision<=v.connection.revision?v:current);}).catch(e=>{if(live)setError(explain(e));});};const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[invite?.connection?.id]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();}catch(e){setError(explain(e));}finally{setBusy(false);}};
  const connection=invite?.connection;
+ const lingee=connection?.driver===LINGEE_SESSION_AGENT;
  const command=(label:string)=><>
   <textarea aria-label={label} readOnly value={invite.instruction} rows={6}/>
   <button className="secondary" onClick={()=>void run(async()=>{
@@ -44,35 +46,37 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    });
   }}>
    <label>Bot 名字<input autoFocus value={name} disabled={!!bot} maxLength={60} placeholder="例如 产品经理" onChange={e=>setName(e.target.value)}/></label>
-   <label>使用哪个 Agent<select value={driver} onChange={e=>setDriver(e.target.value)}>
+   <label>使用哪个 Agent<select value={driver} disabled={busy} onChange={e=>setDriver(e.target.value)}>
     {SESSION_AGENT_SOURCES.map(({id,label})=><option key={id} value={id}>{label}</option>)}
    </select></label>
-   <p className="form-note">请使用能在本机执行命令的 Agent 会话。接入后，原会话运行时才能收发消息。</p>
+   <p className="form-note">{driver===LINGEE_SESSION_AGENT
+    ?'请打开灵基的「开发（Build）」页签，将接入指令粘贴到任务对话中发送。「工作」和「管理」页签在云端运行。'
+    :'请把接入指令发送到能在本机执行命令的 Agent 会话。接入后，原会话运行时可收发消息。'}</p>
    <button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button>
   </form>):connection.status==='connected'?<div className="connection-ready">
    <h3>{connection.name} · {connection.receiving?'最近有接收':'等待原会话接收'}</h3>
-   <p>{connection.receiving?'原会话近期已请求消息。':'接入已确认。将继续接收指令发回原 Agent 会话，待回复的消息会保留在 KTeam。'}</p>
+   <p>{connection.receiving?'原会话近期已请求消息。':lingee?'请把继续接收指令粘贴到灵基原来的「开发（Build）」任务中发送。待回复的消息会保留在 KTeam。':'接入已确认。将继续接收指令发回原 Agent 会话，待回复的消息会保留在 KTeam。'}</p>
    {!connection.receiving&&command('复制继续接收指令')}
    <button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button>
-  </div>:<>
+  </div>:['expired','revoked'].includes(connection.status)?<>
+   <p className="form-note">{connection.status==='expired'?'邀请已过期，请重新生成接入指令。':'邀请已撤销，请重新生成接入指令。'}</p>
+   <button className="secondary" onClick={()=>{setInvite(undefined);setCopied(false);request.current=crypto.randomUUID();}}>重新生成</button>
+  </>:<>
    <ol className="connect-steps">
-    <li><strong>把这段话发给 {sessionAgentLabel(connection.driver)}</strong>{command('复制接入指令')}</li>
+    <li><strong>{lingee?'把接入指令发到灵基的「开发（Build）」任务':`把这段话发给 ${sessionAgentLabel(connection.driver)}`}</strong>{command('复制接入指令')}</li>
     <li><strong>核对后允许接入</strong>{connection.candidate?<div className="connection-candidate">
      <span>确认码 <b>{connection.candidate.confirmationCode}</b></span>
      <p className="form-note">工作目录：{connection.candidate.workspace}</p>
-     <small>请与原 Agent 返回的确认码核对。</small>
+     <small>{lingee?'请与灵基开发任务中返回的确认码核对。':'请与原 Agent 返回的确认码核对。'}</small>
      {['candidate','confirming'].includes(connection.status)&&<button className="primary full" disabled={busy} onClick={()=>void run(async()=>{
       await api.approveAgent({id:connection.id,expectedHash:connection.approvalHash});
       setInvite(await api.agentInvitation(connection.id));setCopied(false);
      })}>允许这个会话接入<Check size={16}/></button>}
     </div>:<p className="connection-wait"><LoaderCircle size={15} className="spinner"/>等待 Agent 执行指令…</p>}</li>
    </ol>
-   {['expired','revoked'].includes(connection.status)?<>
-    <p className="form-note">这份邀请已失效。</p>
-    <button className="secondary" onClick={()=>{setInvite(undefined);setCopied(false);request.current=crypto.randomUUID();}}>重新生成</button>
-   </>:<button className="text-button" disabled={busy} onClick={()=>void run(async()=>{
+   <button className="text-button" disabled={busy} onClick={()=>void run(async()=>{
     await api.revokeAgent(connection.id);setInvite(undefined);request.current=crypto.randomUUID();if(initial)onClose();
-   })}>取消这份邀请</button>}
+   })}>取消这份邀请</button>
   </>}
  </Modal>;
 }

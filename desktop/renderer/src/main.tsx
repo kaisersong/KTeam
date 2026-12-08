@@ -1,4 +1,4 @@
-import {isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
+import {LINGEE_SESSION_AGENT,isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
 import {ConversationWorkControls,ReferencePicker} from './conversation-work-controls';
 import {messageAnchors,type MessageAnchor} from '../../../src/protocol/message-reference';
 import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
@@ -464,7 +464,7 @@ function App(){
    :<button onClick={()=>setError('')}>关闭</button>}</div>}
  {directConnection?.status==='connected'&&isSessionAgentSource(directConnection.driver)&&!directConnection.receiving&&
   <div className="pending-note" role="status">
-   <span>{sessionAgentLabel(directConnection.driver)} 原会话未在接收，消息会保留。</span>
+   <span>{sessionAgentLabel(directConnection.driver)} {directConnection.driver===LINGEE_SESSION_AGENT?'原开发任务':'原会话'}未在接收，消息会保留。</span>
    <button onClick={()=>{setEditingBot(undefined);setInviteId(directConnection.id);setModal('connect');}}>继续接收指令</button>
   </div>}
  {needsModel&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')&&<div className="pending-note model-setup-note"><span>历史消息已保留。请配置 KTeam 的独立模型后继续交流。</span><button onClick={()=>{setSettingsTab('models');void open('settings');}}>配置模型</button></div>}
