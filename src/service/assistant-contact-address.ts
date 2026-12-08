@@ -21,6 +21,9 @@ export function openingContactAddress(text:string,name:string){
     /^([哈呵嘿嘻嗯啊哦噢呃哎唉哼呀哇对行是好看等想问慢刚谢])\1$/u.test(prefix)||
     /^(?:小结|小组|小心|小事|小问题|老实|汇总|总总)$/u.test(prefix))return;
  if(greeting)return prefix;
+ // A two-character given name is common in direct conversation, including after a compound surname.
+ if(/^[\p{Script=Han}]{2}$/u.test(prefix)&&/^[\p{Script=Han}]{3,4}$/u.test(name)&&name.endsWith(prefix)&&
+    !/^(?:今天|明天|后天|昨天|周末|现在|收到|可以|好的)$/u.test(prefix))return prefix;
  if(/^(?:[\p{Script=Han}A-Za-z]{1,3}(?:哥|姐|总|老师|师傅|师兄|师姐)|[小老阿][\p{Script=Han}]|([\p{Script=Han}])\1)$/u.test(prefix))return prefix;
 }
 

@@ -446,7 +446,7 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .quick-reply-choice .quick-reply-text{min-width:0;padding:3px 5px;white-space:pre-wrap;overflow-wrap:anywhere}
 .assistant-quick-reply button.quick-reply-icon{position:relative;justify-content:center;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent}
 .assistant-quick-reply .quick-reply-submit{color:var(--green)}
-.quick-reply-icon:is(:hover,:focus-visible)::after{content:attr(data-hint);position:absolute;z-index:3;right:0;bottom:calc(100% + 3px);padding:3px 7px;border-radius:5px;background:var(--text,#253129);color:var(--surface-panel,#fff);font-size:12px;font-weight:400;white-space:nowrap;pointer-events:none}
+.quick-reply-icon:is(:hover,:focus-visible)::after{content:attr(data-hint);position:absolute;z-index:3;right:0;bottom:calc(100% + 3px);padding:3px 7px;border-radius:5px;border:1px solid var(--line);background:var(--panel,#fff);color:var(--text-primary,#242725);box-shadow:0 2px 6px #0002;font-size:12px;font-weight:400;white-space:nowrap;pointer-events:none}
 @media(prefers-reduced-motion:no-preference){.quick-reply-icon[aria-busy=true] svg{animation:quick-reply-spin 1s linear infinite}}
 @keyframes quick-reply-spin{to{transform:rotate(360deg)}}
 .quick-reply-editor{display:grid;gap:6px}

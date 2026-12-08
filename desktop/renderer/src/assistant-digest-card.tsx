@@ -1,15 +1,15 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,CalendarClock,CalendarSearch,CalendarDays,Check,ChevronDown,RotateCcw} from 'lucide-react';
-import type {AssistantDailyCard,DailyAttentionState,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
+import type {AssistantDailyCard,DailyReplyReceipt,DailyAttentionState,DailyCardAttentionItem,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
 import {isDailyReplyHint,needsDailyReplyTarget} from '../../../src/protocol/assistant-daily-card';
 import {A2uiArtifactRenderer} from '../../core-ui/renderer/src/components/a2ui/A2uiArtifactRenderer';
 import {api} from './api';
 import {AssistantQuickReply} from './assistant-quick-reply';
 import {Markdown} from './Markdown';
 
-type Props={messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
+type Props={onReceipt?:(key:string,receipt:DailyReplyReceipt)=>void;messageId:string;card:AssistantDailyCard;text:string;onOpen:()=>void;onDraft:()=>void};
 
-export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
+export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onReceipt}:Props){
  const [states,setStates]=useState<Record<string,DailyAttentionState>>({});
  const [pending,setPending]=useState<string>();
  const pendingRef=useRef(false);
@@ -78,7 +78,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
       <div className="brief-agenda-detail">{row.end&&<p>{row.start} 至 {row.end}</p>}{row.detail&&<p>{row.detail}</p>}
        {!row.end&&!row.detail&&<p>开始时间 {row.start}</p>}
       </div>
-     </details>{row.reply&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>}</li>)}
+     </details>{row.reply&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}</li>)}
     </ol>
    </section>}
    {attention.length>0&&<section className="brief-section">
@@ -86,18 +86,19 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
     <ul className="brief-attention">
      {attention.map(row=>{
       const handled=stateFor(row).handled;
+      const sent=row.reply?.receipt?.status==='sent';
       const needsTarget=needsDailyReplyTarget(row);
       const notes=row.reply||needsTarget?row.next.filter(value=>!isDailyReplyHint(value)):row.next;
       return <li key={row.id} className={handled?'brief-attention--done':''}>
        <details open={row.reply&&!handled?true:undefined}>
-        <summary><span className={row.urgent&&!handled?'brief-warning':'brief-status'}>{handled?'已处理':row.label}</span>
+        <summary><span className={row.urgent&&!handled&&!sent?'brief-warning':'brief-status'}>{handled?'已处理':sent?'已回复':row.label}</span>
          <strong>{row.title}</strong><ChevronDown size={15} className="brief-chevron" aria-hidden="true"/>
         </summary>
         <div className="brief-item-detail"><p>{row.detail}</p>{notes.map((value,index)=><p key={index}>{value}</p>)}
          {!handled&&needsTarget&&<p>{card.restoreReplies&&!restored?'正在核对原消息…':'暂时无法核对这条消息的发送目标，请到云之家原会话回复。'}</p>}</div>
        </details>
        {reviewButton(row)}
-       {row.reply&&(!handled||row.reply.receipt)&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>}
+       {row.reply&&(!handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}
       </li>;
      })}
     </ul>
@@ -109,7 +110,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft}:Props){
    {brief.coverage.length>0&&<p className="brief-coverage">{brief.coverage.join(' · ')}</p>}
   </div>:<A2uiArtifactRenderer artifactContent={card.content} artifactRef={{key:card.artifactId,artifactId:card.artifactId}}
    fallback={<Markdown text={text}/>}/>}
-  {!rich&&attention.map(row=>row.reply&&(!stateFor(row).handled||row.reply.receipt)&&<AssistantQuickReply key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
+  {!rich&&attention.map(row=>row.reply&&(!stateFor(row).handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
   <footer>
    {card.calendarCheckDraft
     ? <button type="button" className="secondary assistant-card-action" onClick={onDraft}><CalendarSearch size={15} aria-hidden="true"/>{card.confirmMeetingDate?'确认会议日期':invitation?'核对我的日程':'准备日历核对'}<ArrowRight size={14} aria-hidden="true"/></button>

@@ -1,3 +1,4 @@
+import {applyDailyReplyReceipts,type DailyReplyReceipt} from '../../src/protocol/assistant-daily-card.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -178,6 +179,10 @@ console.log(JSON.stringify({success:true,data}));
   evictOriginal();
   const editedText='许老师，我周四可以参加。\n请把地点发我。';
   const editAction={...edit.action,editedText,addressRevision:1};
+  const cached=await api.conversationHistory({roomId,tail:true});
+  const cachedMessage=cached.messages.find((m:any)=>m.messageId===edit.action.messageId);
+  const resume={roomId,resumeAfter:cached.toSequence,messageIds:[cachedMessage.messageId],dailyCardIds:[cachedMessage.messageId]};
+  await assert.rejects(api.conversationUpdates({...resume,messageIds:[]}),/conversation_cursor_invalid/);
   for(const invalid of ['   ','x'.repeat(2001),'bad\0text']){
    await assert.rejects(api.sendDailyReply({...editAction,editedText:invalid}),/daily_invalid_input/);
   }
@@ -185,6 +190,13 @@ console.log(JSON.stringify({success:true,data}));
   else assert.deepEqual(await api.sendDailyReply(editAction),{status:'sent',text:editedText});
   assert.deepEqual(await api.sendDailyReply({...editAction,editedText:'另一条'}),{status:'sent',text:editedText});
   assert.deepEqual(sent()[3],['im','message','send','--to-open-id','sender','--msg-type','text','--content',editedText]);
+  // The room window survives navigation. Returning may deliver zero new messages and a new receipt.
+  const resumed=await api.conversationUpdates(resume);
+  assert.equal(resumed.messages.messages.length,0);
+  const receipts=new Map(Object.entries<DailyReplyReceipt>(resumed.replyReceipts));
+  const projected=applyDailyReplyReceipts([cachedMessage],receipts)[0]!;
+  assert.deepEqual(projected.assistantDailyCard!.brief!.attention[0]!.reply!.receipt,{status:'sent',text:editedText});
+  assert.equal(cachedMessage.assistantDailyCard.brief.attention[0].reply.receipt,undefined);
   state.historyUnavailable=false;
   state.messages[0]={...message,msgId:'after-edited'};update();
   const readOffer=async(messageId:string)=>(await api.conversationHistory({roomId,tail:true})).messages.find((m:any)=>m.messageId===messageId).assistantDailyCard.brief.attention[0].reply;

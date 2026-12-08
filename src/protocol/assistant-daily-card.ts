@@ -34,3 +34,24 @@ export type AssistantDailyCard={
  showOriginal?:boolean;
  brief?:DailyBriefSurface;
 };
+/** Apply the host's receipt to every visible suggestion for the same outgoing action. */
+export function applyDailyReplyReceipts<T extends {assistantDailyCard?:AssistantDailyCard}>(messages:T[],receipts:ReadonlyMap<string,DailyReplyReceipt>):T[]{
+ if(!receipts.size)return messages;
+ let changed=false;
+ const updated=messages.map(message=>{
+  const card=message.assistantDailyCard;
+  if(!card?.brief)return message;
+  let cardChanged=false;
+  const update=<R extends {reply?:DailyQuickReply}>(row:R):R=>{
+   const reply=row.reply,receipt=reply&&receipts.get(reply.key);
+   if(!reply||!receipt||reply.receipt?.status==='sent'||reply.receipt?.status===receipt.status&&reply.receipt.text===receipt.text)return row;
+   cardChanged=true;
+   return {...row,reply:{...reply,receipt}};
+  };
+  const attention=card.brief.attention.map(update),agenda=card.brief.agenda.map(update);
+  if(!cardChanged)return message;
+  changed=true;
+  return {...message,assistantDailyCard:{...card,brief:{...card.brief,attention,agenda}}};
+ });
+ return changed?updated:messages;
+}

@@ -6,7 +6,7 @@ import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import type {TeamStore} from './team-store.js';
-import {personalizedReply} from './assistant-contact-address.js';
+import {changeContactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
 import {dailyReplyReceipt,type PublishedDailyReply} from './assistant-daily-replies.js';
 import {upgradeInvitationCard} from './assistant-invitation-card.js';
 
@@ -57,8 +57,13 @@ export function legacyReplyCard(store:TeamStore,identity:{roomId:string;botId:st
 }
 
 function visibleReply(store:TeamStore,roomId:string,base:DailyQuickReply){
- const reply=personalizedReply(store,roomId,base);
+ let reply=personalizedReply(store,roomId,base);
  const state=dailyReplyReceipt(store,roomId,reply);
+ // Recover a previously missed salutation from the owner's confirmed edit, preserving later changes and forgets.
+ if(state?.status==='sent'&&reply.address?.revision===0&&!base.choices.includes(state.text)){
+  const nickname=openingContactAddress(state.text,reply.address.name);
+  if(nickname&&nickname!==reply.address.name)reply=changeContactAddress(store,roomId,base,nickname,0).reply;
+ }
  return state?{...reply,receipt:state}:reply;
 }
 
@@ -81,6 +86,21 @@ export function restoreLegacyDailyReplies(store:TeamStore,identity:{roomId:strin
   if(changed)store.setState(key(messageId),{...receipt,card:{...receipt.card,brief:{...brief,attention}}});
   return {replies};
  });
+}
+
+/** Cached messages keep their original sequence when local reply state changes. */
+export function cachedDailyReplyReceipts(store:TeamStore,roomId:string,messageIds:Iterable<string>){
+ const receipts:Record<string,NonNullable<DailyQuickReply['receipt']>>={};
+ for(const messageId of messageIds){
+  const stored=store.state<Receipt>(key(messageId));
+  if(stored?.roomId!==roomId||!stored.card.brief)continue;
+  for(const {reply} of [...stored.card.brief.attention,...stored.card.brief.agenda]){
+   if(!reply||receipts[reply.key])continue;
+   const receipt=dailyReplyReceipt(store,roomId,reply);
+   if(receipt)receipts[reply.key]=receipt;
+  }
+ }
+ return receipts;
 }
 
 export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botId:string},input:Pick<DailyReplyAction,'itemId'|'messageId'>){
