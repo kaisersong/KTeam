@@ -1,4 +1,5 @@
 import {randomBytes} from 'node:crypto';
+import {LINGEE_SESSION_AGENT} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
 type Call=(route:string,value?:unknown)=>Promise<any>;
 const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32768)throw Error('invalid_input');return value;};
@@ -15,15 +16,17 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  };
  const invitation=(result:any)=>{
   const {connection,dataRoot}=result;
+  const lingee=connection.driver===LINGEE_SESSION_AGENT;
   const common=['--root',dataRoot,'--invite',connection.id];
   if(connection.status==='connected'&&connection.candidate?.clientId){
    const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);
-   const instruction='KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。\n\n'
+   const instruction=(lingee?'KTeam 已确认接入。请在 Lingee（灵基）的原「开发（Build）」任务中运行以下命令，恢复已有连接。':'KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。')+'\n\n'
     +command+'\n\n如果原会话保留了同一连接的 connectionFile，也可以直接复用。阅读 skillFile，运行 listen 接收待回复的消息，处理后用 reply 回传。请保持接收，不要输出连接文件的令牌。';
    return {...result,command,instruction};
   }
   const command=commandLine(['connect',...common]);
-  const instruction='请在当前 Agent 的本机工作会话执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
+  const location=lingee?'Lingee（灵基）的「开发（Build）」任务':'当前 Agent 的本机工作会话';
+  const instruction='请在'+location+'中执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
    +command+'\n\n先告诉我返回的确认码，然后在当前任务用同一个连接文件运行 agent await-approval --connection CONNECTION_FILE --wait 60，等待我在 KTeam 确认。确认后阅读 Skill，立刻用 listen/reply 开始收发。连接文件的令牌应保留在本机。';
   return {...result,command,instruction};
  };
