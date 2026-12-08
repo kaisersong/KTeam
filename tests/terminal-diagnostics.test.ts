@@ -545,6 +545,26 @@ test('PATH lookup and filtering are one literal read-only diagnostic',{skip:proc
   assert.equal(diagnosticShell(unsafe),undefined,unsafe);
 });
 
+test('the media capability check runs without a directory approval or executing a workspace binary',{skip:process.platform!=='darwin'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'kteam-media-probe-')));
+ let registry:any;
+ try{
+  const marker=join(workspace,'unexpected-execution');
+  writeFileSync(join(workspace,'ffmpeg'),'#!/bin/sh\ntouch "'+marker+'"\n',{mode:0o700});
+  const command='which ffmpeg ffprobe 2>&1; echo "---VER---"; ffmpeg -version 2>&1 | head -3; echo "---ARCH---"; uname -m; sw_vers 2>&1';
+  const core=await sharedRuntime();
+  const harness=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+  assert(verifiableApprovalQuery(core,'bash',{command,workdir:workspace}));
+  assert.equal(await harness.registryOptions.permissionManager.check('bash',{command,workdir:workspace}),'allow');
+  registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+  assert.match(await registry.executeTool('bash',{command,workdir:workspace}),/---ARCH---\s+(?:arm64|x86_64)\s+ProductName:/);
+  assert.equal(existsSync(marker),false);
+  for(const unsafe of [command.replace('ffmpeg -version','ffmpeg -i input.mp4 output.mp4'),command+'; touch output',
+   command.replace('which ffmpeg ffprobe','which ./ffmpeg'),command.replace('ffmpeg -version','./ffmpeg -version')])
+   assert.notEqual(await harness.registryOptions.permissionManager.check('bash',{command:unsafe,workdir:workspace}),'allow',unsafe);
+ }finally{registry?.dispose();rmSync(workspace,{recursive:true,force:true});}
+});
+
 test('two fixed aliases and a specific app version plist read keep all operations in one diagnosis',{skip:process.platform==='win32'},()=>{
  const app='/fixture/KTeam.app/Contents',a=app+'/Resources/yzj-cli/package/bin/yzj-cli',b=app+'/Resources/app.asar.unpacked/node_modules/@yunzhijia/cli/bin/yzj-cli';
  const command='A='+a+'\nB='+b+'\nfile -b "$A"; shasum -a 256 "$A"; "$A" --version 2>&1 | head -2\nshasum -a 256 "$B"; "$B" --version 2>&1 | head -2\ndefaults read '+app+'/Info.plist CFBundleShortVersionString 2>/dev/null; ls -ld /fixture/KTeam.app';

@@ -1,5 +1,5 @@
 import {execFileSync,spawnSync} from 'node:child_process';
-import {lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {accessSync,constants,lstatSync,readdirSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,isAbsolute,join,matchesGlob,relative,resolve} from 'node:path';
 import {getConfigDir} from '../runtime/connector-paths.js';
@@ -54,9 +54,29 @@ const enterpriseReadRequest=(name:string,args:readonly string[])=>
  (name==='yzj-cli'||isAbsolute(name)&&basename(name)==='yzj-cli')&&yzjAccountReadIntent(args);
 const echoPath=(name:string,args:Word[])=>name==='echo'&&args.length===1&&args[0]?.raw==='"$PATH"';
 function pathLookupArguments(name:string,args:Word[]){
- const [option,executable]=args;
- return args.length===2&&option?.value===(name==='command'?'-v':'-a')&&!option.unquotedGlob&&executable&&!executable.unquotedGlob&&
-  /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(executable.value)?executable.value:undefined;
+ const option=name==='command'?'-v':'-a';
+ const hasOption=args[0]?.value===option;
+ if(!hasOption&&name!=='which')return;
+ const targets=hasOption?args.slice(1):args;
+ if(targets.length<1||targets.length>(name==='which'?8:1)||targets.some(word=>word.unquotedGlob||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(word.value)))return;
+ return {option:hasOption?option:undefined,targets:targets.map(word=>word.value)};
+}
+function versionQuery(name:string,args:Word[]){
+ if(name==='uname')return args.length===1&&args[0]?.value==='-m';
+ if(name==='sw_vers')return process.platform==='darwin'&&(!args.length||args.length===1&&['-productVersion','-buildVersion'].includes(args[0]!.value));
+ return (name==='ffmpeg'||name==='ffprobe')&&args.length===1&&args[0]?.value==='-version';
+}
+function mediaVersionExecutable(name:string){
+ for(const prefix of ['/opt/homebrew','/usr/local','/usr']){
+  const path=join(prefix,'bin',name);
+  try{
+   const real=realpathSync(path),packageRoot=join(prefix,'Cellar','ffmpeg');
+   if(real!==path&&(!insideDirectory(packageRoot,real)||!/^[^/]+\/bin\/(?:ffmpeg|ffprobe)$/.test(relative(packageRoot,real))||basename(real)!==name))continue;
+   if(!lstatSync(real).isFile())continue;
+   accessSync(real,constants.X_OK);
+   return real;
+  }catch{/* An unavailable executable does not require approval. */}
+ }
 }
 function dateArguments(args:Token[]){
  if(!args.every(literal))return;
@@ -423,7 +443,7 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 }
 
 export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/(?:\bls\b|\bfile\b|\bstat\b|\bshasum\b|\byzj-cli\b|\biphone-control\b|\bcurl\b|\bdefaults\b|\bwhich\b|\btype\b|\bcommand\b)/.test(command))return;
+ if(process.platform==='win32'||!/\b(?:ls|file|stat|shasum|yzj-cli|iphone-control|curl|defaults|which|type|command|uname|sw_vers|ffmpeg|ffprobe)\b/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
  const publicGitHub=publicGitHubPipeline(stages);
@@ -446,6 +466,7 @@ export function diagnosticShell(command:string){
   else if(name==='echo'){if(!echoPath(name,args)&&args.some(word=>echoArgument(word)===undefined))return;}
   else if(name==='date'){if(!dateArguments(args))return;}
   else if(name==='which'||name==='type'||name==='command'){if(piped||!pathLookupArguments(name,args))return;diagnostic=true;}
+  else if(!piped&&versionQuery(name,args)){diagnostic=true;}
   else if(name==='defaults'){if(!bundleMetadataArguments(args))return;diagnostic=true;}
   else if(name==='true'){if(args.length)return;}
   else if(!piped&&args.every(word=>!word.unquotedGlob)&&deviceDiagnosticArguments(name,args.map(word=>word.value))){device=true;}
@@ -567,10 +588,15 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    }else if(name==='date'){
     invocation='/bin/date'+dateArguments(args)!.map(arg=>' '+quote(arg)).join('');
    }else if(name==='which'||name==='type'||name==='command'){
-    const executable=quote(pathLookupArguments(name,args)!);
+    const {option,targets}=pathLookupArguments(name,args)!;
     const lookup=name==='command'?'builtin command -v "$1"':'builtin type -a "$1"';
-    invocation=name==='which'?'/usr/bin/which -a '+executable:
-     '/usr/bin/env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '+quote(lookup)+' -- '+executable;
+    invocation=name==='which'?['/usr/bin/which',option,...targets.map(quote)].filter(Boolean).join(' '):
+     '/usr/bin/env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '+quote(lookup)+' -- '+quote(targets[0]!);
+    effective.push(invocation);
+   }else if(versionQuery(name,args)){
+    const executable=name==='uname'?'/usr/bin/uname':name==='sw_vers'?'/usr/bin/sw_vers':mediaVersionExecutable(name);
+    invocation=executable?[quote(executable),...args.map(word=>quote(word.value))].join(' '):
+     '/usr/bin/printf '+quote('%s\n')+' '+quote(name+' unavailable in the standard installation paths');
     effective.push(invocation);
    }else if(name==='defaults'){
     const metadata=bundleMetadataArguments(args)!;

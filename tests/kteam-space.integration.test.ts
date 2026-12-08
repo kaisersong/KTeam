@@ -13,7 +13,7 @@ import {sharedRuntime} from '../src/runtime/native.js';
 import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
-import {effectiveWorkspace} from '../src/service/kteam-space.js';
+import {defaultWorkspaceRoot,effectiveWorkspace} from '../src/service/kteam-space.js';
 import {startHost} from '../src/service/server.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
@@ -125,7 +125,9 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
    {index:0,id:'space-write',type:'function',function:{name:'write',arguments:JSON.stringify({file_path:'space-proof.md',content:'isolated workspace proof'})}},
    {index:1,id:'space-mkdir',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'mkdir kept'})}},
    {index:2,id:'space-remove-file',type:'function',function:{name:'bash',arguments:JSON.stringify({command:process.platform==='win32'?'del discarded.txt':'rm discarded.txt'})}},
-   {index:3,id:'space-remove-directory',type:'function',function:{name:'bash',arguments:JSON.stringify({command:removal})}},
+   {index:3,id:'space-shared-write',type:'function',function:{name:'write',arguments:JSON.stringify({file_path:join(root+'-space','shared','proof.md'),content:'shared workspace proof'})}},
+   {index:4,id:'space-root-mkdir',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'mkdir shared-output',workdir:root+'-space'})}},
+   {index:5,id:'space-remove-directory',type:'function',function:{name:'bash',arguments:JSON.stringify({command:removal})}},
   ];
   const delta=willWrite?{role:'assistant',tool_calls:calls}:{role:'assistant',content:'工作目录已核对。'};
   response.writeHead(200,{'content-type':'text/event-stream'});
@@ -168,6 +170,9 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const botPath=join(initial.path,'bots',assistant.botId);
   assert.equal(view.workspace.path,botPath);
   assert.equal(view.workspace.configured,false);
+  assert.equal(defaultWorkspaceRoot(store,botPath),initial.path);
+  mkdirSync(join(initial.path,'shared'));
+  writeFileSync(join(initial.path,'root-proof.md'),'root workspace proof');
   writeFileSync(join(botPath,'discarded.txt'),'synthetic file to remove');
   const oldNotes=join(fixture.root,'outside');mkdirSync(oldNotes);
   fixtureLink(oldNotes,join(botPath,'linked'));
@@ -186,6 +191,18 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   assert.notEqual(await permission.check('bash',{command:symlinkWrite}),'allow');
   const dynamic=process.platform==='win32'?'mkdir "%USERPROFILE%\\escaped"':'mkdir "$HOME/escaped"';
   assert.notEqual(await permission.check('bash',{command:dynamic}),'allow');
+  if(process.platform!=='win32'){
+   const shared=await createHarness({workspace:botPath,defaultWorkspaceRoot:initial.path,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+   const registry=new core.ToolRegistry(shared.registryOptions,shared.tools);
+   try{
+    const command='cd "'+initial.path+'" && wc -c root-proof.md && shasum -a 256 root-proof.md && cat root-proof.md';
+    assert.equal(await shared.registryOptions.permissionManager.check('bash',{command}),'allow');
+    assert.match(await registry.executeTool('bash',{command}),/root workspace proof/);
+    for(const workdir of [oldNotes,join(botPath,'linked')])
+     assert.notEqual(await shared.registryOptions.permissionManager.check('bash',{command:'mkdir escaped',workdir}),'allow');
+    assert.notEqual(await shared.registryOptions.permissionManager.check('write',{file_path:join(botPath,'linked','escaped.md'),content:'outside'}),'allow');
+   }finally{registry.dispose();}
+  }
   await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
   const deadline=Date.now()+30000;
   let completed=false,checkedDirectoryApproval=false;
@@ -207,6 +224,10 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
   const jobs=(await api.work(assistant.roomId)).jobs;
   assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
   assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
+  const sharedProof=join(initial.path,'shared','proof.md');
+  assert.ok(existsSync(sharedProof),JSON.stringify(jobs.flatMap((job:any)=>job.toolTrace??[]).filter((event:any)=>event.name==='write')));
+  assert.equal(readFileSync(sharedProof,'utf8'),'shared workspace proof');
+  assert.equal(existsSync(join(initial.path,'shared-output')),true);
   assert.equal(existsSync(join(botPath,'discarded.txt')),false);
   assert.equal(existsSync(join(botPath,'kept')),true);
   assert.equal(checkedDirectoryApproval,true);
@@ -215,6 +236,7 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
 
   const nextRoot=join(fixture.root,'custom','Space');
   const saved=(await dispatchDesktop(api,'saveSpaceSettings',[{path:nextRoot,expectedRevision:0}]) as any).space;
+  assert.equal(defaultWorkspaceRoot(store,botPath),undefined);
   assert.deepEqual(saved,{...initial,path:nextRoot,revision:1});
   assert.equal((await api.saveSpaceSettings({path:nextRoot,expectedRevision:1})).space.revision,1);
   await assert.rejects(api.saveSpaceSettings({path:join(fixture.root,'stale'),expectedRevision:0}),/space_settings_changed/);

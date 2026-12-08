@@ -53,7 +53,7 @@ export class ToolApprovals{
  private async groupScope(scope:any,access:any){if(!access.directory||access.highRisk||access.riskTags.includes('sensitive-access'))return undefined;return this.directoryGroupProvider?.(scope);}
  private async assertGroup(prior:any){const actual=await this.directoryGroupProvider?.(prior);if(!actual||JSON.stringify(actual)!==JSON.stringify(prior.directoryGroupScope))throw new KTeamError('tool_approval_group_changed',409);return actual.members;}
  private durableGuard?: (approval:any)=>Promise<void>;
- private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;unattended?:boolean;deviceDiagnostics?:boolean;enterpriseAccountReads?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string}>;
+ private policyScope?:(approval:any)=>Promise<{toolScope?:unknown;discussionOnly?:boolean;unattended?:boolean;deviceDiagnostics?:boolean;enterpriseAccountReads?:boolean;approvedProbeUrls?:readonly string[];managedCreateWorkspace?:string;defaultWorkspaceRoot?:string}>;
  setPolicyScope(scope:NonNullable<ToolApprovals['policyScope']>){this.policyScope=scope;}
  private assertApprovalDevice?:(device:ApprovalDevice)=>void;
  private mailAuthority?:(id:string)=>Promise<{revision:number;verifiedAt?:number;email:string}|undefined>;
