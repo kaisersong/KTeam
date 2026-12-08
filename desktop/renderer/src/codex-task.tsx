@@ -24,20 +24,67 @@ export function CodexWriteSettings({botId}:{botId:string}) {
  </section>;
 }
 
-export function CodexDispatchDialog({roomId,bots,initialText,initialBot,onClose,onSent}:{roomId:string;bots:Bot[];initialText:string;initialBot?:string;onClose:()=>void;onSent:()=>void}) {
- const [botId,setBotId]=useState(initialBot??bots[0]?.id??''),[body,setBody]=useState(initialText),[allowWrite,setAllowWrite]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+export interface CodexContinuation {jobId:string;messageId:string}
+
+export function CodexDispatchDialog({roomId,bots,initialText,initialBot,continuation,onClose,onSent}:{roomId:string;bots:Bot[];initialText:string;initialBot?:string;continuation?:CodexContinuation;onClose:()=>void;onSent:()=>void}) {
+ const [botId,setBotId]=useState(initialBot??bots[0]?.id??''),[body,setBody]=useState(initialText),[allowWrite,setAllowWrite]=useState(!!continuation),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [isolated,setIsolated]=useState(!!continuation);
  const [grant,setGrant]=useState<CodexGrantView>();
  const intent=useRef<{id:string;key:string}|undefined>(undefined);
  useEffect(()=>{let live=true;setGrant(undefined);if(botId)void api.codexWriteGrant(botId).then(value=>{if(live)setGrant(value);}).catch(error=>{if(live)setError(explain(error));});return()=>{live=false;};},[botId]);
- const submit=async()=>{if(busy||!botId||!body.trim())return;const expectedGrantRevision=allowWrite?grant?.grant.revision:undefined;const key=JSON.stringify([botId,body,allowWrite,expectedGrantRevision]);if(intent.current?.key!==key)intent.current={key,id:'msg_'+crypto.randomUUID().replaceAll('-','')};setBusy(true);setError('');try{await api.dispatchCodex({roomId,botId,text:body,id:intent.current.id,allowWrite,expectedGrantRevision});onSent();}catch(error){setError(explain(error));}finally{setBusy(false);}};
- return <Modal title="派发 Codex 任务" onClose={onClose}>
+ const canSubmit=!busy&&!!botId&&!!body.trim()&&(!isolated||grant?.supported===true&&!!grant.grant.path);
+ const submit=async()=>{
+  if(!canSubmit)return;
+  const expectedGrantRevision=allowWrite?grant?.grant.revision:undefined;
+  const key=JSON.stringify([botId,body,allowWrite,expectedGrantRevision,isolated,continuation]);
+  if(intent.current?.key!==key)intent.current={key,id:'msg_'+crypto.randomUUID().replaceAll('-','')};
+  setBusy(true);setError('');
+  try{
+   await api.dispatchCodex({roomId,botId,text:body,id:intent.current.id,allowWrite,expectedGrantRevision,
+    isolatedWorkspace:isolated,previousJobId:continuation?.jobId,replyToMessageId:continuation?.messageId});
+   onSent();
+  }catch(error){setError(explain(error));}finally{setBusy(false);}
+ };
+ return <Modal title={continuation?'从原工作区继续':'派发 Codex 任务'} onClose={onClose}>
   {error&&<p className="flow-error" role="alert">{error}</p>}
-  <label>执行成员<select value={botId} disabled={busy} onChange={event=>{setBotId(event.target.value);setAllowWrite(false);setError('');}}>{bots.map(bot=><option key={bot.id} value={bot.id}>{label(bot)}</option>)}</select></label>
+  <label>执行成员<select value={botId} disabled={busy||!!continuation} onChange={event=>{setBotId(event.target.value);setAllowWrite(false);setIsolated(false);setError('');}}>{bots.map(bot=><option key={bot.id} value={bot.id}>{label(bot)}</option>)}</select></label>
   {grant&&<p className="form-note">{grant.grant.path??'该成员尚未获得目录写入授权'}</p>}
-  <label>任务要求<textarea value={body} disabled={busy} maxLength={32768} onChange={event=>setBody(event.target.value)}/></label>
-  <label className="workspace-inline"><input type="checkbox" checked={allowWrite} disabled={busy||grant?.supported!==true} onChange={event=>setAllowWrite(event.target.checked)}/> 允许本任务修改文件</label>
-  <button type="button" className="primary full" disabled={busy||!botId||!body.trim()} onClick={()=>void submit()}>派发任务</button>
+  <label>{continuation?'补充指令':'任务要求'}<textarea value={body} disabled={busy} maxLength={32768} onChange={event=>setBody(event.target.value)}/></label>
+  {continuation?<p className="form-note">沿用原 Git 工作区和分支，开始一轮新的执行。</p>:<>
+   <label className="workspace-inline"><input type="checkbox" checked={allowWrite} disabled={busy||grant?.supported!==true} onChange={event=>{setAllowWrite(event.target.checked);if(!event.target.checked)setIsolated(false);}}/> 允许本任务修改文件</label>
+   {allowWrite&&grant?.grant.path&&<label className="workspace-inline"><input type="checkbox" checked={isolated} disabled={busy} onChange={event=>setIsolated(event.target.checked)}/> 在独立 Git 工作区执行</label>}
+   {isolated&&<p className="form-note">从当前提交创建本机副本，任务完成后记录本地提交。</p>}
+  </>}
+  <button type="button" className="primary full" disabled={!canSubmit} onClick={()=>void submit()}>{continuation?'提交指令并继续':'派发任务'}</button>
  </Modal>;
+}
+
+export function CodexWorkspaceCard({job,continued,onContinue,onDetails,onStop}:{job:any;continued:boolean;onContinue:(next:CodexContinuation)=>void;onDetails:()=>void;onStop:()=>Promise<void>}) {
+ const [error,setError]=useState('');
+ const [stopping,setStopping]=useState(false);
+ const workspace=job.codexWorkspace;
+ const delivered=job.state==='delivered';
+ const result=job.results?.find((item:any)=>item.botId===job.codexDispatch.botId&&typeof item.taskRef==='string');
+ const status=delivered?'已交付':job.state==='unknown'||job.stopNotice?.confirmed===false?'待核对':job.state==='stopped'?'已停止':job.state==='stopping'||stopping?'停止中':job.state==='blocked'?'受阻':workspace?'执行中':job.codexDispatch.previousJobId?'补充指令待执行':'等待工作区';
+ const open=async()=>{
+  setError('');
+  try{await api.openCodexWorkspace({roomId:job.roomId,jobId:job.id});}catch(error){setError(explain(error));}
+ };
+ const stop=async()=>{
+  setError('');setStopping(true);
+  try{await onStop();}catch(error){setError(explain(error));}finally{setStopping(false);}
+ };
+ return <section className="conversation-note" aria-label="编码任务工作区">
+  <p><strong>{job.codexDispatch.previousJobId?'工作区续作':'独立 Git 工作区'}</strong> · {status}</p>
+  {workspace&&<p className="form-note">{workspace.branch} · {workspace.head.slice(0,8)}{workspace.dirty?' · 有未提交修改':''}</p>}
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  <div className="workspace-inline">
+   {workspace&&<button type="button" onClick={()=>void open()}>打开工作区</button>}
+   <button type="button" onClick={onDetails}>查看执行记录</button>
+   {['queued','held','routing','running'].includes(job.state)&&<button type="button" disabled={stopping} onClick={()=>void stop()}>停止任务</button>}
+   {delivered&&workspace&&result?.messageId&&!continued&&<button type="button" onClick={()=>onContinue({jobId:job.id,messageId:result.messageId})}>从原工作区继续</button>}
+  </div>
+ </section>;
 }
 
 export function CodexWorkBlocked({job,bots,onSettings,onDispatch}:{job:any;bots:Bot[];onSettings:(bot:Bot)=>void;onDispatch:()=>void}) {

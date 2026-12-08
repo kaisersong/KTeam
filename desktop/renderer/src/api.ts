@@ -113,7 +113,8 @@ export interface KTeamAPI {
  exportConversation(input?:any):Promise<any>;
  codexWriteGrant(botId:string):Promise<CodexGrantView>;
  saveCodexWriteGrant(input:{botId:string;path:string|null;expectedRevision:number}):Promise<CodexGrantView>;
- dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string}):Promise<{messageId:string}>;
+ dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string;isolatedWorkspace?:boolean;previousJobId?:string}):Promise<{messageId:string}>;
+ openCodexWorkspace(input:{roomId:string;jobId:string}):Promise<{ok:boolean}>;
  chooseWorkspace(input?:any):Promise<any>;
 
  builtinAgent(modelId?:string):Promise<any>;probeBuiltinAgent(input:{modelId:string}):Promise<any>;
@@ -165,6 +166,14 @@ const reasons:Record<string,string>={
  splash_create_rejected:'这次创建被本机工作台拒绝，请核对空间名称后重试。',
  splash_create_unknown:'创建结果待核对。请先用 /space 查看已有空间，或再次发送同名命令。',
  splash_created_open_failed:'空间已创建，浏览器打开失败。可重新发送同名命令打开。',
+ codex_workspace_git_failed:'无法读取或建立任务的 Git 工作区，请检查仓库状态',
+ codex_workspace_repo_required:'隔离任务需要一个已有提交的 Git 仓库根目录',
+ codex_workspace_changed:'原工作区、分支或授权已变化，请查看执行记录',
+ codex_workspace_dirty:'原工作区有未提交修改，请打开核对后再继续',
+ codex_workspace_result_unknown:'工作区创建结果待核对，请查看执行记录',
+ codex_workspace_continuation_invalid:'原任务或写入授权已变化，请核对后再继续',
+ codex_workspace_already_continued:'这个任务已经提交了续作，请查看后续执行',
+ codex_workspace_open_failed:'无法打开任务工作区',
  codex_write_grant_required:'该成员尚未获得目录写入授权',
  codex_task_write_required:'本任务尚未获准修改文件',
  codex_write_grant_changed:'成员目录授权已变更，请核对后重新派工',

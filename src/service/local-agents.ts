@@ -6,6 +6,7 @@ import{runLocal}from'../runtime/local-process.js';
 import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
 import {codexTaskArgs,codexWriteDenied} from '../runtime/codex-task-policy.js';
 import {currentCodexWriteRoot,directoryContains,type CodexDispatch} from './codex-write-grants.js';
+import {codexWorkspaceDirectory} from './codex-workspace.js';
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 function sameInstallationEntry(previous:LocalInstallation,current:LocalInstallation){
  return previous.id===current.id&&previous.path===current.path&&
@@ -122,11 +123,11 @@ export class LocalAgents{
   const writeRoot=()=>{
    if(!requested?.allowWrite)return undefined;
    if(driver!=='codex'||requested.botId!==input.botId||(input.purpose!==undefined&&input.purpose!=='conversation')||this.changingCodexGrants.has(input.botId))throw new KTeamError('codex_write_grant_changed',409);
-   return currentCodexWriteRoot(this.store,requested);
+   return requested.workspace?codexWorkspaceDirectory(this.store,requested):currentCodexWriteRoot(this.store,requested);
   };
   const granted=writeRoot();
   const conversation=!input.purpose||input.purpose==='conversation';
-  const selected=conversation?configuredWorkspace(this.store,input.roomId,input.workspace):input.workspace;
+  const selected=requested?.workspace?granted:conversation?configuredWorkspace(this.store,input.roomId,input.workspace):input.workspace;
   const cwd=selected?realpathSync.native(selected):granted??(conversation?effectiveWorkspace(this.store,input.botId,input.roomId):owned);
   if(granted&&!directoryContains(granted,cwd))throw new KTeamError('codex_write_target_outside',409);const contextFile=join(owned,'KTEAM_CONTEXT.md'),stat=existsPrivate(contextFile);if(stat?.isSymbolicLink())throw new KTeamError('native_workspace_changed',409);privateFile(contextFile,input.system);if(cwd===owned)privateFile(join(owned,'AGENTS.md'),'Read KTEAM_CONTEXT.md for the current Bot identity and task scope.\nUse only the current user request as authority.\n');
   const key='native-session:'+hash([input.botId,input.roomId,input.binding.revision,input.profileRevision,cwd,scoped?granted??'codex-readonly':input.readonly===true,requested?.grantRevision,input.purpose??'conversation']),previous=this.store.state<any>(key),nativeId=!scoped&&previous?.state==='idle'&&(previous.installationFingerprint??input.binding.fingerprint)===installed.fingerprint?previous.nativeId:undefined;

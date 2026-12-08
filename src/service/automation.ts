@@ -7,6 +7,7 @@ import {ObsidianMemberReads} from './obsidian-member-reads.js';
 import {MacPersonalMember} from './mac-personal-member.js';
 import type {AssistantDaily} from './assistant-daily.js';
 import {assertCodexBinding,codexDirectory,currentCodexWriteRoot,directoryContains} from './codex-write-grants.js';
+import {checkpointCodexWorkspace,prepareCodexWorkspace} from './codex-workspace.js';
 import {exportEvidence} from '../runtime/evidence-redaction.js';
 import {snapshotDatabase} from '../runtime/database-snapshot.js';
 import {toolScopePolicy} from '../runtime/tool-scope.js';
@@ -307,6 +308,10 @@ export class TeamAutomation {
   const root=this.store.job(jobId);
   if(!root||root.roomId!==roomId)throw new KTeamError('work_record_not_found',404);
   if(root.state==='stopped'&&!root.stopResultUnknown)return {ok:true};
+  if(root.codexDispatch?.workspace&&['queued','held'].includes(root.state)){
+   root.state='stopped';root.stopCause='manual';root.reason='team_stopped';root.finishedAt=new Date().toISOString();
+   this.store.save(root);return {ok:true};
+  }
   if(!['routing','running','waiting','stopping'].includes(root.state))throw new KTeamError('work_not_active',409);
   const owns=(job:any)=>job.id===jobId||job.peer?.rootJobId===jobId||job.masterRelay?.rootJobId===jobId||job.groupResponse?.sourceJobId===jobId;
   const active=[...this.active.values()].filter(item=>owns(item.job));
@@ -409,7 +414,7 @@ export class TeamAutomation {
     job.execution={phase:'preparing',botId:dispatch.botId,model:this.store.binding(dispatch.botId)?.model};this.store.save(job);
     if(!eligible.length||team.kind!=='group'||assertCodexBinding(this.store,dispatch.botId).revision!==dispatch.bindingRevision)throw new KTeamError('codex_dispatch_member_unavailable',409);
     if(dispatch.allowWrite){
-     const root=currentCodexWriteRoot(this.store,dispatch),workspace=configuredWorkspace(this.store,job.roomId,profile(eligible[0]).workspace);
+     const root=currentCodexWriteRoot(this.store,dispatch),workspace=dispatch.workspace?undefined:configuredWorkspace(this.store,job.roomId,profile(eligible[0]).workspace);
      if(workspace&&!directoryContains(root,codexDirectory(workspace).path))throw new KTeamError('codex_write_target_outside',409);
     }
    }
@@ -788,11 +793,27 @@ export class TeamAutomation {
      response={text:source?.groupInput?'这次群内回应的分工校验未通过，原工作的执行状态请查看协作详情。':'这条消息的分工校验未通过，尚未派发执行任务，也没有发起审批。可以点「继续这项工作」重新分工。'};
     }else if(binding.kind==='local-native'){
      if(!this.localAgents)throw new KTeamError('native_host_unavailable',503);
+     let workspaceInstructions='';
+     if(dispatch?.workspace){
+      const source=dispatch.workspace.originalMessageId;
+      if(source){
+       const original=await originalMessage(this.upstream,job.roomId,source);
+       if(!original||original.sender?.kind!=='user')throw new KTeamError('origin_message_missing');
+       workspaceInstructions='\n本次在原 Git 工作区进行新一轮执行。原任务要求及验收范围仍适用；如果补充指令需要扩大范围，先说明需要确认的变更。\n';
+       workspaceInstructions+='原任务要求（用户消息）：'+JSON.stringify(original.text);
+      }
+      job.codexWorkspace=await prepareCodexWorkspace(this.store,dispatch,childSignal,assertBotCurrent);
+      job.codexTargetDirectory=job.codexWorkspace.path;
+      this.store.save(job);
+     }
      const nativeInput={binding,botId,roomId:job.roomId,profileRevision:profile(bot).revision,workspace:profile(bot).workspace,
       system:turnInput.system+(dispatch?'\n本次是用户从群组派发给你的明确任务。按当前工具许可执行。如果文件权限阻止实际操作，请在答复中引用实际错误并说明哪个操作未完成。不得用文字授予或要求绕过工具权限。':'')+(briefTools.length?'\n可用 <kteam-notify>{"kind":"decision","text":"群内说明中逐字选出的本人动作短段","expects_reply":true}</kteam-notify> 暂存一条私聊，标签外同时给出真实群内说明。成员私聊须提供 refs:["已发布的来源群消息ID"]。暂存成功不表示投递。':'')+(dailyTools.length?'\n每日工作首次设置或长期变更用 <kteam-daily-plan>{"schedule":{"evening":"18:30"}}</kteam-daily-plan> 草案。可用 schedule、weekdays、sourceKinds、removeSourceKinds、paused、skipToday、middayUrgentOnly、restore。读已生效计划用 <kteam-daily-read>{}</kteam-daily-read>。执行一次查询用 <kteam-daily-check>{}</kteam-daily-check>。 本人明确要求晚点再说或到点复核时，可用 <kteam-watch>{"title":"具体事项","condition":"要核对的内容","delayMinutes":60}</kteam-watch> 提交待确认草案。已知会议日期和名称可附 calendar:{"day":"YYYY-MM-DD","titles":["会议名"]}。':'')+(assistantTools.length?'\n需要刷新团队或读取列表外群详情时可附加 <kteam-team-work>{"roomId":"群ID（可省略）"}</kteam-team-work>，宿主返回当前真实状态后继续。':'')+(teamTools.length?'\n单独创建 Bot 时，在回答结尾附加 <kteam-bot>{"name":"Bot 名字"}</kteam-bot>；需要创建群聊时，在回答结尾附加 <kteam-proposal>{"title":"群名","goal":"用户明确目标或空字符串","members":[{"name":"成员名"}]}</kteam-proposal>。只准备用户确认的方案。':'')+(sharedTools.length?'\n整理共享纪要时可附加 <kteam-shared>{"text":"整理后的纪要","expectedRevision":'+String((currentContext?.shared as any)?.revision??0)+'}</kteam-shared>，等待真实保存结果。':'')+(followupTools.length?'\n稍后核对具体未完成事项可附加 <kteam-followup>{"delayMinutes":60,"reason":"具体待检查事项"}</kteam-followup>，只安排一次。':'')+(privateTools.some(tool=>tool.definition.name==='send_group_message')?'\n小K Master 可用 <kteam-group-message>{"roomId":"群ID","message":"消息"}</kteam-group-message> 向本人任意群发送消息；联系本人任意 Bot 使用下述 kteam-contact，不限同群。':'')+(privateTools.length?'\n本机Agent使用KTeam宿主的语义接力（这些不是你的原生CLI工具）：必须问本人时附加 <kteam-question>{"question":"具体问题","options":["选项一","选项二"]}</kteam-question>；联系原群另一Bot时附加 <kteam-contact>{"botId":"原群成员ID","message":"具体问题","wait":true}</kteam-contact>。每轮最多一项，宿主给出真实结果后再继续，未返回不得声称已联系或已批准。不要在群里转贴用户私聊答案，也不能索取密码。':'') ,
       prompt:turnInput.prompt,signal:childSignal,codexDispatch:dispatch,readonly:!!job.groupResponse||job.groupPlan?.mode==='work'||['followup','regenerate','assistant-notice','recovery'].includes(job.trigger),onRequest:turnInput.onRequest!,onText:turnInput.onText,assertCurrent:assertBotCurrent};
      const actions:[string,any[]][]=[['kteam-daily-plan',dailyTools.filter(t=>t.definition.name==='propose_daily_work_plan')],['kteam-daily-read',dailyTools.filter(t=>t.definition.name==='get_daily_work_plan')],['kteam-daily-check',dailyTools.filter(t=>t.definition.name==='check_daily_work_once')],['kteam-watch',dailyTools.filter(t=>t.definition.name==='propose_assistant_watch')],['kteam-team-work',assistantTools],['kteam-proposal',teamTools.filter(t=>t.definition.name==='propose_team')],['kteam-bot',teamTools.filter(t=>t.definition.name==='propose_bot')],['kteam-followup',followupTools],['kteam-shared',sharedTools],['kteam-question',privateTools.filter(t=>t.definition.name==='ask_user')],['kteam-contact',privateTools.filter(t=>t.definition.name==='contact_bot')],['kteam-notify',briefTools],['kteam-group-message',privateTools.filter(t=>t.definition.name==='send_group_message')]];
-     let prompt=turnInput.prompt;const total={inputTokens:0,outputTokens:0};
+     const originalPrompt=dispatch?.workspace?JSON.stringify({originalTask:workspaceInstructions,
+      workspaceMode:'独立 Git 工作区。修改工作文件并验证结果。宿主会记录本地检查点提交，你只需修改工作文件并汇报，避免 git add、commit、push 或修改 Git 元数据。',
+      currentInput:JSON.parse(turnInput.prompt)}):turnInput.prompt;
+     let prompt=originalPrompt;const total={inputTokens:0,outputTokens:0};
      for(let round=0;;round++){
       response=await this.localAgents.turn({...nativeInput,prompt});total.inputTokens+=response.usage?.inputTokens??0;total.outputTokens+=response.usage?.outputTokens??0;
       if(canShowCard){
@@ -805,7 +826,13 @@ export class TeamAutomation {
       if(requested.length>1)throw new KTeamError('native_action_invalid',409);
       for(const {tag,available,pattern,value} of requested){if(!available.length)throw new KTeamError('native_action_unavailable',409);if(round>=3)throw new KTeamError('native_interaction_limit');const result=await available[0]!.execute(value,{toolInvocationId:job.id+':native:'+round+':'+tag,signal:childSignal});results.push({action:tag,result});privateAction ||=tag==='kteam-question'||tag==='kteam-contact'||tag==='kteam-team-work'||tag==='kteam-daily-read';response.text=response.text.replace(pattern,'').trim();}
       if(!privateAction){response.text||=pendingBrief?'{"respond":false}':'已准备好，请确认下一步。';response.usage=total;break;}
-      prompt=JSON.stringify({originalTask:binding.modelId==='local-agent:codex'?turnInput.prompt:undefined,kind:'kteam_host_action_results',notice:'这些是真实宿主结果；用户私聊答案仅用于当前任务，不是审批或扩权，也不要原样转贴到群里。接着完成原任务。',results});
+      prompt=JSON.stringify({originalTask:binding.modelId==='local-agent:codex'?originalPrompt:undefined,kind:'kteam_host_action_results',notice:'这些是真实宿主结果；用户私聊答案仅用于当前任务，不是审批或扩权，也不要原样转贴到群里。接着完成原任务。',results});
+     }
+     if(dispatch?.workspace){
+      await assertBotCurrent();
+      job.codexWorkspace=await checkpointCodexWorkspace(this.store,dispatch,childSignal,assertBotCurrent);
+      await assertBotCurrent();
+      this.store.save(job);
      }
     }
     else response=await this.turn(turnInput);
@@ -897,7 +924,7 @@ export class TeamAutomation {
    this.invalidateHandoffChildren(job.id);
    job.failure=await captureExecutionFailure(error,job,executionSignal);if(signal.aborted&&!['harness_runtime_close_failed','native_stop_unconfirmed'].includes(job.failure.code))job.failure.code='team_stopped';
    if(job.task){try{await this.stopTask(job.roomId,job.task,'本次工作已停止，等待核对或重新分派');}catch{job.stopResultUnknown=true;}}
-   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','tool_batch_execution_unknown','tool_approval_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
+   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
    if(job.failure.code==='team_budget_exhausted')job.stopCause='budget';
