@@ -40,3 +40,28 @@ test('a wait invoked from another session or cancelled by its owner never starts
  controller.abort();
  await assert.rejects(tool.execute({},{sessionID:sessionId,abort:controller.signal}),{name:'AbortError'});
 });
+
+test('waiting survives a temporary host outage and returns only unanswered messages from the bound room',async()=>{
+ const {pathToFileURL}=await import('node:url');
+ const {projectWaitTool}=await import(pathToFileURL(join(process.cwd(),'desktop/skills/kteam-collaboration/wait-tool.mjs')).href);
+ const root=realpathSync(privateTempDir(join(tmpdir(),'kteam-wait-')));
+ try{
+  const cliEntry=join(root,'fixture.cjs'),roomId='room-wait',sessionId='ses_original',linkId='invite-'+'a'.repeat(32);
+  const connectionFile=join(root,'connection.json');
+  writeFileSync(cliEntry,`
+const fs=require('node:fs');
+const [category,command,flag,connection,roomFlag,room,waitFlag,seconds]=process.argv.slice(2);
+if(category!=='agent'||command!=='listen'||flag!=='--connection'||roomFlag!=='--room'||room!=='room-wait'||waitFlag!=='--wait'||seconds!=='10')process.exit(2);
+if(!fs.existsSync(connection)){fs.writeFileSync(connection,'retry');console.error(JSON.stringify({code:'ECONNREFUSED'}));process.exit(1);}
+const id='invite-'+'a'.repeat(32),mode=fs.readFileSync(connection,'utf8');
+if(mode==='revoked'){console.error(JSON.stringify({code:'agent_link_revoked'}));process.exit(1);}
+console.log(JSON.stringify({connection:{status:'connected',id,roomId:room},roomId:mode==='foreign'?'other':room,messages:[],requests:[{answered:true,text:'old'},{answered:false,text:'new'}]}));
+`);
+  const plugin=await projectWaitTool({directory:root},{workspace:root,executable:process.execPath,cliEntry,sessionId,linkId,roomId,connectionFile});
+  const context={sessionID:sessionId,abort:new AbortController().signal};
+  const execute=()=>plugin.tool.kteam_wait_aaaaaaaaaaaa.execute({},context);
+  assert.deepEqual(JSON.parse(await execute()).requests,[{answered:false,text:'new'}]);
+  writeFileSync(connectionFile,'foreign');await assert.rejects(execute(),/连接已变更/);
+  writeFileSync(connectionFile,'revoked');await assert.rejects(execute(),/agent_link_revoked/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
