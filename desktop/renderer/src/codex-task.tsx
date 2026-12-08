@@ -64,6 +64,7 @@ export function CodexWorkspaceCard({job,continued,onContinue,onDetails,onStop}:{
  const [stopping,setStopping]=useState(false);
  const workspace=job.codexWorkspace;
  const delivered=job.state==='delivered';
+ const failure=job.failure?.code??job.reason;
  const result=job.results?.find((item:any)=>item.botId===job.codexDispatch.botId&&typeof item.taskRef==='string');
  const status=delivered?'已交付':job.state==='unknown'||job.stopNotice?.confirmed===false?'待核对':job.state==='stopped'?'已停止':job.state==='stopping'||stopping?'停止中':job.state==='blocked'?'受阻':workspace?'执行中':job.codexDispatch.previousJobId?'补充指令待执行':'等待工作区';
  const open=async()=>{
@@ -77,6 +78,7 @@ export function CodexWorkspaceCard({job,continued,onContinue,onDetails,onStop}:{
  return <section className="conversation-note" aria-label="编码任务工作区">
   <p><strong>{job.codexDispatch.previousJobId?'工作区续作':'独立 Git 工作区'}</strong> · {status}</p>
   {workspace&&<p className="form-note">{workspace.branch} · {workspace.head.slice(0,8)}{workspace.dirty?' · 有未提交修改':''}</p>}
+  {failure&&['blocked','unknown'].includes(job.state)&&<p className="form-note">{explain(failure)}</p>}
   {error&&<p className="flow-error" role="alert">{error}</p>}
   <div className="workspace-inline">
    {workspace&&<button type="button" onClick={()=>void open()}>打开工作区</button>}

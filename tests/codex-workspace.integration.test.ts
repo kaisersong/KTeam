@@ -51,7 +51,8 @@ if(!response){
  const next=prior==='initial'?'first':'second';
  if(!prompt.includes(next))throw Error('the current input must reach the executor');
  fs.writeFileSync('marker.txt',next+'\\n');
- response='Verified '+next;
+ console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',exit_code:0,aggregated_output:'system cache: Operation not permitted'}}));
+ response='Verified '+next+'; system cache: Operation not permitted.';
 }
 for(const item of [{type:'thread.started',thread_id:'fixture-thread'},{type:'item.completed',item:{type:'agent_message',text:response}},{type:'turn.completed',usage:{input_tokens:10,output_tokens:2}}])console.log(JSON.stringify(item));
 `,{mode:0o700});

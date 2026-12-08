@@ -799,7 +799,7 @@ export class TeamAutomation {
       if(source){
        const original=await originalMessage(this.upstream,job.roomId,source);
        if(!original||original.sender?.kind!=='user')throw new KTeamError('origin_message_missing');
-       workspaceInstructions='\n本次在原 Git 工作区进行新一轮执行。原任务要求及验收范围仍适用；如果补充指令需要扩大范围，先说明需要确认的变更。\n';
+       workspaceInstructions='\n本次在原 Git 工作区进行新一轮执行。保留原任务的工作范围和约束。在这个范围内，以本轮补充指令更新具体要求；需要扩大范围时，先说明要确认的变更。\n';
        workspaceInstructions+='原任务要求（用户消息）：'+JSON.stringify(original.text);
       }
       job.codexWorkspace=await prepareCodexWorkspace(this.store,dispatch,childSignal,assertBotCurrent);
