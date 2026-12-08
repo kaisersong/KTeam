@@ -22,3 +22,16 @@ test('Windows linking uses the fixed CLI discovery while invitations still need 
  assert.equal(agentLinkSupported('unknown','win32'),false);
  const f=await setup();try{const before=(await f.upstream.listBots()).agents.length,invitation=await f.links.invite({name:'fixture',driver:'codex',requestId:randomBytes(16).toString('hex')});assert.equal(invitation.status,'issued');assert.equal((await f.upstream.listBots()).agents.length,before);const count=f.links.list().length,probe=f.upstream.probe.bind(f.upstream);f.upstream.probe=async()=>({...await probe(),ready:false});await assert.rejects(f.links.invite({name:'unavailable',driver:'codex',requestId:randomBytes(16).toString('hex')}),/agent_service_upgrade_required/);assert.equal(f.links.list().length,count);assert.equal((await f.upstream.listBots()).agents.length,before);}finally{await f.close();}
 });
+
+test('approved external sessions appear in the member picker until revoked',async()=>{
+ const f=await setup();
+ try{
+  const c=await connected(f);
+  const catalog=new CollaborationService(f.upstream,f.store);
+  const entry=async()=>(await catalog.bots()).bots.find(bot=>bot.id===c.view.botId);
+  assert.equal(f.store.binding(c.view.botId),null);
+  assert.equal((await entry())?.directoryMember,true);
+  await f.links.revoke(c.invitation.id);
+  assert.equal((await entry())?.directoryMember,false);
+ }finally{await f.close();}
+});

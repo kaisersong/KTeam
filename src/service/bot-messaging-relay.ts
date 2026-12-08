@@ -1,3 +1,4 @@
+import {isDirectoryMember} from './member-directory.js';
 import {createHash} from 'node:crypto';
 import {KTeamError,record,fields,text} from '../errors.js';
 import {findOwnerMessage} from './room-reads.js';
@@ -32,7 +33,7 @@ export class BotMessagingRelay {
  }
  async resolveBot(scope:BotContactScope,reference:string){
   await this.source(scope);
-  const bots=((await this.upstream.listBots()).agents as any[]).filter(bot=>!bot.archivedAt&&this.store.binding(bot.id));
+  const bots=((await this.upstream.listBots()).agents as any[]).filter(bot=>isDirectoryMember(this.store,bot)&&this.store.binding(bot.id));
   const byId=bots.find(bot=>bot.id===reference);
   if(byId)return byId.id as string;
   const matches=bots.filter(bot=>bot.name===reference||bot.name.replace(/ · KTeam .+$/u,'')===reference);

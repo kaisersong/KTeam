@@ -1,3 +1,4 @@
+import {isDirectoryMember} from './member-directory.js';
 import {inlineCardMessageText} from '../protocol/inline-card.js';
 import {artifactReplyAttachment,attachmentMessageView,parseAttachmentMessage} from '../protocol/message-attachments.js';
 import {findOwnerMessage,originalMessage,ownerPage} from './room-reads.js';
@@ -24,7 +25,7 @@ export class CollaborationService {
     if(mentions.every(id=>allowed.has(id)))return;
     if(['direct','assistant'].includes(this.store?.settings(roomId)?.kind??'')){
       for(const bot of rows((await this.upstream.listBots()).agents)){
-        if(!bot.archivedAt&&typeof bot.id==='string'&&this.store?.binding(bot.id))allowed.add(agentAddress(bot.id));
+        if(this.store&&typeof bot.id==='string'&&isDirectoryMember(this.store,bot)&&this.store.binding(bot.id))allowed.add(agentAddress(bot.id));
       }
     }
     if(mentions.some(id=>!allowed.has(id)))throw new KTeamError('recipient_not_member',403);
@@ -32,7 +33,7 @@ export class CollaborationService {
   async bots() {
     const result = await this.upstream.listBots();
     return { ok: true, bots: rows(result.agents).map(agent => ({
-      id: agent.id, name: agent.name, description: agent.description, instructions:agent.instructions,profile:agent.kteamProfile??{revision:0,participation:'auto',workspace:'',followup:false}, status: agent.status,
+      id: agent.id, name: agent.name, directoryMember: !!this.store && isDirectoryMember(this.store,agent), description: agent.description, instructions:agent.instructions,profile:agent.kteamProfile??{revision:0,participation:'auto',workspace:'',followup:false}, status: agent.status,
       runtimeType: agent.runtimeType, runtimeSource: agent.runtimeSource,
       // Existing project harness support is NOT KTeam execution admission.
       kteamExecution: 'not_verified',

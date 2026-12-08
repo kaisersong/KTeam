@@ -1,3 +1,4 @@
+import {isDirectoryMember} from './member-directory.js';
 import {isSessionAgentSource} from '../session-agent-sources.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {Upstreams} from '../adapters/upstream.js';
@@ -173,8 +174,9 @@ export class TeamCoordinator{
   const proposal:Proposal={...(kind?{kind}:{}),id:proposalId,hash:'',roomId:ctx.roomId,threadId:ctx.threadId,originId:ctx.originId,botId:ctx.botId,runId:ctx.runId,bindingRevision:binding.revision,fingerprint:binding.fingerprint,expiresAt:this.now()+30*60*1000,title,goal,members:[],firstMessage:goal,startDiscussion:false};
   await this.scope(proposal);await this.upstream.aimp(ctx.roomId,'execution-check',ctx.admission);
   const agents=(await this.upstream.listBots()).agents as any[];
+  const directory=agents.filter(agent=>isDirectoryMember(this.store,agent));
   for(const [index,item] of input.members.entries()){
-   const value=record(item);fields(value,['name','existingBotId']);let name=text(value.name,'member_name',60).trim();const existing=kind==='bot'?undefined:value.existingBotId?agents.find(a=>a.id===value.existingBotId):agents.find(a=>a.name===name&&this.store.binding(a.id));
+   const value=record(item);fields(value,['name','existingBotId']);let name=text(value.name,'member_name',60).trim();const existing=kind==='bot'?undefined:directory.find(a=>value.existingBotId?a.id===value.existingBotId:a.name===name&&this.store.binding(a.id));
    if(existing){const b=this.store.binding(existing.id);if(!b||existing.archivedAt||existing.id===ctx.botId)throw new KTeamError('invalid_member');proposal.members.push({botId:existing.id,name:existing.name,modelId:b.modelId,model:b.model,fingerprint:b.fingerprint,bindingRevision:b.revision,existing:true});}
    else{if(value.existingBotId)throw new KTeamError('agent_not_found',404);if(agents.some(a=>a.name===name))name+=' · KTeam '+proposalId.slice(-6);proposal.members.push({botId:'kteam-'+hash(operationId+':member:'+index).slice(0,24),name,modelId:binding.modelId,model:binding.model,fingerprint:binding.fingerprint,existing:false});}
   }

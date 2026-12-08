@@ -101,6 +101,10 @@ test('a direct Bot resolves an owned peer by name, delivers with its own identit
  try{
   automation=new TeamAutomation(f.upstream,f.store,1,async input=>{await input.onRequest?.();return {text:'收到交接',model:'fixture-model',fingerprint:'frozen',usage:{inputTokens:1,outputTokens:1}};},f.coordinator);
   const scope=await admission(f,f.a.bot.id,'analyst-direct',f.a.roomId),reader=new PeerExchanges(f.upstream,f.store);
+  const workerId='unrelated-project-agent';
+  await f.upstream.createBot({id:workerId,name:'CTO · KTeam 另一个项目',runtimeType:'xiaok',runtimeSource:'desktop-agent-runtime',provisioning:{operationId:'conversation-project:test:1',roleKey:'worker-1'}});
+  f.store.bind({...f.store.binding(f.b.bot.id)!,botId:workerId});
+  await assert.rejects(chats.contact(scope,{botId:workerId,message:'不可投递'}),/agent_not_found/);
   const recipient=await chats.contact(scope,{botId:'CTO',message:'请核对摘要',wait:true});
   const receipt=JSON.parse(recipient);assert.equal(receipt.completed,true);assert.equal(receipt.fromBotId,f.b.bot.id);
   const rows=(await f.upstream.messages(receipt.roomId,0,100)).messages;
