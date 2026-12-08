@@ -36,7 +36,7 @@ test('Master contacts a Bot outside its room with real sender, execution and rep
   const response=JSON.parse(await chats.contact(scope,input));assert.equal(response.completed,true);assert.equal(calls,1);assert.match(response.text,/独立核实/);
   const rows=(await f.upstream.messages(response.roomId,0,100)).messages,relay=rows.find((m:any)=>m.sourceRef?.kind==='assistant_relay');assert.equal(relay.sender.logicalAgentId,f.master.botId);assert.equal(relay.sourceRef.verifiedExecution,false);assert.equal(relay.sourceRef.originRoomId,f.master.roomId);
   assert.deepEqual((await f.upstream.membership(f.b.roomId)).members,before);
-  const again=JSON.parse(await chats.contact(scope,input));assert.equal(again.messageId,response.messageId);assert.equal(calls,1);assert.equal((await f.upstream.messages(response.roomId,0,100)).messages.length,2);
+  const again=JSON.parse(await chats.contact(scope,input));assert.equal(again.messageId,response.messageId);assert.equal(calls,1);assert.equal((await f.upstream.messages(response.roomId,0,100)).messages.length,3);
   const ordinary={...scope,botId:f.a.bot.id};assert.equal(chats.tools(ordinary).some(t=>t.definition.name==='send_group_message'),false);await assert.rejects(chats.contact(ordinary,{botId:f.b.bot.id,message:'forbidden'}),/bot_private_scope_denied/);
  }finally{chats.close();await automation?.close();await f.close();}
 });
@@ -62,7 +62,7 @@ test('lost Master relay receipt is reconciled from the real transcript without s
   const scope=await admission(f,f.master.botId),send=f.upstream.sendOwnerAgentRelay.bind(f.upstream);let sends=0;
   f.upstream.sendOwnerAgentRelay=async(...args:any[])=>{sends++;await send(...args);throw new KTeamError('upstream_operation_unknown',503);};
   const input={botId:f.b.bot.id,message:'只允许真实投递一次',wait:false};await assert.rejects(chats.contact(scope,input),/upstream_operation_unknown/);
-  const receipt=JSON.parse(await chats.contact(scope,input));assert.equal(receipt.sent,true);assert.equal(sends,1);assert.equal((await f.upstream.messages(receipt.roomId,0,100)).messages.length,1);
+  const receipt=JSON.parse(await chats.contact(scope,input));assert.equal(receipt.sent,true);assert.equal(sends,1);assert.equal((await f.upstream.messages(receipt.roomId,0,100)).messages.length,2);
   const room=await f.upstream.membership(f.roomId),body={logicalAgentId:f.master.botId,sourceRoomId:f.master.roomId,admission:scope.admission,text:'MUST_NOT_PUBLISH',idempotencyKey:id(),expectedRoomRevision:room.room.revision};
   await assert.rejects(send(f.roomId,{...body,logicalAgentId:f.a.bot.id}));await assert.rejects(send(f.roomId,{...body,admission:{...scope.admission,epoch:999}}));await assert.rejects(send(f.roomId,{...body,requestSource:'user'}));
   assert.doesNotMatch(JSON.stringify((await f.upstream.messages(f.roomId,0,100)).messages),/MUST_NOT_PUBLISH/);

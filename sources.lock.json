@@ -10,7 +10,7 @@
     {
       "name": "intent-broker",
       "repository": "https://github.com/kaisersong/intent-broker",
-      "revision": "b5f7f95e3fb899cf0361a9df24ed683f1946e89d",
+      "revision": "e2477703d65279f41f4bd0142a1feae3847e69bd",
       "usage": "authoritative service; exact pinned source bundled for standalone startup and isolated integration tests"
     }
   ],

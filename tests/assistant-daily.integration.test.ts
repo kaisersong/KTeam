@@ -137,7 +137,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    while(Date.now()<end){
     const plan:any=await dispatchDesktop(api,'dailyWorkPlan',[]);
     const {messages}=await api.messages({roomId:assistant.roomId});
-    if(plan.draft?.previousRevision===previousRevision&&messages.filter((message:any)=>message.sender.kind==='agent').length>previousRevision)return plan;
+    if(plan.draft?.previousRevision===previousRevision&&messages.filter((message:any)=>message.workRef).length>previousRevision)return plan;
     await new Promise(done=>setTimeout(done,100));
    }
    assert.fail('No draft received through the actual desktop semantic API: '+JSON.stringify(calls));

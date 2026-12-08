@@ -34,7 +34,7 @@ test('proposal does not create entities; explicit scoped hash acceptance creates
   const results=await Promise.all(Array.from({length:5},()=>c.accept({roomId:ref.roomId,proposalId:proposal.id,expectedHash:proposal.hash},user)));
   const shared=(await new ConversationService(f.root,f.upstream,store).data(results[0]!.roomId)).shared;assert.equal(shared.sourceKind,'proposal');assert.deepEqual(shared.sourceRef,{roomId:ref.roomId,messageId:ctx.originId});assert.deepEqual(shared.sourceMessageIds,[]);
   assert.equal(new Set(results.map(r=>r.roomId)).size,1);assert.equal((await f.upstream.listBots()).agents.length,before+2);assert.equal((await f.upstream.listTeams()).rooms.length,4);
-  for(const member of proposal.members){const direct=store.state<any>('direct-room:'+member.botId);assert.ok(direct?.roomId);assert.equal(store.settings(direct.roomId)?.kind,'direct');assert.equal((await f.upstream.messages(direct.roomId,0,20)).messages.length,0);assert.equal((await c.direct(member.botId,user)).roomId,direct.roomId);}
+  for(const member of proposal.members){const direct=store.state<any>('direct-room:'+member.botId);assert.ok(direct?.roomId);assert.equal(store.settings(direct.roomId)?.kind,'direct');assert.deepEqual((await f.upstream.messages(direct.roomId,0,20)).messages.map((m:any)=>m.sourceRef?.kind),['bot_introduction']);assert.equal((await c.direct(member.botId,user)).roomId,direct.roomId);}
   const draft=await f.upstream.messages(results[0]!.roomId,0,20);assert.equal(draft.messages.length,0);assert.equal(store.jobs(results[0]!.roomId).length,0);const data=await f.upstream.conversationData(results[0]!.roomId);assert.match(data.shared.text,/确认本周资料缺口/);assert.equal(data.shared.revision,1);assert.equal(store.jobs(results[0]!.roomId).length,0);
  }finally{store.close();await f.close();}
 });
@@ -55,7 +55,7 @@ test('lost creation receipt is recovered through owner reads after a new host fe
 });
 test('direct conversation reuses bound member and survives reopening; model-origin acceptance is forbidden',async()=>{
  const f=await realUpstreams(),store=new TeamStore(f.root),c=new TeamCoordinator(f.upstream,store,1,models);
- try{const ref=await c.bootstrap(user),ctx=await admitted(f,c,ref),p=await c.propose({title:'协作',goal:'整理资料',members:[{name:'资料员'}]},ctx);await assert.rejects(c.accept({roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},{requestSource:'agent'}),/user_action_required/);await assert.rejects(c.accept({...{roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},members:[]} as any,user),/unknown_field/);await c.accept({roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},user);const member=p.members[0]!;const [a,b]=await Promise.all([c.direct(member.botId,user),c.direct(member.botId,user)]);assert.equal(a.roomId,b.roomId);assert.equal((await new TeamCoordinator(f.upstream,store,2,models).direct(member.botId,user)).roomId,a.roomId);assert.equal((await f.upstream.messages(a.roomId,0,100)).messages.length,0);assert.equal(store.settings(a.roomId)?.kind,'direct');
+ try{const ref=await c.bootstrap(user),ctx=await admitted(f,c,ref),p=await c.propose({title:'协作',goal:'整理资料',members:[{name:'资料员'}]},ctx);await assert.rejects(c.accept({roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},{requestSource:'agent'}),/user_action_required/);await assert.rejects(c.accept({...{roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},members:[]} as any,user),/unknown_field/);await c.accept({roomId:ref.roomId,proposalId:p.id,expectedHash:p.hash},user);const member=p.members[0]!;const [a,b]=await Promise.all([c.direct(member.botId,user),c.direct(member.botId,user)]);assert.equal(a.roomId,b.roomId);assert.equal((await new TeamCoordinator(f.upstream,store,2,models).direct(member.botId,user)).roomId,a.roomId);assert.deepEqual((await f.upstream.messages(a.roomId,0,100)).messages.map((m:any)=>m.sourceRef?.kind),['bot_introduction']);assert.equal(store.settings(a.roomId)?.kind,'direct');
  }finally{store.close();await f.close();}
 });
 test('a lost automatic member DM receipt is recovered without duplicating a Bot, group or direct room',async()=>{
@@ -92,7 +92,7 @@ test('private reply is not published when recipients change while the model is r
 });
 test('queued work does not call a model or publish when the owner cannot enforce message revision CAS',async()=>{
  const {TeamAutomation}=await import('../src/service/automation.js');const f=await realUpstreams(),store=new TeamStore(f.root),c=new TeamCoordinator(f.upstream,store,1,models);let automation:InstanceType<typeof TeamAutomation>|undefined;
- try{const member=await c.createMember({name:'兼容性检查',modelId:'fixture',requestId:'cap-gate'},user);const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:id(),room_id:member.roomId,thread_id:'thread-'+member.roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'准备草稿'});store.enqueue('cap-job',member.roomId,String(origin.messageId));f.upstream.requireReady=async()=>{throw new KTeamError('upstream_protocol_unavailable',503);};let calls=0;automation=new TeamAutomation(f.upstream,store,1,async()=>{calls++;throw Error('must not infer');},c);await automation.tick();assert.equal(calls,0);assert.equal(store.jobs()[0].state,'blocked');assert.equal((await f.upstream.messages(member.roomId,0,100)).messages.length,1);
+ try{const member=await c.createMember({name:'兼容性检查',modelId:'fixture',requestId:'cap-gate'},user);const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:id(),room_id:member.roomId,thread_id:'thread-'+member.roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'准备草稿'});store.enqueue('cap-job',member.roomId,String(origin.messageId));f.upstream.requireReady=async()=>{throw new KTeamError('upstream_protocol_unavailable',503);};let calls=0;automation=new TeamAutomation(f.upstream,store,1,async()=>{calls++;throw Error('must not infer');},c);await automation.tick();assert.equal(calls,0);assert.equal(store.jobs()[0].state,'blocked');assert.equal((await f.upstream.messages(member.roomId,0,100)).messages.length,2);
  }finally{await automation?.close();store.close();await f.close();}
 });
 
@@ -109,7 +109,7 @@ test('assistant Bot proposal creates a single private Bot after scoped confirmat
   f.upstream.createBot=async()=>{throw Error('must not replay');};const restarted=new TeamCoordinator(f.upstream,store,2,models),results=await Promise.all([restarted.accept(input,user),restarted.accept(input,user)]);
   assert.equal(writes,1);assert.equal(results[0]!.roomId,results[1]!.roomId);const roomId=results[0]!.roomId;
   assert.equal(store.settings(roomId)?.kind,'direct');assert.equal((await f.upstream.listBots()).agents.length,before+2);assert.equal((await f.upstream.listTeams()).rooms.length,2);
-  assert.equal((await f.upstream.messages(roomId,0,100)).messages.length,0);assert.equal((await restarted.direct(p.members[0]!.botId,user)).roomId,roomId);
+  assert.deepEqual((await f.upstream.messages(roomId,0,100)).messages.map((m:any)=>m.sourceRef?.kind),['bot_introduction']);assert.equal((await restarted.direct(p.members[0]!.botId,user)).roomId,roomId);
   assert.equal((await new TeamCoordinator(f.upstream,store,3,models).accept(input,user)).roomId,roomId);
  }finally{store.close();await f.close();}
 });
@@ -140,4 +140,35 @@ test('missing receipted contract recovers once without replaying work; changed c
   await assert.rejects(c.ensureConversationContract(ref.roomId),/aimp_session_required/);
   assert.equal((await f.upstream.aimp(ref.roomId,'session')).session,null);
  }finally{db.close();store.close();await f.close();}
+});
+
+test('new Bot introduces its role in its own transcript once, even when the room creation receipt is lost',async()=>{
+ const f=await realUpstreams(),store=new TeamStore(f.root),coordinator=new TeamCoordinator(f.upstream,store,1,models);
+ try{
+  const input={name:'学习督导',modelId:'fixture',requestId:'study-introduction'};
+  const create=f.upstream.createTeam.bind(f.upstream);
+  f.upstream.createTeam=async(body:any)=>{await create(body);throw new KTeamError('upstream_operation_unknown',503);};
+  await assert.rejects(coordinator.createMember(input,user),/operation_result_unknown/);
+  const restarted=new TeamCoordinator(f.upstream,store,2,models);
+  f.upstream.createTeam=async()=>{throw Error('unexpected room creation replay');};
+  const [first,again]=await Promise.all([restarted.createMember(input,user),restarted.createMember(input,user)]);
+  assert.equal(again.roomId,first.roomId);
+  assert.equal((await restarted.direct(first.bot.id,user)).roomId,first.roomId);
+  const chat=new CollaborationService(f.upstream);
+  const [opening]= (await chat.messages(first.roomId,0,10)).messages;
+  assert.ok(opening);
+  assert.deepEqual(opening.sender,{kind:'agent',logicalAgentId:first.bot.id});
+  assert.equal(opening.roomSequence,1);
+  assert.match(String(opening.text),/学习督导。你最近在学什么/);
+  assert.ok(opening.introductionSuggestions?.includes('帮我定一个学习计划'));
+  assert.deepEqual((await chat.messages(first.roomId,1,10)).messages,[]);
+  assert.deepEqual(store.jobs(first.roomId),[]);
+  f.upstream.createTeam=create;
+  const designer=await restarted.createMember({name:'设计师',modelId:'fixture',requestId:'designer-introduction'},user);
+  const [designOpening]=(await chat.messages(designer.roomId,0,10)).messages;
+  assert.match(String(designOpening?.text),/品牌视觉/);
+  assert.ok(designOpening?.introductionSuggestions?.includes('帮我梳理产品界面'));
+  const fresh=await restarted.newConversation({botId:first.bot.id,requestId:'study-new-conversation'},user);
+  assert.deepEqual((await chat.messages(fresh.roomId,0,10)).messages,[]);
+ }finally{store.close();await f.close();}
 });

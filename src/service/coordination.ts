@@ -5,6 +5,7 @@ import {KTeamError,fields,record,text} from '../errors.js';
 import {TeamStore,type Binding} from './team-store.js';
 import {modelCatalog,modelIdentity} from '../runtime/native.js';
 import {CollaborationService,LOCAL_HUMAN} from './collaboration.js';
+import {botIntroduction} from './bot-introduction.js';
 import {intentHash} from '../protocol/aimp.js';
 import {planReviewPreset,type PlanReviewSetup} from '../protocol/member-presets.js';
 
@@ -38,13 +39,13 @@ export class TeamCoordinator{
  private claim(id:string,data:unknown){const previous=this.store.operation(id);if(previous?.status==='complete')return previous;if(previous&&previous.ownerFence>this.hostFence)throw new KTeamError('operation_owner_changed',409);return this.store.saveOperation({...previous,id,data:previous?.data??data,ownerFence:this.hostFence,claimId:randomUUID(),stages:previous?.stages??{}},previous?.revision??0);}
  private check(op:any){const current=this.store.operation(op.id);if(current?.revision!==op.revision||current?.claimId!==op.claimId||current?.ownerFence!==this.hostFence)throw new KTeamError('operation_owner_changed',409);}
  private save(op:any){this.check(op);const next=this.store.saveOperation(op,op.revision);Object.assign(op,next);}
- private async stage(op:any,key:string,read:()=>Promise<any|null>,write:()=>Promise<any>,validate:()=>Promise<void>){
+ private async stage(op:any,key:string,read:()=>Promise<any|null>,write:()=>Promise<any>,validate:()=>Promise<void>,capability?:'bot-introduction'){
   this.check(op);if(op.stages[key]?.state==='done'){await validate();this.check(op);const current=await read();await validate();this.check(op);if(!current)throw new KTeamError('operation_receipt_missing',409,{stage:key});return current;}
   await validate();this.check(op);
   const found=await read();await validate();this.check(op);
   if(found){op.stages[key]={state:'done',receipt:found};this.save(op);return found;}
   if(op.stages[key])throw new KTeamError('operation_result_unknown',409,{stage:key});
-  await this.upstream.requireReady();await validate();this.check(op);
+  await this.upstream.requireReady(capability);await validate();this.check(op);
   op.stages[key]={state:'intent'};this.save(op);
   let receipt;try{receipt=await write();}catch(error){throw new KTeamError('operation_result_unknown',503,{stage:key,cause:error instanceof KTeamError?error.code:'upstream_unavailable'});}
   this.check(op);op.stages[key]={state:'done',receipt};this.save(op);await validate();return receipt;
@@ -120,8 +121,10 @@ export class TeamCoordinator{
  private async room(op:any,title:string,goal:string,members:Member[],kind:'assistant'|'direct'|'group'|'peer',validate:()=>Promise<void>){
   const startingNotes=kind==='group'?goal.trim():'';if(kind==='group'){if(!op.conversationVersion){op.conversationVersion=op.stages.room?1:2;this.save(op);}goal=op.conversationVersion===1?(goal.trim()||'尚未设定目标'):'在本群内交流协作；当前方向以群消息和共享纪要为准，只在已有权限内讨论与执行。';}
   const key=kind==='direct'&&!op.id.startsWith('new-chat:')?'kteam:direct:'+members[0]!.botId:'kteam:'+op.id,roomId='room-'+hash(['user','user.local',key]).slice(0,32);
+  const initialPrivateRoom = kind==='direct'&&!op.id.startsWith('new-chat:') || kind==='assistant'&&op.id.startsWith('assistant:');
+  const introduction = initialPrivateRoom ? botIntroduction(members[0]!.name,kind,members[0]!.setup) : undefined;
   const verify=(result:any)=>this.verifyRoom(result,roomId,title,goal,members);
-  await this.stage(op,'room',async()=>{try{return verify(await this.upstream.membership(roomId));}catch(error){if(error instanceof KTeamError&&error.code==='room_not_found')return null;throw error;}},async()=>verify(await this.upstream.createTeam({title,description:goal,memberAgentIds:members.map(m=>m.botId),clientRequestKey:key})),validate);
+  await this.stage(op,'room',async()=>{try{return verify(await this.upstream.membership(roomId));}catch(error){if(error instanceof KTeamError&&error.code==='room_not_found')return null;throw error;}},async()=>verify(await this.upstream.createTeam({title,description:goal,memberAgentIds:members.map(m=>m.botId),clientRequestKey:key,...(introduction?{botIntroduction:introduction}:{})})),validate,introduction?'bot-introduction':undefined);
   await this.stage(op,'contract',async()=>{const session=(await this.upstream.aimp(roomId,'session')).session as any;if(!session)return null;if(session.goal!==goal||session.maxRuns!==6||JSON.stringify(session.allowedActions)!==JSON.stringify(['discussion']))throw new KTeamError('conversation_contract_changed',409);return {roomId,revision:session.revision};},async()=>{const s=(await this.upstream.aimp(roomId,'configure',{goal,expectedRevision:0,allowedActions:['discussion'],maxRuns:6})).session as any;return {roomId,revision:s.revision};},validate);
   await validate();this.check(op);if(!this.store.settings(roomId))this.store.configure({roomId,goal,kind,...(kind!=='group'&&members.every(m=>m.external)?{delivery:'external-agent' as const}:{}),mode:'auto',paused:false,quiet:false,revision:0,maxRuns:128,dailyCalls:1000},0);
   if(kind==='group'&&startingNotes&&startingNotes!=='尚未设定目标'){await this.stage(op,'shared-start',async()=>{const data=await this.upstream.conversationData(roomId);return (data.shared as any).revision>0?{roomId}:null;},()=>this.upstream.updateConversation(roomId,{operation:'shared.replace',requestId:op.id+':shared',expectedRevision:0,text:'讨论起点（可继续调整）\n'+startingNotes,sourceMessageIds:[]}),validate);}

@@ -76,7 +76,7 @@ test('real host shutdown and restart expose recovery and complete one linked run
   initConfig(root,{version:1,brokerUrl:f.upstream.options.brokerUrl,kswarmUrl:f.upstream.options.kswarmUrl});host=await startHost({root,upstream:f.upstream.options});const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
   const bot=await api.createBot({name:'真实恢复验证员',modelId:'fixture',requestId:'real-recovery'});await api.send({roomId:bot.roomId,text:'完成测试答复'});await waiting;await host.close();host=undefined;
   host=await startHost({root,upstream:f.upstream.options});await api.reconcile(bot.roomId);const before=await api.work(bot.roomId),source=before.jobs[0];assert.equal(source.state,'stopped');assert.equal(source.failure.message,'host_shutdown');assert.equal(before.recovery.canContinue,true);assert.equal(before.recovery.hostInterrupted,true);assert.equal(source.interruption.reason,'host_shutdown');
-  const visibleBefore=(await api.messages({roomId:bot.roomId})).messages;assert.deepEqual(visibleBefore.map((m:any)=>m.text),['完成测试答复']);
+  const visibleBefore=(await api.messages({roomId:bot.roomId,after:1})).messages;assert.deepEqual(visibleBefore.map((m:any)=>m.text),['完成测试答复']);
   assert.equal((await api.teams()).rooms.find((room:any)=>room.roomId===bot.roomId).lastMessage.text,'完成测试答复');
   const raw=await f.upstream.request('broker','/rooms/'+bot.roomId+'/messages?afterSequence=0&limit=100');const stop=raw.messages.find((m:any)=>m.sourceRef?.kind==='aimp_event');assert.ok(stop);
   const internalPage=await f.upstream.messages(bot.roomId,stop.roomSequence-1,1);assert.equal(internalPage.messages.length,1);assert.equal(internalPage.messages[0].sourceRef.kind,'aimp_event');const visibleInternal=await api.messages({roomId:bot.roomId,after:stop.roomSequence-1,limit:1});assert.equal(visibleInternal.messages.length,0);assert.equal(visibleInternal.nextSequence,stop.roomSequence);assert.equal(visibleInternal.previousSequence,stop.roomSequence);
@@ -84,7 +84,7 @@ test('real host shutdown and restart expose recovery and complete one linked run
   const continued=await api.recoverWork({roomId:bot.roomId,jobId:source.id,requestId:'resume-click'});assert.equal((await api.recoverWork({roomId:bot.roomId,jobId:source.id,requestId:'double-click'})).jobId,continued.jobId);
   let work:any;for(let n=0;n<300;n++){work=await api.work(bot.roomId);if(work.jobs[0]?.state==='delivered')break;await new Promise(done=>setTimeout(done,20));}
   assert.equal(work.jobs[0].state,'delivered',JSON.stringify(work.jobs[0]));assert.equal(work.jobs[0].recoveryOf,source.id);assert.equal(work.jobs[1].state,'stopped');
-  const messages=(await api.messages({roomId:bot.roomId})).messages;assert.equal(messages.filter((m:any)=>m.sender.kind==='agent').length,1);
+  const messages=(await api.messages({roomId:bot.roomId})).messages;assert.equal(messages.filter((m:any)=>m.workRef).length,1);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/teams/'+bot.roomId+'/recover',{jobId:source.id,requestId:'forbidden-client'}),/recovery_forbidden/);
  } finally {await host?.close();model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}
 });
@@ -104,7 +104,7 @@ test('real team reconnect preserves a stopped write; explicit continuation is li
   assert.equal(new Set(results.map(r=>r.jobId)).size,1);assert.equal(store.jobs(roomId).length,2);
   assert.equal(JSON.stringify(store.job(old.id)),original);
   const next=store.job(results[0]!.jobId);assert.equal(next.trigger,'recovery');assert.equal(next.recoveryOf,old.id);assert.equal(next.originId,old.originId);assert.equal(next.recoveryContext.draft,undefined);assert.equal(next.recoveryContext.recentTools,undefined);assert.equal(next.calls,0);assert.equal(next.toolTrace,undefined);assert.equal(next.task,undefined);assert.deepEqual(next.recoveryBotIds,[bot.bot.id]);
-  assert.equal((await f.upstream.messages(roomId,0,100)).messages.length,1);
+  assert.equal((await f.upstream.messages(roomId,0,100)).messages.length,2);
   store.close();store=new TeamStore(f.root);coordinator=new TeamCoordinator(f.upstream,store,2,models);recovery=new WorkRecovery(f.upstream,store,coordinator);
   assert.equal((await recovery.continue(roomId,{jobId:old.id,requestId:'after-restart'})).jobId,next.id);assert.equal(store.jobs(roomId).length,2);
  } finally {store.close();await f.close();}
