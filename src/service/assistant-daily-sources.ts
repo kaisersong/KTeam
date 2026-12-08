@@ -189,7 +189,7 @@ export class AssistantDailySources {
    const directConversation=conversation.groupType===1||source.id.startsWith(identity.user+'-')||source.id.endsWith('-'+identity.user);
    const messages=messageRows(value);
    const name=field(conversation,'groupName','name')||source.label;
-   const contact=directContact(messages,identity.user,name);
+   let contact:ReturnType<typeof directContact>|null;
    return {items:messages.flatMap(entry=>{
     const id=field(entry,'msgId','messageId','id'),sender=messageAuthor(entry);
     const stamp=messageTime(entry);
@@ -198,6 +198,7 @@ export class AssistantDailySources {
      entry.groupType==='private'||entry.chatType==='private'||source.id===identity.user+'-'+sender||source.id===sender+'-'+identity.user);
     const addressed=mentionsUser(entry,identity.user);
     if(!id||!sender||sender===identity.user||!Number.isFinite(stamp)||stamp<from||!direct&&!addressed)return [];
+    if(verifiedDirect&&contact===undefined)contact=directContact(messages,identity.user,name)??null;
     const title=addressed?'有人在云之家 @了你':'收到云之家私聊消息';
     return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
      replyTarget:{kind:direct?'direct':'group',id:source.id,name,...(verifiedDirect&&contact?.peerId===sender?contact:{})},
