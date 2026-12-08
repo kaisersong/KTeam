@@ -224,7 +224,8 @@ test('only the separately selected Yunzhijia direct source reads p2p messages an
    if(args[0]==='whoami')return {orgId:'fixture-org',openId:'me'};
    if(args[0]==='doc')return {list:[]};
    if(args[1]==='group')return {list:[
-    {groupType:1,groupId:'me-colleague',groupName:'样例联系人',lastMsgId:'outgoing'},
+    {groupType:1,groupId:'me-colleague',groupName:'样例联系人',lastMsgId:'response'},
+    {groupType:1,groupId:'me-reviewer',groupName:'样例同事',lastMsgId:'unrelated'},
     {groupType:1,groupId:'me-idle',groupName:'其他联系人',lastMsgId:'idle'},
     {groupType:1,groupId:'me-me',lastMsgId:'self'},
     {groupType:2,groupId:'group',lastMsgId:'group-msg'},
@@ -233,8 +234,13 @@ test('only the separately selected Yunzhijia direct source reads p2p messages an
    const id=args[4]!;
    reads.push(id);
    if(id==='me-colleague')return {list:[
-    {msgId:'incoming',fromOpenId:'colleague',sendTime:now-2000,content:'请确认交付范围'},
-    {msgId:'outgoing',fromOpenId:'me',sendTime:now-1000,content:'请确认我的回复'},
+    {msgId:'incoming',fromOpenId:'colleague',sendTime:now-3000,content:'请确认交付范围'},
+    {msgId:'outgoing',fromOpenId:'me',sendTime:now-2000,content:'请同步测试进展'},
+    {msgId:'response',fromOpenId:'colleague',sendTime:now-1000,content:'测试还有两项待验证',replyMsgId:'outgoing'},
+   ]};
+   if(id==='me-reviewer')return {list:[
+    {msgId:'follow-up',fromOpenId:'me',sendTime:now-2000,content:'进展怎么样了？'},
+    {msgId:'unrelated',fromOpenId:'reviewer',sendTime:now-1000,content:'收到，谢谢'},
    ]};
    return {list:[{msgId:'idle',fromOpenId:'colleague',sendTime:now-1000,content:'收到，谢谢'}]};
   },
@@ -248,11 +254,19 @@ test('only the separately selected Yunzhijia direct source reads p2p messages an
  await adapter.scan(normal,now-60000,now,'UTC',signal);
  assert.deepEqual(reads.splice(0),['group']);
  const result=await adapter.scan(direct,now-60000,now,'UTC',signal);
- assert.deepEqual(reads,['me-colleague','me-idle']);
- assert.equal(result.items.length,1);
+ assert.deepEqual(reads.splice(0),['me-colleague','me-reviewer','me-idle']);
+ assert.equal(result.items.length,3);
  assert.equal(result.items[0]?.originalId,'incoming');
  assert.equal(result.items[0]?.urgent,true);
  assert.equal(result.items[0]?.messageAttention?.group,'样例联系人');
+ assert.equal(result.items[1]?.title,'我催办 · 样例联系人');
+ assert.equal(result.items[1]?.originalId,undefined);
+ assert.equal(result.items[1]?.urgent,false);
+ assert.deepEqual(result.items[1]?.messageAttention?.response,{at:now-1000,text:'测试还有两项待验证'});
+ assert.match(result.items[2]!.detail,/暂未看到关联回复/);
+ const cached=await adapter.scan(direct,now-60000,now,'UTC',signal,{items:result.items,cursors:result.recentCursors!});
+ assert.deepEqual(reads,[]);
+ assert.deepEqual(cached.items,result.items);
 });
 
 
