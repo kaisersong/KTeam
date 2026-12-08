@@ -24,20 +24,15 @@ test('computer permissions use only verified driver reports and preserve unknown
 });
 
 test('CUA versions come from the local binary and its read-only update check',async()=>{
- const root=mkdtempSync(join(tmpdir(),'kteam-cua-versions-'));
- const script=join(root,'cua-driver.js');
- const driver=process.platform==='win32'?join(root,'cua-driver.cmd'):join(root,'cua-driver');
+ const root=mkdtempSync(join(tmpdir(),'kteam-cua-versions-')),driver=join(root,'cua-driver.js');
  try{
   const fixture=(currentVersion:string,latest:string,display:string,available:boolean,error:unknown=null)=>{
    const report=JSON.stringify({current_version:currentVersion,latest_version:latest,update_available:available,error});
-   const body=`const args=process.argv.slice(2).join(' ');
+   writeFileSync(driver,`const args=process.argv.slice(2).join(' ');
 if(args==='--version'){process.stdout.write('cua-driver ${display}\\n');process.exit(0);}
 if(args==='check-update --json --no-cache'||args==='check-update --json'){process.stdout.write(${JSON.stringify(report)}+'\\n');process.exit(0);}
 process.exit(2);
-`;
-   writeFileSync(script,body);
-   if(process.platform==='win32')writeFileSync(driver,`@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
-   else writeFileSync(driver,'#!/usr/bin/env node\n'+body,{mode:0o700});
+`);
   };
   fixture('0.73.3','0.73.4','0.73.3',true);
   assert.deepEqual(await readCuaDriverVersions(driver,true),{currentVersion:'0.73.3',updateVersion:'0.73.4',updateChecked:true});
