@@ -57,14 +57,24 @@ class ACP:
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         self.proc.stdin.flush()
 
-    def call(self, method, params):
+    def call(self, method, params, while_busy=None):
         self.serial += 1
         self.write({"id": self.serial, "method": method, "params": params})
+        deadline = time.monotonic() + 600
+        next_poll = time.monotonic() + 5
         while True:
+            now = time.monotonic()
+            if while_busy and now >= next_poll:
+                while_busy()
+                next_poll = time.monotonic() + 5
+            timeout = min(deadline, next_poll) if while_busy else deadline
             try:
-                event = self.events.get(timeout=600)
+                event = self.events.get(timeout=max(0, timeout - time.monotonic()))
             except queue.Empty:
-                raise InboxError("provider_timeout") from None
+                if time.monotonic() >= deadline:
+                    raise InboxError("provider_timeout") from None
+                continue
+            deadline = time.monotonic() + 600
             require(event is not None, "provider_closed")
             if "method" in event and "id" in event:
                 # This client has no interactive approval UI or additional client tools.
@@ -97,7 +107,7 @@ def message_body(message):
                    if p.get("type") == "text" and not p.get("synthetic") and not p.get("ignored")).strip()
 
 
-def confirmed_reply(export, session, workspace, prompt):
+def confirmed_reply(export, session, workspace, prompt, stop_reason=None):
     info = export.get("info", {})
     require(info.get("id") == session and Path(info.get("directory", "")).resolve() == Path(workspace).resolve(),
             "session_changed")
@@ -110,7 +120,18 @@ def confirmed_reply(export, session, workspace, prompt):
         return ""
     final = replies[-1]
     if final["info"].get("finish") == "stop" and not final["info"].get("error"):
-        return message_body(final)
+        body = message_body(final)
+        if body:
+            return body
+    # Older workers did not persist the ACP stop reason. A recorded denial is
+    # enough to report that tool outcome without assuming its actions succeeded.
+    for part in final.get("parts", []):
+        step = part.get("state", {})
+        if (part.get("type") == "tool" and step.get("status") == "error" and
+                step.get("error") == "The user rejected permission to use this specific tool call."):
+            return "KTeam 收件提示：灵基开发请求的一项工具操作未获授权，本轮未返回最终答复。"
+    if stop_reason and (final["info"].get("error") or final["info"].get("time", {}).get("completed")):
+        return "KTeam 收件提示：灵基开发已结束本轮处理，未返回可交付的答复。"
     return ""
 
 
@@ -119,6 +140,11 @@ class Inbox:
         self.dir = directory
         self.config = json.loads((directory / "config.json").read_text())
         self.env = {**os.environ, "LINGEE_BUILD_DIR": self.config["buildDir"]}
+        if self.config.get("toolBin"):
+            tool_bin = Path(self.config["toolBin"])
+            require(tool_bin.is_absolute() and tool_bin.is_dir(), "tool_directory_unavailable")
+            paths = [part for part in self.env.get("PATH", os.defpath).split(os.pathsep) if part]
+            self.env["PATH"] = os.pathsep.join(dict.fromkeys([*paths, str(tool_bin)]))
         self.workspace = self.config["workspace"]
         self.state_path = directory / "inbox.json"
         self.state = (json.loads(self.state_path.read_text()) if self.state_path.exists()
@@ -160,14 +186,34 @@ class Inbox:
 
     def read_reply(self):
         session = self.state["session"]
-        export = result([self.config["provider"], "export", session], self.workspace, self.env)
-        return confirmed_reply(export, session, self.workspace, self.state["pending"]["prompt"])
+        # The CLI can exit before draining a long export into a pipe on macOS.
+        # A private, unlinked regular file keeps the complete JSON on this device.
+        pending = self.state["pending"]
+        with tempfile.TemporaryFile(dir=self.dir) as output:
+            proc = subprocess.run([self.config["provider"], "export", session], cwd=self.workspace,
+                                  env=self.env, stdout=output, stderr=subprocess.DEVNULL, timeout=60)
+            require(proc.returncode == 0, "provider_export_unavailable")
+            output.seek(0)
+            export = json.load(output)
+        return confirmed_reply(export, session, self.workspace, pending["prompt"], pending.get("stopReason"))
+
+    def listen_while_busy(self):
+        try:
+            page = self.agent("listen", "--room", self.config["room"], "--after", str(self.state["cursor"]),
+                              "--wait", "0")
+        except (InboxError, OSError, ValueError, subprocess.SubprocessError):
+            return  # Already-dispatched work can finish across a temporary host restart.
+        require(page.get("connection", {}).get("id") == self.config["link"] and
+                page.get("roomId") == self.config["room"], "waiting_for_binding")
+        require(not page.get("paused"), "paused")
 
     def handle(self, item):
         pending = self.state.get("pending")
         if pending is None:
             pending = {"origin": item["messageId"], "sequence": item["roomSequence"],
-                       "prompt": "KTeam 单聊来信（" + item["messageId"] + "）\n" + item["text"].strip()}
+                       "prompt": ("请直接在当前对话回答下面的用户消息，收件进程会把最终正文送回原单聊。"
+                                  "无需配置消息连接、查找连接文件或调用收发工具。\n"
+                                  "来信编号：" + item["messageId"] + "\n用户消息：\n" + item["text"].strip())}
             self.state["pending"] = pending
             self.save()
         require(pending["origin"] == item["messageId"], "pending_origin_changed")
@@ -178,8 +224,10 @@ class Inbox:
                 pending["dispatched"] = True
                 self.save()
                 self.status("processing")
-                client.call("session/prompt", {"sessionId": self.state["session"],
-                            "prompt": [{"type": "text", "text": pending["prompt"]}]})
+                turn = client.call("session/prompt", {"sessionId": self.state["session"],
+                                   "prompt": [{"type": "text", "text": pending["prompt"]}]}, self.listen_while_busy)
+                pending["stopReason"] = turn.get("stopReason")
+                self.save()
             finally:
                 client.close()
         if "answer" not in pending:

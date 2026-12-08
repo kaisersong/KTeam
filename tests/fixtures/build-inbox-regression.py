@@ -93,6 +93,53 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(inbox.InboxError):
             answer()
 
+    def test_long_export_recovers_only_the_confirmed_response(self):
+        provider = self.directory / 'provider'
+        provider.write_text("""#!/usr/bin/python3
+import sys, stat, os, json
+info = {'id': sys.argv[2], 'directory': os.getcwd()}
+user = {'info': {'role': 'user', 'id': 'origin'}, 'parts': [{'type': 'text', 'text': 'request'}]}
+reply = {'info': {'role': 'assistant', 'parentID': 'origin', 'finish': 'stop'}, 'parts': [
+    {'type': 'reasoning', 'text': 'x' * 160000}, {'type': 'text', 'text': 'confirmed answer'}]}
+payload = json.dumps({'info': info, 'messages': [user, reply]})
+sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:65536])
+""")
+        provider.chmod(0o700)
+        self.worker.config['provider'] = str(provider)
+        self.worker.state.update(session='session', pending={'prompt': 'request'})
+        self.assertEqual(self.worker.read_reply(), 'confirmed answer')
+
+    def test_denied_tool_returns_an_explained_outcome_for_its_own_turn(self):
+        directory = str(self.directory)
+        user = {'info': {'role': 'user', 'id': 'u'}, 'parts': [{'type': 'text', 'text': 'request'}]}
+        step = {'info': {'role': 'assistant', 'parentID': 'u', 'finish': 'tool-calls'},
+                'parts': [{'type': 'tool', 'state': {'status': 'error',
+                           'error': 'The user rejected permission to use this specific tool call.'}}]}
+        data = {'info': {'id': 's', 'directory': directory}, 'messages': [user, step]}
+        def answer():
+            return inbox.confirmed_reply(data, 's', directory, 'request')
+        self.assertIn('未获授权', answer())
+        step['info']['parentID'] = 'elsewhere'
+        self.assertEqual(answer(), '')
+        step['info']['parentID'] = 'u'
+        data['messages'].append({'info': {'role': 'assistant', 'parentID': 'u', 'finish': 'stop'},
+                                 'parts': [{'type': 'text', 'text': 'final answer'}]})
+        self.assertEqual(answer(), 'final answer')
+
+    def test_busy_model_keeps_listening_without_dispatching_a_second_message(self):
+        client = object.__new__(inbox.ACP)
+        client.serial = 0
+        client.events = Mock()
+        client.write = Mock()
+        client.events.get.side_effect = [{'method': 'session/update'}, {'id': 1, 'result': {'stopReason': 'end_turn'}}]
+        self.worker.agent = Mock(return_value=self.page)
+        with patch.object(inbox.time, 'monotonic', side_effect=range(0, 100, 2)):
+            turn = client.call('session/prompt', {}, self.worker.listen_while_busy)
+        self.assertEqual(turn['stopReason'], 'end_turn')
+        self.worker.agent.assert_called_with('listen', '--room', 'dm', '--after', '12', '--wait', '0')
+        self.assertEqual(self.worker.state['cursor'], 12)
+        self.assertNotIn('pending', self.worker.state)
+
 
 if __name__ == '__main__':
     unittest.main()
