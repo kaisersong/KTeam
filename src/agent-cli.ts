@@ -21,7 +21,10 @@ export async function agentMain(argv=process.argv.slice(2)){
   if(Object.keys(options).some(k=>!['invite','root','connection'].includes(k))||!/^invite-[a-f0-9]{32}$/.test(options.invite??''))throw new KTeamError('agent_invite_invalid');const root=privateDirectory(resolve(options.root??join(homedir(),'.kteam'))),directory=privateDirectory(resolve(process.env.KTEAM_AGENT_STATE_DIR??join(homedir(),'.kteam','agent-connections')));path=options.connection?resolve(options.connection):join(directory,options.invite+'-'+randomBytes(8).toString('hex')+'.json');
   if(options.connection){connection=readConnection(path);if(connection.root!==root||connection.id!==options.invite)throw new KTeamError('agent_connection_root_mismatch');}else{connection={version:1,id:options.invite!,root,clientId:randomBytes(16).toString('hex'),token:randomBytes(32).toString('hex'),workspace:realpathSync(process.cwd()),cursors:{}};save(path,connection,true);}
   let result:any;try{result=await request(connection,'claim',{inviteId:connection.id,clientId:connection.clientId,token:connection.token,workspace:connection.workspace},false);}catch(error){process.stderr.write(JSON.stringify({connectionFile:path,resume:'Use agent connect with this --connection file and the same --invite locator; do not generate another credential.'})+'\n');throw error;}
-  const skill=process.env.KTEAM_AGENT_SKILL??resolve(dirname(process.argv[1]??''),'../../skills/kteam-collaboration/SKILL.md');
+  const entryDirectory=dirname(process.argv[1]??'');
+  const packagedSkill=resolve(entryDirectory,'../../skills/kteam-collaboration/SKILL.md');
+  const skill=process.env.KTEAM_AGENT_SKILL??(existsSync(packagedSkill)?packagedSkill:
+   resolve(entryDirectory,'../../desktop/skills/kteam-collaboration/SKILL.md'));
   process.stdout.write(JSON.stringify({...result,connectionFile:path,skillFile:skill,instruction:'请在KTeam核对确认码并确认接入；阅读随包Skill，然后使用agent listen/reply在当前Agent会话持续协作。连接文件含私有令牌，不要打印或发送。'},null,2)+'\n');return;
  }
  if(!options.connection)throw new KTeamError('private_connection_required');path=resolve(options.connection);connection=readConnection(path);

@@ -1,10 +1,11 @@
 import{accessSync,constants,existsSync,lstatSync,readFileSync,realpathSync,statSync,createReadStream,readdirSync}from'node:fs';import{join,delimiter,dirname}from'node:path';import{homedir,hostname}from'node:os';import{createHash}from'node:crypto';import{KTeamError}from'../errors.js';import{runLocal,type ProcessResult,nativeFailure}from'./local-process.js';import{findWindowsCommand}from'./platform-process.js';
+import{codeBuddyArgs,parseCodeBuddyOutput}from'./codebuddy-cli.js';
 // Verbatim KSwarm discovery/probe contracts. KTeam supplies local process/session ownership.
 // @ts-ignore Existing upstream JavaScript is source-pinned in sources.lock.json.
 import{buildHarnessChildEnv,generationProbeArgv}from'../vendor/kswarm/runtime-capabilities.js';
 // @ts-ignore Verbatim KSwarm Kimi argv builder.
 import{buildKimiCliArgs}from'../vendor/kswarm/kimi-cli-harness.js';
-export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']}] as const;
+export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']}] as const;
 export type LocalAgentId=typeof LOCAL_AGENTS[number]['id'];
 export const isLocalAgent=(value:unknown):value is LocalAgentId=>LOCAL_AGENTS.some(a=>a.id===value);
 export const isNativeModel=(id:string)=>id.startsWith('local-agent:');
@@ -26,13 +27,14 @@ export function localAgentConfigPaths(id:LocalAgentId,home=homedir()){
  if(id==='kimi')return [join(home,'.kimi-code','config.toml'),join(home,'.kimi','config.toml')];
  if(id==='zcode')return [join(home,'.zcode','settings.json'),join(home,'.zcode','config.json')];
  if(id==='antigravity')return [join(home,'.gemini','antigravity-cli','settings.json')];
+ if(id==='codebuddy')return [join(home,'.codebuddy','settings.json'),join(home,'.codebuddy','models.json'),join(home,'.codebuddy','mcp.json')];
  if(id==='grok'){const root=process.env.GROK_HOME??join(home,'.grok');return [join(root,'config.toml'),join(root,'sandbox.toml')];}
  return [];
 }
 
 /** Keep the discovered launcher for binding identity while using the verified executable on macOS. */
 export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'path'|'target'>){
- if(process.platform!=='darwin'||!['codex','antigravity'].includes(installation.id)||!installation.target)return installation.path;
+ if(process.platform!=='darwin'||!['codex','antigravity','codebuddy'].includes(installation.id)||!installation.target)return installation.path;
  try{
   if(realpathSync(installation.path)===installation.target&&realpathSync(installation.target)===installation.target)return installation.target;
  }catch{/* Missing or replaced launcher. */}
@@ -42,6 +44,7 @@ export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'p
 export async function inspectLocalAgent(id:LocalAgentId,signal=AbortSignal.timeout(15000)):Promise<LocalInstallation>{if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const spec=LOCAL_AGENTS.find(a=>a.id===id)!,found=findLocalAgent(id);const result=await runLocal(localAgentExecutable({id,...found}),['--version'],{cwd:homedir(),env:nativeEnvironment(id),signal,timeoutMs:10000});if(result.code!==0)throw new KTeamError('native_version_failed',503);const version=(result.stdout||result.stderr).trim().split('\n')[0]!.replace(/\x1b\[[0-9;]*m/g,'').slice(0,160);if(!version)throw new KTeamError('native_version_failed',503);const stat=statSync(found.target),entryHash=await binaryHash(found.target),configs=localAgentConfigPaths(id).map(path=>{try{return {path,hash:createHash('sha256').update(readFileSync(path)).digest('hex')};}catch{return {path,hash:null};}});localAgentExecutable({id,...found});return {id,label:spec.label,...found,version,fingerprint:digest({id,path:found.path,target:found.target,size:stat.size,entryHash,version,configs}),machine:hostname()};}
 export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string}={}){
  const {sessionId,readonly,probe}=options;
+ if(id==='codebuddy')return codeBuddyArgs(options);
  if(id==='codex'){
   if(!sessionId&&probe)return generationProbeArgv('codex')!.map((a:string,i:number,all:string[])=>i===all.length-1?prompt:a);
   const config=readonly?['-c','sandbox_mode="read-only"']:[];
@@ -63,13 +66,15 @@ export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:stri
 }
 export function localStdin(id:LocalAgentId,prompt:string):string|undefined{
  if(id==='antigravity')return JSON.stringify({event:'user',message:{content:prompt}})+'\n';
+ if(id==='codebuddy')return prompt;
 }
 const sessionUuid=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const tokenCount=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:0;
 export interface NativeOutput{text:string;sessionId?:string;model?:string;usage:{inputTokens:number;outputTokens:number};toolCalls?:unknown[];usageReported?:boolean}
 export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOutput{
- if(result.code!==0)throw new KTeamError(nativeFailure(result),503);
+ if(id!=='codebuddy'&&result.code!==0)throw new KTeamError(nativeFailure(result),503);
  const values:any[]=[];try{values.push(JSON.parse(result.stdout.trim()));}catch{for(const line of result.stdout.split('\n')){try{values.push(JSON.parse(line));}catch{/* Native diagnostics are not assistant messages. */}}}
+ if(id==='codebuddy')return parseCodeBuddyOutput(values,result);
  if(id==='antigravity'){
   const frames=values.filter(v=>v?.event==='result'),done=frames[0]?.result;
   if(frames.length!==1||!done)throw new KTeamError('native_response_invalid',502);

@@ -70,7 +70,18 @@ export interface DailyPresetSelection {
  expectedDraftId:string|null;
 }
 
-export type DailyMessageAttention = {kind:'schedule'|'invitation'|'deadline'|'decision'|'reply';group:string;text:string;at:number};
+export type DailyMessageAttention = {
+ kind:'schedule'|'invitation'|'deadline'|'decision'|'reply'|'follow-up';
+ group:string;
+ text:string;
+ at:number;
+ response?:{at:number;text?:string;inferred?:true};
+};
+
+export function dailyFollowUpStatus(attention:DailyMessageAttention) {
+ if(attention.response?.inferred)return '有后续进展待核对';
+ return attention.response?'对方已回复':'暂未看到关联回复';
+}
 
 export interface DailyItem {
  id:string;

@@ -38,6 +38,8 @@ function periodicSourceInterval(source:DailySource){
 }
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex');
 const dailyMessageKey=(item:DailyItem)=>sha(JSON.stringify([dailySourceKey(item.source),item.messageAttention]));
+const dailyBriefItemKey=(item:DailyItem)=>item.messageAttention?.kind==='follow-up'&&item.messageAttention.response
+ ? item.id+':'+item.messageAttention.response.at:item.id;
 const actionId = z.object({id:z.string().max(128)}).strict();
 const watchProposal=z.object({title:z.string().min(1).max(160),condition:z.string().min(1).max(500),
  checkAt:z.iso.datetime({offset:true}).optional(),delayMinutes:z.number().int().min(1).max(1440).optional(),
@@ -459,8 +461,8 @@ export class AssistantDaily {
    });
    const previous=this.store.operationsWithPrefix(briefPrefix).slice(0,10) as Brief[];
    const known=new Set((previous[0]?.items??[]).map(item=>item.id));
-   const recentKnown=new Set(previous.filter(brief=>brief.at>=now-maxAge).flatMap(brief=>brief.items.filter(item=>isDailyRecentChats(item.source)).map(item=>item.id)));
-   const candidates=scans.flatMap(scan=>scan.items).filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item)&&(next?.slot!=='midday'||!plan.config.middayUrgentOnly||item.urgent)&&(isDailyCalendar(item.source)||!(isDailyRecentChats(item.source)?recentKnown:known).has(item.id))).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||b.observedAt-a.observedAt);
+   const recentKnown=new Set(previous.filter(brief=>brief.at>=now-maxAge).flatMap(brief=>brief.items.filter(item=>isDailyRecentChats(item.source)).map(dailyBriefItemKey)));
+   const candidates=scans.flatMap(scan=>scan.items).filter(item=>!this.isSnoozed(item,now)&&!dailyAttentionHandled(this.store,item)&&(next?.slot!=='midday'||!plan.config.middayUrgentOnly||item.urgent)&&(isDailyCalendar(item.source)||!(isDailyRecentChats(item.source)?recentKnown.has(dailyBriefItemKey(item)):known.has(item.id)))).sort((a,b)=>Number(b.urgent)-Number(a.urgent)||b.observedAt-a.observedAt);
    const core=candidates.length?await sharedRuntime():undefined;
    const items=core?dailyBriefItems(candidates,now,text=>core.redactSecrets(text).text).slice(0,32):[];
    guard();
@@ -567,7 +569,10 @@ export class AssistantDaily {
    if(!isDailyMessage(source)||scan.at<cutoff||scan.coverage.state==='unavailable'||
     !plan.config.sources.some(selected=>dailySourceKey(selected)===dailySourceKey(source)&&selected.revision===source.revision))continue;
    const fresh=scan.items.flatMap(item=>{
-    if(!item.messageAttention||item.messageAttention.at<attentionCutoff||item.messageAttention.at>now||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item))return [];
+    const attention=item.messageAttention;
+    if(!attention||attention.kind==='follow-up'&&(!attention.response||attention.response.inferred)||this.isSnoozed(item,now)||dailyAttentionHandled(this.store,item))return [];
+    const at=attention.response?.at??attention.at;
+    if(at<attentionCutoff||at>now)return [];
     const key=dailyMessageKey(item);
     return seen[key]?[]:[{key,item}];
    });

@@ -5,8 +5,17 @@ const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32
 const room=(value:unknown)=>encodeURIComponent(text(value));
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const messageEnvelope=(input:any)=>({aimp:'1.0',id:input.id??'msg_'+randomBytes(16).toString('hex'),room_id:text(input.roomId),thread_id:'thread-'+text(input.roomId),from:'human://kteam.local/user.local',to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(input.replyToMessageId?{reply_to:text(input.replyToMessageId)}:{}),body:text(input.text)});
-export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];nativeActions?:Record<string,(input?:any)=>Promise<any>>}={}){
- const invitation=async(result:any)=>{const command=[...(options.agentLauncher??['kteam']),'agent','connect','--root',result.dataRoot,'--invite',result.connection.id].map(quote).join(' ');return {...result,command,instruction:'请将当前Agent会话接入KTeam，保留当前模型、工作区和权限。先执行下面的命令：\n\n'+command+'\n\n将返回的确认码告诉我；我会在KTeam确认接入。然后阅读命令返回的Skill，用listen/reply在当前会话持续收发KTeam消息。不要新建替身模型或更改原有工具批准策略。'};};
+export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agentLauncherShell?:'powershell'|'electron-posix';nativeActions?:Record<string,(input?:any)=>Promise<any>>}={}){
+ const invitation=(result:any)=>{
+  const args=[...(options.agentLauncher??['kteam']),'agent','connect','--root',result.dataRoot,'--invite',result.connection.id];
+  const powershell=options.agentLauncherShell==='powershell';
+  const command=powershell
+   ?"$env:ELECTRON_RUN_AS_NODE = '1'; & "+args.map(value=>"'"+value.replaceAll("'","''")+"'").join(' ')
+   :(options.agentLauncherShell==='electron-posix'?'ELECTRON_RUN_AS_NODE=1 ':'')+args.map(quote).join(' ');
+  const instruction='请在当前 Agent 的本机工作会话中执行以下'+(powershell?' PowerShell':'')+'命令，保留现有工作区和权限。\n\n'
+   +command+'\n\n将返回的确认码告诉我，我会在 KTeam 核对并确认。确认后阅读命令返回的 Skill 文件，在原会话执行 listen 接收消息，处理后用 reply 回复。请保管连接文件，不要输出其中的令牌。';
+  return {...result,command,instruction};
+ };
  return {
  macPersonalSettings:()=>options.nativeActions?.macPersonalSettings?.()??Promise.reject(Error('mac_personal_unavailable')),
  controlMacPersonal:(input:unknown)=>options.nativeActions?.controlMacPersonal?.(input)??Promise.reject(Error('mac_personal_unavailable')),
