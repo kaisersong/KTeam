@@ -84,9 +84,16 @@ export class CollaborationService {
       roomSequence: message.roomSequence, envelope: ref.envelope, effect: 'conversation_only' };
   }
   async messages(roomId: string, after: number, limit: number,before?:number,tail=false) {
-    const result = await ownerPage(this.upstream,roomId,{after,limit,before,tail});
-    const raw=rows(result.messages);return { ...result,hasMoreBefore:result.hasMoreBefore===true,nextSequence:Math.max(after,...raw.map(message=>Number(message.roomSequence)||0)),previousSequence:raw[0]?Number(raw[0].roomSequence):undefined,messages:raw.filter(message=>(message.sourceRef as any)?.kind!=='aimp_event').map(projectMessage) };
+    const page=await visibleRoomPage(this.upstream,roomId,after,limit,before,tail);
+    return {...page,messages:page.messages.map(projectMessage)};
   }
+}
+
+export async function visibleRoomPage(upstream:Upstreams,roomId:string,after:number,limit:number,before?:number,tail=false){
+ const result=await ownerPage(upstream,roomId,{after,limit,before,tail});
+ const raw=rows(result.messages);
+ return {...result,hasMoreBefore:result.hasMoreBefore===true,nextSequence:Math.max(after,...raw.map(message=>Number(message.roomSequence)||0)),
+  previousSequence:raw[0]?Number(raw[0].roomSequence):undefined,messages:raw.filter(message=>(message.sourceRef as any)?.kind!=='aimp_event')};
 }
 
 export function projectMessage(message:Record<string,unknown>){

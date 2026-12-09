@@ -83,7 +83,11 @@ export function dailyFollowUpStatus(attention:DailyMessageAttention) {
  return attention.response?'对方已回复':'暂未看到关联回复';
 }
 
+export type DailyReplyTarget={kind:'direct'|'group'|'organizer';id:string;name:string;peerId?:string;suggestedAddress?:string};
+
 export interface DailyItem {
+ originalMessage?:{groupId:string;messageId:string;truncated:boolean};
+ replyTarget?:DailyReplyTarget;
  id:string;
  title:string;
  detail:string;
