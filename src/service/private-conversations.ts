@@ -52,6 +52,19 @@ export class PrivateConversations {
   const answer=await new Promise<string|null>(resolve=>{let done=false;const finish=(value:string|null)=>{if(done)return;done=true;clearTimeout(timer);scope.signal.removeEventListener('abort',cancel);this.pending.delete(id);const prior=this.store.operation(id);if(prior?.status==='pending')this.store.saveOperation({...prior,status:'cancelled'},prior.revision);resolve(value);},cancel=()=>finish(null),timer=setTimeout(cancel,10*60000);this.pending.set(id,{resolve:finish,guard:async()=>{await this.source(scope);if(this.store.settings(roomId)?.paused)throw new KTeamError('bot_private_target_paused',409);await this.coordinator.guardConversation(roomId);}});scope.signal.addEventListener('abort',cancel,{once:true});if(scope.signal.aborted||this.closed)cancel();});
   if(answer===null)scope.onUnanswered?.();await scope.assertCurrent();return JSON.stringify(answer===null?{answered:false,reason:'cancelled_or_expired'}:{answered:true,answer,source:'user',questionId:pending.id});
  }
+ answerReceipts(roomId:string,visibleIds:Set<string>){
+  const receipts=[];
+  for(const question of this.store.operationsWithPrefix('bot-question:')){
+   if(question.status!=='answered'||question.roomId!==roomId||!visibleIds.has(question.answerMessageId))continue;
+   const job=this.store.job(question.jobId);
+   if(!job||job.roomId!==question.sourceRoomId)continue;
+   const labels:Record<string,string>={waiting:'原工作正在等待下一步',running:'原工作处理中',routing:'原工作正在排队',delivered:'原工作已完成',blocked:'原工作受阻',stopped:'原工作已停止',cancelled:'原工作已取消'};
+   const status=job.state==='blocked'&&job.reason==='handoff_wait_expired'?'原工作等待超时，需重新核对':
+    job.state==='waiting'&&job.handoffWait?.approvalId?'原工作正在等待工具审批':labels[job.state]??'可查看原工作进度';
+   receipts.push({answerMessageId:question.answerMessageId,sourceRoomId:job.roomId,jobId:job.id,status});
+  }
+  return receipts;
+ }
  questions(roomId?:string){return this.store.operationsWithPrefix('bot-question:').filter(q=>q.status==='pending'&&(!roomId||q.roomId===roomId)&&(!q.durable||q.expiresAt>Date.now()&&['running','waiting'].includes(this.store.job(q.jobId)?.state))).map(({id,roomId,sourceRoomId,sourceRoomTitle,botId,jobId,question,options,expiresAt,messageId,durable})=>({id,roomId,sourceRoomId,sourceRoomTitle,botId,jobId,question,options,expiresAt,messageId,durable}));}
  async answer(value:unknown){
   const input=record(value);fields(input,['id','answer']);const id=text(input.id,'question_id'),answer=text(input.answer,'answer',4000),prior=this.store.operation(id),live=this.pending.get(id);
