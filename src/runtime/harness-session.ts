@@ -12,7 +12,7 @@ export interface HarnessRuntimeOwner {toolApprovalPort?:any;registry:any;session
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
 // never a writable Room transcript or an authoritative project/task store.
-export async function openHarnessSession(input:{core:any;attachmentFirst?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
+export async function openHarnessSession(input:{core:any;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
  const {core,scope,cwd}=input;
  const {identity,directory}=harnessLocation(scope,cwd);
  const memoryDirectory=harnessMemoryDirectory(scope,cwd,scope.managedWorkspace);
@@ -61,9 +61,10 @@ export async function openHarnessSession(input:{core:any;attachmentFirst?:boolea
   session.repairIncompleteToolCalls({preserveToolBatch:!!session.getToolBatch()});
   const promptMemory={search:async()=>{const relevant=input.query?await memory.listRelevant({cwd,query:input.query}):[];const recent=memory.search?await memory.search('',6):await memory.listRelevant({cwd,query:''});return [...new Map([...relevant,...recent].map((r:any)=>[r.id,r])).values()].slice(0,integration.memory.retrievalLimit);},listRelevant:memory.listRelevant.bind(memory)};
   const builder=new core.PromptBuilder({memoryStore:promptMemory,harnessMemoryStore:{listActive:()=>[]}});
-  const buildPrompt=async(promptCwd:string,attachmentFirst=false)=>builder.build({attachmentFirst,channel:'chat',enterpriseId:null,devApp:null,cwd:promptCwd,budget:24000,skills:input.catalog.list(),pluginCommands:platform.pluginRuntime.commandDeclarations,autoContext:await core.loadAutoContext({cwd:promptCwd}),permissionMode:'default'});
-  const attachmentFirst = input.attachmentFirst === true && !session.getToolBatch();
-  const snapshot=await buildPrompt(cwd,attachmentFirst);
+  const buildPrompt=async(promptCwd:string,attachmentFirst=false,concisePrompt=false)=>builder.build({attachmentFirst,concisePrompt,channel:'chat',enterpriseId:null,devApp:null,cwd:promptCwd,budget:24000,skills:input.catalog.list(),pluginCommands:platform.pluginRuntime.commandDeclarations,autoContext:await core.loadAutoContext({cwd:promptCwd}),permissionMode:'default'});
+  const hasPendingBatch = !!session.getToolBatch();
+  const attachmentFirst = input.attachmentFirst === true && !hasPendingBatch;
+  const snapshot=await buildPrompt(cwd,attachmentFirst,input.concisePrompt === true && !hasPendingBatch);
   const sideCall=async(prompt:string)=>{await input.assertCurrent();let output='',done=false;for await(const event of core.streamStatelessSideCallProviderConversation({adapter:input.adapter,messages:[{role:'user',content:[{type:'text',text:prompt}]}],tools:[],systemPrompt:'只按本次要求输出数据，不执行工具。',invocationId:'inv_'+key([Date.now(),Math.random()]),options:{signal:input.processOwner?.signal,maxOutputTokens:8192,reasoningMode:'disabled'}})){if(event.type==='text')output+=event.delta;if(event.type==='done')done=true;}await input.assertCurrent();if(!done)throw new KTeamError('model_response_incomplete');return output;};
   if(integration.memory.autoCompact)memory.setLLMFn?.(sideCall);
   const backgroundBefore=new Set(platform.listBackgroundJobs(sessionId).map((j:any)=>j.jobId));

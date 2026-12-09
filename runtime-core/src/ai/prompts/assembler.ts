@@ -39,6 +39,7 @@ export interface AssemblerOptions {
   channel?: 'chat' | 'yzj';
   cliDelegation?: CliDelegationOptions;
   attachmentFirst?: boolean;
+  concisePrompt?: boolean;
   enterpriseId: string | null;
   devApp: DevAppIdentity | null;
   cwd: string;
@@ -124,20 +125,21 @@ export async function assembleSystemPrompt(opts: AssemblerInput): Promise<Assemb
   // -----------------------------------------------------------------------
   // STATIC PREFIX — stable across turns, cache-friendly
   // -----------------------------------------------------------------------
+  const concise = opts.attachmentFirst || opts.concisePrompt;
   const staticSections = [
     getIntroSection(),
     getSystemSection(),
     getDoingTasksSection(),
-    opts.attachmentFirst
+    concise
       ? 'Use the sources and skills the user specified. Create new deliverables at paths distinct from the input files. Honor existing work and handoff contracts.'
       : getIntentDelegationSection(),
     getActionsSection(),
     getUsingToolsSection(),
     getToneAndStyleSection(),
     getOutputEfficiencySection(),
-    ...(opts.attachmentFirst ? [] : [getDecompositionSection()]),
+    ...(concise ? [] : [getDecompositionSection()]),
     getVerificationSection(),
-    ...(opts.attachmentFirst ? [] : [getParallelExecutionSection()]),
+    ...(concise ? [] : [getParallelExecutionSection()]),
   ];
   const staticText = staticSections.join('\n\n');
   const segments: PromptSegment[] = [{

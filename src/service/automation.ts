@@ -630,10 +630,10 @@ export class TeamAutomation {
     const useHarness=!attachmentFallback&&!readonlyRoutine&&!peerReview&&binding.kind==='xiaok-hosted'&&(!job.groupResponse||research)&&!continuation?.readonly&&!['followup','regenerate','assistant-notice'].includes(job.trigger);
     const workspace=useHarness?resumeWorkspace(this.store,botId,job.roomId,profile(bot).workspace,priorCwd):undefined;
     const managedCreateWorkspace=workspace?assignedManagedWorkspace(this.store,botId,job.roomId,profile(bot).workspace):undefined;
-    const attachmentFirst = team.kind==='direct' && !job.trigger && !continuation && !dispatch &&
-     origin.sender?.kind==='user' && !!attachmentMessageView(origin) &&
+    const ordinaryDirect = team.kind==='direct' && !job.trigger && !continuation && !dispatch && origin.sender?.kind==='user';
+    const attachmentFirst = ordinaryDirect && !!attachmentMessageView(origin) &&
      !!attachmentInputs?.materials.some(file=>file.access==='read_material') && !attachmentInputs.limited;
-    const harness=useHarness?await createHarness({attachmentFirst,unattended:routineWork(job),automationRun:job.originId,deviceDiagnostics:allowPrivateDeviceDiagnostics(team,job,origin),enterpriseAccountReads:allowEnterpriseAccountReads(team,job,origin),approvedProbeUrls:requestedProbeUrls(origin),registerMailReceiptReader:reader=>mailIntent.registerReceiptReader(reader),sendMailIntent:(name,args,execute)=>mailIntent.send(name,args,async payload=>{
+    const harness=useHarness?await createHarness({attachmentFirst,concisePrompt:ordinaryDirect&&!attachmentMessageView(origin),unattended:routineWork(job),automationRun:job.originId,deviceDiagnostics:allowPrivateDeviceDiagnostics(team,job,origin),enterpriseAccountReads:allowEnterpriseAccountReads(team,job,origin),approvedProbeUrls:requestedProbeUrls(origin),registerMailReceiptReader:reader=>mailIntent.registerReceiptReader(reader),sendMailIntent:(name,args,execute)=>mailIntent.send(name,args,async payload=>{
      if(name==='send_connected_mail'){
       try{await this.approvals?.assertMailExecution(job.id,payload);}
       catch(error){throw new MailNotSubmitted(error instanceof KTeamError?error.code:'tool_approval_changed');}
