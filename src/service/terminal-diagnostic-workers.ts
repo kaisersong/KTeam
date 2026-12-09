@@ -140,8 +140,8 @@ const {createWriteStream,promises:fs}=require('node:fs');
 const {dirname,basename,join}=require('node:path');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
-async function download({url,destination,redirect,fail,timeout,format,userAgent,accept,report,directoryId}){
- const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=(report?2:64)*1024*1024;
+async function download({url,destination,redirect,fail,timeout,format,userAgent,accept,report,directoryId,filters}){
+ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=(report||filters?2:64)*1024*1024;
  const headers={};
  if(userAgent)headers['user-agent']=userAgent;
  if(accept)headers.accept=accept;
@@ -172,14 +172,28 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
   const counter=new Transform({transform(chunk,_encoding,done){
    bytes+=chunk.length;
    if(bytes>limit){done(Error('下载超过 '+limit/1048576+' MiB'));return;}
-   if(report)parts.push(chunk);
+   if(report||filters)parts.push(chunk);
    done(null,chunk);
   }});
   await pipeline(response,counter,createWriteStream(file,{mode:0o600,flags:'wx'}),{signal});
   await fs.link(file,basename(destination));
   const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
   const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
-  if(!report){process.stdout.write(status);return;}
+  if(!report){
+   process.stdout.write(status);
+   if(filters){
+    let output=Buffer.concat(parts,bytes);
+    for(const [index,{tool,args}] of filters.entries()){
+     const result=spawnSync(tool,args,{input:output,env:{},timeout:3000,maxBuffer:limit});
+     if(result.error)throw result.error;
+     if(result.status!==0&&!(tool==='/usr/bin/grep'&&result.status===1))throw Error('下载内容筛选失败');
+     if(index===filters.length-1)process.exitCode=result.status;
+     output=result.stdout;
+    }
+    process.stdout.write(output);
+   }
+   return;
+  }
   console.log(report.statusPrefix+status);
   console.log(report.caption);
   // Project the response bytes, never reopen a workspace pathname after publication.

@@ -143,7 +143,7 @@ export function verifiableApprovalQuery(core:any,name:string,input:Record<string
  if(name!=='bash'||typeof input.command!=='string')return false;
  if(!!readOnlyTerminalCommands(core,input.command)&&readOnlyNetworkAllowed(input.command,probeUrls))return true;
  const diagnostic=diagnosticShell(input.command);
- if(diagnostic?.publicGitHub)return true;
+ if(diagnostic?.publicGitHub||diagnostic?.downloadFilters)return true;
  // A held probe may be reconsidered before any execution. The current harness
  // revalidates the configured service and the exact request before it can run.
  return !!diagnostic?.modelProbeBase&&!diagnostic.download&&diagnostic.stages.every(stage=>

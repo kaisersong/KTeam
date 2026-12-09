@@ -574,3 +574,20 @@ test('two fixed aliases and a specific app version plist read keep all operation
  assert.equal(diagnosticShell(command.replace('defaults read','defaults write')),undefined);
  assert.equal(diagnosticShell(command.replace('CFBundleShortVersionString','SecretKey')),undefined);
 });
+
+test('literal public downloads filter only their own fresh response',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-filter-')));
+ try{
+  const path=join(workspace,'api.json');
+  const cmd=`cd ${workspace} && curl -sS --max-time 25 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' https://example.org/openapi.json -o ${path} -w 'http=%{http_code} bytes=%{size_download}\\n' && grep -o '"/2/[^"]*"' ${path} | sort -u | head -40`;
+  const h=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(8000),assertCurrent:async()=>{}});
+  const check=(command:string)=>h.registryOptions.permissionManager.check('bash',{command,workdir:workspace});
+  assert.equal(await check(cmd),'allow');
+  for(const [before,after] of [['-sS','-sS -d payload'],['-sS','-sS -H "Cookie: abc"'],['sort -u','sort -o result'],
+   [' | sort',' /etc/hosts | sort'],['head -40','head -40 /etc/hosts'],[' | sort','; echo EXTRA | sort -o output']]){
+   assert.notEqual(await check(cmd.replace(before!,after!)),'allow',after);
+  }
+  symlinkSync(join(workspace,'missing'),path);
+  assert.notEqual(await check(cmd),'allow');
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});

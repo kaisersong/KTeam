@@ -241,6 +241,7 @@ export async function createHarness(input:HarnessContext){
       if(await super.check('bash',{...normalized,command:segment})==='deny')return 'deny';
      for(const [path,intent] of diagnostic.touched)
       if(await super.check(intent,{file_path:path})==='deny')return 'deny';
+     if(diagnostic.downloadRead&&await super.check('read',{file_path:diagnostic.downloadRead})==='deny')return 'deny';
      diagnosticAdmissions.add(diagnosticKey(command,effective));
      return 'allow';
     }

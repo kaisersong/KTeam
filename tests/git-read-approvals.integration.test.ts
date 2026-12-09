@@ -96,6 +96,25 @@ test('a previously parked read approval is reconciled by current policy without 
   assert.equal(await f.approvals.prepareDurable(scope,'bash',probe,resumedFacts,'allow','command',async()=>{},guard),true);
   f.approvals.finishDurable(job.id,probeFacts.batchId,0,true);
 
+  const scratch=join(realpathSync(f.root),'api-spec.json');
+  const filtered={command:`cd ${realpathSync(f.repo)} && curl -sS --max-time 25 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' https://example.org/openapi.json -o ${scratch} -w 'http=%{http_code} bytes=%{size_download}\\n' && grep -o '"/2/[^"]*"' ${scratch} | sort -u | head -40`,workdir:f.repo};
+  const filterFacts={...facts,batchId:'parked-filter-download'};
+  await assert.rejects(f.approvals.prepareDurable(scope,'bash',filtered,filterFacts,'prompt','command',
+   row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));
+  job.state='waiting';f.store.save(job);
+  const filterApproval=f.approvals.list()[0]!;
+  writeFileSync(scratch,'existing');
+  await f.approvals.reconcilePendingPolicy(true);
+  assert.equal(f.store.operation(filterApproval.id).status,'pending');
+  rmSync(scratch);
+  await f.approvals.reconcileRuntimeVersion();
+  assert.equal(f.store.operation(filterApproval.id).decision,'policy_allow');
+  assert.equal(existsSync(scratch),false);
+  const filterHandoff=f.store.operation(job.currentHandoffId);
+  f.store.saveOperation({...filterHandoff,status:'returned'},filterHandoff.revision);job.state='running';f.store.save(job);
+  assert.equal(await f.approvals.prepareDurable(scope,'bash',filtered,{...currentFacts,batchId:filterFacts.batchId},'allow','command',async()=>{},guard),true);
+  f.approvals.finishDurable(job.id,filterFacts.batchId,0,true);
+
   const opaque={command:'for repo in example/project; do curl -s "https://api.github.com/repos/$repo"; done',workdir:f.repo};
   const opaqueFacts={...facts,batchId:'prior-opaque-public-github'};
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',opaque,opaqueFacts,'prompt','command',
