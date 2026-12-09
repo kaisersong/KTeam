@@ -97,6 +97,10 @@ export async function visibleRoomPage(upstream:Upstreams,roomId:string,after:num
 }
 
 export function projectMessage(message:Record<string,unknown>){
+  const introduction = message.sourceRef as {kind?:string;suggestions?:unknown} | undefined;
+  const suggestions = introduction?.kind==='bot_introduction' && message.roomSequence===1
+    && (message.sender as {kind?:string})?.kind==='agent' && Array.isArray(introduction.suggestions)
+    ? introduction.suggestions.filter((item):item is string=>typeof item==='string'&&item.length<=120).slice(0,4) : undefined;
   const artifact=artifactReplyAttachment(message);
   const attachment=artifact??attachmentMessageView(message);
   return {
@@ -105,6 +109,7 @@ export function projectMessage(message:Record<string,unknown>){
       text: (message.sender as {kind?:string}|undefined)?.kind==='agent'&&typeof message.text==='string'?inlineCardMessageText(message.text):message.text,
       replyToMessageId:message.replyToMessageId, roomSequence: message.roomSequence, createdAt: message.createdAt,
       ...(attachment?{attachmentView:true}:{}),
+      ...(suggestions?{introductionSuggestions:suggestions}:{}),
       ...(artifact?{artifactReplyMessageId:record(message.sourceRef).artifactReplyMessageId}:{}),
       ...(message.sourceRef && record(message.sourceRef).kind === 'aimp_l0'
         ? { envelope: record(message.sourceRef).envelope } : { protocol: 'legacy_display_only' }),

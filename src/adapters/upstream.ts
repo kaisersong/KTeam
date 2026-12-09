@@ -109,14 +109,15 @@ export class Upstreams {
       this.request('broker', '/rooms/workspace-protocol'), this.request('kswarm', '/health'),
     ]);
     const summarize = (result: PromiseSettledResult<Record<string, unknown>>) => result.status === 'fulfilled'
-      ? { available: true, workspaceProtocol: supportsRoomWorkspaceProtocol(result.value),botPrivateMessages:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('bot-private-messages'),externalAgentMessages:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('external-agent-messages'),conversationContext:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('conversation-context'),messageRevisionCAS:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('message-revision-cas') }
-      : { available: false, workspaceProtocol: false, externalAgentMessages:false,botPrivateMessages:false,messageRevisionCAS:false,reason: result.reason instanceof KTeamError ? result.reason.code : 'upstream_unavailable' };
+      ? { available: true, workspaceProtocol: supportsRoomWorkspaceProtocol(result.value),botIntroduction:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('bot-introduction'),botPrivateMessages:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('bot-private-messages'),externalAgentMessages:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('external-agent-messages'),conversationContext:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('conversation-context'),messageRevisionCAS:Array.isArray(result.value.capabilities)&&result.value.capabilities.includes('message-revision-cas') }
+      : { available: false, workspaceProtocol: false, botIntroduction:false,externalAgentMessages:false,botPrivateMessages:false,messageRevisionCAS:false,reason: result.reason instanceof KTeamError ? result.reason.code : 'upstream_unavailable' };
     const b = summarize(broker), k = summarize(kswarm);
     return { broker: b, kswarm: k, ready: b.workspaceProtocol && b.botPrivateMessages && b.messageRevisionCAS && b.conversationContext && k.workspaceProtocol };
   }
-  async requireReady(): Promise<void> {
+  async requireReady(capability?:'bot-introduction'): Promise<void> {
     const status = await this.probe();
     if (!status.ready) throw new KTeamError(status.broker.workspaceProtocol&&(!status.broker.conversationContext||!status.broker.botPrivateMessages)?'conversation_service_upgrade_required':'upstream_protocol_unavailable', 503, status);
+    if (capability==='bot-introduction'&&!status.broker.botIntroduction) throw new KTeamError('conversation_service_upgrade_required',503);
   }
   private sharedHeaders(session: SharedSession) {
     const key = this.options.sharedRoomAuthorityKey;
