@@ -5,7 +5,7 @@ import{codeBuddyArgs,parseCodeBuddyOutput}from'./codebuddy-cli.js';
 import{buildHarnessChildEnv,generationProbeArgv}from'../vendor/kswarm/runtime-capabilities.js';
 // @ts-ignore Verbatim KSwarm Kimi argv builder.
 import{buildKimiCliArgs}from'../vendor/kswarm/kimi-cli-harness.js';
-export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']}] as const;
+export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']},{id:'muse',label:'Muse CLI',bins:['muse']}] as const;
 export type LocalAgentId=typeof LOCAL_AGENTS[number]['id'];
 export const isLocalAgent=(value:unknown):value is LocalAgentId=>LOCAL_AGENTS.some(a=>a.id===value);
 export const isNativeModel=(id:string)=>id.startsWith('local-agent:');
@@ -44,6 +44,11 @@ export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'p
 export async function inspectLocalAgent(id:LocalAgentId,signal=AbortSignal.timeout(15000)):Promise<LocalInstallation>{if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const spec=LOCAL_AGENTS.find(a=>a.id===id)!,found=findLocalAgent(id);const result=await runLocal(localAgentExecutable({id,...found}),['--version'],{cwd:homedir(),env:nativeEnvironment(id),signal,timeoutMs:10000});if(result.code!==0)throw new KTeamError('native_version_failed',503);const version=(result.stdout||result.stderr).trim().split('\n')[0]!.replace(/\x1b\[[0-9;]*m/g,'').slice(0,160);if(!version)throw new KTeamError('native_version_failed',503);const stat=statSync(found.target),entryHash=await binaryHash(found.target),configs=localAgentConfigPaths(id).map(path=>{try{return {path,hash:createHash('sha256').update(readFileSync(path)).digest('hex')};}catch{return {path,hash:null};}});localAgentExecutable({id,...found});return {id,label:spec.label,...found,version,fingerprint:digest({id,path:found.path,target:found.target,size:stat.size,entryHash,version,configs}),machine:hostname()};}
 export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string}={}){
  const {sessionId,readonly,probe}=options;
+ if(id==='muse'){
+  if(!options.promptFile)throw new KTeamError('native_prompt_missing',500);
+  return ['exec','--json','--prompt-file',options.promptFile,...(sessionId?['--session-id',sessionId]:[]),
+   ...(readonly||probe?['--preset','empty','--disable-shell','--disable-write','--disable-web-tools','--disable-reminders','--disable-request-user-input']:[])];
+ }
  if(id==='codebuddy')return codeBuddyArgs(options);
  if(id==='codex'){
   if(!sessionId&&probe)return generationProbeArgv('codex')!.map((a:string,i:number,all:string[])=>i===all.length-1?prompt:a);
@@ -72,8 +77,19 @@ const sessionUuid=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const tokenCount=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:0;
 export interface NativeOutput{text:string;sessionId?:string;model?:string;usage:{inputTokens:number;outputTokens:number};toolCalls?:unknown[];usageReported?:boolean}
 export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOutput{
+ if(id==='muse'&&result.code!==0&&/missing meta credentials/i.test(result.stderr))throw new KTeamError('native_login_required',503);
  if(id!=='codebuddy'&&result.code!==0)throw new KTeamError(nativeFailure(result),503);
  const values:any[]=[];try{values.push(JSON.parse(result.stdout.trim()));}catch{for(const line of result.stdout.split('\n')){try{values.push(JSON.parse(line));}catch{/* Native diagnostics are not assistant messages. */}}}
+ if(id==='muse'){
+  const terminal=values.filter(event=>event?.stream?.kind==='session'&&event.payload?.kind==='run_terminal');
+  const done=terminal[0];
+  if(terminal.length!==1||done.payload_type!=='run.terminal.completed'||done.payload.terminal!=='completed'||
+   !sessionUuid.test(done.stream.id)||typeof done.payload.text!=='string'||!done.payload.text.trim())throw new KTeamError('native_response_invalid',502);
+  const models=values.find(event=>event?.payload_type==='run.usage'&&event.stream?.id===done.stream.id&&event.payload?.command_id===done.payload.command_id)?.payload.models;
+  const usage={inputTokens:0,outputTokens:0};
+  if(Array.isArray(models))for(const model of models){usage.inputTokens+=tokenCount(model?.input_tokens);usage.outputTokens+=tokenCount(model?.output_tokens);}
+  return {text:done.payload.text,sessionId:done.stream.id,usage,usageReported:Array.isArray(models)};
+ }
  if(id==='codebuddy')return parseCodeBuddyOutput(values,result);
  if(id==='antigravity'){
   const frames=values.filter(v=>v?.event==='result'),done=frames[0]?.result;

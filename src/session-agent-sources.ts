@@ -6,6 +6,7 @@ export const SESSION_AGENT_SOURCES=[
  {id:'workbuddy',label:'WorkBuddy'},
  {id:'doubao-work',label:'豆包工作'},
  {id:'qwen-work',label:'千问办公'},
+ {id:'muse',label:'Muse CLI'},
  {id:'other',label:'其他 Agent'},
 ] as const;
 
