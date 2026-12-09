@@ -179,6 +179,13 @@ test('message triage grounds next steps in the source and rejects chatter or cre
  const {messageAttention}=await import('../src/service/assistant-message-attention.js');
  const redact=(text:string)=>text.replace('private-fixture','[redacted]');
  const input={group:'验收群',stamp:100};
+ const proposal='同意，后面是不是可以一起开个短会，再定范围';
+ assert.equal(messageAttention({...input,content:proposal,direct:true},redact)?.kind,'reply');
+ assert.equal(messageAttention({...input,content:proposal},redact),undefined);
+ assert.equal(messageAttention({...input,content:'上午在参加远程会议，晚点回来',direct:true},redact),undefined);
+ assert.equal(messageAttention({...input,content:'是不是可以使用线上会议室',direct:true},redact),undefined);
+ assert.equal(messageAttention({...input,content:'我还在开会，快递要不要签收由前台决定',direct:true},redact),undefined);
+ assert.equal(messageAttention({...input,content:'收到，辛苦了',direct:true},redact),undefined);
  assert.equal(messageAttention({...input,content:'收到，辛苦了'},redact),undefined);
  assert.equal(messageAttention({...input,content:'请确认 API key private-fixture'},redact),undefined);
  assert.equal(messageAttention({...input,content:'请确认 private-fixture'},redact),undefined);

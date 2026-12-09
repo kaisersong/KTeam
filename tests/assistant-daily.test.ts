@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {dailyQuickReply,dispatchDailyReply} from '../src/service/assistant-daily-replies.js';
+import {applyDailyCardUpdates,completedAttentionLabel,completedReminderPreview,type DailyCardAttentionItem} from '../src/protocol/assistant-daily-card.js';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
 import {invitationContext} from '../src/service/assistant-calendar-context.js';
 import {yzjRecentGroupsId} from '../src/protocol/assistant-daily-types.js';
@@ -12,6 +14,30 @@ import type {BriefDelivery} from '../src/service/assistant-daily-delivery.js';
 
 const mail:DailySource={kind:'mail',id:'synthetic-mail',label:'fixture@example.test',account:'synthetic-mail',revision:'1'};
 const at='2026-11-23T07:10:00Z';
+test('confirmed replies and manual reviews resolve only their own attention rows',()=>{
+ const row=(id:string):DailyCardAttentionItem=>({id,label:'待回复',title:'测试联系人',detail:'',next:[],urgent:false,
+  state:{handled:false,revision:0},reply:{key:id,itemId:id,version:'1',recipient:'测试联系人',choices:['收到。']}});
+ const brief={title:'晚报',agenda:[],notes:[],coverage:[],attention:['one','two','three'].map(row)};
+ const messages=[{assistantDailyCard:{artifactId:'first',content:'',brief}},{assistantDailyCard:{artifactId:'second',content:'',brief}}];
+ const first=applyDailyCardUpdates(messages,{replyReceipts:{one:{status:'sent',text:'周五见。'},two:{status:'unconfirmed',text:'收到。'}},
+  attentionStates:{three:{handled:true,revision:1}}});
+ for(const message of first)assert.deepEqual(message.assistantDailyCard.brief.attention.map(completedAttentionLabel),['已回复',undefined,'已处理']);
+ const undone=applyDailyCardUpdates(first,{attentionStates:{three:{handled:false,revision:2}}});
+ assert.deepEqual(undone[0]!.assistantDailyCard.brief.attention.map(completedAttentionLabel),['已回复',undefined,undefined]);
+ assert.equal(applyDailyCardUpdates(undone,{attentionStates:{three:{handled:true,revision:1}},replyReceipts:{one:{status:'unconfirmed',text:'周五见。'}}}),undone);
+});
+
+test('collapsed reminders pair a published message excerpt only with its own confirmed wording',()=>{
+ const first:DailyCardAttentionItem={id:'one',title:'测试甲',detail:'材料 · 附件 · 版本三',label:'待回复',next:[],urgent:false,state:{handled:true,revision:1}};
+ const second:DailyCardAttentionItem={...first,id:'two',title:'测试乙',expandable:true,detail:'云之家单聊 · 12/8 20:24 · 周五可以评审吗？',
+  reply:{itemId:'two',key:'two',version:'1',recipient:'测试乙',choices:['草拟中的建议'],receipt:{status:'sent',text:'可以。\\n下午见。'}}};
+ assert.deepEqual(completedReminderPreview([first]),{contact:first.title,message:first.detail,reply:undefined});
+ assert.deepEqual(completedReminderPreview([first,second]),{contact:second.title,message:'周五可以评审吗？…',reply:'可以。\\n下午见。'});
+ const uncertain={...second,reply:{...second.reply!,receipt:{status:'unconfirmed' as const,text:'未核实'}}};
+ assert.equal(completedReminderPreview([uncertain])?.reply,undefined);
+ assert.equal(completedReminderPreview([]),undefined);
+});
+
 test('an abbreviated invitation excludes only an unambiguous calendar match',()=>{
  const source:DailySource={kind:'yzj-calendar',id:'calendar',label:'样例日历',account:'fixture',revision:'1'};
  const start=Date.parse('2026-12-01T06:30:00Z'),end=Date.parse('2026-12-01T08:00:00Z');
@@ -628,4 +654,29 @@ for(const scenario of invitationDates)test('meeting invitation '+scenario.name,a
   }
   assert.doesNotMatch(body,/确认参加/);
  }finally{await daily.close();store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('two published suggestions for the same incoming message share one durable send across cards',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-reply-claim-')),first=new TeamStore(root),second=new TeamStore(root);
+ try{
+  const at=Date.now(),source:DailySource={kind:'yzj-message',id:'recent-groups-30',account:'one',revision:'1',label:'近期群聊'};
+  const item:DailyItem={source,id:'first-item',title:'项目组',detail:'请确认收到',urgent:true,observedAt:at,originalId:'incoming',
+   messageAttention:{kind:'decision',group:'项目组',at,text:'请确认收到这份通知。'},replyTarget:{kind:'group',id:'source-group',name:'项目组'}};
+  const suggest=(row:DailyItem)=>dailyQuickReply(row,text=>text,'UTC');
+  assert.equal(suggest({...item,replyTarget:undefined}),undefined);
+  assert.equal(suggest({...item,source:mail}),undefined);
+  assert.equal(suggest({...item,replyTarget:{kind:'group',id:'--other',name:'项目组'}}),undefined);
+  const reply=suggest(item)!,later=suggest({...item,id:'other-item',source:{...source,id:'source-group'}})!;
+  assert.equal(reply.choices[0],'收到，谢谢通知。');
+  assert.equal(reply.key,later.key);
+  assert.notEqual(reply.key,suggest({...item,source:{...source,account:'two'}})?.key);
+  let release!:()=>void,count=0;
+  const started=dispatchDailyReply(first,'private-room',reply,{choice:0},async()=>{count++;await new Promise<void>(done=>{release=done});});
+  const concurrent=await dispatchDailyReply(second,'private-room',later,{choice:1,editedText:'同一张原消息的另一条改写'},async()=>{count++;});
+  assert.deepEqual(concurrent,{status:'unconfirmed',text:reply.choices[0]});
+  release();
+  assert.deepEqual(await started,{status:'sent',text:reply.choices[0]});
+  assert.equal(count,1);
+ }finally{first.close();second.close();rmSync(root,{recursive:true,force:true});}
 });
