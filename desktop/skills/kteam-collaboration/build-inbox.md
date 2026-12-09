@@ -8,7 +8,7 @@ KTeam 保存单聊和收件序号，已绑定的桌面开发任务优先接收�
 
 1. 在用户同意接班时保存原房间最后一条序号。通过 KTeam 为同一 Bot 配置专用于收件进程的外部连接。把新连接的私有凭据路径保存在用户私有目录中的 `config.json`。
 2. 在目标 Mac 运行 `/usr/bin/python3 configure-build-primary.py 私有目录 原桌面任务ID`。命令核对当前连接、成员、房间和工作区，安装项目工具与收件进程，并为原任务生成专用凭据。已存在的命令行接班任务不能作为原桌面任务绑定。
-3. 用用户级 LaunchAgent 运行 `/usr/bin/python3 build-inbox.py 私有目录`。让桌面宿主加载该项目扩展，并在原任务启用 `kteam_desktop_wait`。原任务收到来信后用 `kteam_desktop_reply` 提交正文，然后再次等待。
+3. 用用户级 LaunchAgent 运行 `/usr/bin/python3 build-inbox.py 私有目录`。让桌面宿主加载该项目扩展，并在原任务启用 `kteam_desktop_wait`。持续收件时，原任务用 `kteam_desktop_reply_and_wait` 提交正文并直接等待下一条。用户要求结束收件时可单独调用 `kteam_desktop_reply`。
 
 | 配置字段 | 来源 |
 | --- | --- |

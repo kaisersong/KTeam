@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import threading
@@ -172,6 +173,33 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
             routes.submit('new', '改过的正文')
         self.assertEqual(restarted.state['lastDelivery']['owner'], 'desktop')
         self.assertEqual(restarted.state['cursor'], 13)
+
+    def test_reply_and_wait_persists_reply_and_returns_only_the_next_origin(self):
+        import build_primary
+        routes = self.primary_worker().primary
+        self.config.update(desktopKeyHash=hashlib.sha256(b'fixture').hexdigest(),
+                           desktopExecutable='desktop', kteam='kteam', connectionFile='fixture')
+        (self.directory / 'config.json').write_text(json.dumps(self.config))
+        routes.route(self.item)
+        routes.claim('initial', lambda *_: True)
+        following = dict(self.item, messageId='following', roomSequence=14, text='下一条')
+        routes.route(following)
+        request = dict(action='reply_and_wait', key='fixture', session='original', link='approved',
+                       origin='new', answer='最终答复', invocation='second')
+        def authorize(*args, **kwargs):
+            self.assertEqual(routes.route(self.item)['answer'], request['answer'])
+            return Mock(returncode=0, stdout=json.dumps(dict(
+                connection=dict(id='approved', botId='worker'), roomId='dm', paused=False,
+                requests=[dict(messageId='following', answered=False)])))
+        with patch.object(build_primary, 'desktop_parent', return_value=True), \
+                patch.object(build_primary.subprocess, 'run', side_effect=authorize), \
+                patch.object(build_primary.time, 'sleep', side_effect=AssertionError('next request was ready')):
+            for attempt in range(2):
+                self.assertEqual(build_primary.tool(self.directory, request),
+                                 dict(origin='following', body='下一条'))
+        self.assertIsNone(routes.claim('another-wait', lambda *_: True))
+        routes.finish('new', 'only-receipt')
+        self.assertEqual(routes.submit('new', request['answer']), 'only-receipt')
 
     def test_late_desktop_loses_atomic_race_but_wins_next_message(self):
         routes = self.primary_worker().primary

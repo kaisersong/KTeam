@@ -15,6 +15,28 @@ function readConnection(path:string):Connection{let raw:string;try{raw=privateRe
 function save(path:string,value:Connection,initial=false){if(initial){const fd=openSync(path,'wx',0o600);try{writeFileSync(fd,JSON.stringify(value));fsyncSync(fd);}finally{closeSync(fd);}return;}const temp=path+'.'+randomBytes(8).toString('hex')+'.tmp',fd=openSync(temp,'wx',0o600);try{writeFileSync(fd,JSON.stringify(value));fsyncSync(fd);}finally{closeSync(fd);}renameSync(temp,path);}
 function request(connection:Pick<Connection,'root'|'id'|'token'>,route:string,value?:unknown,authenticated=true):Promise<any>{return new Promise((resolvePromise,reject)=>{const req=localRequest(connection.root,{path:'/v1/agent/'+route,agent:false,method:value===undefined?'GET':'POST',headers:{'x-kteam-api-version':'1','x-kteam-schema-version':'1',...(authenticated?{authorization:'Agent '+connection.id+'.'+connection.token}:{}),...(value===undefined?{}:{'content-type':'application/json'})}},res=>{let size=0;const chunks:Buffer[]=[];res.on('data',chunk=>{size+=chunk.length;if(size>2*1024*1024){res.destroy();reject(new KTeamError('agent_response_too_large'));return;}chunks.push(chunk);});res.on('error',reject);res.on('end',()=>{try{const result=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!res.statusCode||res.statusCode>=400||result.ok===false)throw new KTeamError(String(result.code??'agent_request_failed'),res.statusCode);resolvePromise(result);}catch(error){reject(error);}});});req.setTimeout(15000,()=>req.destroy(new KTeamError(value===undefined?'agent_timeout':'agent_operation_unknown',503)));req.on('error',reject);if(value!==undefined)req.write(JSON.stringify(value));req.end();});}
 function number(value:string|undefined,fallback:number,max:number){if(value===undefined)return fallback;if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)>max)throw new KTeamError('invalid_arguments');return Number(value);}
+// The host uses command completion to wake its original session. Only routing
+// metadata belongs in that notification; listen still authorizes the body.
+async function waitForInbox(connection: Connection, roomId: string, after: number) {
+  let cursor = after;
+  for (;;) {
+    let page;
+    try {
+      const query = new URLSearchParams({roomId, after: String(cursor), wait: '10'});
+      page = await request(connection, 'messages?' + query);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!['ECONNREFUSED', 'ECONNRESET', 'ENOENT', 'EPIPE', 'agent_timeout', 'host_closing'].includes(code ?? '')) throw error;
+      await delay(2000);
+      continue;
+    }
+    if (page.roomId !== roomId || page.connection?.id !== connection.id) throw new KTeamError('agent_connection_changed');
+    if (page.paused) return {status: 'paused', roomId};
+    const next = page.requests.find((item: {answered: boolean}) => !item.answered);
+    if (next) return {status: 'message_ready', roomId, origin: next.messageId, after: next.roomSequence - 1};
+    for (const item of page.messages) cursor = Math.max(cursor, item.roomSequence);
+  }
+}
 const inviteLocator=/^invite-[a-f0-9]{32}$/;
 const stateDirectory=()=>resolve(process.env.KTEAM_AGENT_STATE_DIR??join(homedir(),'.kteam','agent-connections'));
 function reportConnection(result:any,path:string){
@@ -23,8 +45,8 @@ function reportConnection(result:any,path:string){
  const skill=process.env.KTEAM_AGENT_SKILL??(existsSync(packagedSkill)?packagedSkill:
   resolve(entryDirectory,'../../desktop/skills/kteam-collaboration/SKILL.md'));
  const instruction=result.connection.status==='connected'
-  ?'接入已确认。阅读 skillFile，然后用 connectionFile 执行 agent listen，处理未回复的消息后用 agent reply 回传。'
-  :'先把确认码告诉用户，接着在当前任务运行 agent await-approval --connection CONNECTION_FILE --wait 60。确认后立刻读取 Skill 并开始 listen。';
+  ?'接入已确认。按 skillFile 使用 connectionFile，在当前任务启用持续收件。'
+  :'先把确认码告诉用户，接着在当前任务运行 agent await-approval --connection CONNECTION_FILE --wait 60。确认后按 Skill 开始收件。';
  process.stdout.write(JSON.stringify({...result,connectionFile:path,skillFile:skill,instruction},null,2)+'\n');
 }
 function previousConnection(options:Record<string,string>){
@@ -46,8 +68,13 @@ function previousConnection(options:Record<string,string>){
  if(matching.length!==1)throw new KTeamError('private_connection_required');
  return matching[0]!;
 }
+async function submitReply(connection:Connection,options:Record<string,string>){
+ if(!options.room||!options.origin||!!options.text===!!options['text-file'])throw new KTeamError('invalid_arguments');
+ const body=options.text??readFileSync(resolve(options['text-file']!),'utf8');
+ return request(connection,'reply',{roomId:options.room,originId:options.origin,text:body});
+}
 export async function agentMain(argv=process.argv.slice(2)){
- const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | disconnect --connection PRIVATE_FILE\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
+ const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nwait-next: --room ROOM_ID [--after SEQUENCE] until a request or pause\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
  let path:string,connection:Connection;
  if(command==='connect'){
   if(Object.keys(options).some(k=>!['invite','root','connection'].includes(k))||!inviteLocator.test(options.invite??''))throw new KTeamError('agent_invite_invalid');const root=privateDirectory(resolve(options.root??join(homedir(),'.kteam'))),directory=privateDirectory(stateDirectory());path=options.connection?resolve(options.connection):join(directory,options.invite+'-'+randomBytes(8).toString('hex')+'.json');
@@ -75,11 +102,21 @@ export async function agentMain(argv=process.argv.slice(2)){
  if(command==='status'){process.stdout.write(JSON.stringify(await request(connection,'session'),null,2)+'\n');return;}
  if(command==='rooms'){process.stdout.write(JSON.stringify(await request(connection,'rooms'),null,2)+'\n');return;}
  if(command==='disconnect'){process.stdout.write(JSON.stringify(await request(connection,'disconnect',{}),null,2)+'\n');return;}
+ if(command==='wait-next'||command==='reply-and-wait'){
+  const replying=command==='reply-and-wait';
+  const allowed=replying?['room','connection','after','origin','text','text-file']:['room','connection','after'];
+  if(Object.keys(options).some(k=>!allowed.includes(k))||!options.room)throw new KTeamError('invalid_arguments');
+  const after=number(options.after,connection.cursors[options.room]??0,Number.MAX_SAFE_INTEGER);
+  if(replying)await submitReply(connection,options);
+  const result=await waitForInbox(connection,options.room,after);
+  process.stdout.write(JSON.stringify(result)+'\n');
+  return;
+ }
  if(command==='listen'){
   const session=await request(connection,'session');if(session.connection.status!=='connected'){process.stdout.write(JSON.stringify({...session,instruction:'等待KTeam确认此会话，尚未获得消息访问。'},null,2)+'\n');return;}const roomId=options.room??session.connection.roomId,after=number(options.after,connection.cursors[roomId]??0,Number.MAX_SAFE_INTEGER),wait=number(options.wait,10,10),result=await request(connection,'messages?roomId='+encodeURIComponent(roomId)+'&after='+after+'&wait='+wait);
   const pending=result.requests.filter((r:any)=>!r.answered),cursor=result.paused?after:pending.length?Math.min(...pending.map((r:any)=>r.roomSequence))-1:Math.max(after,...result.messages.map((m:any)=>m.roomSequence));connection.cursors[roomId]=Math.max(after,cursor);save(path,connection);process.stdout.write(JSON.stringify(result,null,2)+'\n');return;
  }
- if(command==='reply'){if(!options.room||!options.origin||!!options.text===!!options['text-file'])throw new KTeamError('invalid_arguments');const body=options.text??readFileSync(resolve(options['text-file']!),'utf8');process.stdout.write(JSON.stringify(await request(connection,'reply',{roomId:options.room,originId:options.origin,text:body}),null,2)+'\n');return;}
+ if(command==='reply'){process.stdout.write(JSON.stringify(await submitReply(connection,options),null,2)+'\n');return;}
  throw new KTeamError('unknown_command');
 }
 void agentMain().catch(error=>{const code=error instanceof KTeamError?error.code:(error as NodeJS.ErrnoException).code??'agent_operation_failed';process.stderr.write(JSON.stringify({ok:false,code})+'\n');process.exitCode=1;});

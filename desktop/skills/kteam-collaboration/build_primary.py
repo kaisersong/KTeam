@@ -146,10 +146,14 @@ def tool(directory, request):
                 page.get("roomId") == cfg["room"] and not page.get("paused", True) and
                 any(item["messageId"] == origin and not item["answered"] for item in page.get("requests", [])))
 
-    if request["action"] == "wait":
+    if request["action"] in ("wait", "reply_and_wait"):
         invocation = request["invocation"]
         if not isinstance(invocation, str) or not 1 <= len(invocation) <= 200:
             raise ValueError("invalid_invocation")
+        # Persist the answer before waiting. The inbox delivers it independently;
+        # cancellation of this wait must not roll back a submitted reply.
+        if request["action"] == "reply_and_wait":
+            routes.submit(request["origin"], request["answer"])
         # Keep presence in the kernel. An idle desktop should not fsync a
         # heartbeat every second, and closing the task must release presence.
         with routes.path.with_suffix(".wait").open("a") as waiter:

@@ -25,9 +25,14 @@ export async function desktopInbox(project, binding, schema) {
   }
   return {tool: {
     kteam_desktop_wait: {
-      description: '在当前桌面原任务等待 KTeam 单聊，返回来信编号 origin 和正文 body。答完后调用 kteam_desktop_reply，再次等待。',
+      description: '在当前桌面原任务等待 KTeam 单聊，返回来信编号 origin 和正文 body。需要持续收件时，答完调用 kteam_desktop_reply_and_wait。',
       args: {},
       execute: (_args, ctx) => invoke('wait', ctx, {invocation: ctx.callID || randomUUID()}),
+    },
+    kteam_desktop_reply_and_wait: {
+      description: '提交本条最终答复并直接等待下一条，空闲时保持这个工具调用。返回下一条的 origin 和 body。',
+      args: {origin: schema.string(), answer: schema.string()},
+      execute: (args, ctx) => invoke('reply_and_wait', ctx, {...args, invocation: ctx.callID || randomUUID()}),
     },
     kteam_desktop_reply: {
       description: '将当前原任务的最终答复交回 KTeam 原单聊。相同来信使用同一编号。',
