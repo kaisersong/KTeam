@@ -70,6 +70,13 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
    for(const file of files)await hostRequest(root,'kteam-main','/v1/composer-attachments/upload',{roomId,id:'upload_'+randomBytes(16).toString('hex'),...file});return {ok:true,count:files.length,directories};
   },
   openMemberWorkspace:async(input:any)=>{const value=record(input);fields(value,['botId','roomId','expectedProfileRevision']);if(!Number.isSafeInteger(value.expectedProfileRevision))fail('member_workspace_changed');const result=await hostRequest(root,'kteam-main','/v1/member-workspace/folder?botId='+encodeURIComponent(field(value.botId))+'&roomId='+encodeURIComponent(field(value.roomId))+'&expectedProfileRevision='+String(value.expectedProfileRevision));const error=await shell.openPath(String(result.path));if(error)fail('member_workspace_unavailable');return {ok:true};},
+  openCodexWorkspace:async(input:unknown)=>{
+   const value=record(input);fields(value,['roomId','jobId']);
+   const query=new URLSearchParams({roomId:field(value.roomId),jobId:field(value.jobId)});
+   const {path}=await hostRequest(root,'kteam-main','/v1/codex/workspace?'+query);
+   if(typeof path!=='string'||!isAbsolute(path)||await shell.openPath(path))fail('codex_workspace_open_failed');
+   return {ok:true};
+  },
   voiceOptions:async()=>{if(process.platform!=='darwin')return {ok:true,voices:[],available:false};const result=await promisify(execFile)('/usr/bin/say',['-v','?'],{timeout:5000,maxBuffer:512*1024});return {ok:true,available:true,voices:parseSystemVoices(result.stdout)};},
   previewVoice:async()=>speak('你好，我是小K，准备和你一起工作。','settings-preview'),
   openSettingsLocation:async(input:any)=>{const value=record(input);fields(value,['location']);const config=process.env.KTEAM_MODEL_CONFIG_DIR??join(root,'runtime');const locations:Record<string,string>={data:root,config,skills:join(config,'skills'),logs:join(root,'host.log')};if(typeof value.location!=='string'||!Object.hasOwn(locations,value.location))fail('desktop_location_forbidden');const error=await shell.openPath(locations[value.location as string]!);if(error)fail('desktop_location_unavailable');return {ok:true};},
