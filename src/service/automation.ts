@@ -793,6 +793,10 @@ export class TeamAutomation {
       prompt:turnInput.prompt,signal:childSignal,codexDispatch:dispatch,readonly:!!job.groupResponse||job.groupPlan?.mode==='work'||['followup','regenerate','assistant-notice','recovery'].includes(job.trigger),onRequest:turnInput.onRequest!,onText:turnInput.onText,assertCurrent:assertBotCurrent};
      const actions:[string,any[]][]=[['kteam-daily-plan',dailyTools.filter(t=>t.definition.name==='propose_daily_work_plan')],['kteam-daily-read',dailyTools.filter(t=>t.definition.name==='get_daily_work_plan')],['kteam-daily-check',dailyTools.filter(t=>t.definition.name==='check_daily_work_once')],['kteam-watch',dailyTools.filter(t=>t.definition.name==='propose_assistant_watch')],['kteam-team-work',assistantTools],['kteam-proposal',teamTools.filter(t=>t.definition.name==='propose_team')],['kteam-bot',teamTools.filter(t=>t.definition.name==='propose_bot')],['kteam-followup',followupTools],['kteam-shared',sharedTools],['kteam-question',privateTools.filter(t=>t.definition.name==='ask_user')],['kteam-contact',privateTools.filter(t=>t.definition.name==='contact_bot')],['kteam-notify',briefTools],['kteam-group-message',privateTools.filter(t=>t.definition.name==='send_group_message')]];
      let prompt=turnInput.prompt;const total={inputTokens:0,outputTokens:0};
+     const priorFailure=recoveryContext?.failure?.code;
+     if(binding.modelId==='local-agent:grok'&&(priorFailure==='native_result_unknown'||priorFailure==='native_headless_approval_required')){
+      prompt+='\n本次后台恢复无法弹出工具审批。公开资料请只用内置网页和 X 搜索核验。其他需要审批的步骤请说明限制，并交付已经证实的结果。';
+     }
      for(let round=0;;round++){
       response=await this.localAgents.turn({...nativeInput,prompt});total.inputTokens+=response.usage?.inputTokens??0;total.outputTokens+=response.usage?.outputTokens??0;
       if(canShowCard){
