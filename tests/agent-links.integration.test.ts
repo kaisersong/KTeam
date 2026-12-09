@@ -33,7 +33,11 @@ test('the original session only shows a waiting notice for an outstanding direct
   f.store.prepareSubmission('pending-indicator',roomId,'test',{});
   f.store.completeSubmission('pending-indicator',originId,false);
   assert.equal(f.links.forRoom(roomId)?.pendingOriginId,originId);
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
+  await f.links.listen(c.credential,{roomId,after:0,wait:0});
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,true);
   await f.links.reply(c.credential,{roomId,originId,text:'已处理'});
   assert.equal(f.links.forRoom(roomId)?.pendingOriginId,null);
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
  }finally{await f.close();}
 });
