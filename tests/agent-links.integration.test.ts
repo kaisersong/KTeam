@@ -22,3 +22,22 @@ test('Windows linking uses the fixed CLI discovery while invitations still need 
  assert.equal(agentLinkSupported('unknown','win32'),false);
  const f=await setup();try{const before=(await f.upstream.listBots()).agents.length,invitation=await f.links.invite({name:'fixture',driver:'codex',requestId:randomBytes(16).toString('hex')});assert.equal(invitation.status,'issued');assert.equal((await f.upstream.listBots()).agents.length,before);const count=f.links.list().length,probe=f.upstream.probe.bind(f.upstream);f.upstream.probe=async()=>({...await probe(),ready:false});await assert.rejects(f.links.invite({name:'unavailable',driver:'codex',requestId:randomBytes(16).toString('hex')}),/agent_service_upgrade_required/);assert.equal(f.links.list().length,count);assert.equal((await f.upstream.listBots()).agents.length,before);}finally{await f.close();}
 });
+
+test('the original session only shows a waiting notice for an outstanding direct submission',async()=>{
+ const f=await setup();
+ try{
+  const c=await connected(f),roomId=c.view.roomId;
+  assert.equal(f.links.forRoom(roomId)?.pendingOriginId,null);
+  const delivered=await human(f,roomId);
+  const originId=String(delivered.messageId);
+  f.store.prepareSubmission('pending-indicator',roomId,'test',{});
+  f.store.completeSubmission('pending-indicator',originId,false);
+  assert.equal(f.links.forRoom(roomId)?.pendingOriginId,originId);
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
+  await f.links.listen(c.credential,{roomId,after:0,wait:0});
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,true);
+  await f.links.reply(c.credential,{roomId,originId,text:'已处理'});
+  assert.equal(f.links.forRoom(roomId)?.pendingOriginId,null);
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
+ }finally{await f.close();}
+});
