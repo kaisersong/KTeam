@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
 import {homedir,tmpdir} from 'node:os';
-import {chmodSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
+import {chmodSync,mkdirSync,symlinkSync,writeFileSync,readFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {privateTempDir} from './helpers/private-temp.js';
@@ -315,5 +315,65 @@ test('public GET with browser user-agent can create a fresh JSON scratch file in
   assert.notEqual(await check(command.replace(target,join(homedir(),'.tmp-openapi.json'))),'allow');
   writeFileSync(target,'existing');
   assert.notEqual(await check(command),'allow');
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+const jsonBatchCommand=`UA="Public-Read/1.0"
+run() {
+  name="$1"; url="$2"; out=".tmp_xread_$name.json"
+  echo "===== $name"
+  code=$(curl -sS -A "$UA" -H "Accept: application/json" --max-time 25 -o "$out" -w '%{http_code} %{content_type} %{size_download}' "$url" 2>&1) || echo "CURL_ERROR:$code"
+  echo "HTTP: $code"
+  echo "JSON_code/keys:"
+  jq -c '{code: (.code // .error // null), message: (.message // null), keys: (keys)}' "$out" 2>&1 | head -n 3
+}
+run trends "https://api.fxtwitter.com/2/trends?count=5"
+run status20 "https://api.fxtwitter.com/2/status/20"
+run search "https://api.fxtwitter.com/2/search?q=OpenAI&feed=top&count=5"
+run oembed "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2Fjack%2Fstatus%2F20&omit_script=1"`;
+
+test('public JSON batches require a fresh destination per literal GET in the managed member directory',{skip:process.platform==='win32'},async()=>{
+ const root=realpathSync(privateTempDir(join(homedir(),'KTeamSpace-json-test-'))),workspace=join(root,'member');
+ mkdirSync(workspace);
+ try{
+  const h=await createHarness({workspace,managedCreateWorkspace:workspace,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+  const check=(cmd:string,workdir=workspace)=>h.registryOptions.permissionManager.check('bash',{command:cmd,workdir});
+  assert.equal(await check(jsonBatchCommand),'allow');
+  assert.notEqual(await check(jsonBatchCommand,root),'allow');
+  const edits=[
+   ['run oembed','run trends'],['-sS','-sS -X POST'],['-sS','-sS --upload-file payload'],
+   ['Accept: application/json','Authorization: Basic abc'],['.tmp_xread_','../.tmp_'],
+   ['// .error','// input'],['-n 3','-n 3; pwd'],['run trends','echo extra\nrun trends'],
+   ['https://api.fxtwitter.com/2/status/20','https://127.0.0.1/list.json'],
+   ['?count=5','?token=abc'],['run status20','run "../status20"'],['-sS','-sSL'],
+  ] as const;
+  for(const [before,after] of edits)assert.notEqual(await check(jsonBatchCommand.replace(before,after)),'allow',after);
+  const existing=join(workspace,'.tmp_xread_status20.json');
+  writeFileSync(existing,'original');
+  assert.notEqual(await check(jsonBatchCommand),'allow');
+  assert.equal(readFileSync(existing,'utf8'),'original');
+  rmSync(existing);
+  symlinkSync(join(root,'missing'),existing);
+  assert.notEqual(await check(jsonBatchCommand),'allow');
+  assert.equal(existsSync(join(workspace,'.tmp_xread_trends.json')),false);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('a JSON batch rechecks all destinations before launching its download worker',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(privateTempDir(join(homedir(),'KTeamSpace-json-race-')));
+ try{
+  const occupied=join(workspace,'.tmp_xread_search.json');
+  const core=await sharedRuntime();
+  const h=await createHarness({workspace,managedCreateWorkspace:workspace,signal:AbortSignal.timeout(8000),assertCurrent:async()=>{},
+   onProcess:async process=>{if(process.state==='preparing')writeFileSync(occupied,'concurrent writer',{flag:'wx'});}});
+  const registry=new core.ToolRegistry(h.registryOptions,h.tools);
+  try{
+   const args={command:jsonBatchCommand,workdir:workspace,timeout_ms:5000};
+   assert.equal(await h.registryOptions.permissionManager.check('bash',args),'allow');
+   const result=await registry.executeTool('bash',args);
+   assert.match(result,/tool_directory_changed/);
+   assert.equal(readFileSync(occupied,'utf8'),'concurrent writer');
+   assert.equal(existsSync(join(workspace,'.tmp_xread_trends.json')),false);
+  }finally{registry.dispose();}
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });

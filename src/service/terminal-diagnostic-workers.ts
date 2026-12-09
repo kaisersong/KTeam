@@ -140,13 +140,22 @@ const {createWriteStream,promises:fs}=require('node:fs');
 const {dirname,basename,join}=require('node:path');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
-const {url,destination,redirect,fail,timeout,format,userAgent}=JSON.parse(process.argv[1]);
-const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*1024;
-(async()=>{
+async function download({url,destination,redirect,fail,timeout,format,userAgent,accept,report,directoryId}){
+ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=(report?2:64)*1024*1024;
+ const headers={};
+ if(userAgent)headers['user-agent']=userAgent;
+ if(accept)headers.accept=accept;
+ const parent=dirname(destination);
+ process.chdir(parent);
+ if(process.cwd()!==parent)throw Error('临时目录已变化');
+ if(directoryId){
+  const current=await fs.stat('.',{bigint:true});
+  if(String(current.dev)!==directoryId.dev||String(current.ino)!==directoryId.ino)throw Error('成员工作目录已变化');
+ }
  const original=new URL(url);
  let target=original,response;
  for(let hop=0;;hop++){
-  response=await open(target,signal,userAgent?{'user-agent':userAgent}:undefined);
+  response=await open(target,signal,headers);
   if(!redirect||![301,302,303,307,308].includes(response.statusCode)||!response.headers.location)break;
   response.destroy();
   const next=new URL(response.headers.location,target);
@@ -154,20 +163,43 @@ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*
   target=next;
  }
  if(fail&&response.statusCode>=400){response.destroy();throw Error('HTTP '+response.statusCode);}
- if(Number(response.headers['content-length'])>limit){response.destroy();throw Error('下载超过 64 MiB');}
- const parent=dirname(destination);
- process.chdir(parent);
- if(process.cwd()!==parent){response.destroy();throw Error('临时目录已变化');}
+ if(Number(response.headers['content-length'])>limit){response.destroy();throw Error('下载超过 '+limit/1048576+' MiB');}
  const stage=await fs.mkdtemp('.kteam-download-');
  const file=join(stage,'body');
  let bytes=0;
  try{
-  const counter=new Transform({transform(chunk,_encoding,done){bytes+=chunk.length;done(bytes>limit?Error('下载超过 64 MiB'):null,chunk);}});
+  const parts=[];
+  const counter=new Transform({transform(chunk,_encoding,done){
+   bytes+=chunk.length;
+   if(bytes>limit){done(Error('下载超过 '+limit/1048576+' MiB'));return;}
+   if(report)parts.push(chunk);
+   done(null,chunk);
+  }});
   await pipeline(response,counter,createWriteStream(file,{mode:0o600,flags:'wx'}),{signal});
   await fs.link(file,basename(destination));
   const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
-  process.stdout.write(format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n'));
+  const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
+  if(!report){process.stdout.write(status);return;}
+  console.log(report.statusPrefix+status);
+  console.log(report.caption);
+  // Project the response bytes, never reopen a workspace pathname after publication.
+  const jq=spawnSync('/usr/bin/jq',['-L','/dev/null','-c',report.filter],{
+   input:Buffer.concat(parts,bytes),env:{},timeout:3000,maxBuffer:limit,encoding:'utf8',
+  });
+  if(jq.error)throw jq.error;
+  const preview=(jq.stdout+jq.stderr).trimEnd().split('\n').slice(0,report.lines).join('\n');
+  if(preview)console.log(preview);
+  if(jq.status!==0)throw Error('JSON 解析失败');
  }finally{await fs.rm(stage,{recursive:true,force:true});}
+}
+(async()=>{
+ const input=JSON.parse(process.argv[1]);
+ if(!Array.isArray(input))return download(input);
+ for(const row of input){
+  console.log(row.report.title);
+  try{await download(row);}
+  catch(error){console.error(row.report.errorPrefix+error.message);process.exitCode=1;}
+ }
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;
 

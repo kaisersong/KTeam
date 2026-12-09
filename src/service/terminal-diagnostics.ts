@@ -7,6 +7,7 @@ import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
 import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,openApiPathsWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {publicJsonBatch} from './public-json-batch.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
 import {yzjAccountRead,yzjAccountReadIntent} from './yzj-cli-reads.js';
@@ -259,17 +260,22 @@ export function terminalEnterpriseReadRequest(command:string){
  try{return containsRead(scanShell(command));}catch{return false;}
 }
 
-function downloadOptions(words:Word[]){
+function downloadOptions(words:Word[],jsonUrl?:(raw:string)=>string|undefined){
  const args=words.map(word=>word.value);
  if(words.some(word=>word.unquotedGlob))return;
- const options={url:'',destination:'',redirect:false,fail:false,timeout:30,format:'',userAgent:''};
+ const options={url:'',destination:'',redirect:false,fail:false,timeout:30,format:'',userAgent:'',accept:''};
  for(let i=0;i<args.length;i++){
   const value=args[i]!;
   if(/^-[fsSL]+$/.test(value)){options.fail ||= value.includes('f');options.redirect ||= value.includes('L');continue;}
   if(['--fail','--silent','--show-error','--location'].includes(value)){options.fail ||= value==='--fail';options.redirect ||= value==='--location';continue;}
   if(['-A','--user-agent'].includes(value)){
-   if(options.userAgent||args[++i]!=='Mozilla/5.0')return;
-   options.userAgent='Mozilla/5.0';continue;
+   const agent=args[++i]??'';
+   if(options.userAgent||!(agent==='Mozilla/5.0'||jsonUrl&&/^[A-Za-z][A-Za-z0-9.-]{0,40}\/[0-9][0-9.]{0,15}$/.test(agent)))return;
+   options.userAgent=agent;continue;
+  }
+  if(jsonUrl&&['-H','--header'].includes(value)){
+   if(options.accept||args[++i]?.toLowerCase()!=='accept: application/json')return;
+   options.accept='application/json';continue;
   }
   if(['-o','--output'].includes(value)&&!options.destination){options.destination=args[++i]??'';continue;}
   if(['-w','--write-out'].includes(value)&&!options.format){options.format=args[++i]??'';if(!safeOutputFormat.test(options.format))return;continue;}
@@ -278,6 +284,11 @@ function downloadOptions(words:Word[]){
    if(!/^(?:[1-9]|[1-5][0-9]|60)$/.test(time))return;
    options.timeout=Number(time);continue;
   }
+  if(jsonUrl){
+   const url=jsonUrl(value);
+   if(!url||options.url)return;
+   options.url=url;continue;
+  }
   if(options.url||!/^https?:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(value))return;
   try{
    const url=new URL(value);
@@ -285,6 +296,7 @@ function downloadOptions(words:Word[]){
    options.url=url.href;
   }catch{return;}
  }
+ if(jsonUrl&&options.redirect)return;
  if(options.url&&options.destination&&options.destination!=='/dev/null'&&options.destination!=='-')return options;
 }
 
@@ -448,6 +460,8 @@ function metadataArguments(name:string,args:Word[],piped:boolean):{flags:string[
 
 export function diagnosticShell(command:string){
  if(process.platform==='win32'||!/\b(?:ls|file|stat|shasum|yzj-cli|iphone-control|curl|defaults|which|type|command|uname|sw_vers|ffmpeg|ffprobe)\b/.test(command))return;
+ const jsonBatch=publicJsonBatch(command,downloadOptions);
+ if(jsonBatch)return {jsonBatch,stages:[] as Stage[],download:true,device:false,enterprise:false};
  const stages=stagesOf(command);
  if(!stages)return;
  const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
@@ -524,7 +538,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
   const claimTemporaryOutput=(path:string,workspaceDownload=false)=>{
    const parent=dirname(path);
-   const memberScratch=workspaceDownload&&cwd===memberWorkspace&&parent===cwd&&/^\.tmp-[a-z0-9_-]+\.json$/i.test(basename(path));
+   const memberScratch=workspaceDownload&&cwd===memberWorkspace&&parent===cwd&&/^\.tmp[-_][a-z0-9_-]+\.json$/i.test(basename(path));
    if(!(temp(parent)||memberScratch)||canonicalFile(parent)!==parent||!statSync(parent).isDirectory())return false;
    if(memberScratch?!(permitted(parent)&&permittedInventoryPath(path)):!permitted(path))return false;
    try{lstatSync(path);return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return false;}
@@ -562,6 +576,21 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   let base=cwd;
   const node='/usr/bin/env -i ELECTRON_RUN_AS_NODE=1 '+quote(process.execPath)+' -e ';
   const output:string[]=[];
+  if(plan.jsonBatch){
+   if(cwd!==memberWorkspace||!permitted(cwd))return;
+   const {dev,ino}=statSync(cwd,{bigint:true});
+   const directoryId={dev:String(dev),ino:String(ino)};
+   const batch=[];
+   for(const {options,report,curlArgs} of plan.jsonBatch){
+    const path=join(cwd,options.destination);
+    if(!claimTemporaryOutput(path,true))return;
+    for(const prefix of ['','/usr/bin/']){
+     effective.push(prefix+'curl '+curlArgs.map(quote).join(' '),prefix+'jq -c '+quote(report.filter)+' '+quote(path),prefix+'head -n '+report.lines);
+    }
+    batch.push({...options,destination:path,report,directoryId});
+   }
+   return {command:node+quote(publicDownloadWorker)+' '+quote(JSON.stringify(batch)),effective,touched};
+  }
   for(let i=0;i<plan.stages.length;i++){
    const {words,redirect,next}=plan.stages[i]!,{value:name}=words[0]!;
    const args=words.slice(1),piped=plan.stages[i-1]?.next==='|';
