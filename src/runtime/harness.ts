@@ -5,7 +5,7 @@ import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../s
 import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicApiReadUrl,publicReadLoopTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
+import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicApiReadUrl,publicReadReplanTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
 import {publicApiReadWorker} from '../service/terminal-diagnostic-workers.js';
 import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
@@ -173,7 +173,7 @@ export async function createHarness(input:HarnessContext){
     return 'Error: automation_action_unverified。请先核对审批待办并排除用户指定的单据，把明确的业务目标逐条列入同一个确认请求。每条使用独立的 yzj-cli approval flow approve 和三个单据标识，批量用 && 连接，不要用循环或拆成逐条确认。';
    if(name==='bash'&&typeof args.command==='string'&&terminalEnterpriseReadRequest(args.command))
     return 'Error: automation_action_unverified。请拆掉外层脚本，只运行一条云之家只读查询。审批待办可直接使用 yzj-cli approval flow list --type todo --limit 50，较长响应提高 max_chars，或用 CLI 内置 --jq \'[.data.list[] | [.createTime,.creatorName,.templateName,.serialNo,.title,.formDefId,.formInstId,.flowInstId]]\' 取紧凑字段。根据时间戳整理结果，无需用 awk 或子命令执行其他程序。';
-   const urls=name==='bash'&&typeof args.command==='string'&&publicReadLoopTargets(args.command);
+   const urls=name==='bash'&&typeof args.command==='string'&&publicReadReplanTargets(args.command);
    if(urls)return 'Error: automation_action_unverified。请用 web_fetch 分别读取以下公开 JSON 地址，再根据返回内容整理结果。脚本未执行。\n'+urls.join('\n');
    return 'Error: automation_action_unverified。此操作的影响无法核对，本轮没有执行，也没有发送确认。请改用可验证的专用工具，继续完成独立步骤并说明缺口。';
   }
@@ -273,7 +273,7 @@ export async function createHarness(input:HarnessContext){
     if(!listingsAllowed(command,effective))return 'deny';
     if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return input.unattended?defer(name,normalized,this.base):'prompt';
     const readOnly=!query&&!observationQuery&&readOnlyTerminalCommands(core,command);
-    if(!readOnly&&!integrations.tools.disabled.includes('web_fetch')&&!asks(name,normalized,this.base)&&publicReadLoopTargets(command))
+    if(!readOnly&&!integrations.tools.disabled.includes('web_fetch')&&!asks(name,normalized,this.base)&&publicReadReplanTargets(command))
      return defer(name,normalized,this.base);
     if(!readOnly&&terminalGitHubApiRequest(command))return defer(name,normalized,this.base);
     if(input.unattended){

@@ -218,7 +218,8 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
 `;
 
 export const publicApiReadWorker=publicHttpRequest+String.raw`
-const {url,timeout,jq,textFilters,head}=JSON.parse(process.argv[1]);
+const {url,timeout,jq,textFilters,head,userAgent,accept,format,fail}=JSON.parse(process.argv[1]);
+const fromShell=typeof fail==='boolean',started=Date.now();
 const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
 function truncate(output){
@@ -233,9 +234,9 @@ function truncate(output){
 }
 (async()=>{
  const response=await open(new URL(url),AbortSignal.timeout(timeout*1000),{
-  'user-agent':'KTeam','accept':github?'application/vnd.github+json':'application/json',
+  'user-agent':userAgent||'KTeam','accept':accept||(github?'application/vnd.github+json':'application/json'),
  });
- if(response.statusCode<200||response.statusCode>=300){
+ if((github||!fromShell||fail)&&(response.statusCode<200||response.statusCode>=300)){
   response.destroy();
   const reset=Number(response.headers['x-ratelimit-reset']);
   const retry=response.headers['x-ratelimit-remaining']==='0'&&Number.isSafeInteger(reset)&&reset>0&&reset<1e10?
@@ -253,7 +254,12 @@ function truncate(output){
   }
  }finally{response.destroy();}
  let output=Buffer.concat(parts,bytes);
- if(!github){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
+ if(!github&&!fromShell){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
+ if(format){
+  const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
+  const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
+  output=Buffer.concat([output,Buffer.from(status)]);
+ }
  if(jq){
   const flags=jq.raw?['-r']:[];
   const result=spawnSync('/usr/bin/jq',['-L','/dev/null',...flags,jq.filter],{

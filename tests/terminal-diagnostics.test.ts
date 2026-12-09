@@ -111,7 +111,7 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
    `${pipeline} && rm fixture`,
   ];
   for(const candidate of unsafe){
-   assert.equal(diagnosticShell(candidate)?.publicGitHub,undefined,candidate);
+   assert.equal(diagnosticShell(candidate)?.publicApi,undefined,candidate);
    assert.notEqual(await policy(candidate),'allow',candidate);
    assert.equal(verifiableApprovalQuery(core,'bash',{...invocation,command:candidate}),false,candidate);
   }
@@ -617,5 +617,30 @@ print(sys.stdin.read())'; done`,workdir:workspace};
    assert.notEqual(await policy.check('bash',changed),'allow');
    assert.equal(policy.denialMessage('bash',changed),undefined);
   }
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('a literal public API GET can write to stdout and bound its preview',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-api-stdout-')));
+ try{
+  const h=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+  const p=h.registryOptions.permissionManager;
+  const url='https://api.fxtwitter.com/2/profile/openclaw/statuses?count=3';
+  const req=`curl -sS --max-time 20 -A 'Mozilla/5.0' "${url}"`;
+  const decide=(command:string)=>p.check('bash',{command,workdir:workspace});
+  const core=await sharedRuntime();
+  for(const command of [req,req+' | head -c 1500',req+' | jq -r ".results" | head -n 5',
+    req+" | grep -o 'status' | sort -u | head -5",req.replace('-sS',"-sS -X GET -H 'Accept: application/json'")]){
+   assert.equal(await decide(command),'allow',command);
+   assert.equal(verifiableApprovalQuery(core,'bash',{command,workdir:workspace}),true);
+  }
+  assert.equal(await decide(req+" -H 'Accept: application/json' -o "+join(workspace,'fresh.json')),'allow');
+  for(const option of ['-d payload','-H "Cookie: session"','--upload-file local','-X DELETE','--location']){
+   assert.notEqual(await decide(req.replace('-sS','-sS '+option)+' | head -c 1500'),'allow',option);
+  }
+  assert.notEqual(await decide(req+' | head -c 1500 secret.txt'),'allow');
+  const unsupported={command:req+" | python3 -c 'import json,sys; print(json.load(sys.stdin))'",workdir:workspace};
+  assert.equal(await p.check('bash',unsupported),'deny');
+  assert.ok(p.denialMessage('bash',unsupported)?.includes(url));
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });
