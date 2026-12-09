@@ -91,7 +91,7 @@ export async function createHarness(input:HarnessContext){
  async function readPublicApi(url:string,signal:AbortSignal){
   const saved=publicReads.get(url);
   if(saved&&saved.expires>Date.now())return saved.result;
-  const result=runLocal(process.execPath,['-e',publicApiReadWorker,JSON.stringify({url,timeout:15,textFilters:[]})],{
+  const result=runLocal(process.execPath,['-e',publicApiReadWorker,JSON.stringify({url,timeout:15,filters:[]})],{
    cwd,env:process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{},signal,timeoutMs:20000,
   });
   const entry={expires:Date.now()+60000,result};

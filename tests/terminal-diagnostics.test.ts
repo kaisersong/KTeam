@@ -9,7 +9,7 @@ import {join,resolve} from 'node:path';
 import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
-import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
+import {readOnlyTerminalCommands,terminalConfirmation} from '../src/service/terminal-permissions.js';
 import {verifiableApprovalQuery} from '../src/service/tool-approval-policy.js';
 import {defaultToolScope} from '../src/runtime/tool-scope.js';
 
@@ -658,5 +658,51 @@ test('a literal public API GET can write to stdout and bound its preview',{skip:
   const unsupported={command:req+" | python3 -c 'import json,sys; print(json.load(sys.stdin))'",workdir:workspace};
   assert.equal(await p.check('bash',unsupported),'deny');
   assert.ok(p.denialMessage('bash',unsupported)?.includes(url));
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('equivalent public GET forms use the same filter decisions in live and resumed work',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-get-forms-')));
+ try{
+  const url='https://api.fxtwitter.com/2/openapi.json',req='curl -sS "'+url+'"';
+  const core=await sharedRuntime();
+  const loop='for h in alice bob; do curl -sS "https://api.fxtwitter.com/2/profile/$h/statuses?count=3"';
+  for(const recoveryReview of [false,true]){
+   const h=await createHarness({workspace,recoveryReview,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+   const p=h.registryOptions.permissionManager,call=(command:string)=>({command,workdir:workspace});
+   for(const start of [req,'/usr/bin/curl -m20 -XGET --url "'+url+'"']){
+    for(const suffix of ['',' | head -c 1500 | wc -c',' | tail -n 2'," | grep -o 'openapi' | sort | uniq | head -5",
+      ' | /usr/bin/jq -r ".info.title" | /usr/bin/head -c 100']){
+     const args=call(start+suffix);
+     assert.equal(await p.check('bash',args),'allow',args.command);
+     assert.equal(verifiableApprovalQuery(core,'bash',args),true,args.command);
+    }
+    for(const filter of ['jq -c -r "keys"',"python3 -c 'import sys; print(sys.stdin.read())'"]){
+     const args=call(start+' | '+filter+' 2>&1 | head -n 2 | wc -l');
+     assert.equal(await p.check('bash',args),'deny');
+     assert.ok(p.denialMessage('bash',args)?.endsWith('\n'+url));
+    }
+   }
+   for(const suffix of [" | jq -r '.results[]' | head -5; done",'; done']){
+    const args=call(loop+suffix);
+    assert.equal(await p.check('bash',args),'deny');
+    assert.deepEqual(p.denialMessage('bash',args)?.split('\n').slice(1),
+     ['alice','bob'].map(name=>'https://api.fxtwitter.com/2/profile/'+name+'/statuses?count=3'));
+   }
+   for(const command of [req+" | jq --slurpfile saved private.json '.'",req+' | wc -c private.txt',req+' | sort -o saved',
+    req+' | head > saved',req+' | head -5 private.txt',req+' -XPOST',req+" -H'Cookie: session'",req+' --upload-file private.txt',
+    req.replace('https://api.fxtwitter.com','https://127.0.0.1'),loop+' | wc -c private.txt; done']){
+    const args=call(command);
+    assert.notEqual(await p.check('bash',args),'allow',command);
+    assert.equal(p.denialMessage('bash',args),undefined,command);
+    assert.equal(verifiableApprovalQuery(core,'bash',args),false,command);
+   }
+   const aliasDeny=new (p.constructor as any)({mode:'default',cwd:workspace,denyRules:['bash:head *']});
+   assert.equal(await aliasDeny.check('bash',call(req+' | /usr/bin/head -c 1500')),'deny');
+  }
+  assert.equal(terminalConfirmation(core,req+' | wc -c private.txt')?.segment,'wc -c private.txt');
+  const scratch=join(workspace,'fresh.json');
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch}),true);
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch+' && echo additional'}),false);
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });

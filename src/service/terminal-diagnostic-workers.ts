@@ -218,20 +218,10 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
 `;
 
 export const publicApiReadWorker=publicHttpRequest+String.raw`
-const {url,timeout,jq,textFilters,head,userAgent,accept,format,fail}=JSON.parse(process.argv[1]);
+const {url,timeout,filters,userAgent,accept,format,fail}=JSON.parse(process.argv[1]);
 const fromShell=typeof fail==='boolean',started=Date.now();
 const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
-function truncate(output){
- if(!head)return output;
- if(head.unit==='-c'||head.limit===0)return output.subarray(0,head.limit);
- let index=-1;
- for(let line=0;line<head.limit;line++){
-  index=output.indexOf(10,index+1);
-  if(index<0)return output;
- }
- return output.subarray(0,index+1);
-}
 (async()=>{
  const response=await open(new URL(url),AbortSignal.timeout(timeout*1000),{
   'user-agent':userAgent||'KTeam','accept':accept||(github?'application/vnd.github+json':'application/json'),
@@ -260,21 +250,15 @@ function truncate(output){
   const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
   output=Buffer.concat([output,Buffer.from(status)]);
  }
- if(jq){
-  const args=['-L','/dev/null',...jq.flags,jq.filter];
-  // The fixed wrapper only duplicates the descriptor. All jq arguments stay literal argv.
-  const executable=jq.mergeError?'/bin/sh':'/usr/bin/jq';
-  const argv=jq.mergeError?['-c','exec /usr/bin/jq "$@" 2>&1','jq',...args]:args;
-  const result=spawnSync(executable,argv,{input:output,env:{},maxBuffer:limit,timeout:3000});
-  if(result.error?.code==='ENOENT')throw Error('系统 jq 不可用');
-  if(result.error||result.status!==0&&!(jq.mergeError&&(head||textFilters.length)))throw Error(service+' JSON 处理失败');
+ for(const [i,{tool,args,mergeError}] of filters.entries()){
+  // Duplicate stderr only when requested. The fixed command and all arguments remain separate argv.
+  const argv=mergeError?['-c','exec "$@" 2>&1','filter',tool,...args]:args;
+  const result=spawnSync(mergeError?'/bin/sh':tool,argv,{input:output,env:{},maxBuffer:limit,timeout:3000});
+  if(result.error)throw result.error;
+  if(result.status!==0&&!(tool==='/usr/bin/grep'&&result.status===1)&&!(mergeError&&i<filters.length-1))
+   throw Error(service+' 输出筛选失败');
   output=result.stdout;
  }
- for(const {tool,args,allowNoMatches} of textFilters){
-  const result=spawnSync(tool,args,{input:output,env:{},maxBuffer:limit,timeout:3000});
-  if(result.error||result.status!==0&&!(result.status===1&&allowNoMatches))throw Error(service+' 输出筛选失败');
-  output=result.stdout;
- }
- process.stdout.write(truncate(output));
+ process.stdout.write(output);
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;

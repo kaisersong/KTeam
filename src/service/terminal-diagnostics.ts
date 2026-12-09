@@ -122,14 +122,20 @@ const separator=new Set([';','|','&&','||']);
 const versionPattern=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const safeOutputFormat=/^(?:[a-zA-Z0-9 _=.,:/+-]|\\n|%%|%\{(?:http_code|response_code|time_total|size_download|content_type)\}){0,160}$/;
 
-function stagesOf(command:string):Stage[]|undefined{
+function staticProgram(word:Token):word is Word{
+ return word.kind==='word'&&!word.refs.length&&!word.subs.length&&!word.statusRef&&!word.unquotedGlob&&
+  !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(word.value);
+}
+
+function stagesOf(command:string,allowProgramLines=false):Stage[]|undefined{
  let tokens:Token[];
  try{tokens=scanShell(command.trim());}catch{return;}
  const stages:Stage[]=[];
  let words:Word[]=[],redirect='';
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i]!;
-  if(literal(token)||pathReference(token)||token.kind==='word'&&words[0]?.value==='echo'&&echoArgument(token)!==undefined){if(redirect)return;words.push(token);continue;}
+  const program=allowProgramLines&&['python3','/usr/bin/python3','jq','/usr/bin/jq'].includes(words[0]?.value??'')&&staticProgram(token);
+  if(literal(token)||pathReference(token)||program||token.kind==='word'&&words[0]?.value==='echo'&&echoArgument(token)!==undefined){if(redirect)return;words.push(token);continue;}
   if(token.kind!=='op')return;
   if(separator.has(token.value)){
    if(!words.length)return;
@@ -268,32 +274,37 @@ function publicCurlOptions(words:Word[],jsonUrl?:(raw:string)=>string|undefined,
  if(words.some(word=>word.unquotedGlob))return;
  const options={url:'',destination:'',redirect:false,fail:false,timeout:output==='stdout'?15:30,format:'',userAgent:'',accept:''};
  for(let i=0;i<args.length;i++){
-  const value=args[i]!;
+  const argument=args[i]!;
+  const attached=/^-(m|A|H|X|o|w)(.+)$/.exec(argument);
+  const value=attached?'-'+attached[1]:argument;
+  const operand=()=>attached?attached[2]:args[++i];
   if(/^-[fsSL]+$/.test(value)){options.fail ||= value.includes('f');options.redirect ||= value.includes('L');continue;}
   if(['--fail','--silent','--show-error','--location'].includes(value)){options.fail ||= value==='--fail';options.redirect ||= value==='--location';continue;}
   if(['-A','--user-agent'].includes(value)){
-   const agent=args[++i]??'';
+   const agent=operand()??'';
    if(options.userAgent||agent.length>256||!publicUserAgent.test(agent))return;
    options.userAgent=agent;continue;
   }
-  if(['-X','--request'].includes(value)&&args[i+1]==='GET'){i++;continue;}
+  if(['-X','--request'].includes(value)){if(operand()!=='GET')return;continue;}
   if(['-H','--header'].includes(value)){
-   if(options.accept||args[++i]?.toLowerCase()!=='accept: application/json')return;
+   if(options.accept||operand()?.toLowerCase()!=='accept: application/json')return;
    options.accept='application/json';continue;
   }
-  if(['-o','--output'].includes(value)&&!options.destination){options.destination=args[++i]??'';if(!options.destination)return;continue;}
-  if(['-w','--write-out'].includes(value)&&!options.format){options.format=args[++i]??'';if(!safeOutputFormat.test(options.format))return;continue;}
+  if(['-o','--output'].includes(value)&&!options.destination){options.destination=operand()??'';if(!options.destination)return;continue;}
+  if(['-w','--write-out'].includes(value)&&!options.format){options.format=operand()??'';if(!safeOutputFormat.test(options.format))return;continue;}
   if(['-m','--max-time'].includes(value)){
-   const time=args[++i]??'';
+   const time=operand()??'';
    if(!/^(?:[1-9]|[1-5][0-9]|60)$/.test(time))return;
    options.timeout=Number(time);continue;
   }
-  const verified=(jsonUrl??publicApiReadUrl)(value);
+  const address=value==='--url'?operand():value;
+  if(!address)return;
+  const verified=(jsonUrl??publicApiReadUrl)(address);
   if(verified){if(options.url)return;options.url=verified;continue;}
   if(jsonUrl)return;
-  if(options.url||!/^https?:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(value))return;
+  if(options.url||!/^https?:\/\/[A-Za-z0-9.-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$/i.test(address))return;
   try{
-   const url=new URL(value);
+   const url=new URL(address);
    if(!url.hostname.includes('.')||url.port||url.username||url.password)return;
    options.url=url.href;
   }catch{return;}
@@ -334,35 +345,17 @@ export function publicApiReadUrl(raw:string){
  return publicGitHubUrl(raw);
 }
 
-// This identifies a retry via web_fetch, never an admission to execute Python.
-// Keep file-producing and authenticated curl calls on their own approval path.
+// Returning URLs authorizes no execution. A typed retry rechecks each URL under its own scope.
 export function publicReadReplanTargets(command:string){
- if(command.length>8192||!command.includes('curl')||!command.includes('|'))return;
+ if(command.length>8192||!command.includes('curl'))return;
+ const stages=stagesOf(command,true),read=stages&&publicApiPipeline(stages);
+ if(read)return read.kind==='retry'?[read.options.url]:undefined;
+ if(!/\bfor\b/.test(command))return;
  let tokens:Token[];
  try{tokens=scanShell(command.trim());}catch{return;}
  const word=(i:number,s:string)=>tokens[i]?.kind==='word'&&tokens[i]?.value===s;
  const op=(i:number,s:string)=>tokens[i]?.kind==='op'&&tokens[i]?.value===s;
  const start=word(0,'cd')&&tokens[1]&&literal(tokens[1])&&op(2,'&&')?3:0;
- if(word(start,'curl')){
-  const pipe=tokens.findIndex((token,i)=>i>start&&token.kind==='op'&&token.value==='|');
-  if(pipe<0)return;
-  const args=tokens.slice(start+1,pipe);
-  if(!args.every(literal))return;
-  const target=publicCurlOptions(args,publicApiReadUrl,'stdout');
-  let i=pipe+1;
-  if(word(i,'python3')&&word(i+1,'-c'))i+=2;
-  else if(word(i,'jq')){
-   i++;
-   if(tokens[i]?.kind==='word'&&['-r','-c','-rc','-cr','--raw-output','--compact-output'].includes(tokens[i]!.value))i++;
-  }else return;
-  const script=tokens[i];
-  if(!target||script?.kind!=='word'||!script.raw.startsWith("'")||!script.raw.endsWith("'")||script.refs.length||script.subs.length)return;
-  // Validate the remaining redirections and stdin filters with the same pipeline grammar.
-  // The opaque program is only ever replaced for this check. It is never executed.
-  const tail=command.trim().slice(script.start+script.raw.length);
-  const preview=stagesOf('curl '+quote(target.url)+" | jq '.'"+tail);
-  return preview&&publicApiPipeline(preview)?[target.url]:undefined;
- }
  if(!word(start,'for')||!word(start+2,'in'))return;
  const variable=tokens[start+1]?.value;
  if(!variable||!/^\w+$/.test(variable))return;
@@ -381,26 +374,26 @@ export function publicReadReplanTargets(command:string){
   }
   if(!op(i++,';'))return;
  }
- if(!word(i++,'curl'))return;
- const args:Word[]=[];
- for(;i<tokens.length&&!op(i,'|');i++){
-  const arg=tokens[i]!;
-  if(arg.kind!=='word'||arg.unquotedGlob||arg.subs.length||arg.statusRef||arg.refs.some(ref=>ref!==variable)||
-    ['-o','--output'].includes(arg.value))return;
-  args.push(arg);
- }
- if(!op(i++,'|')||!word(i++,'python3')||!word(i++,'-c'))return;
- const script=tokens[i++];
- if(script?.kind!=='word'||!script.raw.startsWith("'")||!script.raw.endsWith("'")||script.refs.length||script.subs.length||
-    !op(i++,';')||!word(i++,'done')||i!==tokens.length)return;
- const target=args.filter(arg=>arg.refs.length);
- if(target.length!==1||target[0]!.refs.length!==1||!target[0]!.raw.startsWith('"https://')||!target[0]!.raw.endsWith('"'))return;
- const urls:string[]=[];
+ if(!word(i,'curl')&&!word(i,'/usr/bin/curl'))return;
+ const first=tokens[i]!;
+ if(first.kind!=='word'||!op(tokens.length-2,';')||!word(tokens.length-1,'done'))return;
+ const body=tokens.slice(i,-2);
+ const references=body.filter((token):token is Word=>token.kind==='word'&&token.refs.length>0);
+ if(references.length!==1)return;
+ const target=references[0]!;
+ if(target.refs.length!==1||target.refs[0]!==variable||!target.raw.startsWith('"https://')||!target.raw.endsWith('"')||
+    target.subs.length||target.statusRef||target.unquotedGlob)return;
+ const last=body.at(-1);
+ if(last?.kind!=='word')return;
+ const source=command.trim(),urls:string[]=[];
  for(const item of items){
-  const expanded=args.map(arg=>arg===target[0]?{...arg,value:arg.value.replace('@var',item),refs:[]}:arg);
-  const request=publicCurlOptions(expanded,publicApiReadUrl,'stdout');
-  if(!request)return;
-  urls.push(request.url);
+  // Expand only the verified URL word, then classify the entire loop body just like a standalone read.
+  const url=publicApiReadUrl(target.value.replace('@var',item));
+  if(!url)return;
+  const expanded=source.slice(first.start,target.start)+quote(url)+source.slice(target.start+target.raw.length,last.start+last.raw.length);
+  const stages=stagesOf(expanded,true),read=stages&&publicApiPipeline(stages);
+  if(!read||read.kind==='unverified'||read.options.url!==url)return;
+  urls.push(url);
  }
  return urls;
 }
@@ -422,42 +415,70 @@ const publicJqStep=String.raw`(?:${publicJqField}|${literalGsub}|length\b)`;
 const publicJqInterpolation=String.raw`\\\(\s*${publicJqStep}(?:\s*\|\s*${publicJqStep}){0,8}\s*\)`;
 const publicJqString=String.raw`"(?:[^"\\]|\\["\\/bfnrt]|${publicJqInterpolation})*"`;
 const publicJqToken=new RegExp([publicJqString,literalGsub,publicJqField,String.raw`\s+|\d+|[()[\]{},:|?]|\blength\b`].join('|'),'y');
-function publicApiPipeline(stages:Stage[]){
- if(stages.some(stage=>stage.redirect&&!(stage.words[0]?.value==='jq'&&stage.redirect===' 2>&1')||stage.words.some(word=>!literal(word)||word.unquotedGlob)))return;
+type PublicFilter={tool:string;args:string[];mergeError:boolean};
+const publicFilterNames=new Set(['jq','python3','head','tail','wc','cut','sort','uniq','grep','sed','tr','awk']);
+const publicJqFlags=new Set(['-r','-c','-rc','-cr','--raw-output','--compact-output']);
+
+function publicFilter(stage:Stage):PublicFilter|'retry'|undefined{
+ const [head,...args]=stage.words,name=head!.value;
+ if(!publicFilterNames.has(name)||stage.redirect&&stage.redirect!==' 2>&1')return;
+ const values=args.map(word=>word.value);
+ const mergeError=!!stage.redirect;
+ if(name==='jq'){
+  const script=args.at(-1);
+  if(!script||!staticProgram(script)||!script.value||script.value.startsWith('-')||
+    !args.slice(0,-1).every(word=>literal(word)&&publicJqFlags.has(word.value)))return;
+  if(!literal(script)||script.value.length>512||!jqProjection(script.value,publicJqToken))return 'retry';
+  return {tool:'/usr/bin/jq',args:['-L','/dev/null',...values],mergeError};
+ }
+ if(name==='python3')return args.length===2&&literal(args[0]!)&&values[0]==='-c'&&staticProgram(args[1]!)?'retry':undefined;
+ if(!args.every(word=>literal(word)&&!word.unquotedGlob))return;
+ if(name==='wc'){
+  if(values.length>1||values.length&&!/^-[clmw]+$/.test(values[0]!))return;
+  return {tool:'/usr/bin/wc',args:values,mergeError};
+ }
+ if(name==='cut'){
+  if(values.length!==2||!['-b','-c'].includes(values[0]!)||!/^[1-9]\d{0,3}(?:-[1-9]\d{0,3})?$/.test(values[1]!))return;
+  return {tool:'/usr/bin/cut',args:values,mergeError};
+ }
+ const filter=metadataArguments(name,args,true,true);
+ if(filter&&!filter.paths.length)return {tool:commands[name]!,args:filter.flags,mergeError};
+}
+
+function publicApiPipeline(original:Stage[]){
+ const stages=original.map(stage=>{
+  const [head,...args]=stage.words,name=head?.value;
+  if(!name?.startsWith('/usr/bin/'))return stage;
+  const short=name.slice('/usr/bin/'.length);
+  return short==='curl'||publicFilterNames.has(short)?{...stage,words:[{...head!,value:short},...args]}:stage;
+ });
  const start=stages.findIndex(stage=>stage.words[0]?.value==='curl');
  if(start<0||stages.slice(0,start).some(stage=>{
   const [name,...args]=stage.words;
-  return stage.next!=='&&'||!(name?.value==='echo'||name?.value==='cd'&&args.length===1&&args[0]?.value);
+  return stage.next!=='&&'||stage.redirect||stage.words.some(word=>!literal(word)||word.unquotedGlob)||
+   !(name?.value==='echo'||name?.value==='cd'&&args.length===1&&args[0]?.value);
  }))return;
- const [request,...filters]=stages.slice(start);
+ const [request,...rest]=stages.slice(start);
+ if(request!.redirect||!request!.words.every(literal)||
+    [request!,...rest].some((stage,index)=>stage.next!==(index<rest.length?'|':'')))return;
  const options=publicCurlOptions(request!.words.slice(1),publicApiReadUrl,'stdout');
- if(!options||filters.length>3||[request!,...filters].some((stage,index)=>stage.next!==(index<filters.length?'|':'')))return;
- let jq:{filter:string;flags:string[];mergeError:boolean}|undefined,head:{unit:string;limit:number}|undefined;
- const textFilters:{tool:string;args:string[];allowNoMatches?:boolean}[]=[];
- for(const stage of filters){
-  const [name,...args]=stage.words.map(word=>word.value);
-  if(name==='jq'&&!jq&&!head&&!textFilters.length){
-   const flags:string[]=[];
-   while(args.length&&['-r','-c','-rc','-cr','--raw-output','--compact-output'].includes(args[0]!))flags.push(args.shift()!);
-   if(args.length!==1||!args[0]||args[0].length>512||!jqProjection(args[0],publicJqToken))return;
-   jq={filter:args[0]!,flags,mergeError:!!stage.redirect};
-  }else if(name==='head'&&!head){
-   const [unit,limit,...extra]=args;
-   if(!args.length)head={unit:'-n',limit:10};
-   else if(args.length===1&&/^-\d{1,5}$/.test(unit!))head={unit:'-n',limit:Number(unit!.slice(1))};
-   else{
-    if((unit!=='-c'&&unit!=='-n')||!limit||!/^(?:0|[1-9]\d{0,4})$/.test(limit)||extra.length)return;
-    head={unit,limit:Number(limit)};
-   }
-  }else if(name==='cut'&&!head&&args.length===2&&['-b','-c'].includes(args[0]!)&&/^[1-9]\d{0,3}(?:-[1-9]\d{0,3})?$/.test(args[1]!)){
-   textFilters.push({tool:'/usr/bin/cut',args});
-  }else if(['grep','sort','uniq'].includes(name!)&&!head){
-   const filter=metadataArguments(name!,stage.words.slice(1),true,true);
-   if(!filter||filter.paths.length)return;
-   textFilters.push({tool:commands[name!]!,args:filter.flags,allowNoMatches:name==='grep'});
-  }else return;
+ if(!options)return;
+ const filters:PublicFilter[]=[];
+ let retry=rest.length>8;
+ for(const stage of rest){
+  if(!literal(stage.words[0]!)||stage.words[0]!.unquotedGlob)return;
+  const filter=publicFilter(stage);
+  if(!filter)return {kind:'unverified' as const,stage};
+  if(filter==='retry')retry=true;
+  else filters.push(filter);
  }
- return {start,options:{...options,jq,textFilters,head}};
+ return {kind:retry?'retry' as const:'execute' as const,start,stages,options:{...options,filters}};
+}
+
+/** Approval copy only. A known GET can still be followed by a stage needing separate review. */
+export function publicReadConfirmationStage(command:string){
+ const stages=stagesOf(command,true),read=stages&&publicApiPipeline(stages);
+ if(read?.kind==='unverified')return read.stage.words.map(word=>word.raw).join(' ')+read.stage.redirect;
 }
 
 // The first filter reads precisely the newly downloaded file. Later filters
@@ -563,7 +584,7 @@ export function diagnosticShell(command:string){
  const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
  if(openApi&&openApi[0]===command)return {stages,download:false,openApiUrl:openApi[1]!,device:false,enterprise:false};
  const publicApi=publicApiPipeline(stages);
- if(publicApi)return {stages,download:false,modelProbeBase:undefined,publicApi,device:false,enterprise:false};
+ if(publicApi?.kind==='execute')return {stages:publicApi.stages,download:false,modelProbeBase:undefined,publicApi,device:false,enterprise:false};
  let download=false,diagnostic=false,device=false,enterprise=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
@@ -600,6 +621,16 @@ export function diagnosticShell(command:string){
 }
 
 type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
+export function reviewablePublicDownload(plan:Diagnostics){
+ if(plan.jsonBatch||plan.downloadFilters)return true;
+ if(!plan.download||plan.modelProbeBase)return false;
+ const request=plan.stages.at(-1);
+ if(!request||request.redirect||request.next||request.words[0]?.value!=='curl')return false;
+ const [prefix]=plan.stages;
+ if(plan.stages.length!==1&&!(plan.stages.length===2&&prefix?.words[0]?.value==='cd'&&prefix.next==='&&'&&!prefix.redirect))return false;
+ return !!publicCurlOptions(request.words.slice(1),publicApiReadUrl);
+}
+
 const runtimeLauncher=/^launchers\/[a-f\d]{16}\/yzj-cli$/;
 const visibleRuntimePath=/^(?:yzj-cli(?:\.old)?|backups(?:\/[\w.-]+)?|launchers(?:\/[a-f\d]{16}(?:\/yzj-cli)?)?)?$/;
 function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
@@ -708,7 +739,8 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      for(const stage of plan.stages.slice(i)){
       effective.push(stage.words.map(word=>word.raw).join(' '));
       const [tool,...arguments_]=stage.words;
-      effective.push('/usr/bin/'+tool!.value+arguments_.map(word=>' '+quote(word.value)).join(''));
+      const argv=arguments_.map(word=>' '+quote(word.value)).join('');
+      effective.push(tool!.value+argv,'/usr/bin/'+tool!.value+argv);
      }
      break;
     }

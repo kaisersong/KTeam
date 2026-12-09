@@ -1,6 +1,6 @@
 import {localTerminalObservation} from './local-terminal-observation.js';
-import {diagnosticShell,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-26';
+import {diagnosticShell,publicReadConfirmationStage,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-27';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -54,13 +54,19 @@ export function terminalConfirmation(core:any,command:string):TerminalConfirmati
   {pattern:/\bfind\b[^;|&\n]*(?:-delete|-exec|-ok|-fprint)/,reason:'搜索命令同时执行其他操作或写入结果',source:inspected},
   {pattern:/\b(?:unlinkSync|rmdirSync|rmSync|rmtree|remove|unlink)\s*\(/,reason:'脚本含文件删除操作',source:inspected},
   {pattern:/\b(?:curl|wget)\b[^;|&\n]*(?:--upload-file|--data|-d\s|-X\s+(?:POST|PUT|PATCH|DELETE))/,reason:'网络请求携带写入方法或上传内容',source:inspected},
-  {pattern:/(?:^|[\s;&|])(?:\/[^\s]+\/)?(?:curl|wget)(?:\s|$)/,reason:'终端网络请求的目标或方法需要核对',source:segments},
  ];
  const plain=(value:string)=>value.replace(/["']/g,'');
  for(const {pattern,source,reason} of checks){
   if(pattern.test(plain(source.join(';')))){
    return {reason,segment:parsed.valid?source.find(value=>pattern.test(plain(value))):undefined};
   }
+ }
+ const network=/(?:^|[\s;&|])(?:\/[^\s]+\/)?(?:curl|wget)(?:\s|$)/;
+ const networkSegment=segments.find(value=>network.test(plain(value)));
+ if(networkSegment){
+  const filter=publicReadConfirmationStage(command);
+  if(filter)return {reason:'公开读取后的命令参数或文件访问需要核对',segment:filter};
+  return {reason:'终端网络请求的目标或方法需要核对',segment:parsed.valid?networkSegment:undefined};
  }
 }
 
