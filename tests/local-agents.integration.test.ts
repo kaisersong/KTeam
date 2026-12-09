@@ -191,6 +191,10 @@ test('Grok Build rejects a probe that used tools and resumes only the Bot sessio
   await assert.rejects(turn(),error=>error instanceof KTeamError&&error.code==='native_result_unknown'&&
    (error.details as any)?.cause==='native_session_invalid');
   assert.equal(existsSync(f.calls[5].args[f.calls[5].args.indexOf('--prompt-file')+1]),false);
+  f.setMode('headless-approval');
+  await assert.rejects(turn(),error=>error instanceof KTeamError&&error.code==='native_headless_approval_required');
+  f.setMode('unexplained-cancel');
+  await assert.rejects(turn(),error=>error instanceof KTeamError&&error.code==='native_result_unknown');
  }finally{await f.close();}
 });
 test('a different launcher cannot inherit a local Agent binding',async()=>{

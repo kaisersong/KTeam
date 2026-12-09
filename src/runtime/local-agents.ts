@@ -96,10 +96,13 @@ export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOu
  if(id==='grok'){
   if(values.some(v=>v?.type==='error'))throw new KTeamError(nativeFailure(result),503);
   const ends=values.filter(v=>v?.type==='end'),done=ends[0];
-  if(ends.length!==1||values.at(-1)!==done||
-   !['end_turn','stop_sequence'].includes(done?.stopReason))throw new KTeamError('native_response_invalid',502);
+  if(ends.length!==1||values.at(-1)!==done)throw new KTeamError('native_response_invalid',502);
   const sessionId=done.sessionId;
   if(typeof sessionId!=='string'||!sessionUuid.test(sessionId))throw new KTeamError('native_session_invalid',502);
+  if(done.stopReason==='cancelled'&&values.some(v=>v?.type==='tool_call_update'&&v.status==='failed')&&
+   /^permission required: [^\r\n]*was not run, as a headless run cannot ask for approval\s*$/im.test(result.stderr))
+   throw new KTeamError('native_headless_approval_required',409,{sessionId});
+  if(!['end_turn','stop_sequence'].includes(done.stopReason))throw new KTeamError('native_response_invalid',502);
   const text=values.filter(v=>v?.type==='text'&&typeof v.data==='string').map(v=>v.data).join('').trim();
   if(!text)throw new KTeamError('native_response_invalid',502);
   const toolCalls=values.filter(v=>v?.type==='tool_call'||v?.type==='tool_call_update');
