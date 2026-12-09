@@ -634,6 +634,22 @@ test('a literal public API GET can write to stdout and bound its preview',{skip:
    assert.equal(await decide(command),'allow',command);
    assert.equal(verifiableApprovalQuery(core,'bash',{command,workdir:workspace}),true);
   }
+  const profile=req.replace('openclaw','OpenMausBot');
+  const format=String.raw`.results[] | "\(.created_at) | \(.text|gsub("\n";" ")|.[0:100]) | ♥\(.likes) 🔁\(.reposts) 👁\(.views)"`;
+  const formatted=profile+" | jq -r '"+format+"' 2>&1 | head -10";
+  assert.equal(await decide(formatted),'allow');
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:formatted,workdir:workspace}),true);
+  for(const filter of ['env','input_filename','include "fixture"; .',String.raw`"\(.text|env)"`,
+    String.raw`"\(.text|gsub(".*";"x"))"`]){
+   const opaque={command:formatted.replace(format,filter),workdir:workspace};
+   assert.equal(await p.check('bash',opaque),'deny',filter);
+   assert.ok(p.denialMessage('bash',opaque)?.includes('/profile/OpenMausBot/statuses?count=3'));
+  }
+  for(const suffix of [' > result.txt',' private.txt',' && echo extra']){
+   const changed={command:formatted.replace(format,'env')+suffix,workdir:workspace};
+   assert.notEqual(await p.check('bash',changed),'allow');
+   assert.equal(p.denialMessage('bash',changed),undefined);
+  }
   assert.equal(await decide(req+" -H 'Accept: application/json' -o "+join(workspace,'fresh.json')),'allow');
   for(const option of ['-d payload','-H "Cookie: session"','--upload-file local','-X DELETE','--location']){
    assert.notEqual(await decide(req.replace('-sS','-sS '+option)+' | head -c 1500'),'allow',option);

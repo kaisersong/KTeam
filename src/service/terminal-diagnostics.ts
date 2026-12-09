@@ -349,12 +349,19 @@ export function publicReadReplanTargets(command:string){
   const args=tokens.slice(start+1,pipe);
   if(!args.every(literal))return;
   const target=publicCurlOptions(args,publicApiReadUrl,'stdout');
-  const filter=tokens.slice(pipe+1);
-  const python=word(pipe+1,'python3')&&word(pipe+2,'-c')&&filter.length===3;
-  const jq=word(pipe+1,'jq')&&(filter.length===2||filter.length===3&&['-r','-c'].includes(filter[1]!.value));
-  if(!target||!python&&!jq)return;
-  const script=filter.at(-1)!;
-  return script.kind==='word'&&script.raw.startsWith("'")&&script.raw.endsWith("'")&&!script.refs.length&&!script.subs.length?[target.url]:undefined;
+  let i=pipe+1;
+  if(word(i,'python3')&&word(i+1,'-c'))i+=2;
+  else if(word(i,'jq')){
+   i++;
+   if(tokens[i]?.kind==='word'&&['-r','-c','-rc','-cr','--raw-output','--compact-output'].includes(tokens[i]!.value))i++;
+  }else return;
+  const script=tokens[i];
+  if(!target||script?.kind!=='word'||!script.raw.startsWith("'")||!script.raw.endsWith("'")||script.refs.length||script.subs.length)return;
+  // Validate the remaining redirections and stdin filters with the same pipeline grammar.
+  // The opaque program is only ever replaced for this check. It is never executed.
+  const tail=command.trim().slice(script.start+script.raw.length);
+  const preview=stagesOf('curl '+quote(target.url)+" | jq '.'"+tail);
+  return preview&&publicApiPipeline(preview)?[target.url]:undefined;
  }
  if(!word(start,'for')||!word(start+2,'in'))return;
  const variable=tokens[start+1]?.value;
@@ -401,14 +408,22 @@ export function publicReadReplanTargets(command:string){
 // Permit projections and string interpolation over stdin, with no jq names,
 // variables, modules or flags that could read files or the process environment.
 const jqProjectionToken=/\s|\.(?:[a-zA-Z_]\w*)?|\d+|[()[\]{},:|?]|\blength\b|"(?:[^"\\]|\\["\\/bfnrt]|\\\(\.[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*(?:\[\d{0,5}(?::\d{0,5})?\])?\))*"/y;
-function jqProjection(filter:string){
- const tokens=new RegExp(jqProjectionToken);
+function jqProjection(filter:string,pattern=jqProjectionToken){
+ const tokens=new RegExp(pattern);
  while(tokens.lastIndex<filter.length)if(!tokens.test(filter))return false;
  return true;
 }
 
+// Public JSON formatting allows field pipelines inside interpolation and fixed-text
+// substitutions. Regex operators, dynamic substitutions and arbitrary jq builtins are excluded.
+const publicJqField=String.raw`\.(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)?(?:\[\d{0,5}(?::\d{0,5})?\])?`;
+const literalGsub=String.raw`gsub\(\s*"(?:[ A-Za-z0-9_-]|\\[nrt]){1,16}"\s*;\s*"(?:[ A-Za-z0-9_-]|\\[nrt]){0,16}"\s*\)`;
+const publicJqStep=String.raw`(?:${publicJqField}|${literalGsub}|length\b)`;
+const publicJqInterpolation=String.raw`\\\(\s*${publicJqStep}(?:\s*\|\s*${publicJqStep}){0,8}\s*\)`;
+const publicJqString=String.raw`"(?:[^"\\]|\\["\\/bfnrt]|${publicJqInterpolation})*"`;
+const publicJqToken=new RegExp([publicJqString,literalGsub,publicJqField,String.raw`\s+|\d+|[()[\]{},:|?]|\blength\b`].join('|'),'y');
 function publicApiPipeline(stages:Stage[]){
- if(stages.some(stage=>stage.redirect||stage.words.some(word=>!literal(word)||word.unquotedGlob)))return;
+ if(stages.some(stage=>stage.redirect&&!(stage.words[0]?.value==='jq'&&stage.redirect===' 2>&1')||stage.words.some(word=>!literal(word)||word.unquotedGlob)))return;
  const start=stages.findIndex(stage=>stage.words[0]?.value==='curl');
  if(start<0||stages.slice(0,start).some(stage=>{
   const [name,...args]=stage.words;
@@ -417,15 +432,15 @@ function publicApiPipeline(stages:Stage[]){
  const [request,...filters]=stages.slice(start);
  const options=publicCurlOptions(request!.words.slice(1),publicApiReadUrl,'stdout');
  if(!options||filters.length>3||[request!,...filters].some((stage,index)=>stage.next!==(index<filters.length?'|':'')))return;
- let jq:{filter:string;raw:boolean}|undefined,head:{unit:string;limit:number}|undefined;
+ let jq:{filter:string;flags:string[];mergeError:boolean}|undefined,head:{unit:string;limit:number}|undefined;
  const textFilters:{tool:string;args:string[];allowNoMatches?:boolean}[]=[];
  for(const stage of filters){
   const [name,...args]=stage.words.map(word=>word.value);
   if(name==='jq'&&!jq&&!head&&!textFilters.length){
-   const raw=args[0]==='-r'||args[0]==='--raw-output';
-   const [filter,...extra]=raw?args.slice(1):args;
-   if(!filter||filter.length>512||extra.length||!jqProjection(filter))return;
-   jq={filter,raw};
+   const flags:string[]=[];
+   while(args.length&&['-r','-c','-rc','-cr','--raw-output','--compact-output'].includes(args[0]!))flags.push(args.shift()!);
+   if(args.length!==1||!args[0]||args[0].length>512||!jqProjection(args[0],publicJqToken))return;
+   jq={filter:args[0]!,flags,mergeError:!!stage.redirect};
   }else if(name==='head'&&!head){
    const [unit,limit,...extra]=args;
    if(!args.length)head={unit:'-n',limit:10};

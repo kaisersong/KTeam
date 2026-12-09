@@ -261,17 +261,18 @@ function truncate(output){
   output=Buffer.concat([output,Buffer.from(status)]);
  }
  if(jq){
-  const flags=jq.raw?['-r']:[];
-  const result=spawnSync('/usr/bin/jq',['-L','/dev/null',...flags,jq.filter],{
-   input:output,env:{},maxBuffer:limit,timeout:3000,
-  });
+  const args=['-L','/dev/null',...jq.flags,jq.filter];
+  // The fixed wrapper only duplicates the descriptor. All jq arguments stay literal argv.
+  const executable=jq.mergeError?'/bin/sh':'/usr/bin/jq';
+  const argv=jq.mergeError?['-c','exec /usr/bin/jq "$@" 2>&1','jq',...args]:args;
+  const result=spawnSync(executable,argv,{input:output,env:{},maxBuffer:limit,timeout:3000});
   if(result.error?.code==='ENOENT')throw Error('系统 jq 不可用');
-  if(result.status!==0||result.error)throw Error('GitHub API JSON 处理失败');
+  if(result.error||result.status!==0&&!(jq.mergeError&&(head||textFilters.length)))throw Error(service+' JSON 处理失败');
   output=result.stdout;
  }
  for(const {tool,args,allowNoMatches} of textFilters){
   const result=spawnSync(tool,args,{input:output,env:{},maxBuffer:limit,timeout:3000});
-  if(result.error||result.status!==0&&!(result.status===1&&allowNoMatches))throw Error('GitHub API 输出筛选失败');
+  if(result.error||result.status!==0&&!(result.status===1&&allowNoMatches))throw Error(service+' 输出筛选失败');
   output=result.stdout;
  }
  process.stdout.write(truncate(output));
