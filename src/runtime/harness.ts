@@ -5,8 +5,8 @@ import {fileMutationTarget,sameFileMutation,singleRemovalInWorkspace} from '../s
 import {removeOneWorkspaceFile} from './single-file-removal.js';
 import {managedCreationCurrent,managedFileCreation,type ManagedFileCreation} from '../service/managed-file-creation.js';
 import {createManagedFile} from './managed-file-creation.js';import {localTerminalObservation,prepareLocalTerminalObservation} from '../service/local-terminal-observation.js';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicGitHubUrl,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
-import {publicGitHubReadWorker} from '../service/terminal-diagnostic-workers.js';
+import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,publicApiReadUrl,publicReadLoopTargets,terminalDevicePairing,terminalEnterpriseApproval,terminalEnterpriseReadRequest,terminalGitHubApiRequest} from '../service/terminal-diagnostics.js';
+import {publicApiReadWorker} from '../service/terminal-diagnostic-workers.js';
 import {configuredModelProbeBases} from '../service/configured-model-probe.js';
 import {isMacPersonalTool} from '../service/mac-personal-member.js';
 import {datedFindExecution,datedFindQuery,prepareReadOnlyShellExecution,fixedReadOnlyShellExecutors,readOnlyDirectoryListingsAllowed,readOnlyNetworkAllowed,readOnlyShell} from '../service/read-only-shell.js';
@@ -88,10 +88,10 @@ export async function createHarness(input:HarnessContext){
  const diagnosticAdmissions=new Set<string>(),observationAdmissions=new Set<string>();
  const cleanupAdmissions=new Map<string,{paths:string[];force:boolean;versions:string}>();
  const publicReads=new Map<string,{expires:number;result:Promise<{code:number|null;stdout:string;stderr:string}>}>();
- async function readPublicGitHub(url:string,signal:AbortSignal){
+ async function readPublicApi(url:string,signal:AbortSignal){
   const saved=publicReads.get(url);
   if(saved&&saved.expires>Date.now())return saved.result;
-  const result=runLocal(process.execPath,['-e',publicGitHubReadWorker,JSON.stringify({url,timeout:15,textFilters:[]})],{
+  const result=runLocal(process.execPath,['-e',publicApiReadWorker,JSON.stringify({url,timeout:15,textFilters:[]})],{
    cwd,env:process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{},signal,timeoutMs:20000,
   });
   const entry={expires:Date.now()+60000,result};
@@ -173,6 +173,8 @@ export async function createHarness(input:HarnessContext){
     return 'Error: automation_action_unverified。请先核对审批待办并排除用户指定的单据，把明确的业务目标逐条列入同一个确认请求。每条使用独立的 yzj-cli approval flow approve 和三个单据标识，批量用 && 连接，不要用循环或拆成逐条确认。';
    if(name==='bash'&&typeof args.command==='string'&&terminalEnterpriseReadRequest(args.command))
     return 'Error: automation_action_unverified。请拆掉外层脚本，只运行一条云之家只读查询。审批待办可直接使用 yzj-cli approval flow list --type todo --limit 50，较长响应提高 max_chars，或用 CLI 内置 --jq \'[.data.list[] | [.createTime,.creatorName,.templateName,.serialNo,.title,.formDefId,.formInstId,.flowInstId]]\' 取紧凑字段。根据时间戳整理结果，无需用 awk 或子命令执行其他程序。';
+   const urls=name==='bash'&&typeof args.command==='string'&&publicReadLoopTargets(args.command);
+   if(urls)return 'Error: automation_action_unverified。请用 web_fetch 分别读取以下公开 JSON 地址，再根据返回内容整理结果。脚本未执行。\n'+urls.join('\n');
    return 'Error: automation_action_unverified。此操作的影响无法核对，本轮没有执行，也没有发送确认。请改用可验证的专用工具，继续完成独立步骤并说明缺口。';
   }
   requiresHumanApproval(name:string,args:Record<string,unknown>){return asks(name,args,this.base);}
@@ -207,7 +209,7 @@ export async function createHarness(input:HarnessContext){
    const normalized=normalize(name,args,this.base);if(integrations.tools.disabled.includes(name))return 'deny';if(input.transientReadOnly&&!observationToolAllowed(name))return 'deny';if(input.discussionOnly&&(name==='bash'?!readOnlyTerminalCommands(core,String(normalized.command??'')):!discussionToolAllowed(name)))return 'deny';if(!toolPolicy.permits(name,normalized,this.base))return 'deny';
    const decision=await super.check(name,normalized);if(decision==='deny')return 'deny';
    if(name==='web_fetch'&&typeof normalized.url==='string'){
-    const publicUrl=publicGitHubUrl(normalized.url);
+    const publicUrl=publicApiReadUrl(normalized.url);
     if(publicUrl&&await super.check('bash',{command:'curl '+publicUrl,workdir:this.base})==='deny')return 'deny';
     if(publicUrl)return 'allow';
    }
@@ -271,6 +273,8 @@ export async function createHarness(input:HarnessContext){
     if(!listingsAllowed(command,effective))return 'deny';
     if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return input.unattended?defer(name,normalized,this.base):'prompt';
     const readOnly=!query&&!observationQuery&&readOnlyTerminalCommands(core,command);
+    if(!readOnly&&!integrations.tools.disabled.includes('web_fetch')&&!asks(name,normalized,this.base)&&publicReadLoopTargets(command))
+     return defer(name,normalized,this.base);
     if(!readOnly&&terminalGitHubApiRequest(command))return defer(name,normalized,this.base);
     if(input.unattended){
      if(admitWorkspace(name,normalized,effective)||readOnly)return 'allow';
@@ -431,10 +435,10 @@ export async function createHarness(input:HarnessContext){
    }
    const execute=async()=>{
     if(name==='web_fetch'&&typeof args.url==='string'){
-     const publicUrl=publicGitHubUrl(args.url);
+     const publicUrl=publicApiReadUrl(args.url);
      if(publicUrl){
       bound.assertPermissionApproval?.();
-      const response=await readPublicGitHub(publicUrl,signal);
+      const response=await readPublicApi(publicUrl,signal);
       await guard();
       bound.assertPermissionApproval?.();
       if(response.code!==0)return 'Error: '+response.stderr.trim();

@@ -6,8 +6,8 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,openApiPathsWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
-import {publicJsonBatch} from './public-json-batch.js';
+import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,openApiPathsWorker,publicApiReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {publicJsonBatch,publicJsonUrl} from './public-json-batch.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
 import {yzjAccountRead,yzjAccountReadIntent} from './yzj-cli-reads.js';
@@ -329,6 +329,63 @@ export function publicGitHubUrl(value:string){
  return url.href;
 }
 
+export function publicApiReadUrl(raw:string){
+ if(/^https:\/\/(?:api\.fxtwitter\.com|publish\.x\.com)\//.test(raw))return publicJsonUrl(raw);
+ return publicGitHubUrl(raw);
+}
+
+// This identifies a retry via web_fetch, never an admission to execute Python.
+// Keep file-producing and authenticated curl calls on their own approval path.
+export function publicReadLoopTargets(command:string){
+ if(command.length>8192||!command.includes('for ')||!command.includes('python')||!command.includes('curl'))return;
+ let tokens:Token[];
+ try{tokens=scanShell(command.trim());}catch{return;}
+ const word=(i:number,s:string)=>tokens[i]?.kind==='word'&&tokens[i]?.value===s;
+ const op=(i:number,s:string)=>tokens[i]?.kind==='op'&&tokens[i]?.value===s;
+ const start=word(0,'cd')&&tokens[1]&&literal(tokens[1])&&op(2,'&&')?3:0;
+ if(!word(start,'for')||!word(start+2,'in'))return;
+ const variable=tokens[start+1]?.value;
+ if(!variable||!/^\w+$/.test(variable))return;
+ let i=start+3;
+ const items:string[]=[];
+ for(;i<tokens.length&&!op(i,';');i++){
+  const item=tokens[i]!;
+  if(!literal(item)||!/^[A-Za-z0-9_-]{1,64}$/.test(item.value)||items.length===16)return;
+  items.push(item.value);
+ }
+ if(!items.length||!op(i++,';')||!word(i++,'do'))return;
+ if(word(i,'echo')){
+  for(i++;i<tokens.length&&!op(i,';');i++){
+   const label=tokens[i]!;
+   if(label.kind!=='word'||label.subs.length||label.statusRef||label.refs.some(ref=>ref!==variable))return;
+  }
+  if(!op(i++,';'))return;
+ }
+ if(!word(i++,'curl'))return;
+ const args:Word[]=[];
+ for(;i<tokens.length&&!op(i,'|');i++){
+  const arg=tokens[i]!;
+  if(arg.kind!=='word'||arg.unquotedGlob||arg.subs.length||arg.statusRef||arg.refs.some(ref=>ref!==variable)||
+    ['-o','--output'].includes(arg.value))return;
+  args.push(arg);
+ }
+ if(!op(i++,'|')||!word(i++,'python3')||!word(i++,'-c'))return;
+ const script=tokens[i++];
+ if(script?.kind!=='word'||!script.raw.startsWith("'")||!script.raw.endsWith("'")||script.refs.length||script.subs.length||
+    !op(i++,';')||!word(i++,'done')||i!==tokens.length)return;
+ const target=args.filter(arg=>arg.refs.length);
+ if(target.length!==1||target[0]!.refs.length!==1||!target[0]!.raw.startsWith('"https://')||!target[0]!.raw.endsWith('"'))return;
+ const dummy=scanShell('-o response.json') as Word[];
+ const urls:string[]=[];
+ for(const item of items){
+  const expanded=args.map(arg=>arg===target[0]?{...arg,value:arg.value.replace('@var',item),refs:[]}:arg);
+  const request=downloadOptions([...expanded,...dummy],publicApiReadUrl);
+  if(!request)return;
+  urls.push(request.url);
+ }
+ return urls;
+}
+
 function publicGitHubOptions(args:string[]){
  let url:string|undefined,timeout=15;
  for(let i=0;i<args.length;i++){
@@ -636,7 +693,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      break;
     }
     if(plan.publicGitHub?.start===i){
-     output.push(node+quote(publicGitHubReadWorker)+' '+quote(JSON.stringify(plan.publicGitHub.options)));
+     output.push(node+quote(publicApiReadWorker)+' '+quote(JSON.stringify(plan.publicGitHub.options)));
      for(const stage of plan.stages.slice(i)){
       effective.push(stage.words.map(word=>word.raw).join(' '));
       const [tool,...arguments_]=stage.words;

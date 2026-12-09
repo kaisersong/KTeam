@@ -591,3 +591,31 @@ test('literal public downloads filter only their own fresh response',{skip:proce
   assert.notEqual(await check(cmd),'allow');
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });
+
+test('public profile reads offer validated web_fetch targets without executing a shell loop or Python',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-profile-')));
+ try{
+  const context={workspace,recoveryReview:true,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{}};
+  const h=await createHarness(context),policy=h.registryOptions.permissionManager;
+  const args={command: `cd ${workspace} && for h in alice bob; do echo "== $h"; curl -sS --max-time 25 -A 'Mozilla/5.0' "https://api.fxtwitter.com/2/profile/$h/statuses?count=3" -w '\\nhttp=%{http_code}\\n' | python3 -c 'import sys,json;
+print(sys.stdin.read())'; done`,workdir:workspace};
+  assert.equal(await policy.check('bash',args),'deny');
+  const message=policy.denialMessage('bash',args);
+  assert.ok(message);
+  assert.match(message,/web_fetch/);
+  const urls=message.split('\n').slice(1);
+  assert.deepEqual(urls,['alice','bob'].map(name=>'https://api.fxtwitter.com/2/profile/'+name+'/statuses?count=3'));
+  const restricted=await createHarness({...context,toolScope:{...defaultToolScope(),network:'off'}});
+  for(const url of urls){
+   assert.equal(await policy.check('web_fetch',{url}),'allow');
+   assert.equal(await restricted.registryOptions.permissionManager.check('web_fetch',{url}),'deny');
+  }
+  const other=urls[0]!.replace('count=3','auth=xyz');
+  assert.notEqual(await policy.check('web_fetch',{url:other}),'allow');
+  for(const suffix of [' -o saved.json',' -d payload',' -H "Authorization: secret"']){
+   const changed={...args,command:args.command.replace('-sS','-sS'+suffix)};
+   assert.notEqual(await policy.check('bash',changed),'allow');
+   assert.equal(policy.denialMessage('bash',changed),undefined);
+  }
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});

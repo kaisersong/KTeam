@@ -13,7 +13,7 @@ export interface JsonReadReport {
 // Anonymous GETs to public JSON documents and public read API routes. Validate
 // query semantics before DNS resolution. In particular, an embedded URL in an
 // oEmbed request must itself identify a public post.
-function publicJsonUrl(raw:string){
+export function publicJsonUrl(raw:string){
  if(raw.length>2048||!/^[\x21-\x7e]+$/.test(raw)||/[\\#]/.test(raw))return;
  let url:URL;
  try{url=new URL(raw);}catch{return;}
@@ -23,6 +23,8 @@ function publicJsonUrl(raw:string){
  const path=url.pathname;
  if(!url.search&&/^\/(?:[\w.-]+\/)*[\w.-]+\.json$/.test(path))return url.href;
  if(url.hostname==='api.fxtwitter.com'){
+  if(/^\/2\/profile\/[A-Za-z0-9_]{1,15}\/statuses$/.test(path)&&
+     (!params.length||params.length===1&&params[0]![0]==='count'&&/^(?:[1-9]\d?|100)$/.test(params[0]![1])))return url.href;
   if(/^\/2\/status\/[1-9]\d{0,19}$/.test(path)&&!params.length)return url.href;
   if(path!=='/2/trends'&&path!=='/2/search')return;
   if(new Set(params.map(([key])=>key)).size!==params.length)return;

@@ -217,8 +217,9 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;
 
-export const publicGitHubReadWorker=publicHttpRequest+String.raw`
+export const publicApiReadWorker=publicHttpRequest+String.raw`
 const {url,timeout,jq,textFilters,head}=JSON.parse(process.argv[1]);
+const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
 function truncate(output){
  if(!head)return output;
@@ -232,26 +233,27 @@ function truncate(output){
 }
 (async()=>{
  const response=await open(new URL(url),AbortSignal.timeout(timeout*1000),{
-  'user-agent':'KTeam','accept':'application/vnd.github+json',
+  'user-agent':'KTeam','accept':github?'application/vnd.github+json':'application/json',
  });
  if(response.statusCode<200||response.statusCode>=300){
   response.destroy();
   const reset=Number(response.headers['x-ratelimit-reset']);
   const retry=response.headers['x-ratelimit-remaining']==='0'&&Number.isSafeInteger(reset)&&reset>0&&reset<1e10?
    '，匿名 API 配额已用完，重置时间 '+new Date(reset*1000).toISOString():'';
-  throw Error('GitHub API HTTP '+response.statusCode+retry);
+  throw Error(service+' HTTP '+response.statusCode+retry);
  }
  const parts=[];
  let bytes=0;
  try{
-  if(Number(response.headers['content-length'])>limit)throw Error('GitHub API 响应超过 2 MiB');
+  if(Number(response.headers['content-length'])>limit)throw Error(service+' 响应超过 2 MiB');
   for await(const chunk of response){
    bytes+=chunk.length;
-   if(bytes>limit)throw Error('GitHub API 响应超过 2 MiB');
+   if(bytes>limit)throw Error(service+' 响应超过 2 MiB');
    parts.push(chunk);
   }
  }finally{response.destroy();}
  let output=Buffer.concat(parts,bytes);
+ if(!github){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
  if(jq){
   const flags=jq.raw?['-r']:[];
   const result=spawnSync('/usr/bin/jq',['-L','/dev/null',...flags,jq.filter],{
