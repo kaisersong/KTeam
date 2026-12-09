@@ -20,6 +20,7 @@ import {compileRenderUiToA2ui} from '../runtime-core/src/a2ui/compiler.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {startHost} from '../src/service/server.js';
+import {quickReplyProbe} from './helpers/daily-quick-reply-probe.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 
 test('conversation drafts reach the authenticated desktop bridge and persist only after user confirmation',async()=>{
@@ -243,6 +244,9 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
    assert.doesNotMatch(notice.text,/private (title|content)/);
    assert.deepEqual(projectMessage(notice,store).assistantDailyCard,noticeCard);
    reviewAction={messageId:noticeId,itemId:noticeCard.brief!.attention[0]!.id,handled:true,expectedRevision:0};
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/restore-replies',{}),/assistant_scope_required/);
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/reply-address',{}),/assistant_scope_required/);
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/send-reply',{messageId:noticeId,itemId:noticeItem.id,choice:0}),/assistant_scope_required/);
    await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/daily/attention',reviewAction),/assistant_scope_required/);
    await assert.rejects(api.setDailyAttention({...reviewAction,messageId:cardMessageId}),/daily_attention_not_found/);
    await assert.rejects(api.setDailyAttention({...reviewAction,itemId:'a'.repeat(64)}),/daily_attention_not_found/);
@@ -296,8 +300,13 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   assert.equal(history.messages.find((row:any)=>row.messageId===legacyInvitationId)?.assistantDailyCard.kind,'meeting-invitation');
   assert.ok(reviewAction);
   assert.deepEqual(history.messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:true,revision:1});
+  const resume={roomId:assistant.roomId,resumeAfter:history.toSequence,messageIds:[reviewAction.messageId],dailyCardIds:[reviewAction.messageId]};
+  const beforeUndo=await api.conversationUpdates(resume);
+  assert.deepEqual(beforeUndo.attentionStates[reviewAction.itemId],{handled:true,revision:1});
   const undone=await api.setDailyAttention({...reviewAction,handled:false,expectedRevision:1});
   assert.deepEqual(undone.state,{handled:false,revision:2});
+  const afterUndo=await api.conversationUpdates({...resume,cursor:beforeUndo.cursor});
+  assert.deepEqual(afterUndo.attentionStates[reviewAction.itemId],undone.state);
   assert.deepEqual((await api.conversationHistory({roomId:assistant.roomId,tail:true})).messages.find((row:any)=>row.messageId===reviewAction.messageId)?.assistantDailyCard.brief.attention[0].state,{handled:false,revision:2});
 
   const analysisMessage=await api.send({roomId:assistant.roomId,text:'A2UI 服务验收，用指标卡显示已完成 3 项，待验收 1 项。',id:'msg_'+'9'.repeat(32)});
@@ -337,7 +346,7 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
  }
 });
 
-test('a calendar-only meeting reminder reaches the private assistant transcript through the real broker',async()=>{
+test('private meeting reminders reach the transcript and confirmed replies survive host restart',async()=>{
  const upstream=await realUpstreams();
  const root=join(upstream.root,'host'),modelRoot=join(upstream.root,'model');
  mkdirSync(root,{mode:0o700});
@@ -378,6 +387,24 @@ test('a calendar-only meeting reminder reaches the private assistant transcript 
   assert.equal(reminders.length,1);
   assert.match(reminders[0]!.text,/样例产品周会/);
   assert.doesNotMatch(reminders[0]!.text,/私有备注/);
+  if(process.platform!=='win32'){
+   await daily.close();
+   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish});
+   await host.close();
+   host=await startHost({root,upstream:options});
+   assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
+   assert.equal((await api.sendDailyReply(probe.chat)).status,'sent');
+   const change={messageId:probe.original.messageId,itemId:probe.original.itemId};
+   const renamed=await api.setDailyReplyAddress({...change,nickname:'阿林',expectedRevision:2});
+   assert.equal(renamed.reply.address.nickname,'阿林');
+   const forgotten=await api.setDailyReplyAddress({...change,nickname:'',expectedRevision:3});
+   assert.equal(forgotten.reply.address.nickname,undefined);
+   assert.equal(forgotten.reply.address.suggestion,undefined);
+   assert.ok((await api.sendDailyReply(probe.chat)).text.startsWith('林姐，'));
+   assert.equal((await api.sendDailyReply(probe.legacy)).status,'sent');
+   assert.equal((await api.sendDailyReply(probe.edit)).text,probe.edit.editedText);
+   assert.equal(probe.count(),5);
+  }
  }finally{
   await daily?.close();
   store?.close();

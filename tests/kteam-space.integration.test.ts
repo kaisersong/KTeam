@@ -204,7 +204,8 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
    }finally{registry.dispose();}
   }
   await api.send({roomId:assistant.roomId,id:'msg_'+'c'.repeat(32),text:'请在当前工作目录生成一份验收文件。'});
-  const deadline=Date.now()+30000;
+  // CI 慢机（含 macOS / Windows）需要为真实写入、目录操作及拒批后恢复并投递回复留出时间。
+  const deadline=Date.now()+90000;
   let completed=false,checkedDirectoryApproval=false;
   while(Date.now()<deadline){
    const {approvals}=await api.toolApprovals();
@@ -222,7 +223,7 @@ test('KTeam Space initializes, serves real work, and preserves allocated workspa
    await delay(70);
   }
   const jobs=(await api.work(assistant.roomId)).jobs;
-  assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
+  assert.ok(completed,'the original hosted runner must deliver after the real file tool: '+JSON.stringify(jobs.map((job:any)=>({state:job.state,failure:job.failure,results:job.results,trace:job.toolTrace?.map((event:any)=>[event.name,event.state,event.code])}))));
   assert.equal(readFileSync(join(botPath,'space-proof.md'),'utf8'),'isolated workspace proof');
   const sharedProof=join(initial.path,'shared','proof.md');
   assert.ok(existsSync(sharedProof),JSON.stringify(jobs.flatMap((job:any)=>job.toolTrace??[]).filter((event:any)=>event.name==='write')));
