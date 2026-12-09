@@ -6,7 +6,7 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,openApiPathsWorker,publicGitHubReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
 import {yzjAccountRead,yzjAccountReadIntent} from './yzj-cli-reads.js';
@@ -446,6 +446,8 @@ export function diagnosticShell(command:string){
  if(process.platform==='win32'||!/\b(?:ls|file|stat|shasum|yzj-cli|iphone-control|curl|defaults|which|type|command|uname|sw_vers|ffmpeg|ffprobe)\b/.test(command))return;
  const stages=stagesOf(command);
  if(!stages)return;
+ const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
+ if(openApi&&openApi[0]===command)return {stages,download:false,openApiUrl:openApi[1]!,device:false,enterprise:false};
  const publicGitHub=publicGitHubPipeline(stages);
  if(publicGitHub)return {stages,download:false,modelProbeBase:undefined,publicGitHub,device:false,enterprise:false};
  let download=false,diagnostic=false,device=false,enterprise=false,modelRequested=false,modelProbeBase:string|undefined;
@@ -564,6 +566,12 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     if(plan.publicGitHub)touched.set(path,'read');
     base=path;invocation='cd '+quote(path);
    }else if(name==='curl'){
+    if(plan.openApiUrl){
+     if(cwd!==workspace)return;
+     output.push(node+quote(openApiPathsWorker)+' '+quote(plan.openApiUrl));
+     effective.push(...plan.stages.map(stage=>stage.words.map(word=>word.raw).join(' ')));
+     break;
+    }
     if(plan.publicGitHub?.start===i){
      output.push(node+quote(publicGitHubReadWorker)+' '+quote(JSON.stringify(plan.publicGitHub.options)));
      for(const stage of plan.stages.slice(i)){

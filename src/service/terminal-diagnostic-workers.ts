@@ -116,6 +116,25 @@ async function open(target,signal,headers){
 }
 `;
 
+export const openApiPathsWorker=publicHttpRequest+String.raw`
+(async()=>{
+ const response=await open(new URL(process.argv[1]),AbortSignal.timeout(20000),{accept:'application/json'});
+ try{
+  if(response.statusCode!==200)throw Error('OpenAPI HTTP '+response.statusCode);
+  const parts=[];
+  let bytes=0;
+  for await(const chunk of response){
+   bytes+=chunk.length;
+   if(bytes>2*1024*1024)throw Error('OpenAPI 响应超过 2 MiB');
+   parts.push(chunk);
+  }
+  const paths=JSON.parse(Buffer.concat(parts).toString()).paths;
+  if(!paths||typeof paths!=='object'||Array.isArray(paths))throw Error('OpenAPI paths 无效');
+  for(const path of Object.keys(paths))console.log(path);
+ }finally{response.destroy();}
+})().catch(error=>{console.error(error.message);process.exitCode=1;});
+`;
+
 export const publicDownloadWorker=publicHttpRequest+String.raw`
 const {createWriteStream,promises:fs}=require('node:fs');
 const {dirname,basename,join}=require('node:path');
