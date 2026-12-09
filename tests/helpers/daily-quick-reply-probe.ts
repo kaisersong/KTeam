@@ -168,7 +168,8 @@ console.log(JSON.stringify({success:true,data}));
    const {replies}=await api.restoreDailyReplies({messageId});
    assert.deepEqual(Object.keys(replies),[row.id]);
    const preview=replies[row.id].choices[0];
-   assert.match(preview,/能否安排试用/);
+   assert.ok(preview.trim());
+   assert.doesNotMatch(preview,/开始试用|安排试用/);
    assert.equal(sent().length,2);
    assert.deepEqual(await api.sendDailyReply(legacy),{status:'sent',text:preview});
   }
