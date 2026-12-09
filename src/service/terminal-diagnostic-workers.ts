@@ -140,13 +140,13 @@ const {createWriteStream,promises:fs}=require('node:fs');
 const {dirname,basename,join}=require('node:path');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
-const {url,destination,redirect,fail,timeout,format}=JSON.parse(process.argv[1]);
+const {url,destination,redirect,fail,timeout,format,userAgent}=JSON.parse(process.argv[1]);
 const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*1024;
 (async()=>{
  const original=new URL(url);
  let target=original,response;
  for(let hop=0;;hop++){
-  response=await open(target,signal);
+  response=await open(target,signal,userAgent?{'user-agent':userAgent}:undefined);
   if(!redirect||![301,302,303,307,308].includes(response.statusCode)||!response.headers.location)break;
   response.destroy();
   const next=new URL(response.headers.location,target);

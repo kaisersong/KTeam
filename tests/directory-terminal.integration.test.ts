@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {chmodSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -302,4 +302,18 @@ test('public OpenAPI path listing is admitted only in the member workspace',{ski
   assert.notEqual(await check(command.replace('curl -s','curl -X POST -s')),'allow');
   assert.notEqual(await check(command.replace('print(p)','print(open(p).read())')),'allow');
  }finally{f.close();}
+});
+
+test('public GET with browser user-agent can create a fresh JSON scratch file in the assigned workspace',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(privateTempDir(join(homedir(),'KTeamSpace-download-test-')));
+ try{
+  const target=join(workspace,'.tmp-openapi.json');
+  const command=String.raw`curl -sS --max-time 20 -A "Mozilla/5.0" -o ${target} -w "%{http_code} %{size_download}\n" https://api.fxtwitter.com/2/openapi.json`;
+  const h=await createHarness({workspace,managedCreateWorkspace:workspace,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{}});
+  const check=(value:string)=>h.registryOptions.permissionManager.check('bash',{command:value,workdir:workspace});
+  assert.equal(await check(command),'allow');
+  assert.notEqual(await check(command.replace(target,join(homedir(),'.tmp-openapi.json'))),'allow');
+  writeFileSync(target,'existing');
+  assert.notEqual(await check(command),'allow');
+ }finally{rmSync(workspace,{recursive:true,force:true});}
 });

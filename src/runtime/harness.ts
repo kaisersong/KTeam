@@ -110,7 +110,7 @@ export async function createHarness(input:HarnessContext){
   const modelBases=query?.modelProbeBase?configuredModelProbeBases(await core.loadConfig()):undefined;
   return query&&prepareDiagnosticShell(query,base,query.openApiUrl?cwd:defaultRootFor(base)??cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&
    !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root,nativeEnvironment().PATH,modelBases,
-   path=>toolPolicy.sandbox.checkPath(path).allowed&&!core.isSensitiveToolInvocation('read',{file_path:path}));
+   path=>toolPolicy.sandbox.checkPath(path).allowed&&!core.isSensitiveToolInvocation('read',{file_path:path}),input.managedCreateWorkspace);
  };
  const observationFor=(command:string,base:string,query=localTerminalObservation(command))=>{
   return query&&prepareLocalTerminalObservation(query,command,base,cwd,path=>toolPolicy.sandbox.checkPath(path).allowed&&

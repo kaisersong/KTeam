@@ -262,11 +262,15 @@ export function terminalEnterpriseReadRequest(command:string){
 function downloadOptions(words:Word[]){
  const args=words.map(word=>word.value);
  if(words.some(word=>word.unquotedGlob))return;
- const options={url:'',destination:'',redirect:false,fail:false,timeout:30,format:''};
+ const options={url:'',destination:'',redirect:false,fail:false,timeout:30,format:'',userAgent:''};
  for(let i=0;i<args.length;i++){
   const value=args[i]!;
   if(/^-[fsSL]+$/.test(value)){options.fail ||= value.includes('f');options.redirect ||= value.includes('L');continue;}
   if(['--fail','--silent','--show-error','--location'].includes(value)){options.fail ||= value==='--fail';options.redirect ||= value==='--location';continue;}
+  if(['-A','--user-agent'].includes(value)){
+   if(options.userAgent||args[++i]!=='Mozilla/5.0')return;
+   options.userAgent='Mozilla/5.0';continue;
+  }
   if(['-o','--output'].includes(value)&&!options.destination){options.destination=args[++i]??'';continue;}
   if(['-w','--write-out'].includes(value)&&!options.format){options.format=args[++i]??'';if(!safeOutputFormat.test(options.format))return;continue;}
   if(['-m','--max-time'].includes(value)){
@@ -503,7 +507,7 @@ function resolveGlobs(raw:string,allowed:(path:string)=>boolean):string[]{
  return output.length?output:[raw];
 }
 
-export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>,permittedInventoryPath=permitted){
+export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:string,permitted:(path:string)=>boolean,privateRoot?:string,effectivePath='',modelProbeBases?:ReadonlySet<string>,permittedInventoryPath=permitted,memberWorkspace?:string){
  try{
   if(plan.modelProbeBase&&!modelProbeBases?.has(plan.modelProbeBase))return;
   const home=realpathSync(homedir()),tmpRoots=[canonicalFile('/tmp'),canonicalFile(tmpdir())].filter((p):p is string=>!!p);
@@ -518,9 +522,11 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
   const effective:string[]=[];
   const outputs=new Set<string>(),modelOutputs=new Set<string>();
   const temp=(path:string)=>tmpRoots.some(root=>insideDirectory(root,path));
-  const claimTemporaryOutput=(path:string)=>{
+  const claimTemporaryOutput=(path:string,workspaceDownload=false)=>{
    const parent=dirname(path);
-   if(!temp(parent)||canonicalFile(parent)!==parent||!permitted(path)||!statSync(parent).isDirectory())return false;
+   const memberScratch=workspaceDownload&&cwd===memberWorkspace&&parent===cwd&&/^\.tmp-[a-z0-9_-]+\.json$/i.test(basename(path));
+   if(!(temp(parent)||memberScratch)||canonicalFile(parent)!==parent||!statSync(parent).isDirectory())return false;
+   if(memberScratch?!(permitted(parent)&&permittedInventoryPath(path)):!permitted(path))return false;
    try{lstatSync(path);return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return false;}
    if(outputs.has(path))return false;
    outputs.add(path);touched.set(path,'write');return true;
@@ -585,7 +591,7 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
     const options=probe??downloadOptions(args)!;
     if(options.destination&&options.destination!=='/dev/null'){
      const path=normalize(options.destination,base);
-     if(!claimTemporaryOutput(path))return;
+     if(!claimTemporaryOutput(path,!probe))return;
      if(probe)modelOutputs.add(path);
      options.destination=path;
     }
