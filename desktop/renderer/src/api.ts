@@ -12,7 +12,7 @@ export interface Bot {isAssistant?:boolean;id:string;name:string;binding?:{model
 export interface CodexGrantView {supported:boolean;grant:{path:string|null;revision:number}}
 export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
-import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState} from '../../../src/protocol/assistant-daily-card';
+import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState,DailyReplyAction,DailyReplyReceipt,DailyAddressAction,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
 export interface Message {inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 export interface KTeamAPI {
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
@@ -28,7 +28,7 @@ export interface KTeamAPI {
  ensureAssistant():Promise<any>;
  pasteAttachments(input:{roomId:string;allowFiles?:boolean}):Promise<{ok:boolean;count:number;directories?:string[]}>;
  toolOutput(input:{roomId:string;jobId:string;eventId:string;offset?:number}):Promise<any>;
- conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
+ conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];dailyCardIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
  memberWorkspace(input:{botId:string;roomId:string}):Promise<any>;memberLibrary(input:{botId:string;roomId:string}):Promise<any>;openMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;
  botMemory(input:any):Promise<any>;botMemoryDetail(input:any):Promise<any>;previewBotMemory(input:any):Promise<any>;changeBotMemory(input:any):Promise<any>;undoBotMemory(input:any):Promise<any>;
  cancelAttachmentSend(input:any):Promise<any>;composerAttachments(roomId:string):Promise<any>;stageAttachment(input:any):Promise<any>;cancelAttachment(input:any):Promise<any>;sendAttachments(input:any):Promise<any>;previewMessageAttachment(input:{roomId:string;messageId:string;fileId:string;variant?:'thumbnail'|'full'}):Promise<any>;attachmentContent(input:{roomId:string;id:string}):Promise<any>;
@@ -51,8 +51,11 @@ export interface KTeamAPI {
  dailyWorkNews(input:{topic:string}):Promise<any>;
  snoozeDailyWork(input:{id:string}):Promise<any>;
  dailyWorkReplyDraft(input:{id:string;allowModel:true}):Promise<{text:string}>;
+ setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
+ restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
+ sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
  setDailyAttention(input:DailyAttentionAction):Promise<{state:DailyAttentionState;conflict?:boolean}>;
- dailyWorkOriginal(input:{id:string}):Promise<any>;
+ dailyWorkOriginal(input:{id:string}|{messageId:string;itemId:string}):Promise<any>;
  assistantWorkbench():Promise<any>;locateAttention(input:{id:string;expectedRevision:number;expectedHash?:string}):Promise<any>;
  trialRoutine(input:{roomId:string;id:string;expectedRevision:number;requestId:string;mode?:'read-only'}):Promise<{jobId:string;reused:boolean}>;
  pauseRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;routines(roomId:string):Promise<any>;saveRoutine(input:any):Promise<any>;removeRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;
@@ -113,7 +116,9 @@ export interface KTeamAPI {
  exportConversation(input?:any):Promise<any>;
  codexWriteGrant(botId:string):Promise<CodexGrantView>;
  saveCodexWriteGrant(input:{botId:string;path:string|null;expectedRevision:number}):Promise<CodexGrantView>;
- dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string}):Promise<{messageId:string}>;
+ dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string;isolatedWorkspace?:boolean;previousJobId?:string}):Promise<{messageId:string}>;
+ approveCodexWorkspace(input:{roomId:string;jobId:string;id:string}):Promise<{messageId:string}>;
+ openCodexWorkspace(input:{roomId:string;jobId:string}):Promise<{ok:boolean}>;
  chooseWorkspace(input?:any):Promise<any>;
 
  builtinAgent(modelId?:string):Promise<any>;probeBuiltinAgent(input:{modelId:string}):Promise<any>;
@@ -165,6 +170,17 @@ const reasons:Record<string,string>={
  splash_create_rejected:'这次创建被本机工作台拒绝，请核对空间名称后重试。',
  splash_create_unknown:'创建结果待核对。请先用 /space 查看已有空间，或再次发送同名命令。',
  splash_created_open_failed:'空间已创建，浏览器打开失败。可重新发送同名命令打开。',
+ codex_workspace_approval_required:'这项工作等待独立工作区写入授权',
+ codex_workspace_approval_invalid:'原任务或工作目录已变更，请重新发起任务',
+ codex_workspace_already_approved:'该任务已获授权，请查看后续执行',
+ codex_workspace_git_failed:'无法读取或建立任务的 Git 工作区，请检查仓库状态',
+ codex_workspace_repo_required:'隔离任务需要一个已有提交的 Git 仓库根目录',
+ codex_workspace_changed:'原工作区、分支或授权已变化，请查看执行记录',
+ codex_workspace_dirty:'原工作区有未提交修改，请打开核对后再继续',
+ codex_workspace_result_unknown:'工作区创建结果待核对，请查看执行记录',
+ codex_workspace_continuation_invalid:'原任务或写入授权已变化，请核对后再继续',
+ codex_workspace_already_continued:'这个任务已经提交了续作，请查看后续执行',
+ codex_workspace_open_failed:'无法打开任务工作区',
  codex_write_grant_required:'该成员尚未获得目录写入授权',
  codex_task_write_required:'本任务尚未获准修改文件',
  codex_write_grant_changed:'成员目录授权已变更，请核对后重新派工',

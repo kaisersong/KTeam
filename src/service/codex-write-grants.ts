@@ -4,7 +4,16 @@ import {KTeamError, fields, record, text} from '../errors.js';
 import type {TeamStore} from './team-store.js';
 
 export interface CodexWriteGrant {revision: number; path: string | null; device?: string; inode?: string}
-export interface CodexDispatch {botId: string; bindingRevision: number; allowWrite: boolean; grantRevision: number; path: string | null}
+export interface CodexWorkspacePlan {
+ id: string;
+ source: ReturnType<typeof codexDirectory>;
+ base: string;
+ previousJobId?: string;
+ originalMessageId?: string;
+ expectedHead?: string;
+ approvedJobId?: string;
+}
+export interface CodexDispatch {botId: string; bindingRevision: number; allowWrite: boolean; grantRevision: number; path: string | null; workspace?: CodexWorkspacePlan}
 const grantKey = (botId: string) => 'codex-write-grant:'+botId;
 
 export function codexDirectory(path: string) {

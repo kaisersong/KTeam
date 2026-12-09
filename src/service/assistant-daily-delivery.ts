@@ -10,7 +10,9 @@ import {invitationCalendar,invitationCalendarPending,invitationDateQuestion,type
 import {transcriptExcerpt} from './assistant-message-attention.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
-import {dailyAttentionId,rememberAssistantDailyCard} from './assistant-daily-card-receipts.js';
+import {isDailyReplyHint} from '../protocol/assistant-daily-card.js';
+import {dailyQuickReply} from './assistant-daily-replies.js';
+import {dailyAttentionId,messageOrigin,rememberAssistantDailyCard,type PublishedBriefCard,type MessageOrigin} from './assistant-daily-card-receipts.js';
 import {compileDailyCardSurface} from './assistant-daily-card-layout.js';
 import {invitationCardContent} from './assistant-invitation-card.js';
 
@@ -46,7 +48,7 @@ function describeAttention(item:DailyItem,time:Intl.DateTimeFormat,evidence?:str
  const source=provider+(isDailyDirectChats(item.source)?'单聊':'')+' · '+time.format(attention.at);
  const label=attentionLabel(item);
  const context=label+' · '+escape(attention.group);
- const ask=attention.text.match(/(?:请(?:你|您)?|麻烦(?:你|您)?|等你)([^。！？\n]{2,100})/)?.[1]?.trim();
+ const ask=attention.text.match(/(?:(?<!申)请(?:你|您)?|麻烦(?:你|您)?|等你)([^。！？\n]{2,100})/)?.[1]?.trim();
  const ack=/请(?:你|您|大家)?(?:在群里)?回复[「“”'"]?收到|请确认收到/.test(attention.text);
  const meeting=typeof evidence==='object'?evidence:undefined;
  const followUp=attention.kind==='follow-up'
@@ -139,7 +141,8 @@ export function dailyBriefMessage(day:string,slot:DailySlot,items:DailyItem[],ti
 export function dailyBriefCard(input:{
  id:string;title:string;items:DailyItem[];timeZone:string;redact:(text:string)=>string;
  evidence:ReadonlyMap<string,string|CalendarContext>;coverage:DailyCoverage[];
-}):AssistantDailyCard|undefined{
+}):PublishedBriefCard|undefined{
+ const originals:Record<string,MessageOrigin>={};
  const {id,title,items,timeZone,redact,evidence,coverage}=input;
  const times=dateAndTime(timeZone),sections:RenderUISection[]=[{kind:'heading',text:title,level:2}];
  const brief:DailyBriefSurface={title,agenda:[],attention:[],notes:[],coverage:[]};
@@ -153,7 +156,8 @@ export function dailyBriefCard(input:{
    const title=transcriptExcerpt(item.title,redact,90);
    if(!title)return [];
    const detail=transcriptExcerpt(item.detail,redact,120);
-   brief.agenda.push({id:item.id,start:times.format(item.deadline!),
+   const reply=dailyQuickReply(item,redact,timeZone);
+   brief.agenda.push({id:item.id,...(reply?{reply}:{}),start:times.format(item.deadline!),
     ...(Number.isFinite(item.calendarEnd)?{end:times.format(item.calendarEnd!)}:{}),
     title,...(detail?{detail}:{}),conflict:detail?.includes('冲突')===true});
    return [[times.format(item.deadline!),title+(detail?.includes('冲突')?' · '+detail.slice(detail.indexOf('冲突')):'')]];
@@ -167,8 +171,11 @@ export function dailyBriefCard(input:{
    const safeGroup=group!=='原会话';
    const safe={...item,messageAttention:redacted};
    const attention=describeAttention(safe,times,evidence.get(item.id),value=>value);
-   brief.attention.push({id:dailyAttentionId(item),label:attention.label,title:group,
-    detail:attention.source+' · '+snippet,next:attention.followUp.map(value=>redact(value).slice(0,240)),
+   const reply=dailyQuickReply(item,redact,timeZone);
+   const rowId=dailyAttentionId(item),origin=messageOrigin(item);
+   if(origin)originals[rowId]=origin;
+   brief.attention.push({id:rowId,expandable:!!origin,...(reply?{reply}:{}),label:attention.label,title:group,
+    detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!isDailyReplyHint(value)).map(value=>redact(value).slice(0,240)),
     urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){
     const {at}=item.messageAttention;
@@ -197,6 +204,7 @@ export function dailyBriefCard(input:{
     if(singleKind==='invitation')sections[0]={kind:'heading',text:invitation.title,level:2};
     else sections.push({kind:'heading',text:'会议邀请 · '+invitation.title,level:3});
     sections.push(...invitation.sections);
+    if(singleKind==='invitation'&&reply)sections.push({kind:'text',content:'原消息 · '+snippet});
     if(safeGroup)invitationDrafts.add(invitation.draft);
     hasInvitation=true;
     continue;
@@ -226,7 +234,7 @@ export function dailyBriefCard(input:{
   const kind=singleKind==='schedule'?'schedule-change':singleKind==='invitation'?'meeting-invitation':undefined;
   const subjects=[...scheduleGroups].map(group=>'「'+group+'」').join('、');
   const calendarCheckDraft=[...invitationDrafts,...(subjects?['请核对日历里是否仍有 '+subjects+' 对应的安排。如仍保留，请列出时间范围和来源供我确认。']:[])].join('\n');
-  return {...card,brief,...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),
+  return {...card,brief,...(Object.keys(originals).length?{originals}:{}),...(kind?{kind}:{}),...(hasInvitation?{showOriginal:true}:{}),
    ...(calendarCheckDraft?{calendarCheckDraft,...(confirmMeetingDate?{confirmMeetingDate:true}:{})}:{})};
  }catch{
   // The original Markdown remains available even if the card fails validation.

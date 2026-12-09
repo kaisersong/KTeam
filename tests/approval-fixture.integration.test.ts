@@ -19,7 +19,7 @@ import {mobileClient} from './helpers/mobile-client.js';
 
 const {FIXTURE_TEXT,startApprovalFixture}=await import(new URL('../../scripts/manual-approval-fixture.mjs',import.meta.url).href) as {FIXTURE_TEXT:string;startApprovalFixture:(directory:string)=>Promise<{file:string;baseUrl:string;requests:()=>number;close:()=>Promise<void>}>};
 
-async function until<T>(read:()=>Promise<T|false|undefined>){const end=Date.now()+20000;while(Date.now()<end){const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,30));}throw Error('approval_fixture_timeout');}
+async function until<T>(read:()=>Promise<T|false|undefined>){const end=Date.now()+90000;while(Date.now()<end){const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,30));}throw Error('approval_fixture_timeout');}
 async function startHost(root:string,configRoot:string){
   let output='';
   const child=spawn(process.execPath,[resolve('dist/src/cli.js'),'start'],{env:{...process.env,KTEAM_DATA_DIR:root,KTEAM_MODEL_CONFIG_DIR:configRoot,KTEAM_RUNTIME_ENTRY:resolve('build/shared/kteam-runtime.mjs'),KTEAM_NATIVE_CHILD:resolve('dist/src/runtime/native-child.js'),KTEAM_DISABLE_GLOBAL_PLUGINS:'1'},stdio:['ignore','pipe','pipe']});

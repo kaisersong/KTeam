@@ -10,6 +10,7 @@ import type {AgentLinks} from './agent-links.js';
 import type {WorkRecovery} from './work-recovery.js';
 import type {TeamRoles} from './team-roles.js';
 import {ConversationService} from './conversation.js';
+import {cachedDailyCardUpdates} from './assistant-daily-card-receipts.js';
 import {conversationPage} from './conversation-pages.js';
 import {sharedRuntime} from '../runtime/native.js';
 import {generatedFilePath} from '../runtime/generated-files.js';
@@ -68,13 +69,15 @@ export class ConversationUpdates {
  }
  async read(value:unknown){
   const input=record(value);
-  fields(input,['roomId','cursor','resumeAfter','tail','messageIds','sequences','force']);
+  fields(input,['roomId','cursor','resumeAfter','tail','messageIds','sequences','force','dailyCardIds']);
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   if(input.cursor!==undefined&&(typeof input.cursor!=='string'||input.cursor.length>2048)
    ||input.tail!==undefined&&typeof input.tail!=='boolean'||input.force!==undefined&&typeof input.force!=='boolean'
    ||input.messageIds!==undefined&&(!Array.isArray(input.messageIds)||input.messageIds.length>300||input.messageIds.some(id=>typeof id!=='string'||id.length>256))
    ||input.sequences!==undefined&&(!Array.isArray(input.sequences)||input.sequences.length>300||input.sequences.some(n=>!Number.isSafeInteger(n)||Number(n)<1)))throw new KTeamError('conversation_cursor_invalid');
   const ids=new Set<string>((input.messageIds as string[]|undefined)??[]),sequences=new Set<number>((input.sequences as number[]|undefined)??[]);
+  const cardIds=input.dailyCardIds;
+  if(cardIds!==undefined&&(!Array.isArray(cardIds)||cardIds.length>300||cardIds.some(id=>typeof id!=='string'||!ids.has(id))))throw new KTeamError('conversation_cursor_invalid');
   const prior=this.cursor(input.cursor,roomId),resume=input.resumeAfter===undefined?0:sequence(input.resumeAfter),reset=!prior;
   let after=input.tail===true?0:prior?.seq??resume;
   // An untrusted persisted offset past the real head cannot hide the original history.
@@ -120,7 +123,8 @@ export class ConversationUpdates {
   const view={settings:this.store.settings(roomId),seen:this.store.seenWithin(roomId,[...sequences]),members:current.members},settingsHash=digest(view);
   if(reset||input.force||settingsHash!==prior?.settings)settings=view;
   const cursor=this.seal({v:1,room:roomId,epoch:this.epoch,seq:observed,work:workVersion,shared:sharedHash,settings:settingsHash,global,tasksAt:taskStamp});
-  const response={ok:true,roomId,cursor,previousCursor:input.cursor??null,reset,messages,work,shared,settings,roles,proposals,errors,globalChanged:reset||global!==prior?.global};
+  const cardUpdates=cardIds?.length&&(reset||input.force||global!==prior?.global)?cachedDailyCardUpdates(this.store,roomId,cardIds):undefined;
+  const response={ok:true,roomId,cursor,...cardUpdates,previousCursor:input.cursor??null,reset,messages,work,shared,settings,roles,proposals,errors,globalChanged:reset||global!==prior?.global};
   if(Buffer.byteLength(JSON.stringify(response))>1750*1024)throw new KTeamError('conversation_projection_too_large',413);
   return response;
  }
