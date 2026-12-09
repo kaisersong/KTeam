@@ -6,10 +6,10 @@ import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
+import {analyzeTerminalCommand,diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
-import {readOnlyTerminalCommands,terminalConfirmation} from '../src/service/terminal-permissions.js';
+import {readOnlyTerminalCommands,terminalConfirmation,rawTerminalRequiresConfirmation} from '../src/service/terminal-permissions.js';
 import {verifiableApprovalQuery} from '../src/service/tool-approval-policy.js';
 import {defaultToolScope} from '../src/runtime/tool-scope.js';
 
@@ -704,5 +704,45 @@ test('equivalent public GET forms use the same filter decisions in live and resu
   const scratch=join(workspace,'fresh.json');
   assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch}),true);
   assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch+' && echo additional'}),false);
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('one public-read disposition drives execution, retry, confirmation copy and durable review',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-read-disposition-')));
+ try{
+  const core=await sharedRuntime(),url='https://api.fxtwitter.com/2/openapi.json',request='curl -s --max-time 20 '+url;
+  // This exact request used to match both the native OpenAPI reader and the Python retry recognizer.
+  const specialized=request+" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(p) for p in d[\"paths\"]]'";
+  const retry=request+" | python3 -c 'import sys; print(sys.stdin.read())'";
+  const confirm=request+' | wc -c extra.txt';
+  const scenarios=[
+   [specialized,'execute','allow'],[retry,'retry','deny'],[confirm,'confirm','prompt'],
+  ] as const;
+  for(const recoveryReview of [false,true]){
+   const h=await createHarness({workspace,recoveryReview,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+   const policy=h.registryOptions.permissionManager;
+   for(const [command,kind,permission] of scenarios){
+    const input={command,workdir:workspace},analysis=analyzeTerminalCommand(command);
+    assert.equal(analysis.kind,kind);
+    assert.equal(await policy.check('bash',input),permission);
+    assert.equal(verifiableApprovalQuery(core,'bash',input,[],analysis),kind==='execute');
+    assert.equal(rawTerminalRequiresConfirmation(core,command,analysis),true,'the raw shell is never a reusable substitute');
+    if(analysis.kind==='execute'){
+     assert.equal(analysis.diagnostic.openApiUrl,url);
+     assert.ok(prepareDiagnosticShell(analysis.diagnostic,workspace,workspace,()=>true));
+     assert.equal(policy.denialMessage('bash',input),undefined);
+     assert.equal(terminalConfirmation(core,command,analysis),undefined);
+    }else if(analysis.kind==='retry'){
+     assert.deepEqual(analysis.urls,[url]);
+     assert.equal(analysis.diagnostic,undefined);
+     assert.ok(policy.denialMessage('bash',input)?.endsWith('\n'+url));
+     assert.equal(terminalConfirmation(core,command,analysis),undefined);
+    }else if(analysis.kind==='confirm'){
+     assert.equal(analysis.diagnostic,undefined);
+     assert.equal(policy.denialMessage('bash',input),undefined);
+     assert.deepEqual(terminalConfirmation(core,command,analysis),{reason:analysis.reason,segment:'wc -c extra.txt'});
+    }
+   }
+  }
  }finally{rmSync(workspace,{recursive:true,force:true});}
 });

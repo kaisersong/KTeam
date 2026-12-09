@@ -5,7 +5,7 @@ import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {lstatSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,resolve,dirname,join} from 'node:path';
-import {terminalCommands,terminalRequiresConfirmation} from './terminal-permissions.js';
+import {terminalCommands,rawTerminalRequiresConfirmation} from './terminal-permissions.js';
 import {windowsShellSegments,windowsWorkingPaths} from './windows-shell.js';
 import {scanShell} from './shell-words.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -77,7 +77,7 @@ export function removalBatchVersions(paths:string[],sameDevice=false){
 const readGit=new Set(['status','diff','log','show','rev-parse','ls-files','ls-tree','describe','check-ignore','check-attr','version','--version','add','commit','branch']);
 /** Directory references that must ALL be covered, including git -C and explicit path arguments. */
 export function terminalPaths(core:any,command:string,cwd:string):string[]|undefined{
- if(command.length>16384||terminalRequiresConfirmation(core,command))return;
+ if(command.length>16384||rawTerminalRequiresConfirmation(core,command))return;
  const segments=terminalCommands(core,command);if(!segments||segments.length>100)return;
  let directory=realpathSync(cwd);const paths=new Set<string>();
  for(const segment of segments){
@@ -207,7 +207,7 @@ export function managedWorkspaceTerminalPaths(core:any,command:string,cwd:string
 type SourceFile={path:string;requestedPath:string;sha256:string};
 export interface CommandAccess {commandHash:string;directory:string;anchor:{dev:number;ino:number};scripts:SourceFile[];directories:{path:string;requestedPath:string;dev:number;ino:number}[];gitFiles:SourceFile[]}
 /** Full-command approval, never a wildcard grant for an unparseable shell program. */
-export function commandAccess(core:any,command:string,cwd:string):CommandAccess|undefined{try{if(terminalRequiresConfirmation(core,command))return;const strict=inspectCommand(core,command,cwd);if(strict)return strict;if(!command.trim()||command.length>65536||core.classifyBashCommand(command).level==='block')return;const root=realpathSync(cwd),stat=statSync(root);if(!stat.isDirectory())return;return {commandHash:digest([command,root]),directory:root,anchor:{dev:stat.dev,ino:stat.ino},scripts:[],directories:[{path:root,requestedPath:root,dev:stat.dev,ino:stat.ino}],gitFiles:[]};}catch{return undefined;}}
+export function commandAccess(core:any,command:string,cwd:string):CommandAccess|undefined{try{if(rawTerminalRequiresConfirmation(core,command))return;const strict=inspectCommand(core,command,cwd);if(strict)return strict;if(!command.trim()||command.length>65536||core.classifyBashCommand(command).level==='block')return;const root=realpathSync(cwd),stat=statSync(root);if(!stat.isDirectory())return;return {commandHash:digest([command,root]),directory:root,anchor:{dev:stat.dev,ino:stat.ino},scripts:[],directories:[{path:root,requestedPath:root,dev:stat.dev,ino:stat.ino}],gitFiles:[]};}catch{return undefined;}}
 function inspectCommand(core:any,command:string,cwd:string):CommandAccess|undefined{
  if(!command||command.length>16384||/[`\\]/.test(command)||core.classifyBashCommand(command).level!=='safe'||core.requiresAlwaysCommandConfirmation(command)||core.isSensitiveToolInvocation('bash',{command,workdir:cwd}))return;
  const segments=core.parseCommandSegments(command).segments as string[];if(!segments.length||segments.length>100)return;
@@ -227,7 +227,7 @@ function inspectCommand(core:any,command:string,cwd:string):CommandAccess|undefi
   const program=/^([A-Za-z][A-Za-z0-9_-]*)(?:\s|$)/.exec(raw)?.[1];if(!program||!commands.has(program))return;
   // Reuse mandatory terminal exclusions on every inner command, including substitutions.
   const literal=raw.replace(/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/g,'VALUE');
-  if(terminalRequiresConfirmation(core,literal))return;
+  if(rawTerminalRequiresConfirmation(core,literal))return;
   if(['git','npm','pnpm','yarn'].includes(program)&&!terminalPaths(core,literal,cwd))return;
   if(program==='git'){const args=words(raw.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g,(_match,name)=>'KTEAMVAR'+name+'END'));if(!args)return;let repos=[directory];for(let index=1;index<args.length;index++){if(args[index]==='-C'){const value=args[++index];if(!value)return;const paths=expand(value.replace(/KTEAMVAR([A-Za-z_][A-Za-z0-9_]*)END/g,(_match,name)=>'$'+name));if(repos.length*paths.length>64)return;repos=repos.flatMap(base=>paths.map(path=>resolve(base,path)));}else if(!args[index]!.startsWith('-'))break;}for(const repo of repos)repository(repo);}
   if(program==='cd'){const args=words(raw);if(args?.length!==2||args[1]==='-')return;directory=resolve(directory,args[1]!);addDirectory(directory);}
@@ -244,7 +244,7 @@ export function commandAccessCurrent(access:CommandAccess){try{const stat=statSy
 
 /** Working-directory authority for general tools and scripts; no program-name allowlist. */
 export function terminalWorkingPaths(core:any,command:string,cwd:string):string[]|undefined{
- if(terminalRequiresConfirmation(core,command))return;
+ if(rawTerminalRequiresConfirmation(core,command))return;
  if(process.platform==='win32')return windowsWorkingPaths(command,realpathSync.native(cwd));
  const paths=new Set<string>();let directory=realpathSync(cwd);
  const expand=(path:string)=>resolve(directory,path==='~'?homedir():path.startsWith('~/')?join(homedir(),path.slice(2)):path);

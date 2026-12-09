@@ -116,24 +116,6 @@ async function open(target,signal,headers){
 }
 `;
 
-export const openApiPathsWorker=publicHttpRequest+String.raw`
-(async()=>{
- const response=await open(new URL(process.argv[1]),AbortSignal.timeout(20000),{accept:'application/json'});
- try{
-  if(response.statusCode!==200)throw Error('OpenAPI HTTP '+response.statusCode);
-  const parts=[];
-  let bytes=0;
-  for await(const chunk of response){
-   bytes+=chunk.length;
-   if(bytes>2*1024*1024)throw Error('OpenAPI 响应超过 2 MiB');
-   parts.push(chunk);
-  }
-  const paths=JSON.parse(Buffer.concat(parts).toString()).paths;
-  if(!paths||typeof paths!=='object'||Array.isArray(paths))throw Error('OpenAPI paths 无效');
-  for(const path of Object.keys(paths))console.log(path);
- }finally{response.destroy();}
-})().catch(error=>{console.error(error.message);process.exitCode=1;});
-`;
 
 export const publicDownloadWorker=publicHttpRequest+String.raw`
 const {createWriteStream,promises:fs}=require('node:fs');
@@ -218,7 +200,7 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
 `;
 
 export const publicApiReadWorker=publicHttpRequest+String.raw`
-const {url,timeout,filters,userAgent,accept,format,fail}=JSON.parse(process.argv[1]);
+const {url,timeout,filters,userAgent,accept,format,fail,openApiPaths}=JSON.parse(process.argv[1]);
 const fromShell=typeof fail==='boolean',started=Date.now();
 const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
@@ -226,6 +208,7 @@ const limit=2*1024*1024;
  const response=await open(new URL(url),AbortSignal.timeout(timeout*1000),{
   'user-agent':userAgent||'KTeam','accept':accept||(github?'application/vnd.github+json':'application/json'),
  });
+ if(openApiPaths&&response.statusCode!==200){response.destroy();throw Error('OpenAPI HTTP '+response.statusCode);}
  if((github||!fromShell||fail)&&(response.statusCode<200||response.statusCode>=300)){
   response.destroy();
   const reset=Number(response.headers['x-ratelimit-reset']);
@@ -244,7 +227,11 @@ const limit=2*1024*1024;
   }
  }finally{response.destroy();}
  let output=Buffer.concat(parts,bytes);
- if(!github&&!fromShell){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
+ if(openApiPaths){
+  const paths=JSON.parse(output.toString('utf8')).paths;
+  if(!paths||typeof paths!=='object'||Array.isArray(paths))throw Error('OpenAPI paths 无效');
+  output=Buffer.from(Object.keys(paths).map(path=>path+'\n').join(''));
+ }else if(!github&&!fromShell){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
  if(format){
   const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
   const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');

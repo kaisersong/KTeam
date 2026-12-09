@@ -4,7 +4,7 @@ import {extname,isAbsolute,parse,resolve} from 'node:path';
 import {fileTarget,insideDirectory} from './directory-access.js';
 import {readOnlyNetworkAllowed} from './read-only-shell.js';
 import {readOnlyTerminalCommands} from './terminal-permissions.js';
-import {diagnosticShell,reviewablePublicDownload} from './terminal-diagnostics.js';
+import {analyzeTerminalCommand,type TerminalAnalysis} from './terminal-diagnostics.js';
 
 export const computerUseTool='kteam_computer_use';
 const appHint=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value);
@@ -138,12 +138,13 @@ export function computerUseInputSchema(schema:Record<string,unknown>){
 }
 
 /** Eligibility for policy review. The current Host must still authorize the actual call. */
-export function verifiableApprovalQuery(core:any,name:string,input:Record<string,unknown>,probeUrls:readonly string[]=[]){
+export function verifiableApprovalQuery(core:any,name:string,input:Record<string,unknown>,probeUrls:readonly string[]=[],terminal?:TerminalAnalysis){
  if(name===computerUseTool)return computerInventoryQuery(input);
  if(name!=='bash'||typeof input.command!=='string')return false;
- if(!!readOnlyTerminalCommands(core,input.command)&&readOnlyNetworkAllowed(input.command,probeUrls))return true;
- const diagnostic=diagnosticShell(input.command);
- if(diagnostic&&(diagnostic.publicApi||reviewablePublicDownload(diagnostic)))return true;
+ const analysis=terminal??analyzeTerminalCommand(input.command);
+ if(analysis.kind!=='other')return analysis.kind==='execute';
+ if(!!readOnlyTerminalCommands(core,input.command,analysis)&&readOnlyNetworkAllowed(input.command,probeUrls))return true;
+ const diagnostic=analysis.diagnostic;
  // A held probe may be reconsidered before any execution. The current harness
  // revalidates the configured service and the exact request before it can run.
  return !!diagnostic?.modelProbeBase&&!diagnostic.download&&diagnostic.stages.every(stage=>

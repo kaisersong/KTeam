@@ -1,6 +1,6 @@
 import {localTerminalObservation} from './local-terminal-observation.js';
-import {diagnosticShell,publicReadConfirmationStage,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-27';
+import {analyzeTerminalCommand,type TerminalAnalysis,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-28';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -17,16 +17,19 @@ export function terminalCommands(core:any,command:string):string[]|undefined{
 }
 /** A trusted working directory admits commands by risk, never by a command-name allowlist. */
 export interface TerminalConfirmation {reason:string;segment?:string}
-export function terminalRequiresConfirmation(core:any,command:string){
- return !!terminalConfirmation(core,command);
+// Raw shell grants cannot substitute for a scoped executor or for a typed retry.
+export function rawTerminalRequiresConfirmation(core:any,command:string,analysis=analyzeTerminalCommand(command)){
+ return analysis.kind!=='other'||!!terminalConfirmation(core,command,analysis);
 }
-export function terminalConfirmation(core:any,command:string):TerminalConfirmation|undefined{
+export function terminalConfirmation(core:any,command:string,analysis=analyzeTerminalCommand(command)):TerminalConfirmation|undefined{
+ if(analysis.kind==='confirm')return {reason:analysis.reason,segment:analysis.segment};
+ if(analysis.kind!=='other')return;
  const classification=core.classifyBashCommand(command);
  // Generic interpreter capability warnings are not evidence of a dangerous action.
  // Actual destructive operations below and core hard denies still require confirmation.
  if(!command.trim()||command.length>65536||command.includes('\0'))return {reason:'命令内容无法安全核对'};
  const parsed=core.parseCommandSegments(command),segments:string[]=parsed.segments;
- if(terminalEnterpriseApproval(command)&&!diagnosticShell(command))return {reason:'推进云之家审批流程',segment:parsed.valid?segments.find(value=>/\bapproval\s+flow\s+approve\b/.test(value)):undefined};
+ if(terminalEnterpriseApproval(command)&&!analysis.diagnostic)return {reason:'推进云之家审批流程',segment:parsed.valid?segments.find(value=>/\bapproval\s+flow\s+approve\b/.test(value)):undefined};
  if(terminalDevicePairing(command))return {reason:'更改指定设备的无线配对',segment:parsed.valid?segments.find(value=>/\bwifi\s+(?:on|off)\b/.test(value)):undefined};
  if(classification.level!=='safe'&&!(classification.level==='warn'&&genericInterpreterWarnings.has(classification.reason))){
   const segment=parsed.valid?segments.find(value=>core.classifyBashCommand(value).reason===classification.reason):undefined;
@@ -64,15 +67,13 @@ export function terminalConfirmation(core:any,command:string):TerminalConfirmati
  const network=/(?:^|[\s;&|])(?:\/[^\s]+\/)?(?:curl|wget)(?:\s|$)/;
  const networkSegment=segments.find(value=>network.test(plain(value)));
  if(networkSegment){
-  const filter=publicReadConfirmationStage(command);
-  if(filter)return {reason:'公开读取后的命令参数或文件访问需要核对',segment:filter};
   return {reason:'终端网络请求的目标或方法需要核对',segment:parsed.valid?networkSegment:undefined};
  }
 }
 
-export function lowRiskTerminalQuery(core:any,command:string){
- if(readOnlyTerminalCommands(core,command))return true;
- if(terminalRequiresConfirmation(core,command))return false;
+export function lowRiskTerminalQuery(core:any,command:string,analysis=analyzeTerminalCommand(command)){
+ if(readOnlyTerminalCommands(core,command,analysis))return true;
+ if(rawTerminalRequiresConfirmation(core,command,analysis))return false;
  const segments=terminalCommands(core,command);if(!segments)return false;
  return segments.every((raw:string)=>{
   const segment=raw.replace(/(?:^|\s)2>\s*\/dev\/null(?=\s|$)/g,' ').trim();
@@ -84,14 +85,15 @@ export function lowRiskTerminalQuery(core:any,command:string){
 }
 
 /** Individual read commands also pass through original deny rules, including inside branches. */
-export function readOnlyTerminalCommands(core:any,command:string):string[]|undefined{
+export function readOnlyTerminalCommands(core:any,command:string,analysis:TerminalAnalysis=analyzeTerminalCommand(command)):string[]|undefined{
  const safe=core.classifyBashCommand(command).level==='safe';
  if(process.platform==='win32')return safe&&readOnlyWindowsShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}))?[command]:undefined;
  if(!inspectableTerminalRisk(core,command))return;
- const diagnostic=diagnosticShell(command);
+ if(analysis.kind==='confirm'||analysis.kind==='retry')return;
+ const diagnostic=analysis.diagnostic;
  if(diagnostic&&!diagnostic.download&&!diagnostic.modelProbeBase)return core.parseCommandSegments(command).segments;
  const observation=localTerminalObservation(command);
- if(observation&&!terminalRequiresConfirmation(core,command))return observation.segments;
+ if(observation&&!rawTerminalRequiresConfirmation(core,command))return observation.segments;
  if(!safe)return;
  const commands:string[]=[];if(!readOnlyShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}),value=>commands.push(value)))return;return commands;
 }

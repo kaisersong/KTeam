@@ -6,7 +6,7 @@ import {getConfigDir} from '../runtime/connector-paths.js';
 import {verifiedBundledYzjCliOnPath} from '../runtime/bundled-yzj-cli.js';
 import {canonicalFile,insideDirectory} from './directory-access.js';
 import {scanShell,type Token,type Word} from './shell-words.js';
-import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,openApiPathsWorker,publicApiReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
+import {configuredModelProbeWorker,modelProbePreviewWorker,publicDownloadWorker,publicApiReadWorker,signedCliDiagnosticWorker,yzjDiagnosticRequirement} from './terminal-diagnostic-workers.js';
 import {publicJsonBatch,publicJsonUrl} from './public-json-batch.js';
 import {configuredModelProbe} from './configured-model-probe.js';
 import {deviceDiagnosticArguments,deviceDiagnosticPath,deviceDiagnosticWorker,deviceWifiChange} from './device-diagnostic.js';
@@ -314,11 +314,6 @@ function publicCurlOptions(words:Word[],jsonUrl?:(raw:string)=>string|undefined,
  if(options.destination&&options.destination!=='/dev/null'&&options.destination!=='-')return options;
 }
 
-/** Only used to route an unverified terminal request to the typed public reader. */
-export function terminalGitHubApiRequest(command:string){
- return /\b(?:curl|wget)\b/i.test(command)&&/\bhttps:\/\/api\.github\.com\//i.test(command);
-}
-
 export function publicGitHubUrl(value:string){
  if(!/^https:\/\/api\.github\.com\/[a-z\d_.\/-]+(?:\?[\w.=&:-]{1,200})?$/i.test(value))return;
  const [path]=value.slice('https://api.github.com'.length).split('?');
@@ -345,11 +340,8 @@ export function publicApiReadUrl(raw:string){
  return publicGitHubUrl(raw);
 }
 
-// Returning URLs authorizes no execution. A typed retry rechecks each URL under its own scope.
-export function publicReadReplanTargets(command:string){
- if(command.length>8192||!command.includes('curl'))return;
- const stages=stagesOf(command,true),read=stages&&publicApiPipeline(stages);
- if(read)return read.kind==='retry'?[read.options.url]:undefined;
+// Only the loop grammar expands variables. Each expanded request still goes through the pipeline parser.
+function publicReadLoop(command:string){
  if(!/\bfor\b/.test(command))return;
  let tokens:Token[];
  try{tokens=scanShell(command.trim());}catch{return;}
@@ -392,7 +384,7 @@ export function publicReadReplanTargets(command:string){
   if(!url)return;
   const expanded=source.slice(first.start,target.start)+quote(url)+source.slice(target.start+target.raw.length,last.start+last.raw.length);
   const stages=stagesOf(expanded,true),read=stages&&publicApiPipeline(stages);
-  if(!read||read.kind==='unverified'||read.options.url!==url)return;
+  if(!read||read.kind==='unverified'||(read.kind==='retry'?read.url:read.options.url)!==url)return;
   urls.push(url);
  }
  return urls;
@@ -472,13 +464,8 @@ function publicApiPipeline(original:Stage[]){
   if(filter==='retry')retry=true;
   else filters.push(filter);
  }
- return {kind:retry?'retry' as const:'execute' as const,start,stages,options:{...options,filters}};
-}
-
-/** Approval copy only. A known GET can still be followed by a stage needing separate review. */
-export function publicReadConfirmationStage(command:string){
- const stages=stagesOf(command,true),read=stages&&publicApiPipeline(stages);
- if(read?.kind==='unverified')return read.stage.words.map(word=>word.raw).join(' ')+read.stage.redirect;
+ if(retry)return {kind:'retry' as const,url:options.url};
+ return {kind:'execute' as const,start,stages,options:{...options,filters}};
 }
 
 // The first filter reads precisely the newly downloaded file. Later filters
@@ -573,18 +560,7 @@ function metadataArguments(name:string,args:Word[],piped:boolean,downloadFilter=
  return {flags,paths:args};
 }
 
-export function diagnosticShell(command:string){
- if(process.platform==='win32'||!/\b(?:ls|file|stat|shasum|yzj-cli|iphone-control|curl|defaults|which|type|command|uname|sw_vers|ffmpeg|ffprobe)\b/.test(command))return;
- const jsonBatch=publicJsonBatch(command,publicCurlOptions);
- if(jsonBatch)return {jsonBatch,stages:[] as Stage[],download:true,device:false,enterprise:false};
- const stages=stagesOf(command);
- if(!stages)return;
- const downloadFilters=filteredDownload(stages);
- if(downloadFilters)return {stages,download:true,downloadFilters,device:false,enterprise:false};
- const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
- if(openApi&&openApi[0]===command)return {stages,download:false,openApiUrl:openApi[1]!,device:false,enterprise:false};
- const publicApi=publicApiPipeline(stages);
- if(publicApi?.kind==='execute')return {stages:publicApi.stages,download:false,modelProbeBase:undefined,publicApi,device:false,enterprise:false};
+function otherDiagnostic(stages:Stage[]):Diagnostics|undefined{
  let download=false,diagnostic=false,device=false,enterprise=false,modelRequested=false,modelProbeBase:string|undefined;
  for(let i=0;i<stages.length;i++){
   const [head,...args]=stages[i]!.words,piped=stages[i-1]?.next==='|';
@@ -620,16 +596,68 @@ export function diagnosticShell(command:string){
  if(download||diagnostic||device||modelProbeBase)return {stages,download,device,enterprise,modelProbeBase};
 }
 
-type Diagnostics=NonNullable<ReturnType<typeof diagnosticShell>>;
-export function reviewablePublicDownload(plan:Diagnostics){
- if(plan.jsonBatch||plan.downloadFilters)return true;
- if(!plan.download||plan.modelProbeBase)return false;
- const request=plan.stages.at(-1);
- if(!request||request.redirect||request.next||request.words[0]?.value!=='curl')return false;
- const [prefix]=plan.stages;
- if(plan.stages.length!==1&&!(plan.stages.length===2&&prefix?.words[0]?.value==='cd'&&prefix.next==='&&'&&!prefix.redirect))return false;
- return !!publicCurlOptions(request.words.slice(1),publicApiReadUrl);
+type DownloadOptions=NonNullable<ReturnType<typeof publicCurlOptions>>;
+type Diagnostics={
+ stages:Stage[];download:boolean;device:boolean;enterprise:boolean;
+ jsonBatch?:NonNullable<ReturnType<typeof publicJsonBatch<DownloadOptions>>>;
+ downloadFilters?:NonNullable<ReturnType<typeof filteredDownload>>;
+ publicApi?:Extract<NonNullable<ReturnType<typeof publicApiPipeline>>,{kind:'execute'}>;
+ publicDownload?:DownloadOptions;openApiUrl?:string;modelProbeBase?:string;
+};
+
+export type TerminalAnalysis=
+ | {kind:'execute';diagnostic:Diagnostics}
+ | {kind:'retry';urls:string[];diagnostic?:undefined}
+ | {kind:'confirm';reason:string;segment:string;diagnostic?:undefined}
+ | {kind:'other';diagnostic?:Diagnostics};
+
+function publicFileRequest(stages:Stage[]){
+ const request=stages.at(-1);
+ if(!request||request.redirect||request.next||request.words[0]?.value!=='curl'||!request.words.every(literal))return;
+ if(stages.length!==1){
+  const prefix=stages[0]!;
+  if(stages.length!==2||prefix.words[0]?.value!=='cd'||prefix.words.length!==2||prefix.next!=='&&'||prefix.redirect||
+     !prefix.words.every(word=>literal(word)&&!word.unquotedGlob)||!prefix.words[1]!.value)return;
+ }
+ return publicCurlOptions(request.words.slice(1),publicApiReadUrl);
 }
+
+/** The single static disposition for an entire terminal request. It contains no grant:
+ * execution still binds the selected plan to live paths, tool scope and explicit user rules. */
+export function analyzeTerminalCommand(command:string):TerminalAnalysis{
+ if(!command||command.length>8192)return {kind:'other'};
+ if(/\b(?:curl|wget)\b/i.test(command)){
+  const nativeShell=process.platform!=='win32';
+  const jsonBatch=nativeShell&&publicJsonBatch(command,publicCurlOptions);
+  if(jsonBatch)return {kind:'execute',diagnostic:{jsonBatch,stages:[],download:true,device:false,enterprise:false}};
+  const stages=stagesOf(command,true);
+  if(stages&&nativeShell){
+   const base={stages,device:false,enterprise:false};
+   const downloadFilters=filteredDownload(stages);
+   if(downloadFilters)return {kind:'execute',diagnostic:{...base,download:true,downloadFilters}};
+   const publicDownload=publicFileRequest(stages);
+   if(publicDownload)return {kind:'execute',diagnostic:{...base,download:true,publicDownload}};
+   const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
+   if(openApi&&openApi[0]===command)return {kind:'execute',diagnostic:{...base,download:false,openApiUrl:openApi[1]!}};
+  }
+  const read=stages&&publicApiPipeline(stages);
+  if(read?.kind==='retry')return {kind:'retry',urls:[read.url]};
+  if(nativeShell&&read?.kind==='execute')return {kind:'execute',diagnostic:{stages:read.stages,device:false,enterprise:false,download:false,publicApi:read}};
+  if(nativeShell&&read?.kind==='unverified')return {kind:'confirm',reason:'公开读取后的命令参数或文件访问需要核对',
+   segment:read.stage.words.map(word=>word.raw).join(' ')+read.stage.redirect};
+  const urls=publicReadLoop(command);
+  if(urls)return {kind:'retry',urls};
+ }
+ if(process.platform!=='win32'&&/\b(?:ls|file|stat|shasum|yzj-cli|iphone-control|curl|defaults|which|type|command|uname|sw_vers|ffmpeg|ffprobe)\b/.test(command)){
+  const stages=stagesOf(command),diagnostic=stages&&otherDiagnostic(stages);
+  if(diagnostic)return {kind:'other',diagnostic};
+ }
+ // Legacy opaque provider requests may only be returned to the model. They carry no executable plan.
+ if(/\b(?:curl|wget)\b/i.test(command)&&/\bhttps:\/\/api\.github\.com\//i.test(command))return {kind:'retry',urls:[]};
+ return {kind:'other'};
+}
+
+export function diagnosticShell(command:string){return analyzeTerminalCommand(command).diagnostic;}
 
 const runtimeLauncher=/^launchers\/[a-f\d]{16}\/yzj-cli$/;
 const visibleRuntimePath=/^(?:yzj-cli(?:\.old)?|backups(?:\/[\w.-]+)?|launchers(?:\/[a-f\d]{16}(?:\/yzj-cli)?)?)?$/;
@@ -725,12 +753,12 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
    if(name==='cd'){
     const path=normalize(args[0]!.value,base);
     if(!safePath(path,'cd','directory'))return;
-    if(plan.publicApi||plan.downloadFilters)touched.set(path,'read');
+    if(plan.publicApi||plan.downloadFilters||plan.publicDownload)touched.set(path,'read');
     base=path;invocation='cd '+quote(path);
    }else if(name==='curl'){
     if(plan.openApiUrl){
      if(cwd!==workspace)return;
-     output.push(node+quote(openApiPathsWorker)+' '+quote(plan.openApiUrl));
+     output.push(node+quote(publicApiReadWorker)+' '+quote(JSON.stringify({url:plan.openApiUrl,timeout:20,filters:[],openApiPaths:true})));
      effective.push(...plan.stages.map(stage=>stage.words.map(word=>word.raw).join(' ')));
      break;
     }
@@ -756,8 +784,8 @@ export function prepareDiagnosticShell(plan:Diagnostics,cwd:string,workspace:str
      }
      return {command:output.join(' '),effective,touched,downloadRead:path};
     }
-    const probe=configuredModelProbe(args.map(word=>word.value));
-    const options=probe??publicCurlOptions(args)!;
+    const probe=plan.publicDownload?undefined:configuredModelProbe(args.map(word=>word.value));
+    const options=probe??{...(plan.publicDownload??publicCurlOptions(args)!)};
     if(options.destination&&options.destination!=='/dev/null'){
      const path=normalize(options.destination,base);
      if(!claimTemporaryOutput(path,!probe))return;

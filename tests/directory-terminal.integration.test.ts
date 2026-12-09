@@ -207,9 +207,9 @@ test('report print ranges and changed echo labels reuse directory grants, includ
 });
 test('ls-remote with redirected tag results is ordinary and reuses its directory grant after restart',{skip:process.platform==='win32'},async()=>{
  const f=await fixture();try{
-  const {terminalRequiresConfirmation}=await import('../src/service/terminal-permissions.js'),{directoryGrantAccess}=await import('../src/service/directory-access.js');
+  const {rawTerminalRequiresConfirmation}=await import('../src/service/terminal-permissions.js'),{directoryGrantAccess}=await import('../src/service/directory-access.js');
   const exact=`git ls-remote https://github.com/kaisersong/KTeam.git 'refs/tags/v0.8.0*' > /tmp/kteam-qa-v080-20261115/tags-v080.txt 2>&1; echo "EXIT=$?"; cat /tmp/kteam-qa-v080-20261115/tags-v080.txt`;
-  assert.equal(terminalRequiresConfirmation(f.core,exact),false);
+  assert.equal(rawTerminalRequiresConfirmation(f.core,exact),false);
   const timedQuery=String.raw`cd "${f.workspace}"; echo "=== ls-remote HEAD (connectivity proof) ==="; GIT_TERMINAL_PROMPT=0 timeout 25 git ls-remote origin HEAD 2>&1; echo "EXIT_HEAD_LSREMOTE=$?"; echo; echo "=== ls-remote all heads matching 0.9.1 ==="; GIT_TERMINAL_PROMPT=0 timeout 25 git ls-remote --heads origin 2>&1 | grep -i '0\.9'; echo "GREP_EXIT=$?"; echo; echo "=== 总数 ==="; GIT_TERMINAL_PROMPT=0 timeout 25 git ls-remote --heads origin 2>&1 | wc -l`;
   const {h}=await f.make(f.root),input={command:timedQuery,workdir:f.root,timeout_ms:90000};
   assert.equal(await h.registryOptions.permissionManager.check('bash',input),'prompt');
