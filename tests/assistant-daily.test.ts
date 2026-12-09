@@ -680,3 +680,12 @@ test('two published suggestions for the same incoming message share one durable 
   assert.equal(count,1);
  }finally{first.close();second.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('quick replies distinguish an employee probation review from a product trial',()=>{
+ const at=Date.now(),source:DailySource={kind:'yzj-message',id:'direct',account:'one',revision:'1',label:'单聊'};
+ const choices=(text:string)=>dailyQuickReply({source,id:'item',title:'联系人',detail:text,urgent:true,observedAt:at,originalId:'message',
+  messageAttention:{kind:'reply',group:'联系人',at,text},replyTarget:{kind:'direct',id:'contact',name:'联系人'}},value=>value,'UTC')!.choices;
+ assert.match(choices('管培生试用期表现如何？预测下可以过试用期的不？')[0]!,/工作表现.*转正/);
+ assert.doesNotMatch(choices('可以过试用期的不？').join(''),/开始试用|安排试用/);
+ assert.match(choices('请问产品有试用版本了吗？我想申请试用。')[0]!,/安排试用/);
+});
