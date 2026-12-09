@@ -274,3 +274,32 @@ for(const kind of ['legacy','directory'] as const)test(`routine ${kind} member g
   const after=await f.make(f.workspace,3);assert.notEqual(await after.h.registryOptions.permissionManager.check('bash',{command}),'allow');
  }finally{f.close();}
 });
+
+test('terminal temp files stay in the member workspace with either default or external cwd',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();
+ try{
+  const {registry}=await f.make();
+  for(const workdir of [undefined,f.root]){
+   const execution=registry.executeTool('bash',{command:'pwd && mktemp "$TMPDIR/probe.XXXXXXXX"',...(workdir?{workdir}:{})});
+   const pending=await f.pending();
+   await f.approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});
+   const [actualCwd,file]=String(await execution).trim().split('\n');
+   assert.equal(actualCwd,realpathSync(workdir??f.workspace));
+   assert.equal(resolve(file!,'..'),realpathSync(f.workspace));
+   assert.ok(existsSync(file!));
+  }
+ }finally{f.close();}
+});
+
+test('public OpenAPI path listing is admitted only in the member workspace',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();
+ try{
+  const {h}=await f.make();
+  const command=`curl -s --max-time 20 https://api.fxtwitter.com/2/openapi.json | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(p) for p in d["paths"]]'`;
+  const check=(command:string,workdir=f.workspace)=>h.registryOptions.permissionManager.check('bash',{command,workdir});
+  assert.equal(await check(command),'allow');
+  assert.notEqual(await check(command,f.root),'allow');
+  assert.notEqual(await check(command.replace('curl -s','curl -X POST -s')),'allow');
+  assert.notEqual(await check(command.replace('print(p)','print(open(p).read())')),'allow');
+ }finally{f.close();}
+});
