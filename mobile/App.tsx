@@ -108,6 +108,7 @@ import {
   attachmentImageType,
 } from "../src/protocol/message-attachments";
 import {
+  botMentionMembers,
   mentionQuery,
   rebaseMentions,
   selectedMentions,
@@ -1254,13 +1255,16 @@ function AppBody() {
       setBusy(false);
     }
   };
+  const mentionOptions = room?.kind === "direct" || room?.kind === "assistant"
+    ? botMentionMembers(bots.filter(bot => bot.canContact && !members.some(member => member.botId === bot.id)))
+    : members;
   const send = async () => {
     if (!room || !computer || (!text.trim() && !uploads.length)) return;
     if(isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
     setBusy(true);
     const operationId = uid(),
       id = "msg_" + uid(),
-      mentions = selectedMentions(text, tokens, members),
+      mentions = selectedMentions(text, tokens, mentionOptions),
       method = uploads.length ? "attachments.send" : "messages.send",
       input: any = {
         roomId: room.roomId,
@@ -1508,7 +1512,7 @@ function AppBody() {
     ),
     query = mentionQuery(text, text.length),
     choices = query
-      ? members.filter((m) =>
+      ? mentionOptions.filter((m) =>
           m.name.toLowerCase().includes(query.query.toLowerCase()),
         )
       : [];

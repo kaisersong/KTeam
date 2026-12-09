@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
+import {CollaborationService,agentAddress} from '../src/service/collaboration.js';
 import {GroupMembers} from '../src/service/group-members.js';
 import {KTeamError} from '../src/errors.js';
 const user={requestSource:'user'};
@@ -48,5 +49,35 @@ test('lost member-change receipts reconcile across restart without replay, and a
   const restored=new GroupMembers(f.upstream,f.store);await restored.control(f.roomId,input,user);assert.equal(writes,1);assert((await restored.view(f.roomId)).memberIds.includes(f.b));
   f.upstream.updateMembers=async()=>{writes++;throw new KTeamError('upstream_operation_unknown',503);};state=await restored.view(f.roomId);const failed={action:'add',botIds:[f.c],expectedRoomRevision:state.roomRevision,requestId:'not-sent'};
   await assert.rejects(restored.control(f.roomId,failed,user),/operation_result_unknown/);await assert.rejects(new GroupMembers(f.upstream,f.store).control(f.roomId,failed,user),/operation_result_unknown/);assert.equal(writes,2);assert(!(await restored.view(f.roomId)).memberIds.includes(f.c));
+ }finally{await f.close();}
+});
+
+test('personal picks distinguish team members from bound project workers and unrelated upstream agents',async()=>{
+ const f=await fixture();
+ try{
+  const collaboration=new CollaborationService(f.upstream,f.store);
+  const workerId='fixture-project-worker',foreignId='xiaok-worker',otherId='fixture-other-install';
+  const binding=f.store.binding(f.a)!;
+  const create=(id:string,name:string,operationId:string,roleKey:string)=>f.upstream.createBot({
+   id,name,runtimeType:'xiaok',runtimeSource:'desktop-agent-runtime',capabilities:[],maxConcurrentTasks:1,
+   provisioning:{operationId,roleKey},
+  });
+  await create(workerId,'开发助手','conversation-project:fixture:1','worker-1');
+  await create(otherId,'另一台机器的成员','manual-member:elsewhere','kteam-member');
+  for(const botId of [workerId,foreignId])f.store.bind({...binding,botId});
+  const chosen=await f.coordinator.createMember({name:'长期 worker 1',modelId:'fixture',requestId:'permanent-worker'},user);
+  const directory=async()=>(await collaboration.bots()).bots.filter(bot=>bot.directoryMember).map(bot=>bot.id).sort();
+  const expected=[f.a,f.b,f.c,chosen.bot.id].sort();
+  assert.deepEqual(await directory(),expected);
+  const group=await f.service.view(f.roomId);
+  assert.deepEqual(group.candidates.map(bot=>bot.id).sort(),expected.filter(id=>id!==f.a));
+  await assert.rejects(f.service.control(f.roomId,{action:'add',botIds:[workerId],expectedRoomRevision:group.roomRevision,requestId:'hidden-worker'},user),/group_member_unavailable/);
+  const direct=f.store.state<{roomId:string}>('direct-room:'+f.a)!.roomId,snapshot=await f.upstream.membership(direct);
+  await collaboration.assertTargets(direct,snapshot,[],[agentAddress(chosen.bot.id)]);
+  await assert.rejects(collaboration.assertTargets(direct,snapshot,[],[agentAddress(workerId)]),/recipient_not_member/);
+  await f.coordinator.direct(foreignId,user);
+  assert.ok((await directory()).includes(foreignId),'a legacy member with a local direct-room receipt is retained');
+  assert.ok((await f.upstream.listBots()).agents.some((bot:any)=>bot.id===workerId&&!bot.archivedAt));
+  assert.deepEqual(f.store.binding(workerId),{...binding,botId:workerId});
  }finally{await f.close();}
 });

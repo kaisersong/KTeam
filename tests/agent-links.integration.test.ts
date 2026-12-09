@@ -41,3 +41,15 @@ test('the original session only shows a waiting notice for an outstanding direct
   assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
  }finally{await f.close();}
 });
+test('approved external sessions appear in the member picker until revoked',async()=>{
+ const f=await setup();
+ try{
+  const c=await connected(f);
+  const catalog=new CollaborationService(f.upstream,f.store);
+  const entry=async()=>(await catalog.bots()).bots.find(bot=>bot.id===c.view.botId);
+  assert.equal(f.store.binding(c.view.botId),null);
+  assert.equal((await entry())?.directoryMember,true);
+  await f.links.revoke(c.invitation.id);
+  assert.equal((await entry())?.directoryMember,false);
+ }finally{await f.close();}
+});

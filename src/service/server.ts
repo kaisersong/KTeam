@@ -114,8 +114,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   if (tokens.some(v => v.token.length < 32) || new Set(tokens.map(v => v.token)).size !== tokens.length) throw new KTeamError('client_credentials_invalid');
   const upstream = new Upstreams(options.upstream);
   const owner = acquireOwner(options.root);
-  const collaboration = new CollaborationService(upstream);
   const teamStore = new TeamStore(options.root);
+  const collaboration = new CollaborationService(upstream,teamStore);
   initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
   const localDiscovery=new LocalDiscovery();
