@@ -10,10 +10,8 @@ import {
   type MobileKeypair,
 } from "../../src/protocol/mobile-wire";
 import {
-  mobileAttemptCounts,
   mobileConnectPlan,
-  mobileConnectionFailure,
-  mobileRouteLabel,
+  mobileDialOrder,
 } from "../../src/protocol/mobile-routes";
 export type Computer = {
   installationId: string;
@@ -113,11 +111,14 @@ export class MobileConnection {
   private ready = false;
   private cancelOpen?: () => void;
   get isReady() { return this.ready && !this.closed; }
+  private lastReceivedAt = 0;
+  private routeGeneration = 0;
   private authorityError?: Error;
-  route = "";
   private connecting?: Promise<void>;
+  private probing?: Promise<void>;
   private discovery?: Zeroconf;
   private discovered: string[] = [];
+  preferRelay = false;
   constructor(
     readonly computer: Computer,
     private onRouteUpdate?: (c: Computer) => void,
@@ -129,6 +130,7 @@ export class MobileConnection {
       epoch?: number;
       seq?: number;
     }) => void,
+    private onDisconnect?: () => void,
   ) {
     this.discovery = new Zeroconf();
     this.discovery.on("resolved", (s: any) => {
@@ -152,25 +154,25 @@ export class MobileConnection {
     if (this.closed) throw Error("连接已断开");
     if (this.authorityError) throw this.authorityError;
     if (this.ready) return;
-    if (!this.connecting)
-      this.connecting = this.connectRoutes().finally(() => {
-        this.connecting = undefined;
+    if (!this.connecting) {
+      const task = this.connectRoutes(this.routeGeneration).finally(() => {
+        if (this.connecting === task) this.connecting = undefined;
       });
+      this.connecting = task;
+    }
     return this.connecting;
   }
-  private async connectRoutes() {
+  private async connectRoutes(generation: number) {
     let last: unknown;
     const deadline = Date.now() + 15000;
     const plan = mobileConnectPlan(this.computer, this.discovered);
-    let attempted = 0;
-    for (const address of plan.addresses) {
-      if (this.closed) throw Error("连接已断开");
+    for (const address of mobileDialOrder(plan, this.preferRelay)) {
+      if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      attempted++;
       try {
-        await this.open(address, Math.min(remaining, address.startsWith("wss:") ? 8000 : 1000));
-        this.route = mobileRouteLabel(address, plan.relay);
+        await this.open(address, Math.min(remaining, address.startsWith("wss:") ? 8000 : 1400), generation);
+        if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
         if (this.computer.lastEndpoint !== address) {
           this.computer.lastEndpoint = address;
           this.onRouteUpdate?.(this.computer);
@@ -178,25 +180,26 @@ export class MobileConnection {
         return;
       } catch (e) {
         last = e;
-        this.socket?.close();
-        this.frames = undefined;
+        if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
+        this.dropSocket();
         if (this.authorityError) throw this.authorityError;
-        if (e instanceof Error && e.message === "mobile_host_key_changed")
+        if (e instanceof Error && e.message === "mobile_host_key_changed") {
+          this.authorityError = e;
           throw e;
+        }
       }
     }
     if (this.authorityError) throw this.authorityError;
-    const attempts = mobileAttemptCounts(plan.addresses, plan.relay, attempted);
     throw last instanceof Error && /连接已断开|电脑身份不一致/.test(last.message)
       ? last
-      : Error(mobileConnectionFailure(attempts.triedRelay, attempts.triedDirect));
+      : Error("暂时无法连接电脑");
   }
-  private async open(address: string, timeoutMs: number) {
+  private async open(address: string, timeoutMs: number, generation: number) {
     const digest = await Crypto.digestStringAsync(
       Crypto.CryptoDigestAlgorithm.SHA256,
       this.computer.secret,
     );
-    if (this.closed) throw Error("连接已断开");
+    if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
     const psk = Buffer.from(digest, "hex"),
       key = {
         publicKey: mobileBytes(this.computer.key.publicKey, 32),
@@ -216,7 +219,6 @@ export class MobileConnection {
     await new Promise<void>((resolve, reject) => {
       let ready = false;
       const timer = setTimeout(() => {
-        socket.close();
         reject(Error("连接超时"));
       }, timeoutMs);
       this.cancelOpen = () => {
@@ -233,32 +235,28 @@ export class MobileConnection {
           }),
         );
       socket.onerror = () => {
-        clearTimeout(timer);
-        if (!ready) reject(Error("网络连接失败"));
+        if (this.socket !== socket || this.closed) return;
+        if (ready) this.disconnect();
+        else reject(Error("网络连接失败"));
       };
       socket.onclose = (event) => {
         clearTimeout(timer);
+        if (this.socket !== socket || this.closed) return;
+        const authFailure = event.code === 4401 && event.reason !== "authentication timeout";
         const code =
           event.code === 4403
             ? "mobile_device_revoked"
-            : event.code === 4401
+            : authFailure
               ? "mobile_auth_required"
               : "连接中断，操作结果待核对";
         // Revocation is terminal for this identity, even with no request in flight.
         // A later route failure must never hide the authority decision as offline.
-        if (event.code === 4401 || event.code === 4403)
+        if (authFailure || event.code === 4403)
           this.authorityError = Error(code);
-        if (!this.closed) this.onAuthority?.({ type: "close", code: event.code });
         if (!ready) reject(Error(code));
-        if (this.socket === socket) {
-          this.ready = false;
-          this.frames = undefined;
-          for (const p of this.pending.values()) {
-            clearTimeout(p.timer);
-            p.reject(Error(code));
-          }
-          this.pending.clear();
-        }
+        if (ready || this.authorityError) this.onAuthority?.({ type: "close", code: event.code });
+        this.dropSocket(Error(code));
+        if (ready) this.onDisconnect?.();
       };
       socket.onmessage = (event) => {
         if (this.socket !== socket || this.closed) return;
@@ -275,6 +273,7 @@ export class MobileConnection {
           }
           const value = this.frames.receive(message.packet);
           if (!value) return;
+          this.lastReceivedAt = Date.now();
           if (value.type === "device-revoked") {
             this.onAuthority?.({
               type: "revoke",
@@ -343,22 +342,37 @@ export class MobileConnection {
           }
         } catch (e) {
           clearTimeout(timer);
-          socket.close();
-          reject(e);
+          if (ready) this.disconnect();
+          else reject(e);
         }
       };
     });
   }
-  async call(method: string, input: any = {}) {
+  async checkAlive(maxIdleMs = 10000) {
+    if (!this.isReady || Date.now() - this.lastReceivedAt < maxIdleMs) return;
+    if (this.probing) return this.probing;
+    const socket = this.socket;
+    const task = this.call("hello", {}, 4500).then(() => {}, error => {
+      if (this.socket === socket) this.disconnect();
+      throw error;
+    }).finally(() => {
+      if (this.probing === task) this.probing = undefined;
+    });
+    this.probing = task;
+    return task;
+  }
+  async call(method: string, input: any = {}, timeoutMs = 30000) {
     if (this.authorityError) throw this.authorityError;
     if (this.closed) throw Error("连接已断开");
     if (!this.ready) await this.connect();
+    if (!this.isReady || !this.frames || this.socket?.readyState !== WebSocket.OPEN)
+      throw Error("连接已断开");
     const id = Crypto.randomUUID();
     return new Promise<any>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(Error("请求超时，操作结果待核对"));
-      }, 30000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
         for (const packet of this.frames!.encode({ id, method, input }))
@@ -370,19 +384,31 @@ export class MobileConnection {
       }
     });
   }
-  close() {
-    this.closed = true;
+  private dropSocket(error = Error("连接已断开，操作结果待核对")) {
+    const socket = this.socket;
+    this.socket = undefined;
     this.ready = false;
+    this.frames = undefined;
     this.cancelOpen?.();
     this.cancelOpen = undefined;
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
-      p.reject(Error("连接已断开，操作结果待核对"));
+      p.reject(error);
     }
     this.pending.clear();
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+  }
+  disconnect() {
+    this.routeGeneration++;
+    this.connecting = undefined;
+    if (this.ready && !this.closed) this.onAuthority?.({ type: "close" });
+    this.dropSocket();
+    if (!this.closed) this.onDisconnect?.();
+  }
+  close() {
+    this.closed = true;
+    this.disconnect();
     this.discovery?.stop();
     this.discovery?.removeAllListeners();
-    this.socket?.close();
-    this.frames = undefined;
   }
 }

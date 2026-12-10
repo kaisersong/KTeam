@@ -118,8 +118,10 @@ export class MobileGateway {
     let principal: MobilePrincipal | undefined,
       noise: MobileHandshake | undefined,
       frames: MobileFrames | undefined,
-      queuedBytes = 0;
-    let chain = Promise.resolve();
+      queuedBytes = 0,
+      backgroundReads = 0,
+      queuedRequests = 0;
+    let chain = Promise.resolve(), orderedRequests = Promise.resolve();
     const timer = setTimeout(
       () => socket.close(4401, "authentication timeout"),
       10000,
@@ -228,6 +230,7 @@ export class MobileGateway {
               try {
                 if (caller.kind === "invite" && request.method !== "pair")
                   throw new KTeamError("mobile_pair_required", 403);
+                if (caller.kind === "device") this.devices.assert(caller);
                 const value =
                   caller.kind === "invite"
                     ? this.devices.pair(caller, peerKey, request.input)
@@ -247,13 +250,37 @@ export class MobileGateway {
                 });
               }
             };
-            if (caller.kind === "device" && request.method === "statusBoard.refresh") {
-              // Keep frame decoding ordered while overlapping refreshes join the shared run.
-              queuedBytes += size;
-              void respond().finally(() => { queuedBytes -= size; }).catch(() => socket.close());
+            if (caller.kind === "device" && request.method === "hello") {
+              // A liveness check must be able to answer while a projection is reading upstream.
+              await respond();
               return;
             }
-            await respond();
+            if (caller.kind === "device" && ["overview.read", "conversations.updates", "inbox.read", "statusBoard.refresh"].includes(request.method)) {
+              if (backgroundReads >= 4) {
+                send({ id: request.id, ok: false, code: "mobile_sync_busy" });
+                return;
+              }
+              // Decode frames in order, but don't let slow background reads hold up writes.
+              backgroundReads++;
+              queuedBytes += size;
+              void respond().finally(() => {
+                backgroundReads--;
+                queuedBytes -= size;
+              }).catch(() => socket.close());
+              return;
+            }
+            if (queuedRequests >= 32) {
+              send({ id: request.id, ok: false, code: "mobile_sync_busy" });
+              return;
+            }
+            queuedRequests++;
+            queuedBytes += size;
+            orderedRequests = orderedRequests.then(async () => {
+              if (socket.readyState === WebSocket.OPEN) await respond();
+            }).finally(() => {
+              queuedRequests--;
+              queuedBytes -= size;
+            }).catch(() => socket.close());
           } catch {
             socket.close(4401, "connection refused");
           }

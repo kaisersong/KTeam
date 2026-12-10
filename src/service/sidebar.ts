@@ -33,7 +33,7 @@ export class ConversationSidebar{
   return null;
  }
  async decorate(rooms:any[]){const result=new Array<any>(rooms.length);let next=0;await Promise.all(Array.from({length:Math.min(6,rooms.length)},async()=>{for(;;){const index=next++;if(index>=rooms.length)return;const room=rooms[index],state=this.state(room.roomId);if(room.kind==='peer'){result[index]=room;continue;}let lastMessage;try{lastMessage=await this.preview(room.roomId);}catch{lastMessage=undefined;}result[index]={...room,pinnedAt:state.pinnedAt,sidebarRevision:state.revision,manualUnread:state.manualUnread,unread:state.manualUnread||!!lastMessage&&Number(lastMessage.roomSequence)>state.readThrough&&(lastMessage.sender as any)?.kind!=='user',lastMessage};}}));return result;}
- async control(roomId:string,value:unknown){
+ async control(roomId:string,value:unknown,assertCurrent=()=>{}){
   const input=record(value);fields(input,['action','pinned','expectedRevision','expectedRoomRevision','requestId','title','throughSequence']);
   const action=input.action??'pin';if(!['pin','read','unread','rename','delete'].includes(String(action)))throw new KTeamError('sidebar_input_invalid');
   fields(input,action==='pin'?['action','pinned','expectedRevision']:action==='read'?['action','expectedRevision','throughSequence']:action==='unread'?['action','expectedRevision']:['action','expectedRevision','expectedRoomRevision','requestId',...(action==='rename'?['title']:[])]);
@@ -54,6 +54,7 @@ export class ConversationSidebar{
   const next={...prior};if(action==='pin')next.pinnedAt=input.pinned?(prior.pinnedAt??new Date().toISOString()):null;
   if(action==='unread')next.manualUnread=true;
   if(action==='read'){next.manualUnread=false;next.readThrough=Math.max(prior.readThrough,Number(input.throughSequence));}
+  assertCurrent();
   if(JSON.stringify(next)!==JSON.stringify(prior)){next.revision++;this.store.setState('sidebar:'+roomId,next);}
   return {ok:true,...next,sidebarRevision:next.revision};
  }

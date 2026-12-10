@@ -171,7 +171,7 @@ test("original host mobile facade reads real rooms and receipts without main cre
       secret: invite.payload.secret,
       publicKey: invite.payload.publicKey,
     });
-    for (const method of ["statusBoard.view", "statusBoard.refresh"]) {
+    for (const method of ["statusBoard.view", "statusBoard.refresh", "overview.read", "peerExchanges.list", "dailyWork.cardReply"]) {
       await assert.rejects(pair.call(method), /mobile_pair_required/);
     }
     await pair.call("pair", { name: "隔离验收手机" });
@@ -242,6 +242,26 @@ test("original host mobile facade reads real rooms and receipts without main cre
     }
     const rooms = await phone.call("rooms.list");
     assert.ok(rooms.rooms.some((r: any) => r.roomId === member.roomId));
+    const overview = await phone.call("overview.read");
+    assert.deepEqual(overview.sections.rooms.value, rooms.rooms);
+    assert.ok(overview.sections.bots.value.some((bot: any) => bot.id === member.bot.id));
+    const versions = Object.fromEntries(Object.entries(overview.sections).map(([key, section]: [string, any]) => [key, section.version]));
+    assert.deepEqual((await phone.call("overview.read", { versions })).sections, {});
+    await assert.rejects(phone.call("overview.read", { versions: { rooms: "wrong" } }), /mobile_overview_invalid/);
+    await assert.rejects(phone.call("dailyWork.cardReply", {
+      roomId: member.roomId, messageId: "other", itemId: "other", choice: 0, operationId: "fixture-wrong-assistant",
+    }), /assistant_scope_required/);
+    assert.deepEqual(await phone.call("peerExchanges.list", { roomId: member.roomId, originIds: [] }), { ok: true, exchanges: [] });
+    await assert.rejects(phone.call("peerExchanges.messages", { roomId: member.roomId, exchangeId: "unknown" }), /peer_exchange_not_found/);
+    const mobileRoom = rooms.rooms.find((row: any) => row.roomId === member.roomId);
+    const pin = { roomId: member.roomId, action: "pin", pinned: true,
+      expectedRevision: mobileRoom.sidebarRevision, operationId: "fixture-pin-room" };
+    await phone.call("rooms.organize", pin);
+    assert.ok((await phone.call("overview.read", { sections: ["rooms"], versions })).sections.rooms.value
+      .find((row: any) => row.roomId === member.roomId)?.pinnedAt);
+    await assert.rejects(phone.call("rooms.organize", { ...pin, pinned: false, operationId: "fixture-stale-pin" }), /sidebar_changed/);
+    await assert.rejects(phone.call("rooms.organize", { roomId: member.roomId, action: "delete", operationId: "fixture-delete" }), /sidebar_input_invalid/);
+    await assert.rejects(phone.call("work.recover", { roomId: member.roomId, jobId: "unknown", operationId: "fixture-wrong-recovery" }), /recovery_unavailable/);
     const approvalId = "tool-approval:" + randomUUID();
     const approvalOperation = mobileApprovalOperationId(approvalId);
     const approvalStore = new TeamStore(root);
@@ -419,6 +439,10 @@ test("original host mobile facade reads real rooms and receipts without main cre
       /team_scope_changed/,
     );
     await assert.rejects(phone.call("operations.get",{operationId:approvalOperation}),/team_scope_changed/);
+    const updated = (await phone.call("overview.read", { sections: ["rooms"], versions })).sections;
+    assert.ok(updated.rooms);
+    assert.ok(!updated.rooms.value.some((row: any) => row.roomId === member.roomId));
+    await assert.rejects(phone.call("peerExchanges.list", { roomId: member.roomId, originIds: [] }), /team_scope_changed/);
     const deliveryRoom = (await f.upstream.membership(deliveryMember.roomId)).room;
     f.broker.room.archiveRoom(
       { roomId:deliveryMember.roomId, expectedRoomRevision:deliveryRoom.revision },

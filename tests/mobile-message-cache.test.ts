@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeMessages, visibleRooms } from "../src/protocol/mobile-message-cache.js";
+import { mobileOverviewVersions, mobileRecentMessages, mobileRetryDelay, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
 test("unchanged polling preserves message and array identity, older pages and updates merge without losing history", () => {
   const rows = Array.from({ length: 400 }, (_, i) => ({
     messageId: String(i),
@@ -41,4 +42,31 @@ test("cached peer conversations are excluded while user direct, assistant and gr
     ["human", "assistant", "group"],
   );
   assert.equal(rooms.length, 4);
+});
+
+test("incremental room reads replace remote versions while cursor resets remove stale local projections", () => {
+  const latest = { messageId: "retained", roomSequence: 2, text: "cached" };
+  const previous = {
+    cursor: "stored",
+    messages: [{ messageId: "old", roomSequence: 1 }, latest],
+    work: { jobs: [{ id: "cached" }] },
+    members: [{ id: "cached" }],
+  };
+  const edited = { ...latest, text: "remote" };
+  const incremental = reconcileMobileRoom(previous, {
+    cursor: "next", reset: false, messages: { messages: [edited] },
+  });
+  assert.deepEqual(incremental.messages, [previous.messages[0], edited]);
+  assert.equal(incremental.work, previous.work);
+  assert.equal(incremental.cursor, "next");
+  const reset = reconcileMobileRoom(previous, {
+    cursor: "new-host", reset: true, messages: { messages: [edited] }, settings: { members: [] },
+  });
+  assert.deepEqual(reset, { cursor: "new-host", messages: [edited], members: [], work: undefined });
+
+  const recent = mobileRecentMessages(Array.from({ length: 150 }, (_, i) => ({ text: String(i) })));
+  assert.deepEqual([recent.length, recent[0]?.text, recent.at(-1)?.text], [100, "50", "149"]);
+  assert.equal(mobileRecentMessages(Array.from({ length: 10 }, () => ({ text: "x".repeat(200000) }))).length, 3);
+  assert.deepEqual(mobileOverviewVersions({ rooms: { value: [], version: "room-version" }, bots: { value: [] } }), { rooms: "room-version" });
+  assert.deepEqual([1, 2, 3, 10].map(mobileRetryDelay), [1000, 2000, 4000, 20000]);
 });
