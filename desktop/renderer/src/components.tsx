@@ -6,6 +6,7 @@ import {speechSupported} from './platform';
 import {messageDisplayText,messagePreviewText,attachmentMessageView} from '../../../src/protocol/message-attachments';
 import {MessageAttachments} from './message-attachments';
 import {VoiceInput} from './voice-input';
+import {createPortal} from 'react-dom';
 import React,{memo,useEffect,useId,useRef,useState} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -120,16 +121,45 @@ export function Composer({mentionMembers=[],onPasteFiles,onAddFiles,onOpenVoiceS
  const picker=useRef<HTMLInputElement>(null),pickerContext=useRef<string|undefined>(undefined);const canSend=!!(value.trim()||attachmentCount)&&!busy&&!attachmentsBusy;
  return <><div className="composer-reply" hidden={!reply}><Reply size={14}/><span>回复：{messageDisplayText(reply).slice(0,120)}</span><button className="icon-button" type="button" aria-label="取消回复" onClick={onCancelReply}><X size={15}/></button></div><form className="composer" onDragOver={event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();}} onDrop={event=>{if(event.dataTransfer.files.length){event.preventDefault();if(!busy&&!attachDisabled)onAddFiles?.([...event.dataTransfer.files],contextKey);}}} onSubmit={event=>{event.preventDefault();if(canSend)submit();}}>{choices.length>0&&<div ref={mentionsList} id={mentionsId} className="composer-mentions" role="listbox" aria-label="选择提及对象">{choices.map((member,index)=><button type="button" key={member.address} id={mentionsId+"-"+index} role="option" tabIndex={-1} aria-selected={index===activeChoice} onPointerMove={()=>setActive(index)} onPointerDown={event=>event.preventDefault()} onClick={()=>choose(member)}><Users size={15}/><span>{member.name}</span></button>)}</div>}{(onAddFiles||onReference)&&<div className="composer-leading">{onAddFiles&&<><input ref={picker} type="file" hidden multiple aria-label="选择待发送附件" accept=".md,.txt,.csv,.json,.log,.html,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" disabled={busy||attachDisabled} onChange={event=>{const files=[...(event.target.files??[])];event.target.value='';const target=pickerContext.current??contextKey;pickerContext.current=undefined;if(files.length)onAddFiles(files,target);}}/><button type="button" className="icon-button" aria-label="添加待发送附件" disabled={busy||attachDisabled} onClick={()=>{pickerContext.current=contextKey;picker.current?.click();}}><Paperclip size={18}/></button></>}{onReference&&<button type="button" className="icon-button" aria-label="引用其他会话" title="引用其他会话" onClick={onReference}><Quote size={18}/></button>}</div>}<textarea ref={textarea} onFocus={event=>{setFocused(true);setCursor(event.currentTarget.selectionStart);}} onBlur={()=>setFocused(false)} aria-autocomplete={mentionMembers.length?"list":undefined} aria-controls={choices.length?mentionsId:undefined} aria-activedescendant={choices.length?mentionsId+"-"+activeChoice:undefined} onCompositionStart={()=>setComposing(true)} onCompositionEnd={()=>setComposing(false)} onSelect={event=>setCursor(event.currentTarget.selectionStart)} onPaste={event=>{if(onPasteFiles&&(event.clipboardData.files.length||!event.clipboardData.getData('text/plain')||event.clipboardData.getData('text/uri-list').split(/\r?\n/).some(line=>line.startsWith('file:')))){event.preventDefault();if(!busy)onPasteFiles(!attachDisabled,{start:event.currentTarget.selectionStart,end:event.currentTarget.selectionEnd,text:value});return;}if(event.clipboardData.files.length){event.preventDefault();if(!busy&&!attachDisabled)onAddFiles?.([...event.clipboardData.files],contextKey);}}} aria-label="发送消息" placeholder={placeholder} value={value} rows={1} onChange={event=>{setValue(event.target.value);setCursor(event.target.selectionStart);setActive(0);setDismissed('');}} onKeyDown={event=>{if(composing||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;if(choices.length){if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();setActive(index=>(index+(event.key==='ArrowDown'?1:-1)+choices.length)%choices.length);return;}if(event.key==='Escape'){event.preventDefault();setDismissed(queryKey);return;}if(event.key==='Enter'&&!event.shiftKey&&!event.metaKey&&!event.ctrlKey){event.preventDefault();choose(choices[activeChoice]);return;}}if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing&&(sendShortcut==='enter'||event.metaKey||event.ctrlKey)){event.preventDefault();if(canSend)submit();}}}/><VoiceInput key={contextKey} disabled={busy} onConfigure={onOpenVoiceSettings} onText={text=>setValue(value+(value?'\n':'')+text)}/><button className="send-button" disabled={!canSend} aria-label="发送消息"><ArrowUp size={20}/></button></form></>;
 }
-export function ConversationMembers({room,bots,jobs,onBot,onAddMember,onRemoveMember}:{room:Room;bots:Bot[];jobs:any[];onBot:(bot:Bot)=>void;onAddMember?:()=>void;onRemoveMember?:(bot:Bot)=>void}){
+export function ConversationMembers({room,bots,jobs,coordinatorBotId,onBot,onAddMember,onRemoveMember}:{room:Room;bots:Bot[];jobs:any[];coordinatorBotId?:string;onBot:(bot:Bot)=>void;onAddMember?:()=>void;onRemoveMember?:(bot:Bot)=>void}){
  const job=jobs.find(job=>['routing','running','stopping'].includes(job.state));
- return <section className="inspector workspace-section"><div className="member-section-heading"><h3>成员</h3>{room.kind==='group'&&onAddMember&&<button className="icon-button" aria-label="添加群成员" title="添加群成员" onClick={onAddMember}><Plus size={17}/></button>}</div>{bots.map(bot=><div className="group-member-row" key={bot.id}><button className="member-item member-edit" key={bot.id} onClick={()=>onBot(bot)}><Avatar {...bot}/><div><strong>{bot.name.replace(/ · KTeam .+$/,'')}</strong><small><span className={'presence '+(job?.activeBotId===bot.id?'working':'')}/>{job?.activeBotId===bot.id?'正在处理消息':bot.connection?.status==='connected'?bot.connection.driver+' · 原会话':bot.binding?.model??'尚未绑定'}</small></div><ChevronDown size={14}/></button>{room.kind==='group'&&onRemoveMember&&<button className="icon-button group-member-remove" aria-label={'移除群成员 '+bot.name.replace(/ · KTeam .+$/,'')} title="移出当前群聊" onClick={()=>onRemoveMember(bot)}><Trash2 size={15}/></button>}</div>)}</section>;
+ return <section className="inspector workspace-section"><div className="member-section-heading"><h3>成员</h3>{room.kind==='group'&&onAddMember&&<button className="icon-button" aria-label="添加群成员" title="添加群成员" onClick={onAddMember}><Plus size={17}/></button>}</div>{bots.map(bot=><div className="group-member-row" key={bot.id}><button className="member-item member-edit" key={bot.id} onClick={()=>onBot(bot)}><Avatar {...bot}/><div><strong>{bot.name.replace(/ · KTeam .+$/,'')}{coordinatorBotId===bot.id&&<span className="member-role">负责人</span>}</strong><small><span className={'presence '+(job?.activeBotId===bot.id?'working':'')}/>{job?.activeBotId===bot.id?'正在处理消息':bot.connection?.status==='connected'?bot.connection.driver+' · 原会话':bot.binding?.model??'尚未绑定'}</small></div><ChevronDown size={14}/></button>{room.kind==='group'&&onRemoveMember&&<button className="icon-button group-member-remove" aria-label={'移除群成员 '+bot.name.replace(/ · KTeam .+$/,'')} title="移出当前群聊" onClick={()=>onRemoveMember(bot)}><Trash2 size={15}/></button>}</div>)}</section>;
 }
 export function Modal({title,children,onClose,className=''}:{title:string;children:React.ReactNode;onClose:()=>void;className?:string}){
  const dialog=useRef<HTMLElement>(null),close=useRef(onClose);close.current=onClose;
- useEffect(()=>{const previous=document.activeElement as HTMLElement|null,target=dialog.current;if(!target)return;if(!target.contains(document.activeElement))target.querySelector<HTMLElement>('input,textarea,select,button')?.focus();
- const keyboard=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();close.current();return;}if(event.key!=='Tab')return;const controls=[...target.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]')].filter(e=>e.getClientRects().length);const first=controls[0],last=controls.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}};
- document.addEventListener('keydown',keyboard);return()=>{document.removeEventListener('keydown',keyboard);if(previous?.isConnected)previous.focus({preventScroll:true});};},[]);
- return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}><section ref={dialog} className={"modal "+className} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}><header><h2>{title}</h2><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={20}/></button></header>{children}</section></div>;
+ useEffect(()=>{
+  const previous=document.activeElement as HTMLElement|null,target=dialog.current;
+  if(!target)return;
+  document.querySelectorAll<HTMLDetailsElement>('details[data-dismiss-on-modal][open]').forEach(menu=>{menu.open=false;});
+  const isTop=()=>[...document.querySelectorAll('.modal-backdrop > .modal')].at(-1)===target;
+  const controls=()=>[...target.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],summary,[tabindex],[contenteditable="true"]')].filter(element=>{
+   if(element.tabIndex<0||!element.getClientRects().length||getComputedStyle(element).visibility!=='visible'||element.closest('[inert]'))return false;
+   const closed=element.closest('details:not([open])');
+   return !closed||closed.querySelector(':scope > summary')===element;
+  });
+  const focusFirst=()=>{(controls()[0]??target).focus({preventScroll:true});};
+  if(!target.contains(document.activeElement))focusFirst();
+  const keepFocus=(event:FocusEvent)=>{
+   if(isTop()&&event.target instanceof Node&&!target.contains(event.target))focusFirst();
+  };
+  const keyboard=(event:KeyboardEvent)=>{
+   if((event.key!=='Tab'&&event.key!=='Escape')||event.defaultPrevented||event.isComposing||!isTop())return;
+   if(event.key==='Escape'){event.preventDefault();close.current();return;}
+   const focusable=controls(),first=focusable[0],last=focusable.at(-1);
+   if(!first){event.preventDefault();target.focus();return;}
+   if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+   else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+  };
+  document.addEventListener('focusin',keepFocus);
+  document.addEventListener('keydown',keyboard);
+  return()=>{
+   document.removeEventListener('focusin',keepFocus);
+   document.removeEventListener('keydown',keyboard);
+   if(previous?.isConnected)previous.focus({preventScroll:true});
+  };
+ },[]);
+ const content=<div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}><section ref={dialog} className={"modal "+className} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}><header><h2>{title}</h2><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={20}/></button></header>{children}</section></div>;
+ return typeof document==='undefined'?content:createPortal(content,document.body);
 }
 
 export {Pause,Play,Plus,Users,RefreshCw};

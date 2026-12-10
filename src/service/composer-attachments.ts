@@ -31,10 +31,26 @@ export class ComposerAttachments {
  private project(op:any){return {id:op.uploadId,status:op.status,file:op.file,sendId:op.sendId,createdAt:op.createdAt};}
  async stage(value:unknown){
   const input=record(value);fields(input,['roomId','id','name','data']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.owner(roomId);const decoded=decodeLibraryUpload({name:input.name,data:input.data}),checksum=sha(decoded.bytes),intent=digest([roomId,decoded.name,checksum]);let op=this.store.operation('composer-upload:'+id);
-  if(op){if(op.roomId!==roomId||op.intent&&op.intent!==intent)throw new KTeamError('attachment_id_conflict',409);if(op.status==='cancelled')return {ok:true,cancelled:true};if(op.sendId||op.status==='attached')throw new KTeamError('attachment_already_used',409);try{this.bytes(op);if(op.status==='writing')op=this.save(op,{status:'staged'});return {ok:true,reused:true,upload:this.project(op)};}catch(error){if(!(error instanceof KTeamError)||error.code!=='attachment_changed'){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}}
+  if(op){if(op.roomId!==roomId||op.intent&&op.intent!==intent)throw new KTeamError('attachment_id_conflict',409);if(op.status==='cancelled')return op.duplicateOf?{ok:true,duplicateOf:String(op.duplicateOf)}:{ok:true,cancelled:true};if(op.sendId||op.status==='attached')throw new KTeamError('attachment_already_used',409);try{this.bytes(op);if(op.status==='writing')op=this.save(op,{status:'staged'});return {ok:true,reused:true,upload:this.project(op)};}catch(error){if(!(error instanceof KTeamError)||error.code!=='attachment_changed'){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}}
   const hostId=hostname();
   const file:MessageAttachment={fileId:libraryFileIdentity(roomId,decoded.name,checksum,hostId),name:decoded.name,extension:decoded.extension,hostId,bytes:decoded.bytes.length,sha256:checksum};
-  op=this.store.transaction(()=>{const usage=this.store.composerUploadUsage(roomId);if(!op&&(usage.roomCount>=4||usage.totalCount>=64||usage.totalBytes+decoded.bytes.length>64*1024*1024))throw new KTeamError('attachment_limit',409);return op?this.save(op,{status:'writing'}):this.store.saveOperation({id:'composer-upload:'+id,uploadId:id,roomId,intent,file,status:'writing',createdAt:Date.now()},0);});
+  op=this.store.transaction(()=>{
+   if(op)return this.save(op,{status:'writing'});
+   const duplicate=this.store.composerUploads(roomId).find(other=>!other.sendId&&['staged','writing'].includes(other.status)&&other.file?.name===file.name&&other.file?.sha256===checksum);
+   const createdAt=Date.now(),operation={id:'composer-upload:'+id,uploadId:id,roomId,intent,createdAt};
+   if(duplicate){
+    try{this.bytes(duplicate);}catch(error){
+     if(!(error instanceof KTeamError&&error.code==='attachment_changed')&&(error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+     this.save(duplicate,{status:'needs_reupload'});
+    }
+    if(this.store.operation(duplicate.id)?.status!=='needs_reupload')
+     return this.store.saveOperation({...operation,status:'cancelled',duplicateOf:duplicate.uploadId},0);
+   }
+   const usage=this.store.composerUploadUsage(roomId);
+   if(usage.roomCount>=4||usage.totalCount>=64||usage.totalBytes+decoded.bytes.length>64*1024*1024)throw new KTeamError('attachment_limit',409);
+   return this.store.saveOperation({...operation,file,status:'writing'},0);
+  });
+  if(op.duplicateOf)return {ok:true,duplicateOf:String(op.duplicateOf)};
   const path=this.path(id),temporary=path+'.'+randomUUID();let fd:number|undefined;try{fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,decoded.bytes);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temporary,path);}finally{if(fd!==undefined)closeSync(fd);unlinkIfPresent(temporary);}
   await this.conversations.scope(roomId);const current=this.entry(id,roomId);if(current.status==='cancelled'){this.cleanup(id);return {ok:true,cancelled:true};}op=this.save(current,{status:'staged'});return {ok:true,upload:this.project(op)};
  }

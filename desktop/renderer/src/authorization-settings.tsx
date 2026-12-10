@@ -103,8 +103,8 @@ function ApprovalPolicy({onComputerSettings}:{onComputerSettings:()=>void}){
    })}
   </>}
   <div className="approval-policy-card">
-   <div><h3>应用权限</h3><p>管理电脑操作权限与驱动状态。已批准的应用可在授权明细中撤销。</p></div>
-   <button type="button" className="secondary" onClick={onComputerSettings}>打开电脑操作<ArrowRight size={15}/></button>
+   <div><h3>电脑操作权限</h3><p>在授权明细撤销已批准的应用。在工具管理查看驱动和系统权限。</p></div>
+   <button type="button" className="secondary" onClick={onComputerSettings}>前往工具管理<ArrowRight size={15}/></button>
   </div>
  </section>;
 }
