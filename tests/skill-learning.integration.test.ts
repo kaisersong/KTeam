@@ -44,7 +44,7 @@ if(scheduled||interactive){
  if(interactive)assert.equal(request,'查找重复催办');
  assert.ok(evidence.rooms.some((room:any)=>room.id===b.roomId&&room.messages.some((message:any)=>message.text.includes('重复催办'))));
  assert.ok(evidence.rooms.some((room:any)=>room.id===reviewGroup&&room.messages.some((message:any)=>message.text.includes('接收回执'))));
- assert.deepEqual(input.tools?.map(tool=>tool.definition.name),['propose_skill']);
+ assert.deepEqual(input.tools?.map(tool=>tool.definition.name),['propose_skill','read_skill_candidates']);
 }
 const tool=input.tools?.find(tool=>tool.definition.name==='propose_skill');assert.ok(tool);const receipt=await tool.execute(method,{});
 assert.equal(typeof receipt,'string');
@@ -53,6 +53,12 @@ assert.equal(proposal.status,'proposed');
 const retry=JSON.parse(await tool.execute(method,{}));
 assert.equal(retry.reused,true);
 assert.equal(retry.candidateId,proposal.candidateId);
+const lookup=input.tools?.find(tool=>tool.definition.name==='read_skill_candidates');
+assert.ok(lookup);
+const read=JSON.parse(await lookup.execute({names:[method.name]},{}));
+assert.equal(read.candidates[0].status,'proposed');
+assert.equal(read.candidates[0].canSave,false);
+assert.deepEqual(read.installed,[]);
 if(hold)await gate;return {text:'合成材料已核对，方法候选已提出，等待本人审阅。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:10,outputTokens:5}};},coordinator);const running=automation.tick(),until=Date.now()+10000;while(!proposal&&Date.now()<until)await new Promise(r=>setTimeout(r,10));assert.ok(proposal);if(!hold)await running;const source={botId:a.bot.id,roomId:a.roomId,jobId,originId},learning=new SkillLearning(f.upstream,store),scope={root,botId:a.bot.id,roomId:a.roomId};return {...f,root,store,coordinator,a,b,reviewGroup,source,scope,learning,proposal,running,release,calls:()=>calls,async end(){release();await automation?.close();await running.catch(()=>{});try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};}catch(error){release();await automation?.close();try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}}
 const saveInput=(f:any,item:any,edit={})=>({botId:f.a.bot.id,roomId:f.a.roomId,id:item.id,expectedRevision:item.revision,expectedSourceVersion:item.source.version,...item.method,...edit});
 const undoInput=(f:any,item:any)=>({botId:f.a.bot.id,roomId:f.a.roomId,id:item.id,expectedRevision:item.revision});
