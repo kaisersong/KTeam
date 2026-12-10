@@ -35,6 +35,24 @@ def configure(directory, session):
         Path(link["candidate"]["workspace"]).resolve()) != (
             "connected", cfg["link"], cfg["room"], cfg["bot"], "lingee", workspace):
         raise ValueError("connection_changed")
+    bundle = Path(cfg.get("desktopApp", "/Applications/金蝶灵基.app")).resolve(strict=True)
+    with (bundle / "Contents/Info.plist").open("rb") as metadata:
+        executable = plistlib.load(metadata)["CFBundleExecutable"]
+    if Path(executable).name != executable:
+        raise ValueError("invalid_desktop_executable")
+    host = (bundle / "Contents/MacOS" / executable).resolve(strict=True)
+    if cfg.get("provider"):
+        # The presence of a provider is the existing opt-in for background work.
+        # Use the approved Build profile with the binary shipped by this app.
+        bundled = (bundle / "Contents/Resources/bin/lingeebuild").resolve(strict=True)
+        if bundle not in bundled.parents or not os.access(bundled, os.X_OK) or not cfg.get("buildDir"):
+            raise ValueError("desktop_fallback_profile_required")
+        profile = Path(cfg["buildDir"]).resolve(strict=True)
+        if not profile.is_dir():
+            raise ValueError("desktop_fallback_profile_required")
+        cfg.update(desktopProvider=str(bundled), buildDir=str(profile))
+    else:
+        cfg.pop("desktopProvider", None)
     schema = Path(cfg["kteam"]).resolve().parents[1] / "app.asar.unpacked/node_modules/zod/index.js"
     schema.resolve(strict=True)
     plugin_dir = workspace / ".lingeebuild/plugins"
@@ -61,12 +79,6 @@ def configure(directory, session):
     for name in ("build-primary.mjs", "build_primary.py", "build-inbox.py"):
         atomic(directory / name, (src / name).read_bytes())
     atomic(plugin, contents)
-    bundle = Path(cfg.get("desktopApp", "/Applications/金蝶灵基.app")).resolve(strict=True)
-    with (bundle / "Contents/Info.plist").open("rb") as metadata:
-        executable = plistlib.load(metadata)["CFBundleExecutable"]
-    if Path(executable).name != executable:
-        raise ValueError("invalid_desktop_executable")
-    host = (bundle / "Contents/MacOS" / executable).resolve(strict=True)
     cfg.update(desktopSession=session, desktopKeyHash=digest, desktopExecutable=str(host))
     atomic(directory / "config.json", json.dumps(cfg).encode())
 

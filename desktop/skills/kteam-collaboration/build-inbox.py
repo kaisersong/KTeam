@@ -1,4 +1,4 @@
-"""Receive messages for a paired KTeam Bot in a persistent Build ACP session."""
+"""Receive paired KTeam messages in the approved Build conversation."""
 import fcntl
 import json
 import os
@@ -14,6 +14,12 @@ import time
 from pathlib import Path
 
 from build_primary import Primary, valid_group
+
+SCOPE_FAILURES = {
+    "agent_approval_required", "agent_authentication_required", "agent_connection_changed",
+    "agent_link_not_found", "agent_link_revoked", "agent_room_forbidden",
+    "conversation_identity_changed", "private_connection_required", "source_change_pending",
+}
 
 
 class InboxError(Exception):
@@ -35,7 +41,13 @@ def store(path, data):
 
 def result(command, cwd, env, timeout=30):
     proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=timeout)
-    require(proc.returncode == 0, "command_unavailable")
+    if proc.returncode != 0:
+        try:
+            code = json.loads(proc.stderr.splitlines()[-1]).get("code")
+        except (ValueError, IndexError, AttributeError):
+            code = None
+        scope_changed = isinstance(code, str) and code in SCOPE_FAILURES
+        raise InboxError("waiting_for_binding" if scope_changed else "command_unavailable")
     return json.loads(proc.stdout)
 
 
@@ -110,11 +122,25 @@ def message_body(message):
                    if p.get("type") == "text" and not p.get("synthetic") and not p.get("ignored")).strip()
 
 
-def confirmed_reply(export, session, workspace, prompt, stop_reason=None):
+def session_messages(export, session, workspace):
     info = export.get("info", {})
     require(info.get("id") == session and Path(info.get("directory", "")).resolve() == Path(workspace).resolve(),
             "session_changed")
-    messages = export["messages"]
+    return export["messages"]
+
+
+def idle_session(export, session, workspace):
+    messages = [m["info"] for m in session_messages(export, session, workspace)]
+    latest = next((m for m in reversed(messages) if m["role"] == "user"), None)
+    if latest is None:
+        return True
+    replies = [m for m in messages if m["role"] == "assistant" and m.get("parentID") == latest["id"]]
+    return bool(replies and (replies[-1].get("finish") == "stop" or
+                             (replies[-1].get("error") and replies[-1].get("time", {}).get("completed"))))
+
+
+def confirmed_reply(export, session, workspace, prompt, stop_reason=None):
+    messages = session_messages(export, session, workspace)
     users = [m["info"]["id"] for m in messages if m["info"]["role"] == "user" and message_body(m) == prompt]
     if len(users) != 1:
         return ""
@@ -141,6 +167,7 @@ def confirmed_reply(export, session, workspace, prompt, stop_reason=None):
 class Inbox:
     def __init__(self, directory, group=None):
         self.config = json.loads((directory / "config.json").read_text())
+        self.root = directory
         self.direct_room = self.config["room"]
         self.dir = directory
         if group is not None:
@@ -165,11 +192,6 @@ class Inbox:
                       else {"cursor": self.config["cutover"], "link": self.config["link"]})
         require(self.state["link"] == self.config["link"] and self.state["cursor"] >= self.config["cutover"],
                 "cutover_changed")
-        direct_state = directory / "inbox.json"
-        if group is not None and "session" not in self.state and direct_state.exists():
-            direct = json.loads(direct_state.read_text())
-            if direct.get("link") == self.config["link"] and direct.get("session"):
-                self.state["session"] = direct["session"]
         self.last_status = None
         self.primary = Primary(self.dir, self.config) if self.config.get("desktopSession") else None
 
@@ -185,51 +207,165 @@ class Inbox:
         return result([self.config["kteam"], "agent", command, "--connection", self.config["connectionFile"], *args],
                       self.workspace, os.environ)
 
-    def open_session(self):
-        require(self.config.get("provider") and os.access(self.config["provider"], os.X_OK), "fallback_unavailable")
-        login = subprocess.run([self.config["provider"], "auth", "status"], cwd=self.workspace,
+    def check_login(self, provider):
+        require(provider and os.access(provider, os.X_OK), "fallback_unavailable")
+        login = subprocess.run([provider, "auth", "status"], cwd=self.workspace,
                                env=self.env, capture_output=True, timeout=30)
         require(login.returncode == 0, "fallback_login_required")
+
+    def reserved_sessions(self):
+        paths = [self.root / "inbox.json", *(self.root / "groups").glob("room-*/inbox.json")]
+        sessions = {self.config.get("desktopSession")}
+        for path in paths:
+            if path == self.state_path or not path.exists() or path.is_symlink() or path.parent.is_symlink():
+                continue
+            state = json.loads(path.read_text())
+            if state.get("link") == self.config["link"]:
+                sessions.add(state.get("session"))
+                sessions.add(state.get("pending", {}).get("target", {}).get("session"))
+        return sessions
+
+    def open_session(self):
+        self.check_login(self.config.get("provider"))
         client = ACP(self.config, self.env)
         try:
             hello = client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {},
                                 "clientInfo": {"name": "KTeam", "version": "1"}})
             require(hello.get("agentCapabilities", {}).get("loadSession"), "session_restore_unavailable")
             options = {"cwd": self.workspace, "mcpServers": []}
-            if "session" in self.state:
-                client.call("session/load", {**options, "sessionId": self.state["session"]})
+            session = self.state.get("session")
+            group = self.config["room"] != self.direct_room
+            reserved = self.reserved_sessions() if group else {self.config.get("desktopSession")}
+            owned = not group or self.state.get("sessionRoom") == self.config["room"]
+            if session and owned and session not in reserved:
+                client.call("session/load", {**options, "sessionId": session})
             else:
                 session = client.call("session/new", options)["sessionId"]
                 require(re.fullmatch(r"ses_[a-zA-Z0-9]+", session), "invalid_session")
+                require(session not in reserved, "session_room_conflict")
                 self.state["session"] = session
+                self.state["sessionRoom"] = self.config["room"]
                 self.save()
             return client
         except BaseException:
             client.close()
             raise
 
-    def read_reply(self):
-        session = self.state["session"]
+    def export(self, target):
         # The CLI can exit before draining a long export into a pipe on macOS.
         # A private, unlinked regular file keeps the complete JSON on this device.
-        pending = self.state["pending"]
         with tempfile.TemporaryFile(dir=self.dir) as output:
-            proc = subprocess.run([self.config["provider"], "export", session], cwd=self.workspace,
+            proc = subprocess.run([target["provider"], "export", target["session"]], cwd=target["workspace"],
                                   env=self.env, stdout=output, stderr=subprocess.DEVNULL, timeout=60)
             require(proc.returncode == 0, "provider_export_unavailable")
             output.seek(0)
-            export = json.load(output)
-        return confirmed_reply(export, session, self.workspace, pending["prompt"], pending.get("stopReason"))
+            return json.load(output)
+
+    def target(self, mode, session):
+        require(mode in ("desktop-run", "acp"), "pending_target_unknown")
+        provider = self.config.get("desktopProvider" if mode == "desktop-run" else "provider")
+        require(session and provider, "pending_target_unknown")
+        return {"mode": mode, "session": session, "provider": provider, "room": self.config["room"],
+                "workspace": str(Path(self.workspace).resolve()), "profile": self.env.get("LINGEE_BUILD_DIR")}
+
+    def read_reply(self):
+        pending = self.state["pending"]
+        target = pending.get("target")
+        if target is None:
+            # Older dispatched messages exported from the original persisted ACP session.
+            target = self.target("acp", self.state.get("session"))
+            pending["target"] = target
+            self.save()
+        require(target == self.target(target["mode"], target["session"]), "pending_target_changed")
+        return confirmed_reply(self.export(target), target["session"], target["workspace"], pending["prompt"],
+                               pending.get("stopReason"))
+
+    def check_page(self, page):
+        link = page.get("connection", {})
+        require((link.get("id"), link.get("botId"), link.get("roomId"), page.get("roomId")) ==
+                (self.config["link"], self.config["bot"], self.direct_room, self.config["room"]),
+                "waiting_for_binding")
+
+    def check_before_dispatch(self, item):
+        page = self.agent("listen", "--room", self.config["room"], "--after", str(item["roomSequence"] - 1),
+                          "--wait", "0")
+        self.check_page(page)
+        require(not page.get("paused", True), "paused")
+        require(any(row["messageId"] == item["messageId"] and row["roomSequence"] == item["roomSequence"]
+                    and row["text"] == item["text"] and not row["answered"] for row in page["requests"]),
+                "origin_changed")
 
     def listen_while_busy(self):
         try:
             page = self.agent("listen", "--room", self.config["room"], "--after", str(self.state["cursor"]),
                               "--wait", "0")
-        except (InboxError, OSError, ValueError, subprocess.SubprocessError):
+        except InboxError as error:
+            if str(error) != "command_unavailable":
+                raise
+            return
+        except (OSError, ValueError, subprocess.SubprocessError):
             return  # Already-dispatched work can finish across a temporary host restart.
-        require(page.get("connection", {}).get("id") == self.config["link"] and
-                page.get("roomId") == self.config["room"], "waiting_for_binding")
-        require(not page.get("paused"), "paused")
+        self.check_page(page)
+        require(not page.get("paused", True), "paused")
+
+    def run_desktop(self, item, pending):
+        target = self.target("desktop-run", self.config["desktopSession"])
+        require(target["profile"], "desktop_fallback_profile_required")
+        self.check_login(target["provider"])
+        require(idle_session(self.export(target), target["session"], target["workspace"]), "desktop_session_busy")
+        self.check_before_dispatch(item)
+        with tempfile.NamedTemporaryFile(dir=self.dir, mode="w") as prompt, tempfile.TemporaryFile(dir=self.dir) as error:
+            prompt.write(pending["prompt"])
+            prompt.flush()
+            pending.update(target=target, dispatched=True)
+            self.save()
+            self.status("processing")
+            command = [target["provider"], "run", "--session", target["session"], "--dir", target["workspace"],
+                       "--no-interactive", "--format", "jsonl", "--prompt-file", prompt.name]
+            proc = subprocess.Popen(command, cwd=target["workspace"], env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=error, start_new_session=True)
+            progress = threading.Event()
+
+            def read_progress():
+                for line in proc.stdout:
+                    try:
+                        if isinstance(json.loads(line), dict):
+                            progress.set()
+                    except ValueError:
+                        pass
+
+            reader = threading.Thread(target=read_progress, daemon=True)
+            reader.start()
+            deadline = time.monotonic() + 600
+            try:
+                while proc.poll() is None:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.listen_while_busy()
+                        if progress.is_set():
+                            progress.clear()
+                            deadline = time.monotonic() + 600
+                        require(time.monotonic() < deadline, "provider_timeout")
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        proc.wait(timeout=3)
+                    except ProcessLookupError:
+                        pass
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait()
+                reader.join(timeout=2)
+            # An exit code or progress frame does not establish a final reply.
+            # Authentication errors can also be reported with a successful exit.
+            error.seek(0)
+            diagnostic = error.read(65536).decode(errors="replace")
+            if re.search(r"not authenticated|not logged in|login required|请.{0,16}登录|重新登录",
+                         diagnostic, re.IGNORECASE):
+                pending["diagnostic"] = "fallback_login_required"
+                self.save()
 
     def handle(self, item):
         pending = self.state.get("pending")
@@ -244,23 +380,26 @@ class Inbox:
             self.save()
         require(pending["origin"] == item["messageId"], "pending_origin_changed")
         if not pending.get("dispatched"):
-            client = self.open_session()
-            try:
-                # After this point recovery checks the provider's record before taking any other action.
-                pending["dispatched"] = True
-                self.save()
-                self.status("processing")
-                turn = client.call("session/prompt", {"sessionId": self.state["session"],
-                                   "prompt": [{"type": "text", "text": pending["prompt"]}]}, self.listen_while_busy)
-                pending["stopReason"] = turn.get("stopReason")
-                self.save()
-            finally:
-                client.close()
+            if self.config["room"] == self.direct_room and self.config.get("desktopProvider"):
+                self.run_desktop(item, pending)
+            else:
+                client = self.open_session()
+                try:
+                    self.check_before_dispatch(item)
+                    pending.update(target=self.target("acp", self.state["session"]), dispatched=True)
+                    self.save()
+                    self.status("processing")
+                    turn = client.call("session/prompt", {"sessionId": self.state["session"],
+                                       "prompt": [{"type": "text", "text": pending["prompt"]}]}, self.listen_while_busy)
+                    pending["stopReason"] = turn.get("stopReason")
+                    self.save()
+                finally:
+                    client.close()
         if "answer" not in pending:
             pending["answer"] = self.read_reply()
             if not pending["answer"]:
                 del pending["answer"]
-                raise InboxError("waiting_for_confirmed_result")
+                raise InboxError(pending.get("diagnostic", "waiting_for_confirmed_result"))
             self.save()
         self.send_answer(item, pending["answer"], "cli")
 
@@ -288,7 +427,7 @@ class Inbox:
         if pending.get("dispatched"):
             self.handle(item)  # Includes work started before desktop-first routing was installed.
             return
-        route = self.primary.route(item)
+        route = self.primary.route(item, desktop=self.config["room"] == self.direct_room)
         if route["owner"] == "cli":
             try:
                 self.handle(item)
@@ -305,10 +444,7 @@ class Inbox:
     def poll(self, wait="8"):
         page = self.agent("listen", "--room", self.config["room"], "--after", str(self.state["cursor"]),
                           "--wait", wait)
-        link = page.get("connection", {})
-        require((link.get("id"), link.get("botId"), link.get("roomId"), page.get("roomId")) ==
-                (self.config["link"], self.config["bot"], self.direct_room, self.config["room"]),
-                "waiting_for_binding")
+        self.check_page(page)
         if page["paused"]:
             self.status("paused")
             if wait != "0":
