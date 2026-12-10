@@ -30,7 +30,9 @@ export class SkillLearning {
   const scheduled=job.trigger==='routine'&&job.routine?.mode!=='read-only';
   if(scheduled){
    if(job.routine?.botId!==source.botId)throw new KTeamError('skill_learning_source_changed',409);
-   await new Routines(this.upstream,this.store).recoverySource(job);
+   const routines=new Routines(this.upstream,this.store);
+   if(job.state==='delivered')routines.assertDeliveredSource(job);
+   else await routines.recoverySource(job);
   }else{
    if(job.trigger)throw new KTeamError('skill_learning_source_changed',409);
    const origin=(context?await context.message(source.originId):(await this.upstream.conversationMessage(source.roomId,source.originId)).message) as any;
@@ -56,12 +58,27 @@ export class SkillLearning {
   if(actual===undefined)return this.store.saveOperation({...op,status:op.action==='undo'?'undone':'not_saved',reconciledAt:Date.now()},op.revision);
   return {...op,status:'unknown'};
  }
- async propose(source:Source,value:unknown,assertCurrent:()=>Promise<void>){
-  await assertCurrent();await this.source(source);const method=await this.method(value),id='skill-learning:'+hash(JSON.stringify([source,method.name])),old=this.store.operation(id),intent=hash(method.raw);
-  if(old){if(old.intent!==intent)throw new KTeamError('skill_learning_conflict',409);return {ok:true,candidateId:id,status:old.status,reused:true};}
-  if(this.store.learningPendingCount(source.botId,source.roomId)>=20||this.store.learningRecords(source.botId,source.roomId).filter(op=>op.jobId===source.jobId).length>=2)throw new KTeamError('skill_learning_limit',409);
-  await assertCurrent();this.store.saveOperation({...source,id,status:'proposed',intent,method:{name:method.name,description:method.description,body:method.body},createdAt:Date.now()},0);
-  return {ok:true,candidateId:id,status:'proposed',reviewRequired:true,message:'已保存方法候选；原工作有可核实答复后，本人可在成员的学习候选页审阅保存。候选未安装、未授予权限。'};
+ async propose(source:Source,value:unknown,assertCurrent:()=>Promise<void>,reportExisting=false){
+  await assertCurrent();
+  const loaded=await this.source(source);
+  const method=await this.method(value),id='skill-learning:'+hash(JSON.stringify([source,method.name])),intent=hash(method.raw);
+  await assertCurrent();
+  return this.store.transaction(()=>{
+   const old=this.store.operation(id);
+   if(old){
+    const same=old.intent===intent;
+    if(!same&&!reportExisting)throw new KTeamError('skill_learning_conflict',409);
+    return {ok:true,candidateId:id,status:old.status,reused:true,...(same?{}:{
+     existingDraftKept:true,message:'同一次工作已有同名候选。保留原候选和现有状态，请报告该回执；修改走用户审阅入口。',
+    })};
+   }
+   if(reportExisting&&loaded.catalog.get(method.name))return {ok:true,status:'already_installed',reused:true,
+    message:'已有同名技能，未新建候选；使用已有技能或请用户审阅具体修订。'};
+   if(this.store.learningPendingCount(source.botId,source.roomId)>=20||this.store.learningRecords(source.botId,source.roomId).filter(op=>op.jobId===source.jobId).length>=2)
+    throw new KTeamError('skill_learning_limit',409);
+   this.store.saveOperation({...source,id,status:'proposed',intent,method:{name:method.name,description:method.description,body:method.body},createdAt:Date.now()},0);
+   return {ok:true,candidateId:id,status:'proposed',reviewRequired:true,message:'已保存方法候选；原工作有可核实答复后，本人可在成员的学习候选页审阅保存。候选未安装、未授予权限。'};
+  });
  }
  private async reviewMethods(source:Source,value:unknown,assertCurrent:()=>Promise<void>){
   const input=record(value);fields(input,['names']);
@@ -80,7 +97,7 @@ export class SkillLearning {
   await assertCurrent();
   return JSON.stringify({observedAt:new Date().toISOString(),candidates,installed});
  }
- tools(source:Source,assertCurrent:()=>Promise<void>){return [{permission:'safe',definition:{name:'propose_skill',description:'把本轮形成的可复用工作方法提出为待本人审阅的技能候选。只保存当前 Bot/会话的草稿，不安装、不改权限。仅保留方法与验收步骤，不含凭据或私人原文。原工作交付后本人可编辑、保存或忽略。',inputSchema:{type:'object',additionalProperties:false,required:['name','description','body'],properties:{name:{type:'string',pattern:'^[a-z][a-z0-9-]{2,63}$'},description:{type:'string',maxLength:256},body:{type:'string',maxLength:12000}}}},execute:async(value:unknown)=>JSON.stringify(await this.propose(source,value,assertCurrent))},{
+ tools(source:Source,assertCurrent:()=>Promise<void>){return [{permission:'safe',definition:{name:'propose_skill',description:'把本轮形成的可复用工作方法提出为待本人审阅的技能候选。只保存当前 Bot/会话的草稿，不安装、不改权限。仅保留方法与验收步骤，不含凭据或私人原文。原工作交付后本人可编辑、保存或忽略。',inputSchema:{type:'object',additionalProperties:false,required:['name','description','body'],properties:{name:{type:'string',pattern:'^[a-z][a-z0-9-]{2,63}$'},description:{type:'string',maxLength:256},body:{type:'string',maxLength:12000}}}},execute:async(value:unknown)=>JSON.stringify(await this.propose(source,value,assertCurrent,true))},{
   permission:'safe',
   definition:{name:'read_skill_candidates',description:'核对当前 Bot 在本会话的指定技能候选、可审阅状态和已有技能。回执是当前状态，不能证明历史时点的安装状态。提交同名候选前先查此回执。',inputSchema:{
    type:'object',additionalProperties:false,required:['names'],properties:{names:{type:'array',maxItems:8,items:{type:'string',pattern:'^[a-z][a-z0-9-]{2,63}$'}}},

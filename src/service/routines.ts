@@ -29,7 +29,7 @@ export class Routines {
   return job;
  }
  /** Validate a scheduler receipt, never interpret its run ID as a chat message. */
- async recoverySource(job:any){
+ private recordedRun(job:any){
   let source=job;const seen=new Set<string>();
   while(source?.trigger==='recovery'){
    if(seen.has(source.id)||seen.size>=32)throw new KTeamError('routine_scope_changed',409);seen.add(source.id);
@@ -40,7 +40,16 @@ export class Routines {
   const run=source?.trigger==='routine'?this.store.operation(source.originId):null;
   const expectedOrigin=source?.routine?.trial?run?.id:'routine-run:'+source?.routine?.id+':'+source?.routine?.scheduledAt;
   if(!run||!!run.trial!==!!source.routine?.trial||run.outcome!=='enqueued'||run.roomId!==job.roomId||run.jobId!==source.id||run.routineId!==source.routine?.id||run.scheduledAt!==source.routine.scheduledAt||run.mode!==source.routine?.mode||source.originId!==expectedOrigin)throw new KTeamError('routine_scope_changed',409);
+  return source;
+ }
+ async recoverySource(job:any){
+  const source=this.recordedRun(job);
   await this.guard(source);return structuredClone(source.routine);
+ }
+ assertDeliveredSource(job:any){
+  const source=this.recordedRun(job);
+  if(source.id!==job.id||job.state!=='delivered'||!job.routine?.admittedAt)
+   throw new KTeamError('routine_scope_changed',409);
  }
  async list(roomId:string){
   await this.scope(roomId);

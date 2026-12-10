@@ -47,6 +47,8 @@ if(scheduled||interactive){
  assert.equal(evidence.roomCounts.withMessages,2);
  assert.equal(evidence.messageCounts.included,2);
  assert.equal(evidence.messageCounts.truncated,0);
+ assert.equal(evidence.rooms.find((room:any)=>room.id===b.roomId).runtimeSnapshot.runtimeKind,'xiaok-hosted');
+ assert.equal(evidence.rooms.find((room:any)=>room.id===b.roomId).runtimeSnapshot.enabledRoutineCount,0);
  assert.ok(evidence.rooms.some((room:any)=>room.id===reviewGroup&&room.messages.some((message:any)=>message.text.includes('接收回执'))));
  assert.deepEqual(input.tools?.map(tool=>tool.definition.name),['propose_skill','read_skill_candidates']);
 }
@@ -57,10 +59,14 @@ assert.equal(proposal.status,'proposed');
 const retry=JSON.parse(await tool.execute(method,{}));
 assert.equal(retry.reused,true);
 assert.equal(retry.candidateId,proposal.candidateId);
+const revised=JSON.parse(await tool.execute({...method,body:'工具重试改写了正文。'},{}));
+assert.equal(revised.existingDraftKept,true);
+assert.equal(revised.candidateId,proposal.candidateId);
 const lookup=input.tools?.find(tool=>tool.definition.name==='read_skill_candidates');
 assert.ok(lookup);
 const read=JSON.parse(await lookup.execute({names:[method.name]},{}));
 assert.equal(read.candidates[0].status,'proposed');
+assert.equal(read.candidates[0].body,method.body);
 assert.equal(read.candidates[0].canSave,false);
 assert.deepEqual(read.installed,[]);
 assert.ok(Number.isFinite(Date.parse(read.observedAt)));
@@ -96,6 +102,11 @@ test('scheduled review delivers a skill candidate that only an explicit review s
   assert.match(claimed.body!,/新技能候选待审阅/);
   assert.equal((await notifications.locate({id:claimed.id})).navigation.roomId,f.a.roomId);
   assert.equal((await notifications.pending()).items.length,0);
+  const routines=new Routines(f.upstream,f.store);
+  const [routine]=(await routines.list(f.a.roomId)).items;
+  assert.ok(routine);
+  await routines.pause({id:routine.id,roomId:f.a.roomId,expectedRevision:routine.revision});
+  assert.equal((await read()).canSave,true);
   const input=saveInput(f,item,{destination:'shared'});
   await f.learning.save(input);
   assert.equal((await f.learning.save(input)).reused,true);
