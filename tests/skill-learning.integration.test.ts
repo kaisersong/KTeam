@@ -19,12 +19,14 @@ import {startHost} from '../src/service/server.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 const models={catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({model:'fixture',fingerprint:'fixture'})},method={name:'review-method',description:'合成资料核对方法',body:'先核对原始来源，再列出缺口与待确认项。以实际证据判断交付。'};
-async function setup(hold=false,scheduled=false){const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=config;process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const store=new TeamStore(root),coordinator=new TeamCoordinator(f.upstream,store,1,models);let automation:TeamAutomation|undefined,release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);try{const a=await coordinator.createMember({name:'方法员',modelId:'fixture',requestId:'learning-a'},{requestSource:'user'}),b=await coordinator.createMember({name:'另一成员',modelId:'fixture',requestId:'learning-b'},{requestSource:'user'});await saveBotProfile(f.upstream,store,{botId:a.bot.id,expectedRevision:0,description:'核对合成资料',instructions:'使用虚构内容',workspace,participation:'auto',followup:false});const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_99999999999999999999999999999999',room_id:a.roomId,thread_id:'learning',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'请核对合成材料并提出可复用的方法候选。'});let jobId='learning-root',originId=String(origin.messageId),reviewGroup:string|undefined;
-if(scheduled){
+async function setup(hold=false,scheduled=false,interactive=false){const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=config;process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const store=new TeamStore(root),coordinator=new TeamCoordinator(f.upstream,store,1,models);let automation:TeamAutomation|undefined,release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);try{const a=await coordinator.createMember({name:'方法员',modelId:'fixture',requestId:'learning-a'},{requestSource:'user'}),b=await coordinator.createMember({name:'另一成员',modelId:'fixture',requestId:'learning-b'},{requestSource:'user'});await saveBotProfile(f.upstream,store,{botId:a.bot.id,expectedRevision:0,description:'核对合成资料',instructions:'使用虚构内容',workspace,participation:'auto',followup:false});if(interactive)await new BotCapabilities(f.upstream,store).validateCommand(a.roomId,'/复盘 查找重复催办');const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_99999999999999999999999999999999',room_id:a.roomId,thread_id:'learning',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:interactive?'/复盘 查找重复催办':'请核对合成材料并提出可复用的方法候选。'});let jobId='learning-root',originId=String(origin.messageId),reviewGroup:string|undefined;
+if(scheduled||interactive){
  reviewGroup=(await coordinator.createGroup({title:'合成协作群',memberAgentIds:[b.bot.id],requestId:'learning-review-group'},{requestSource:'user'})).room.roomId;
  for(const [index,roomId] of [b.roomId,reviewGroup].entries()){
   await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+String(index+1).repeat(32),room_id:roomId,thread_id:'learning-review',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'合成记录：重复催办，缺少接收回执。'});
  }
+}
+if(scheduled){
  const now=Date.now(),at=now+1000;
  let clock=now;
  const routines=new Routines(f.upstream,store,()=>clock);
@@ -37,8 +39,9 @@ if(scheduled){
  jobId=job.id;
  originId=job.originId;
 }else store.enqueue(jobId,a.roomId,originId);let proposal:any,calls=0;automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;
-if(scheduled){
- const evidence=JSON.parse(input.prompt).evidence;
+if(scheduled||interactive){
+ const {evidence,request}=JSON.parse(input.prompt);
+ if(interactive)assert.equal(request,'查找重复催办');
  assert.ok(evidence.rooms.some((room:any)=>room.id===b.roomId&&room.messages.some((message:any)=>message.text.includes('重复催办'))));
  assert.ok(evidence.rooms.some((room:any)=>room.id===reviewGroup&&room.messages.some((message:any)=>message.text.includes('接收回执'))));
  assert.deepEqual(input.tools?.map(tool=>tool.definition.name),['propose_skill']);
@@ -89,5 +92,19 @@ test('scheduled review delivers a skill candidate that only an explicit review s
   await f.learning.undo(undoInput(f,await read()));
   assert.equal(existsSync(target),false);
   assert.ok(!(await capabilities.view(f.b.bot.id,f.b.roomId)).skills.some((skill:any)=>skill.name==='review-method'));
+ }finally{await f.end();}
+});
+
+test('a custom built-in Bot can run a one-off cross-conversation review from its owner private chat',async()=>{
+ const f=await setup(false,false,true);
+ try{
+  const [item]=(await f.learning.list(f.a.bot.id,f.a.roomId)).items;
+  assert.ok(item);
+  assert.equal(item.canSave,true);
+  assert.equal(item.source?.originMessageId,f.source.originId);
+  for(const roomId of [f.b.roomId,f.reviewGroup!]){
+   const messages=(await f.upstream.messages(roomId,0,20)).messages as any[];
+   assert.ok(messages.every(message=>message.sender.logicalAgentId!==f.a.bot.id));
+  }
  }finally{await f.end();}
 });

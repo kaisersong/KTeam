@@ -1,4 +1,4 @@
-import {parseSkillCommand,skillCommandNeedsList} from '../protocol/skill-command.js';
+import {parseConversationReviewCommand,parseSkillCommand,skillCommandNeedsList} from '../protocol/skill-command.js';
 import {KTeamError,fields,record,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
@@ -19,6 +19,14 @@ export class BotCapabilities {
  constructor(private upstream:Upstreams,private store:TeamStore){}
 
  async validateCommand(roomId:string,message:string){
+  if(parseConversationReviewCommand(message)!==undefined){
+   if(this.store.settings(roomId)?.kind!=='direct')throw new KTeamError('routine_review_private_required',403);
+   const {members}=await this.upstream.membership(roomId);
+   const bots=(members as any[]).filter(member=>member.status==='active'&&member.subject?.kind==='agent');
+   if(bots.length!==1||this.store.binding(bots[0].subject.logicalAgentId)?.kind!=='xiaok-hosted')
+    throw new KTeamError('routine_bot_unavailable',403);
+   return;
+  }
   const command=parseSkillCommand(message),listing=skillCommandNeedsList(message);if(!command&&!listing)return;
   const kind=this.store.settings(roomId)?.kind;if(kind!=='assistant'&&kind!=='direct')throw new KTeamError('skill_command_private_only',409);
   if(listing)throw new KTeamError('skill_command_choose',409);
