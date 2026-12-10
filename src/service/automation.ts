@@ -981,7 +981,7 @@ export class TeamAutomation {
    this.invalidateHandoffChildren(job.id);
    job.failure=await captureExecutionFailure(error,job,executionSignal);if(signal.aborted&&!['harness_runtime_close_failed','native_stop_unconfirmed'].includes(job.failure.code))job.failure.code='team_stopped';
    if(job.task){try{await this.stopTask(job.roomId,job.task,'本次工作已停止，等待核对或重新分派');}catch{job.stopResultUnknown=true;}}
-   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
+   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','native_stop_unconfirmed','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
    if(job.failure.code==='team_budget_exhausted')job.stopCause='budget';
