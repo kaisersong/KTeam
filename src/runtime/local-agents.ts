@@ -42,7 +42,32 @@ export function localAgentExecutable(installation:Pick<LocalInstallation,'id'|'p
 }
 
 export async function inspectLocalAgent(id:LocalAgentId,signal=AbortSignal.timeout(15000)):Promise<LocalInstallation>{if(!isLocalAgent(id))throw new KTeamError('native_unknown_agent');const spec=LOCAL_AGENTS.find(a=>a.id===id)!,found=findLocalAgent(id);const result=await runLocal(localAgentExecutable({id,...found}),['--version'],{cwd:homedir(),env:nativeEnvironment(id),signal,timeoutMs:10000});if(result.code!==0)throw new KTeamError('native_version_failed',503);const version=(result.stdout||result.stderr).trim().split('\n')[0]!.replace(/\x1b\[[0-9;]*m/g,'').slice(0,160);if(!version)throw new KTeamError('native_version_failed',503);const stat=statSync(found.target),entryHash=await binaryHash(found.target),configs=localAgentConfigPaths(id).map(path=>{try{return {path,hash:createHash('sha256').update(readFileSync(path)).digest('hex')};}catch{return {path,hash:null};}});localAgentExecutable({id,...found});return {id,label:spec.label,...found,version,fingerprint:digest({id,path:found.path,target:found.target,size:stat.size,entryHash,version,configs}),machine:hostname()};}
-export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string}={}){
+// Grok's native X search is supplied with the default toolset. Using --tools
+// drops X search on the local CLI route, so remove the local tools and verify the resulting inventory.
+const grokRoutineDeniedTools=[
+ 'run_terminal_cmd','read_file','search_replace','list_dir','grep','kill_task','todo_write','get_task_output',
+ 'scheduler_create','scheduler_delete','scheduler_list','monitor','search_tool','use_tool','workflow',
+ 'enter_plan_mode','exit_plan_mode','ask_user_question','send_feedback','web_fetch',
+ 'image_gen','image_edit','image_to_video','reference_to_video','write','task','update_goal',
+];
+export function grokRoutineToolset() {
+ let observed=false;
+ return {
+  onLine(line:string) {
+   let frame:any;
+   try{frame=JSON.parse(line);}catch{return;}
+   if(frame?.type==='available_commands'){
+    if(!Array.isArray(frame.tools)||frame.tools.some((name:unknown)=>name!=='web_search'))
+     throw new KTeamError('routine_native_tools_unverified',409);
+    observed=true;
+   }
+   if(frame?.type==='tool_call'&&(!observed||!['X search:','Web search:'].includes(frame.toolName)))
+    throw new KTeamError('routine_native_tools_unverified',409);
+  },
+  assertObserved(){if(!observed)throw new KTeamError('routine_native_tools_unverified',409);},
+ };
+}
+export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string;publicSearch?:boolean}={}){
  const {sessionId,readonly,probe}=options;
  if(id==='codebuddy')return codeBuddyArgs(options);
  if(id==='codex'){
@@ -57,6 +82,9 @@ export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:stri
   ...(sessionId?['--conversation',sessionId]:[])];
  if(id==='grok'){
   if(!options.promptFile)throw new KTeamError('native_prompt_missing',500);
+  if(options.publicSearch)return ['--output-format','streaming-json','--prompt-file',options.promptFile,
+   '--no-memory','--no-subagents','--permission-mode','plan','--sandbox','read-only',
+   '--disallowed-tools',grokRoutineDeniedTools.join(','),'--deny','Bash,Edit,Write,Read,Grep,WebFetch,MCPTool'];
   const restricted=readonly||probe;
   return ['--output-format','streaming-json','--prompt-file',options.promptFile,'--no-memory',
    '--permission-mode',restricted?'plan':'dontAsk','--sandbox',restricted?'read-only':'workspace',

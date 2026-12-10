@@ -4,7 +4,7 @@ import {AssistantWatches} from './assistant-watch';
 import {AssistantWatchPrompts} from './assistant-watch-prompts';
 import type {WatchPrompt,WatchProposal} from '../../../src/protocol/assistant-watch';
 import {Check,ChevronRight,Reply} from 'lucide-react';
-import {dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
+import {dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
 import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../../../src/protocol/assistant-daily';
 
 const slots=['morning','midday','evening'] as const;
@@ -42,7 +42,7 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
  const [loadError,setLoadError]=useState('');
  const [choiceError,setChoiceError]=useState('');
  const [showChoices,setShowChoices]=useState(false);
- const [choosing,setChoosing]=useState<DailyPreset|'sources'>();
+ const [choosing,setChoosing]=useState<DailyPresetSelection['preset']>();
  const request=useRef(0);
  const load=useCallback(async()=>{
   const id=++request.current;
@@ -57,7 +57,7 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   return ()=>{clearInterval(timer);request.current++;};
  },[load]);
  if(!data)return loadError?<p className="settings-error" role="alert">{loadError}</p>:null;
- const choose=async(preset:DailyPreset|'sources')=>{
+ const choose=async(preset:DailyPresetSelection['preset'])=>{
   if(choosing)return;
   setChoosing(preset);setChoiceError('');
   try{
@@ -105,6 +105,7 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   {!data.config.sources.length&&<span>当前未设置读取来源。</span>}
   {choiceError&&<p role="alert">{choiceError}</p>}
   {data.next&&<span>下次{slotLabel[data.next.slot]} {format(data.next.next,data.config.timeZone)}</span>}
+  {data.config.schedule.evening&&<button type="button" className="secondary" disabled={Boolean(choosing)} onClick={()=>void choose(data.config?.earlyMeetingBefore?'stop-early-meetings':'early-meetings')}>{data.config.earlyMeetingBefore?'关闭次日早会提醒':'开启次日 10:00 前会议提醒'}</button>}
   <button className="secondary" onClick={()=>setShowChoices(true)}>更换简报安排</button>
   <button className="secondary" onClick={onPlan}>在对话中调整</button>
  </div></>;
@@ -128,6 +129,8 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
   {previous&&<p>当前 · {describePlan(previous)}</p>}
   <p>确认后 · {describePlan(draft.config)}</p>
   <p>{draft.config.timeZone} · 周{draft.config.weekdays.join('、')}</p>
+  {draft.config.earlyMeetingBefore&&draft.config.schedule.evening&&<p>每天 {draft.config.schedule.evening} 检查次日 {draft.config.earlyMeetingBefore} 前的会议。</p>}
+  {!draft.config.earlyMeetingBefore&&previous?.earlyMeetingBefore&&<p>关闭次日早会提醒。</p>}
   {draft.config.middayUrgentOnly&&<p>午报只显示紧急事项</p>}
   {draft.change.skipToday&&<p>今日跳过{slotLabel[draft.change.skipToday]}</p>}
   {draft.change.sourceKinds?.length!==undefined&&draft.change.sourceKinds.length>0&&<p>待选择来源 · {draft.change.sourceKinds.map(kind=>kindLabel[kind]).join('、')}</p>}

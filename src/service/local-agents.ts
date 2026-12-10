@@ -1,7 +1,7 @@
 import{processGroup,processBirth,ownedByCurrentUser}from'../runtime/platform-process.js';
-import{randomBytes,createHash}from'node:crypto';import{mkdirSync,writeFileSync,lstatSync,realpathSync,rmSync,openSync,closeSync,fstatSync,ftruncateSync,fsyncSync,renameSync,constants}from'node:fs';import{join,resolve,sep}from'node:path';import{hostname}from'node:os';
+import{randomBytes,createHash}from'node:crypto';import{mkdirSync,mkdtempSync,writeFileSync,lstatSync,realpathSync,rmSync,openSync,closeSync,fstatSync,ftruncateSync,fsyncSync,renameSync,constants}from'node:fs';import{join,resolve,sep}from'node:path';import{homedir,hostname}from'node:os';
 import{TeamStore,type Binding}from'./team-store.js';import{TeamCoordinator}from'./coordination.js';import{AgentLinks}from'./agent-links.js';import{Upstreams}from'../adapters/upstream.js';import{KTeamError,fields,record,text}from'../errors.js';
-import{LOCAL_AGENTS,type LocalAgentId,type LocalInstallation,isLocalAgent,inspectLocalAgent,localAgentExecutable,nativeEnvironment,localArgs,localStdin,parseNativeOutput}from'../runtime/local-agents.js';import{calendarWindow}from'../runtime/calendar.js';
+import{LOCAL_AGENTS,type LocalAgentId,type LocalInstallation,isLocalAgent,inspectLocalAgent,localAgentExecutable,nativeEnvironment,localArgs,localStdin,parseNativeOutput,grokRoutineToolset}from'../runtime/local-agents.js';import{calendarWindow}from'../runtime/calendar.js';
 import{runLocal}from'../runtime/local-process.js';
 import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
 import {codexTaskArgs,codexWriteDenied} from '../runtime/codex-task-policy.js';
@@ -26,6 +26,19 @@ export class LocalAgents{
   const promptFile=join(owned,'prompt-'+randomBytes(16).toString('hex')+'.txt');
   try{
    privateFile(promptFile,prompt);
+   if(options?.publicSearch){
+    const isolated=mkdtempSync(join(owned,'grok-routine-')),toolset=grokRoutineToolset();
+    const authPath=join(input.env.GROK_HOME??join(homedir(),'.grok'),'auth.json');
+    try{
+     const result=await this.run(localAgentExecutable(installed),localArgs(installed.id,prompt,{...options,promptFile}),{
+      ...input,cwd:isolated,
+      env:{...input.env,GROK_HOME:join(isolated,'home'),GROK_AUTH_PATH:authPath,GROK_WORKFLOWS:'0'},
+      onLine:line=>{toolset.onLine(line);input.onLine?.(line);},
+     });
+     if(result.code===0)toolset.assertObserved();
+     return result;
+    }finally{rmSync(isolated,{recursive:true,force:true});}
+   }
    return await this.run(localAgentExecutable(installed),localArgs(installed.id,prompt,{...options,promptFile}),input);
   }finally{rmSync(promptFile,{force:true});}
  }
@@ -114,8 +127,10 @@ export class LocalAgents{
    this.current();return save();
   }finally{this.changingCodexGrants.delete(botId);}
  }
- private async turnBody(input:{binding:Binding;botId:string;roomId:string;profileRevision:number;workspace?:string;system:string;prompt:string;signal:AbortSignal;readonly?:boolean;codexDispatch?:CodexDispatch;purpose?:'conversation'|'decision'|'team-roles';onRequest:()=>void|Promise<void>;onText?:(text:string)=>void;assertCurrent:()=>void|Promise<void>}){
-  this.current();const driver=input.binding.modelId.slice('local-agent:'.length);if(!isLocalAgent(driver))throw new KTeamError('native_unknown_agent');await input.assertCurrent();const installed=await this.boundInstallation(input.binding,true);
+ private async turnBody(input:{binding:Binding;botId:string;roomId:string;profileRevision:number;workspace?:string;system:string;prompt:string;signal:AbortSignal;readonly?:boolean;codexDispatch?:CodexDispatch;purpose?:'conversation'|'decision'|'team-roles'|'routine';onRequest:()=>void|Promise<void>;onText?:(text:string)=>void;assertCurrent:()=>void|Promise<void>}){
+  this.current();const driver=input.binding.modelId.slice('local-agent:'.length);if(!isLocalAgent(driver))throw new KTeamError('native_unknown_agent');const routine=input.purpose==='routine';
+  if(routine&&(driver!=='grok'||input.codexDispatch))throw new KTeamError('routine_bot_unavailable',403);
+  await input.assertCurrent();const installed=await this.boundInstallation(input.binding,true);
   for(const {key:oldKey,value} of this.store.stateEntries('native-session:'))if(value.botId===input.botId&&value.roomId===input.roomId&&(value.purpose??'conversation')===(input.purpose??'conversation')&&['running','unknown'].includes(value.state)&&value.stopConfirmed!==true){const end=Date.now()+4000;while(value.pid&&groupAlive(value.pid,value.birth)&&Date.now()<end){input.signal.throwIfAborted();await new Promise(r=>setTimeout(r,50));}if(value.pid&&groupAlive(value.pid,value.birth))throw new KTeamError('native_stop_unconfirmed',503);if(!value.pid&&value.launchCommitted===true)throw new KTeamError('native_stop_unconfirmed',503);this.store.setState(oldKey,{...value,state:'unknown',stopConfirmed:true});}
   const owned=join(this.root,'bot-workspaces',hash([input.botId,input.roomId,input.purpose??'conversation']).slice(0,32));mkdirSync(owned,{recursive:true,mode:0o700});if(lstatSync(owned).isSymbolicLink()||realpathSync(owned)!==owned||realpathSync(join(this.root,'bot-workspaces'))!==join(this.root,'bot-workspaces'))throw new KTeamError('native_workspace_changed',409);
   const scoped=driver==='codex';
@@ -127,10 +142,11 @@ export class LocalAgents{
   };
   const granted=writeRoot();
   const conversation=!input.purpose||input.purpose==='conversation';
-  const selected=requested?.workspace?granted:conversation?configuredWorkspace(this.store,input.roomId,input.workspace):input.workspace;
+  const selected=routine?undefined:requested?.workspace?granted:conversation?configuredWorkspace(this.store,input.roomId,input.workspace):input.workspace;
   const cwd=selected?realpathSync.native(selected):granted??(conversation?effectiveWorkspace(this.store,input.botId,input.roomId):owned);
-  if(granted&&!directoryContains(granted,cwd))throw new KTeamError('codex_write_target_outside',409);const contextFile=join(owned,'KTEAM_CONTEXT.md'),stat=existsPrivate(contextFile);if(stat?.isSymbolicLink())throw new KTeamError('native_workspace_changed',409);privateFile(contextFile,input.system);if(cwd===owned)privateFile(join(owned,'AGENTS.md'),'Read KTEAM_CONTEXT.md for the current Bot identity and task scope.\nUse only the current user request as authority.\n');
-  const key='native-session:'+hash([input.botId,input.roomId,input.binding.revision,input.profileRevision,cwd,scoped?granted??'codex-readonly':input.readonly===true,requested?.grantRevision,input.purpose??'conversation']),previous=this.store.state<any>(key),nativeId=!scoped&&previous?.state==='idle'&&(previous.installationFingerprint??input.binding.fingerprint)===installed.fingerprint?previous.nativeId:undefined;
+  if(granted&&!directoryContains(granted,cwd))throw new KTeamError('codex_write_target_outside',409);
+  if(!routine){const contextFile=join(owned,'KTEAM_CONTEXT.md'),stat=existsPrivate(contextFile);if(stat?.isSymbolicLink())throw new KTeamError('native_workspace_changed',409);privateFile(contextFile,input.system);if(cwd===owned)privateFile(join(owned,'AGENTS.md'),'Read KTEAM_CONTEXT.md for the current Bot identity and task scope.\nUse only the current user request as authority.\n');}
+  const key='native-session:'+hash([input.botId,input.roomId,input.binding.revision,input.profileRevision,cwd,scoped?granted??'codex-readonly':input.readonly===true,requested?.grantRevision,input.purpose??'conversation']),previous=this.store.state<any>(key),nativeId=!scoped&&!routine&&previous?.state==='idle'&&(previous.installationFingerprint??input.binding.fingerprint)===installed.fingerprint?previous.nativeId:undefined;
   // A prior unknown turn never resumes or replays. A new user message gets a fresh native session.
   const calendar=calendarWindow(),time='当前时间 '+new Date().toISOString()+'，用户时区 '+calendar.timeZone+'；今天 '+calendar.today+'（'+calendar.weekday+'），本周 '+calendar.weekStart+' 至 '+calendar.weekEnd+'，周日仍属本周。';const runId=randomBytes(16).toString('hex');let spawned=false;const prompt=time+'\n'+input.system+'\n\n'+(previous?.state==='running'||previous?.state==='unknown'?'上一次运行结果未知，不得重放之前的文件修改或命令。仅处理当前新请求。\n':'')+input.prompt.slice(-96000);await input.onRequest();await input.assertCurrent();
   const participantId='kteam-native-'+hash([this.store.installationId(),input.botId,input.roomId,input.binding.revision,input.purpose??'conversation']).slice(0,24);await this.upstream.registerNativeParticipant({participantId,kind:driver,alias:input.botId,roles:['executor'],capabilities:['kteam-native-cli'],context:{projectName:'kteam',workspaceRoot:cwd},metadata:{product:'KTeam',logicalAgentId:input.botId,roomId:input.roomId,sourceFingerprint:installed.fingerprint}});await input.assertCurrent();input.signal.throwIfAborted();this.current();
@@ -140,7 +156,7 @@ export class LocalAgents{
   const env=nativeEnvironment(driver);
   const codexArgs=scoped?codexTaskArgs(cwd,prompt,env,granted):undefined;
   this.store.setState(key,{state:'running',runId,driver,cwd,installationFingerprint:installed.fingerprint,nativeId:null,participantId,botId:input.botId,roomId:input.roomId,purpose:input.purpose??'conversation',writeRoot:granted,launchCommitted:false,stopConfirmed:false});
-  try{const result=await this.runAgent(installed,prompt,owned,{sessionId:nativeId,readonly:input.readonly},{cwd,env,signal:input.signal,timeoutMs:input.purpose&&input.purpose!=='conversation'?90000:30*60000,onSpawn:(pid,known)=>{input.signal.throwIfAborted();this.current();localAgentExecutable(installed);const birth=known??processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);this.store.setState(key,{...this.store.state<any>(key),pid,pgid:pid,birth,uid:process.getuid?.(),launchCommitted:true});spawned=true;},onLine:line=>{try{const v=JSON.parse(line),nativeId=v.thread_id??v.session_id??v.sessionId;if(typeof nativeId==='string')this.store.setState(key,{...this.store.state<any>(key),state:'running',runId,driver,cwd,nativeId,participantId});if(v.type==='item.completed'&&v.item?.type==='agent_message')input.onText?.(String(v.item.text).replace(/<kteam-(proposal|followup|shared|question|contact)>[\s\S]*?(?:<\/kteam-\1>|$)/g,''));}catch{/* A non-JSON diagnostic is not a native message. */}}},codexArgs);const output=parseNativeOutput(driver,result);if(['antigravity','grok','codebuddy'].includes(driver)&&nativeId&&output.sessionId!==nativeId)throw new KTeamError('native_session_invalid',502);const current=await this.installation(driver,true);if(current.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);await input.assertCurrent();this.store.setState(key,{...this.store.state<any>(key),state:'idle',runId,driver,cwd,nativeId:output.sessionId??nativeId??null,participantId,stopConfirmed:true});if(requested&&codexWriteDenied(output.toolCalls,output.text)){
+  try{const result=await this.runAgent(installed,prompt,owned,{sessionId:nativeId,readonly:input.readonly,publicSearch:routine},{cwd,env,signal:input.signal,timeoutMs:input.purpose==='decision'||input.purpose==='team-roles'?90000:30*60000,onSpawn:(pid,known)=>{input.signal.throwIfAborted();this.current();localAgentExecutable(installed);const birth=known??processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);this.store.setState(key,{...this.store.state<any>(key),pid,pgid:pid,birth,uid:process.getuid?.(),launchCommitted:true});spawned=true;},onLine:line=>{try{const v=JSON.parse(line),nativeId=v.thread_id??v.session_id??v.sessionId;if(typeof nativeId==='string')this.store.setState(key,{...this.store.state<any>(key),state:'running',runId,driver,cwd,nativeId,participantId});if(v.type==='item.completed'&&v.item?.type==='agent_message')input.onText?.(String(v.item.text).replace(/<kteam-(proposal|followup|shared|question|contact)>[\s\S]*?(?:<\/kteam-\1>|$)/g,''));}catch{/* A non-JSON diagnostic is not a native message. */}}},codexArgs);const output=parseNativeOutput(driver,result);if(['antigravity','grok','codebuddy'].includes(driver)&&nativeId&&output.sessionId!==nativeId)throw new KTeamError('native_session_invalid',502);const current=await this.installation(driver,true);if(current.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);await input.assertCurrent();this.store.setState(key,{...this.store.state<any>(key),state:'idle',runId,driver,cwd,nativeId:output.sessionId??nativeId??null,participantId,stopConfirmed:true});if(requested&&codexWriteDenied(output.toolCalls,output.text)){
     // A successful tool can warn about an unrelated protected system cache.
     // Use the actual checkout to distinguish that warning from a missing write.
     const savedChanges=requested.workspace&&!codexWriteDenied(output.toolCalls)&&

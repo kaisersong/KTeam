@@ -4,6 +4,7 @@ import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {profile} from './bot-profile.js';
 import {routineSchedule,routineTimeZone,nextRoutineAt,validTime,type RoutineSchedule} from '../protocol/routine-schedule.js';
+import {routineExecutionMode} from '../protocol/routine-execution.js';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const activeStates=['queued','held','routing','running','waiting','stopping','paused'];
@@ -18,7 +19,7 @@ export class Routines {
   if(!botId)return {settings,membership};
   const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId&&!bot.archivedAt),binding=this.store.binding(botId);
   if(this.store.state('source-changing:'+botId))throw new KTeamError('source_change_pending',409);
-  if(!bot||!members.some(member=>member.status==='active'&&member.subject?.logicalAgentId===botId)||binding?.kind!=='xiaok-hosted')throw new KTeamError('routine_bot_unavailable',403);
+  if(!bot||!members.some(member=>member.status==='active'&&member.subject?.logicalAgentId===botId)||!binding||!routineExecutionMode(binding))throw new KTeamError('routine_bot_unavailable',403);
   return {settings,membership,bot,binding,captured:{settingsRevision:settings.revision,roomRevision:(membership.room as any).revision,profileRevision:profile(bot).revision,bindingRevision:binding.revision,bindingModelId:binding.modelId,bindingFingerprint:binding.fingerprint}};
  }
  private projection(row:any){return {id:row.id,roomId:row.roomId,botId:row.botId,name:row.name,prompt:row.prompt,schedule:row.schedule,timeZone:row.timeZone,maxRuns:row.maxRuns,endAt:row.endAt??null,overlap:'skip',enabled:row.enabled,revision:row.revision,nextAt:row.nextAt??null,runCount:row.runCount,reason:row.reason??null,lastError:row.lastError??null,retryAt:row.retryAt??null,deleted:!!row.deletedAt};}
@@ -113,7 +114,7 @@ export class Routines {
  assertJob(job:any,bot?:any){
   if(!routineWork(job))return;
   const row=this.store.operation(job.routine?.id),binding=this.store.binding(row?.botId),settings=this.store.settings(job.roomId);
-  if(!row||!row.enabled&&!job.routine?.trial||row.deletedAt||row.roomId!==job.roomId||row.botId!==job.routine.botId||row.configVersion!==job.routine.configVersion||!settings||settings.paused||settings.quiet||settings.revision!==row.captured.settingsRevision||binding?.kind!=='xiaok-hosted'||binding.revision!==row.captured.bindingRevision||binding.modelId!==row.captured.bindingModelId||binding.fingerprint!==row.captured.bindingFingerprint)throw new KTeamError('routine_scope_changed',409);
+  if(!row||!row.enabled&&!job.routine?.trial||row.deletedAt||row.roomId!==job.roomId||row.botId!==job.routine.botId||row.configVersion!==job.routine.configVersion||!settings||settings.paused||settings.quiet||settings.revision!==row.captured.settingsRevision||!binding||!routineExecutionMode(binding)||binding.revision!==row.captured.bindingRevision||binding.modelId!==row.captured.bindingModelId||binding.fingerprint!==row.captured.bindingFingerprint)throw new KTeamError('routine_scope_changed',409);
   const execution=job.executionScope?.binding;
   if(execution&&(execution.revision!==binding.revision||execution.modelId!==binding.modelId||execution.fingerprint!==binding.fingerprint))throw new KTeamError('routine_scope_changed',409);
   if(this.store.state('source-changing:'+row.botId))throw new KTeamError('source_change_pending',409);

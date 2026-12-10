@@ -255,3 +255,44 @@ test('selected native CLI asks in its Bot private chat and carries the actual us
   const job=f.store.jobs(roomId)[0];assert.equal(job.state,'delivered',JSON.stringify(job));const messages=(await f.upstream.messages(roomId,0,100)).messages;assert.ok(messages.some((m:any)=>m.text==='SYNTHETIC_PRIVATE_RELAY_CONTINUED'));assert.equal(f.calls.at(-1).args.includes('native_fixture_session_123'),false);assert.ok(f.calls.at(-1).args.includes('--ephemeral'));assert.ok(f.calls.at(-1).args.some((arg:string)=>arg.includes('本轮变更')));assert.equal(job.calls,2);
  }finally{await automation?.close();await f.close();}
 });
+
+test('a Grok routine uses an isolated search turn and never replays an unverified run',async()=>{
+ const f=await setup();let now=Date.now(),automation:TeamAutomation|undefined;
+ try{
+  await ready(f,'grok');
+  const member=await f.local.create({name:'公开资料检索',driver:'grok',requestId:'native-routine-grok'},f.c);
+  await ready(f);
+  const other=await f.local.create({name:'其他本机成员',driver:'codex',requestId:'native-routine-other'},f.c);
+  automation=new TeamAutomation(f.upstream,f.store,1,async()=>{throw Error('expected local execution');},f.c,f.local,undefined,undefined,undefined,undefined,()=>now);
+  const input={roomId:member.roomId,botId:member.bot.id,name:'每日公开资料',prompt:'找一条公开资料并附原帖链接。',
+   schedule:{kind:'interval',startAt:now+60000,minutes:15},timeZone:'Asia/Shanghai',
+   maxRuns:4,endAt:null,enabled:true,expectedRevision:0,requestId:'save-native-routine',overlap:'skip'};
+  await assert.rejects(automation.routines.save({...input,botId:other.bot.id}),/routine_bot_unavailable/);
+  await assert.rejects(automation.routines.save({...input,botId:other.bot.id,roomId:other.roomId}),/routine_bot_unavailable/);
+  const saved=await automation.routines.save(input);
+  assert.equal((await automation.routines.save(input)).reused,true);
+  now=saved.routine.nextAt+1;
+  await automation.tick();
+  assert.equal(f.store.jobs(member.roomId)[0]?.state,'delivered',JSON.stringify(f.store.jobs(member.roomId)[0]?.failure));
+  await automation.tick();
+  assert.equal(f.store.jobs(member.roomId).length,1);
+  const routineCall=f.calls.at(-1);
+  assert.ok(routineCall.args.includes('read-only'));
+  assert.ok(routineCall.args.includes('--disallowed-tools'));
+  assert.equal(routineCall.args.includes('--resume'),false);
+  assert.match(routineCall.cwd,/grok-routine-/);
+  assert.equal(existsSync(routineCall.cwd),false);
+
+  f.setMode('grok-unexpected-tools');
+  now=f.store.operation(saved.routine.id).nextAt+1;
+  await automation.tick();
+  const failure=f.store.jobs(member.roomId)[0];
+  assert.equal(failure.state,'unknown',JSON.stringify(failure.failure));
+  assert.equal(failure.results?.length??0,0);
+  now=f.store.operation(saved.routine.id).nextAt+1;
+  await automation.tick();
+  assert.equal(f.store.operation(saved.routine.id).reason,'routine_result_needs_review');
+  assert.equal(f.store.jobs(member.roomId).length,2);
+  assert.equal((await f.upstream.messages(member.roomId,0,100)).messages.filter((message:any)=>message.text==='SYNTHETIC_NATIVE_REPLY').length,1);
+ }finally{await automation?.close();await f.close();}
+});

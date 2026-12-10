@@ -16,6 +16,10 @@ export const isDailyCalendar=(source:DailySource)=>source.kind==='yzj-calendar'|
 export const isDailyDirectChats=(source:DailySource)=>isDailyMessage(source)&&source.id===recentDirectChatsId;
 export const isDailyRecentChats=(source:DailySource)=>isYzjRecentGroups(source)||isDailyDirectChats(source)||source.kind==='enterprise-message';
 export type DailySlot = typeof dailySlots[number];
+export type DailyRoutineSummary = {
+  slots:{id:DailySlot|'early-meetings';label:string;time:string;weekdays:number[];timeZone:string;paused:boolean}[];
+  pendingConfirmation:boolean;
+};
 export type DailySourceKind = typeof dailyKinds[number];
 
 export interface DailySource {
@@ -31,6 +35,7 @@ export interface DailyConfiguration {
  timeZone:string;
  weekdays:number[];
  schedule:Record<DailySlot,string|null>;
+ earlyMeetingBefore?:string|null;
  middayUrgentOnly:boolean;
  paused:boolean;
  sources:DailySource[];
@@ -38,6 +43,7 @@ export interface DailyConfiguration {
 
 export interface DailyChange {
  schedule?:Partial<DailyConfiguration['schedule']>;
+ earlyMeetingBefore?:string|null;
  weekdays?:number[];
  middayUrgentOnly?:boolean;
  paused?:boolean;
@@ -65,7 +71,7 @@ export const dailyPresets = {
 export type DailyPreset = keyof typeof dailyPresets;
 export const dailyPresetIds = ['morning','twice','three'] as const satisfies readonly DailyPreset[];
 export interface DailyPresetSelection {
- preset:DailyPreset|'sources';
+ preset:DailyPreset|'sources'|'early-meetings'|'stop-early-meetings';
  expectedRevision:number;
  expectedDraftId:string|null;
 }

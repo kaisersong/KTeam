@@ -7,6 +7,7 @@ import {activityStateLabels} from "../../src/protocol/activity-records";
 import {MAX_REVIEW_LINES,type ArtifactReviewNote,type ArtifactReviewView} from "../../src/protocol/artifact-review";
 import {planReviewPreset} from "../../src/protocol/member-presets";
 import {nextRoutineAt,routineScheduleLabel,type RoutineSchedule} from "../../src/protocol/routine-calendar";
+import type {DailyRoutineSummary} from "../../src/protocol/assistant-daily-types";
 import type {PluginCommandChoice,PluginPreview,PluginRegistryView} from "../../src/protocol/plugins";
 
 type Colors={bg:string;panel:string;text:string;muted:string;green:string;line:string;user:string};
@@ -248,13 +249,14 @@ function toDraft(row:Routine|undefined,botId:string):Draft{
  };
 }
 
-export function RoutinesPanel({colors,call,mutate,disabled,roomId,onResult}:ToolProps&{roomId:string;onResult:(id:string)=>void}){
- const read=useRead<{items:Routine[];candidates:Person[]}>(call,"routines.list",roomId);
+export function RoutinesPanel({colors,call,mutate,disabled,roomId,onResult,onDaily}:ToolProps&{roomId:string;onResult:(id:string)=>void;onDaily:()=>void}){
+ const read=useRead<{items:Routine[];candidates:(Person&{executionMode?:string})[];assistantDaily?:DailyRoutineSummary}>(call,"routines.list",roomId);
  const write=useMutation();
  const [draft,setDraft]=useState<Draft>(),[trial,setTrial]=useState("");
  const [history,setHistory]=useState<string>();
  const stop=disabled||write.busy;
  const candidates=read.data?.candidates??[];
+ const daily=read.data?.assistantDaily;
  const patch=(diff:Partial<Draft>)=>setDraft(value=>value?{...value,...diff}:value);
  const done=async(method:string,input:Record<string,unknown>)=>{await mutate(method,{roomId,...input});read.reload();};
  function payload(value:Draft){
@@ -275,11 +277,18 @@ export function RoutinesPanel({colors,call,mutate,disabled,roomId,onResult}:Tool
    <ToolButton colors={colors} onPress={read.reload}>刷新</ToolButton>
   </View>}
   {!read.data&&!read.error&&<Body colors={colors}>正在读取例行任务…</Body>}
-  {read.data&&!read.data.items.length&&!draft&&<Body colors={colors}>这个会话还没有例行任务。</Body>}
+  {!draft&&daily&&(daily.slots.length>0||daily.pendingConfirmation)&&<Card colors={colors}>
+   <Text style={[styles.title,{color:colors.text}]}>小K 每日计划</Text>
+   {daily.slots.map(slot=><Body key={slot.id} colors={colors}>{slot.label} · {routineScheduleLabel({kind:"daily",time:slot.time,weekdays:slot.weekdays},slot.timeZone)}{slot.paused?" · 已暂停":""}</Body>)}
+   {daily.pendingConfirmation&&<Body colors={colors}>有一项每日计划变更待确认。</Body>}
+   <ToolButton colors={colors} onPress={onDaily}>{daily.pendingConfirmation?"查看计划草案":"管理每日计划"}</ToolButton>
+  </Card>}
+  {read.data&&!read.data.items.length&&!draft&&<Body colors={colors}>{daily?.slots.length||daily?.pendingConfirmation?"还没有手动添加的例行任务。":"这个会话还没有例行任务。"}</Body>}
   {draft&&<Card colors={colors}>
    <Field colors={colors} title="任务名称" value={draft.name} onChange={name=>patch({name})}/>
    <Body colors={colors}>交给谁 · {candidates.find(person=>person.id===draft.botId)?.name??"请选择成员"}</Body>
    <View style={styles.actions}>{candidates.map(person=><ToolButton key={person.id} colors={colors} disabled={stop} onPress={()=>patch({botId:person.id})}>{person.name}</ToolButton>)}</View>
+   {candidates.find(person=>person.id===draft.botId)?.executionMode==="public-search"&&<Body colors={colors}>本机 Grok 可检索公开资料，结果回到当前会话。</Body>}
    <Field colors={colors} title="每次要做什么" value={draft.prompt} onChange={prompt=>patch({prompt})} maxLength={8192} multiline/>
    <View style={styles.actions}>{([["daily","每周指定日"],["once","只执行一次"],["interval","固定间隔"]] as const).map(([kind,title])=><ToolButton key={kind} colors={colors} disabled={stop||draft.kind===kind} onPress={()=>patch({kind})}>{title}</ToolButton>)}</View>
    {draft.kind==="daily"?<>
