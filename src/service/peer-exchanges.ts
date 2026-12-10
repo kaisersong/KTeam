@@ -3,9 +3,9 @@ import {KTeamError,fields,record} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {projectMessage} from './collaboration.js';
+import type {PeerExchange} from '../protocol/peer-exchange.js';
+export type {PeerExchange} from '../protocol/peer-exchange.js';
 export const peerExchangeId=(rootId:string,roomId:string)=>'exchange-'+createHash('sha256').update(JSON.stringify([rootId,roomId])).digest('hex').slice(0,32);
-interface HandoffLine {from:string;to:string;messageId:string;kind:'request'|'result';text:string}
-export interface PeerExchange {handoffs?:HandoffLine[];sentTo?:{botId?:string;groupName?:string};id:string;originId:string;rootJobId:string;participantIds:string[];messageCount:number;state:'working'|'complete'|'interrupted'|'unknown';createdAt:string}
 type Receipt={messageId:string;senderId:string;kind:'request'|'reply';sourceRoomId:string;originId?:string;exchangeId?:string;recipientId?:string;taskRef?:string;job?:any};
 /** Read projection over host receipts and broker-owned messages; no second transcript. */
 export class PeerExchanges{

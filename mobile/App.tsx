@@ -2,10 +2,15 @@ import {ActiveConversationWork,MobileReferencePicker,MobileWorkInput} from "./sr
 import {messageAnchors,type MessageAnchor} from "../src/protocol/message-reference";
 import {AssistantConnectorGuide,AssistantDailyPanel} from "./src/assistant-daily";
 import {ArtifactReviewActions,MemberPanel,PluginCommandsPanel,PluginsPanel,RoutinesPanel,WorkDetailPanel,MailCapabilityPanel,WorkListPanel} from "./src/conversation-tools";
-import {planReviewPreset} from "../src/protocol/member-presets";
+import {memberPresets} from "../src/protocol/member-presets";
+import {isSessionAgentSource} from "../src/session-agent-sources";
 import {isPluginCommand} from "../src/protocol/plugins";
 import { ArtifactDiff } from "./src/artifact-diff";
 import { MobileStatusBoard } from "./src/status-board";
+import { PublishedBrief } from "./src/published-brief";
+import { PeerExchangesPanel } from "./src/peer-exchanges";
+import { readMobileAsset } from "./src/offline-asset";
+import { assetIndexKey, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions } from "../src/protocol/mobile-offline-asset";
 import { attentionDeadline } from "../src/protocol/attention-order";
 import type { ArtifactReviewView } from "../src/protocol/artifact-review";
 import React, {
@@ -69,6 +74,7 @@ import {
   Inbox,
   MessageCircle,
   Paperclip,
+  Pin,
   Plus,
   QrCode,
   RefreshCw,
@@ -88,8 +94,7 @@ import {
 } from "./src/transport";
 import {
   deviceIdentity,
-  cachedMessages,
-  cacheMessages,
+  pruneRoomViews,
   computers,
   saveComputer,
   selectComputer,
@@ -101,6 +106,8 @@ import {
   clearPending,
   clearReadCache,
   clearCacheEntry,
+  clearRoomContent,
+  pruneAssetCache,
 } from "./src/storage";
 import {
   attachmentMessageView,
@@ -119,6 +126,16 @@ import {
   mergeMessages,
   visibleRooms,
 } from "../src/protocol/mobile-message-cache";
+import {
+  mobileOverviewSections,
+  mobileOverviewVersions,
+  mobileRetryDelay,
+  mobileRecentMessages,
+  reconcileMobileRoom,
+  type MobileOverview,
+  type MobileOverviewSection,
+  type MobileRoomView,
+} from "../src/protocol/mobile-sync";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
 import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
@@ -145,6 +162,9 @@ const names: Record<string, string> = {
   mobile_auth_required: "手机连接已失效，请重新配对",
   mobile_device_revoked: "手机权限已被撤销",
   mobile_operation_unknown: "结果待核对，请勿重复发送",
+  mobile_method_forbidden: "请更新配对电脑上的 KTeam",
+  sidebar_changed: "会话已在别处更新，请重新核对",
+  recovery_superseded: "原工作已更新，请查看最新工作记录",
   mobile_approval_scope_forbidden: "请在电脑上修改长期授权",
   team_scope_changed: "会话权限已变化，请刷新",
   generated_file_changed: "文件已变化，请在电脑核对",
@@ -160,12 +180,18 @@ const MessageRow = memo(function MessageRow({
   work,
   bots,
   colors,
-  call,
-  onOpen: setPreview,
   onReply: setReply,
   onFile: viewFile,
   onWork,
   onReference,
+  onBrief,
+  onCalendarDraft,
+  onAnswerOrigin,
+  directReceipt,
+  onStarter,
+  readAsset,
+  onAsset,
+  offline,
 }: any) {
   const job = work?.jobs?.find((j: any) =>
       j.results?.some((r: any) => r.messageId === m.messageId) ||
@@ -251,13 +277,36 @@ const MessageRow = memo(function MessageRow({
           </Markdown>
         )}
       </Pressable>
+      {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
+        {directReceipt}
+      </Text>}
+      {onStarter && m.introductionSuggestions?.map((starter: string) => (
+        <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
+          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+          <Text style={{ color: colors.green }}>{starter}</Text>
+        </Pressable>
+      ))}
+      {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
+        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+        <Text style={{ color: colors.green }}>查看简报与回复</Text>
+      </Pressable>}
+      {m.assistantDailyCard?.calendarCheckDraft && <Pressable accessibilityRole="button" onPress={() => onCalendarDraft(m)}
+        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+        <Text style={{ color: colors.green }}>核对日程</Text>
+      </Pressable>}
+      {m.sender.kind === "user" && work?.answerReceipts?.filter((item: any) => item.answerMessageId === m.messageId)
+        .map((item: any) => <Pressable key={item.jobId} accessibilityRole="button" onPress={() => onAnswerOrigin(item)}
+          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+          <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
+        </Pressable>)}
       {attachmentMessageView(m)?.attachments.map((file) => (
         <Attachment
           key={file.fileId}
           message={m}
           file={file}
-          call={call}
-          onOpen={setPreview}
+          readAsset={readAsset}
+          onOpen={onAsset}
+          offline={offline}
           colors={colors}
         />
       ))}
@@ -333,14 +382,13 @@ function AppBody() {
     [draftReady, setDraftReady] = useState(false),
     [tokens, setTokens] = useState<MentionToken[]>([]),
     [queryText, setQueryText] = useState(""),
-    [members, setMembers] = useState<any[]>([]),
+    [roomMembers, setRoomMembers] = useState<any[]>([]),
     [skills, setSkills] = useState<any[]>([]),
     [error, setError] = useState(""),
     [status, setStatus] = useState("未连接"),
     [busy, setBusy] = useState(false),
     [offline, setOffline] = useState(false),
     [connecting, setConnecting] = useState(false),
-    [connectionRevision, setConnectionRevision] = useState(0),
     [scan, setScan] = useState(false),
     [scanError, setScanError] = useState(""),
     [torch, setTorch] = useState(false),
@@ -360,13 +408,21 @@ function AppBody() {
     [preview, setPreview] = useState<any>(),
     [latest, setLatest] = useState(true),
     [permission, requestPermission] = useCameraPermissions();
+  const members = useMemo(() => roomMembers.flatMap((member: any) => {
+    if (member.status !== "active" || member.subject?.kind !== "agent") return [];
+    const botId = member.subject.logicalAgentId;
+    return [{ address: mentionAgentAddress(botId), name: bots.find(bot => bot.id === botId)?.name ?? "成员", botId }];
+  }), [roomMembers, bots]);
   const [attentionSelection, setAttentionSelection] = useState<{id:string; kind:"approval"|"question"}>();
   const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
   const [attentionRoom, setAttentionRoom] = useState(false);
+  const composer = useRef<React.ComponentRef<typeof TextInput>>(null);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
   const restoreInbox = useRef(false);
-  type ToolPanel={kind:"work"|"routines"|"commands"|"daily"|"reference"|"append";roomId:string;jobId?:string;independent?:boolean}|{kind:"plugins"|"member"|"statusBoard"}|{kind:"mail";roomId:string;botId:string};
+  type ToolPanel={kind:"work"|"routines"|"commands"|"daily"|"reference"|"append";roomId:string;jobId?:string;independent?:boolean}|{kind:"plugins"|"member"|"statusBoard"}|{kind:"mail";roomId:string;botId:string}
+    | { kind: "published"; roomId: string; messageId: string }
+    | { kind: "peers"; roomId: string; originIds: string[] };
   const [toolPanel,setToolPanel]=useState<ToolPanel>();
   const initialDraft=useRef<{roomId:string;text:string;append?:boolean}|undefined>(undefined);
   const pendingTools=useRef(new Map<string,Promise<any>>());
@@ -378,6 +434,17 @@ function AppBody() {
   const closeDiff = () => {
     diffRequest.current++;
     setDiff(undefined);
+  };
+  const removeRoomAssets = (c: Computer, roomId: string) => {
+    blockedAssetRooms.current.add(roomId);
+    setFiles(old => old.filter(file => file.roomId !== roomId));
+    if (previewRef.current?.roomId === roomId) {
+      previewRequest.current++;
+      previewRef.current = undefined;
+      setPreview(undefined);
+      closeDiff();
+    }
+    return clearRoomContent(c, roomId).catch(() => {});
   };
   const returnToAttention = () => {
     restoreInbox.current = inboxOffset.current > 0;
@@ -397,6 +464,11 @@ function AppBody() {
   const followAfterLayout = useRef(true);
   const returnView = useRef<any>(undefined);
   const previewRequest = useRef(0);
+  const filesRequest = useRef(0);
+  const previewRef = useRef<any>(undefined);
+  previewRef.current = preview;
+  const assetIndexes = useRef(new Map<string, Promise<ArtifactRow[]>>());
+  const blockedAssetRooms = useRef(new Set<string>());
   const viewability = useRef({
     itemVisiblePercentThreshold: 100,
     minimumViewTime: 1000,
@@ -407,13 +479,26 @@ function AppBody() {
     generation = useRef(0),
     roomRef = useRef<any>(undefined),
     messagesRef = useRef<any[]>([]),
-    cursor = useRef<string | undefined>(undefined),
-    active = useRef(AppState.currentState === "active"),
-    refreshing = useRef<MobileConnection | undefined>(undefined),
-    resumeConnection = useRef<() => void>(() => {}),
+    roomView = useRef<MobileRoomView>({ messages: [] }),
+    roomLoaded = useRef<Promise<void>>(Promise.resolve()),
+    overview = useRef<MobileOverview>({}),
+    overviewLoaded = useRef<Promise<void>>(Promise.resolve()),
+    inboxRef = useRef<any>(undefined),
+    active = useRef(AppState.currentState === "active" || AppState.currentState == null),
+    refreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
+    overviewRefreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
+    nextSync = useRef(0),
+    refreshRoster = useRef(true),
+    lastOverviewRead = useRef(0),
+    lastInboxRead = useRef(0),
+    lastOverviewCached = useRef(0),
+    lastRoomCached = useRef(0),
+    reconnectFailures = useRef(0),
+    suspendedReconnect = useRef(false),
+    verifyConnection = useRef(false),
+    legacyOverview = useRef(false),
     networkSignature = useRef<string | undefined>(undefined),
     networkAvailable = useRef<boolean | undefined>(undefined),
-    connectingSince = useRef(0),
     list = useRef<FlatList>(null),
     pairGeneration = useRef(0),
     pairingActive = useRef(false),
@@ -428,27 +513,6 @@ function AppBody() {
     pairingCandidate = useRef<Computer | undefined>(undefined),
     pairAction = useRef<(link: string) => void>(() => {}),
     commitPair = useRef<(value: any) => Promise<boolean>>(async () => false);
-  const openConnections = () => {
-    setRoom(undefined);
-    setTab("我");
-    setError("");
-  };
-  const reconnect = () => {
-    if (networkAvailable.current === false) {
-      connection.current?.close();
-      setConnecting(false);
-      setOffline(true);
-      setStatus("手机当前未联网");
-      setError("手机当前未联网，网络恢复后会自动连接");
-      return;
-    }
-    setError("");
-    setOffline(true);
-    setConnecting(true);
-    setStatus("正在重新连接…");
-    setConnectionRevision((v) => v + 1);
-  };
-  resumeConnection.current = reconnect;
   const cancelPair = () => {
     pairGeneration.current++;
     pairingConnection.current?.close();
@@ -473,6 +537,9 @@ function AppBody() {
       writeBarrier.current,
       () => {
         computerRef.current = undefined;
+        previewRequest.current++;
+        setPreview(undefined);
+        closeDiff();
         setAuthorityLock(false);
         setComputer(undefined);
         setMessages([]);
@@ -482,7 +549,7 @@ function AppBody() {
         setRooms([]);
         setRoom(undefined);
         setStatus("这部手机的连接已撤销");
-        void forgetComputer(current);
+        void forgetComputer(current).then(computers).then(setSaved).catch(() => {});
       },
     );
     if (reduced.effect === "wipe") {
@@ -495,7 +562,7 @@ function AppBody() {
       computerRef.current = locked;
       setComputer(locked);
       setAuthorityLock(true);
-      setStatus("撤销状态未核实");
+      if (event.code === 4401 || event.code === 4403) setStatus("连接已失效");
       void saveComputer(locked);
       return;
     }
@@ -513,7 +580,7 @@ function AppBody() {
     }
   };
   const call = useCallback(
-    async (method: string, input: any = {}) => {
+    async (method: string, input: any = {}, timeoutMs?: number) => {
       const transport = connection.current;
       if (!transport) throw Error("请先连接电脑");
       let result: any;
@@ -527,17 +594,47 @@ function AppBody() {
           transport: {
             get isReady() { return transport.isReady; },
             connect: () => transport.connect(),
-            call: (name, payload) => transport.call(name, payload),
+            call: (name, payload) => transport.call(name, payload, timeoutMs),
           },
         });
       } catch (e) {
+        const code = errorText(e);
+        if (connection.current === transport && typeof input.roomId === "string" &&
+          ["artifacts.list", "artifacts.preview", "attachments.preview"].includes(method) &&
+          ["team_scope_changed", "conversation_not_managed", "room_not_found", "room_member_required"].includes(code)) {
+          const roomId = input.roomId;
+          const remaining = (rows: any[]) => rows.filter(row => row.roomId !== roomId);
+          const cachedRooms = overview.current.rooms;
+          if (cachedRooms) overview.current = { ...overview.current, rooms: { value: remaining(cachedRooms.value) } };
+          setRooms(remaining);
+          if (roomRef.current?.roomId === roomId) {
+            generation.current++;
+            setRoom(undefined);
+          }
+          refreshRoster.current = true;
+          nextSync.current = 0;
+          const token = writeBarrier.current.token();
+          await removeRoomAssets(transport.computer, roomId);
+          await writeCache(transport.computer, "overview", overview.current,
+            () => connection.current === transport && writeBarrier.current.accepts(token)).catch(() => {});
+          throw e;
+        }
         if (
           connection.current === transport &&
           [
             "team_scope_changed",
+            "conversation_not_managed",
             "skill_room_denied",
-          ].includes(errorText(e))
+          ].includes(code)
         ) {
+          generation.current++;
+          writeBarrier.current.trip();
+          overview.current = {};
+          inboxRef.current = undefined;
+          roomView.current = { messages: [] };
+          messagesRef.current = [];
+          lastOverviewRead.current = 0;
+          nextSync.current = 0;
           setMessages([]);
           setWork(undefined);
           previewRequest.current++;
@@ -551,7 +648,7 @@ function AppBody() {
           setFiles([]);
           setRooms([]);
           setRoom(undefined);
-          setMembers([]);
+          setRoomMembers([]);
           await clearReadCache(transport.computer).catch(() => {});
         }
         throw e;
@@ -559,12 +656,51 @@ function AppBody() {
       if (connection.current !== transport) throw Error("电脑已切换，请刷新");
       return result;
     },
-    [computer?.credentialId],
+    [],
   );
   const updateInbox = useCallback((snapshot: any) => {
     const receivedAt = Date.now();
-    setInbox((current: any) => latestMobileInbox(current, { ...snapshot, receivedAt }));
+    const next = { ...snapshot, receivedAt };
+    if (latestMobileInbox(inboxRef.current, next) !== next) return false;
+    inboxRef.current = next;
+    setInbox(next);
+    return true;
   }, []);
+  const assetScope = useCallback((roomId: string) => {
+    const transport = connection.current;
+    const c = transport?.computer;
+    if (!c || blockedAssetRooms.current.has(roomId)) throw Error("当前无法访问此会话");
+    const token = writeBarrier.current.token();
+    const current = () => connection.current === transport && computerRef.current?.credentialId === c.credentialId &&
+      writeBarrier.current.accepts(token) && !blockedAssetRooms.current.has(roomId);
+    return { c, current, online: () => transport.isReady && networkAvailable.current !== false };
+  }, []);
+  const readAsset = useCallback(async (target: AssetTarget, options?: AssetOptions) => {
+    const scope = assetScope(target.roomId);
+    return readMobileAsset(scope.c, target, call, scope.current, scope.online, options);
+  }, [assetScope, call]);
+  const loadArtifactIndex = useCallback(async (roomId: string, localOnly = false) => {
+    const { c, current, online } = assetScope(roomId);
+    const key = assetIndexKey(roomId);
+    if (localOnly || !online()) {
+      const cached = await readCache(c, key).catch(() => undefined);
+      return current() && Array.isArray(cached) ? cached as ArtifactRow[] : [];
+    }
+    const scopedKey = c.credentialId + ":" + key;
+    const pending = assetIndexes.current.get(scopedKey);
+    if (pending) return pending;
+    const task = (async () => {
+      const response = await call("artifacts.list", { roomId }, 8500);
+      if (!current()) return [];
+      const items: ArtifactRow[] = response.items;
+      await writeCache(c, key, items, current).catch(() => {});
+      return current() ? items : [];
+    })().finally(() => {
+      if (assetIndexes.current.get(scopedKey) === task) assetIndexes.current.delete(scopedKey);
+    });
+    assetIndexes.current.set(scopedKey, task);
+    return task;
+  }, [assetScope, call]);
   const mutateTool=useCallback(async(method:string,input:Record<string,unknown>={})=>{
     const current=computerRef.current;
     if(!current)throw Error("请先连接电脑");
@@ -605,11 +741,6 @@ function AppBody() {
     try{return await work;}finally{if(pendingTools.current.get(key)===work)pendingTools.current.delete(key);}
   },[call]);
   const tell = (e: unknown) => setError(names[errorText(e)] ?? errorText(e));
-  const persist = async (c: Computer, k: string, v: any) => {
-    try {
-      await writeCache(c, k, v);
-    } catch {}
-  };
   const getPending = async (c: Computer) => {
     try {
       const rows = await pending(c);
@@ -617,135 +748,233 @@ function AppBody() {
         setUncertain(rows);
     } catch {}
   };
-  const refresh = useCallback(async () => {
+  const refresh = useCallback((immediate = true) => {
     const transport = connection.current;
-    if (!transport || networkAvailable.current === false || refreshing.current === transport || !computer || !active.current) return;
-    refreshing.current = transport;
-    const g = generation.current,
-      r = roomRef.current;
-    try {
-      await transport.connect();
-      if (g !== generation.current || connection.current !== transport) return;
-      setConnecting(false);
-      setOffline(false);
-      setStatus(transport.route);
-      if (!r) {
-        const [a, b, c] = await Promise.all([
-          call("rooms.list"),
-          call("bots.list"),
-          call("inbox.read"),
-        ]);
-        if (g !== generation.current) return;
-        setRooms((old) =>
-          JSON.stringify(old) === JSON.stringify(a.rooms) ? old : a.rooms,
-        );
-        setBots((old) =>
-          JSON.stringify(old) === JSON.stringify(b.bots) ? old : b.bots,
-        );
-        updateInbox(c);
-        await persist(computer, "rooms", a.rooms);
-        await persist(computer, "bots", b.bots);
-      } else {
-        let resumeAfter = messagesRef.current.at(-1)?.roomSequence;
-        if (!cursor.current && !resumeAfter) {
-          resumeAfter = (await cachedMessages(computer, r.roomId).catch(() => []))?.at(-1)?.roomSequence;
-          if (g !== generation.current || roomRef.current?.roomId !== r.roomId) return;
+    if (!transport || networkAvailable.current === false || !active.current || suspendedReconnect.current)
+      return Promise.resolve();
+    if (immediate) {
+      nextSync.current = 0;
+      refreshRoster.current = true;
+    }
+    if (refreshing.current?.transport === transport) return refreshing.current.task;
+    if (Date.now() < nextSync.current) return Promise.resolve();
+    const c = transport.computer;
+    const g = generation.current;
+    const r = roomRef.current;
+    const cacheToken = writeBarrier.current.token();
+    const sameScope = () => connection.current === transport && computerRef.current?.credentialId === c.credentialId &&
+      writeBarrier.current.accepts(cacheToken);
+    const current = () => sameScope() && generation.current === g && roomRef.current?.roomId === r?.roomId;
+    const overviewReady = overviewLoaded.current;
+    const roomReady = roomLoaded.current;
+    const syncOverview = async (sections: readonly MobileOverviewSection[]) => {
+      await overviewReady;
+      if (!sameScope()) return;
+      let changed: MobileOverview = {};
+      if (!legacyOverview.current) {
+        try {
+          changed = (await call("overview.read", {
+            sections,
+            versions: mobileOverviewVersions(overview.current),
+          }, 12000)).sections;
+        } catch (error) {
+          if (errorText(error) !== "mobile_method_forbidden" || !sameScope()) throw error;
+          legacyOverview.current = true;
         }
-        const [v, attention] = await Promise.all([
-          call("conversations.updates", {
-            roomId: r.roomId,
-            ...(cursor.current ? { cursor: cursor.current } : {}),
-            ...(resumeAfter ? { resumeAfter } : {}),
-            messageIds: messagesRef.current.slice(-250).map((m) => m.messageId),
-          }),
-          call("inbox.read").catch(() => undefined),
-        ]);
-        if (g !== generation.current || roomRef.current?.roomId !== r.roomId)
-          return;
-        if (attention) updateInbox(attention);
-        cursor.current = v.cursor;
-        setStaleWork(v.errors?.some((section: { section: string }) => section.section === "work") === true);
-        setCatchingUp(v.messages?.hasMoreAfter === true);
-        const incoming = v.messages?.messages ?? [];
-        const all = mergeMessages(messagesRef.current, incoming);
-        if (all !== messagesRef.current) {
-          followAfterLayout.current = followLatest.current;
-          messagesRef.current = all;
-          setMessages(all);
-        }
-        if (v.work)
-          setWork((old: any) =>
-            JSON.stringify(old) === JSON.stringify(v.work) ? old : v.work,
-          );
-        if (v.settings?.members)
-          setMembers(
-            v.settings.members
-              .filter(
-                (m: any) =>
-                  m.status === "active" && m.subject?.kind === "agent",
-              )
-              .map((m: any) => ({
-                address: mentionAgentAddress(m.subject.logicalAgentId),
-                name:
-                  bots.find((b: any) => b.id === m.subject.logicalAgentId)
-                    ?.name ?? "成员",
-                botId: m.subject.logicalAgentId,
-              })),
-          );
-        void cacheMessages(computer, r.roomId, incoming).catch(() => {});
       }
-      if (g === generation.current) {
+      if (legacyOverview.current) {
+        const methods = { rooms: "rooms.list", bots: "bots.list", inbox: "inbox.read" };
+        const values = await Promise.all(sections.map(section => call(methods[section], {}, 12000)));
+        changed = Object.fromEntries(sections.map((section, index) => [
+          section, { value: section === "inbox" ? values[index] : values[index][section] },
+        ]));
+        if (changed.rooms) changed.rooms.value = changed.rooms.value.filter((row: any) => row.status === "active");
+      }
+      if (!sameScope()) return;
+      if (changed.rooms) {
+        const rows = changed.rooms.value;
+        const activeRoom = roomRef.current;
+        const permitted = new Set(rows.map((row: any) => row.roomId));
+        for (const previous of overview.current.rooms?.value ?? []) {
+          if (!permitted.has(previous.roomId)) void removeRoomAssets(c, previous.roomId);
+        }
+        for (const id of permitted) blockedAssetRooms.current.delete(id as string);
+        setFiles(old => old.filter(file => permitted.has(file.roomId)));
+        if (previewRef.current?.roomId && !permitted.has(previewRef.current.roomId)) {
+          previewRequest.current++;
+          setPreview(undefined);
+          closeDiff();
+        }
+        setRooms(old => JSON.stringify(old) === JSON.stringify(rows) ? old : rows);
+        if (activeRoom && !permitted.has(activeRoom.roomId)) {
+          generation.current++;
+          setRoom(undefined);
+          void removeRoomAssets(c, activeRoom.roomId);
+          nextSync.current = 0;
+        } else if (activeRoom) {
+          const remote = rows.find((row: any) => row.roomId === activeRoom.roomId);
+          setRoom((selected: any) => selected?.roomId === remote.roomId &&
+            JSON.stringify(selected) !== JSON.stringify(remote) ? remote : selected);
+        }
+      }
+      if (changed.bots) {
+        const rows = changed.bots.value;
+        setBots(old => JSON.stringify(old) === JSON.stringify(rows) ? old : rows);
+      }
+      if (changed.inbox && !updateInbox(changed.inbox.value)) delete changed.inbox;
+      overview.current = { ...overview.current, ...changed };
+      if (inboxRef.current && overview.current.inbox?.value?.attentionCursor !== inboxRef.current.attentionCursor) {
+        overview.current.inbox = { value: inboxRef.current };
+      }
+      if (Object.keys(changed).length || Date.now() - lastOverviewCached.current >= 1800000) {
+        await writeCache(c, "overview", overview.current, sameScope).catch(() => {});
+        if (sameScope()) lastOverviewCached.current = Date.now();
+      }
+    };
+    const syncRoom = async () => {
+      if (!r) return;
+      await roomReady;
+      if (!current()) return;
+      const previous = roomView.current;
+      const recent = previous.messages.slice(-100);
+      const dailyCardIds = recent.filter(message => message.assistantDailyCard).map(message => message.messageId);
+      const v = await call("conversations.updates", {
+        roomId: r.roomId,
+        ...(previous.cursor ? { cursor: previous.cursor } : {}),
+        messageIds: recent.map(m => m.messageId),
+        ...(dailyCardIds.length ? { dailyCardIds } : {}),
+      }, 12000);
+      if (!current()) return;
+      setStaleWork(v.errors?.some((section: { section: string }) => section.section === "work") === true);
+      setCatchingUp(v.messages?.hasMoreAfter === true);
+      if (v.messages?.hasMoreAfter) nextSync.current = 0;
+      if (v.reset) olderComplete.current.delete(c.credentialId + ":" + r.roomId);
+      const next = reconcileMobileRoom({ ...previous, messages: messagesRef.current }, v);
+      roomView.current = next;
+      if (next.messages !== messagesRef.current) {
+        followAfterLayout.current = followLatest.current;
+        messagesRef.current = next.messages;
+        setMessages(next.messages);
+      }
+      if (next.work !== previous.work) setWork(next.work);
+      if (next.members !== previous.members) setRoomMembers(next.members ?? []);
+      const sinceCached = Date.now() - lastRoomCached.current;
+      if (v.reset || next.messages !== previous.messages || next.work !== previous.work || next.members !== previous.members ||
+          next.cursor !== previous.cursor && sinceCached >= 120000 || sinceCached >= 1800000) {
+        await writeCache(c, "room-view:" + r.roomId, { ...next, messages: mobileRecentMessages(next.messages) }, current).catch(() => {});
+        if (current()) lastRoomCached.current = Date.now();
+      }
+    };
+    const task = (async () => {
+      try {
+        if (!transport.isReady) setConnecting(reconnectFailures.current === 0);
+        await transport.connect();
+        if (verifyConnection.current) {
+          verifyConnection.current = false;
+          await transport.checkAlive();
+        }
+        if (!current()) return;
+        const recovered = reconnectFailures.current > 0;
+        reconnectFailures.current = 0;
         setConnecting(false);
         setOffline(false);
-        setStatus(connection.current?.route ?? "已连接");
-        setError("");
-        await getPending(computer);
-      }
-    } catch (e) {
-      if (g === generation.current) {
-        const terminal = ["mobile_auth_required", "mobile_device_revoked", "mobile_host_key_changed"].includes(errorText(e));
-        if (!transport.isReady && !terminal && Date.now() - connectingSince.current < 15000) {
-          setConnecting(true);
-          setOffline(true);
-          setStatus("正在连接电脑…");
-          setError("");
+        setStatus("已连接");
+        const now = Date.now();
+        // Conversation reads keep live replies responsive. Read the global
+        // projections less often, even if the user leaves a conversation open.
+        const rosterDue = refreshRoster.current || recovered || now - lastOverviewRead.current >= 15000;
+        const overviewDue = rosterDue || now - lastInboxRead.current >= 5000;
+        nextSync.current = now + (r ? 2000 : 5000);
+        let overviewTask = overviewRefreshing.current?.transport === transport ? overviewRefreshing.current.task : undefined;
+        if (overviewDue && !overviewTask) {
+          if (rosterDue) {
+            refreshRoster.current = false;
+            lastOverviewRead.current = now;
+          }
+          lastInboxRead.current = now;
+          const queued = syncOverview(rosterDue ? mobileOverviewSections : ["inbox"]).catch(async error => {
+            if (sameScope() && errorText(error) === "请求超时，操作结果待核对")
+              await transport.checkAlive().catch(() => {});
+          }).finally(() => {
+            if (overviewRefreshing.current?.task === queued) overviewRefreshing.current = undefined;
+          });
+          overviewRefreshing.current = { transport, task: queued };
+          overviewTask = queued;
+        }
+        // A large sidebar refresh must not delay the next conversation delta.
+        if (!r) {
+          await overviewTask;
           return;
         }
+        try { await syncRoom(); }
+        catch (error) {
+          if (!current()) return;
+          if (errorText(error) === "请求超时，操作结果待核对") {
+            await transport.checkAlive(0);
+            if (current()) nextSync.current = Date.now() + 3000;
+          }
+          if (!transport.isReady) throw error;
+          if (current()) setStaleWork(true);
+        }
+      } catch (error) {
+        if (!current()) return;
+        const code = errorText(error);
+        suspendedReconnect.current = ["mobile_auth_required", "mobile_device_revoked", "mobile_host_key_changed"].includes(code);
+        nextSync.current = Date.now() + mobileRetryDelay(++reconnectFailures.current);
         setConnecting(false);
         setOffline(!transport.isReady);
-        setStatus(transport.isReady ? transport.route :
-          ["mobile_auth_required", "mobile_device_revoked"].includes(
-            errorText(e),
-          )
-            ? "连接已失效，请重新配对"
-            : "离线 · 显示已同步内容",
-        );
-        tell(e);
+        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : "离线 · 显示已同步内容");
       }
-    } finally {
-      if (refreshing.current === transport) refreshing.current = undefined;
-    }
-  }, [computer, call, updateInbox, bots]);
+    })().finally(() => {
+      if (refreshing.current?.task === task) refreshing.current = undefined;
+    });
+    refreshing.current = { transport, task };
+    return task;
+  }, [call, updateInbox]);
+  const reconnect = () => {
+    if (networkAvailable.current === false) return;
+    setError("");
+    verifyConnection.current = true;
+    void refresh();
+  };
   useEffect(() => {
     void computers().then((v) => {
       setSaved(v);
       if (v[0]) setComputer(v[0]);
-    });
-    const sub = AppState.addEventListener("change", (s) => {
+    }).catch(tell);
+    const sub = AppState.addEventListener("change", (state) => {
       const wasActive = active.current;
-      active.current = s === "active";
-      if (!wasActive && active.current && connection.current) resumeConnection.current();
+      active.current = state === "active";
+      if (!wasActive && active.current) {
+        verifyConnection.current = true;
+        void refresh();
+      }
     });
     return () => sub.remove();
-  }, []);
+  }, [refresh]);
   useEffect(() => {
-    const changed = connection.current?.computer.credentialId !== computer?.credentialId;
     generation.current++;
-    connection.current?.close();
-    cursor.current = undefined;
-    setStaleWork(false);
-    setCatchingUp(false);
-    if (changed) {
+    writeBarrier.current.trip();
+    const old = connection.current;
+    connection.current = undefined;
+    old?.close();
+    assetIndexes.current.clear();
+    blockedAssetRooms.current.clear();
+    filesRequest.current++;
+    roomView.current = { messages: [] };
+    overview.current = {};
+    inboxRef.current = undefined;
+    lastOverviewRead.current = 0;
+    lastInboxRead.current = 0;
+    refreshRoster.current = true;
+    lastOverviewCached.current = 0;
+    reconnectFailures.current = 0;
+    suspendedReconnect.current = false;
+    legacyOverview.current = false;
+    verifyConnection.current = false;
+    nextSync.current = 0;
+    olderComplete.current.clear();
+    messagesRef.current = [];
     setMessages([]);
     setRooms([]);
     setBots([]);
@@ -762,76 +991,99 @@ function AppBody() {
     setUncertain([]);
     setRoom(undefined);
     setWork(undefined);
+    setRoomMembers([]);
     setUploads([]);
-    }
     setError("");
-    connectingSince.current = Date.now();
+    setOffline(!!computer);
     setConnecting(!!computer);
-    if (!computer) {
-      connection.current = undefined;
-      return;
-    }
-    const c = computer,
-      transport = new MobileConnection(
-        c,
-        (updated) => {
-          void saveComputer(updated).catch(() => {});
-        },
-        (event) => applyAuthority(event),
-      );
-    connection.current = transport;
-    if (c.authorityLocked) writeGate.current.lock();
-    setAuthorityLock(c.authorityLocked === true);
-    setOffline(true);
-    setStatus("连接中…");
-    void Promise.all([readCache(c, "rooms"), readCache(c, "bots")])
-      .then(([r, b]) => {
+    if (!computer) return;
+    if (computer.authorityLocked) writeGate.current.lock();
+    setAuthorityLock(computer.authorityLocked === true);
+    setStatus("正在连接电脑");
+    const transport = new MobileConnection(
+      { ...computer },
+      (updated) => {
+        const selected = computerRef.current;
+        if (connection.current === transport && selected?.credentialId === updated.credentialId)
+          void saveComputer({ ...selected, relay: updated.relay, lastEndpoint: updated.lastEndpoint }).catch(() => {});
+      },
+      (event) => {
+        if (connection.current === transport) applyAuthority(event);
+      },
+      () => {
         if (connection.current !== transport) return;
-        if (r) setRooms(r);
-        if (b) setBots(b);
-      })
-      .catch(() => {});
-    void refresh();
-    const network = Network.addNetworkStateListener((state) => {
-      if (connection.current !== transport || typeof state.isConnected !== "boolean" || state.type === Network.NetworkStateType.UNKNOWN) return;
-      // Reachability probes can fluctuate without a link change; they must not
-      // repeatedly cancel an authenticated socket.
+        setOffline(true);
+        setStatus("离线 · 显示已同步内容");
+        nextSync.current = 0;
+        verifyConnection.current = false;
+      },
+    );
+    connection.current = transport;
+    const cacheToken = writeBarrier.current.token();
+    const current = () => connection.current === transport && computerRef.current?.credentialId === computer.credentialId;
+    const canHydrate = () => current() && writeBarrier.current.accepts(cacheToken);
+    overviewLoaded.current = (async () => {
+      const cached = await readCache(computer, "overview");
+      const [rooms, bots] = cached ? [undefined, undefined] :
+        await Promise.all([readCache(computer, "rooms"), readCache(computer, "bots")]);
+      if (!canHydrate()) return;
+      overview.current = cached ?? {
+        ...(rooms ? { rooms: { value: rooms } } : {}),
+        ...(bots ? { bots: { value: bots } } : {}),
+      };
+      if (overview.current.rooms) setRooms(overview.current.rooms.value);
+      if (overview.current.bots) setBots(overview.current.bots.value);
+      if (overview.current.inbox) {
+        inboxRef.current = overview.current.inbox.value;
+        setInbox(inboxRef.current);
+      }
+    })().catch(() => {});
+    void pruneRoomViews(computer, canHydrate).catch(() => {});
+    void pruneAssetCache(computer, canHydrate).catch(() => {});
+    void getPending(computer);
+    const handleNetwork = (state: Network.NetworkState) => {
+      if (!current() || typeof state.isConnected !== "boolean" || state.type === Network.NetworkStateType.UNKNOWN) return;
       const signature = [state.type, state.isConnected].join(":");
+      transport.preferRelay = state.type === Network.NetworkStateType.CELLULAR;
       const previous = networkSignature.current;
       networkSignature.current = signature;
       networkAvailable.current = state.isConnected;
       if (!state.isConnected) {
-        generation.current++;
-        transport.close();
-        setOffline(true);
+        if (previous !== signature) transport.disconnect();
         setConnecting(false);
+        setOffline(true);
         setStatus("手机当前未联网");
-        setError("手机当前未联网，网络恢复后会自动连接");
         return;
       }
-      if (!active.current) return;
-      if (previous && previous !== signature) resumeConnection.current();
-      else void refresh();
-    });
+      if (previous && previous !== signature) {
+        verifyConnection.current = true;
+        void refresh();
+      }
+    };
+    const network = Network.addNetworkStateListener(handleNetwork);
+    void Network.getNetworkStateAsync().then(handleNetwork).catch(() => {});
     return () => {
       network.remove();
+      if (connection.current === transport) connection.current = undefined;
       transport.close();
     };
-  }, [computer?.credentialId, computer?.secret, connectionRevision]);
+  }, [computer?.credentialId, computer?.secret, refresh]);
   useEffect(() => {
-    const id = setInterval(() => void refresh(), 2000);
+    const id = setInterval(() => void refresh(false), 500);
     return () => clearInterval(id);
   }, [refresh]);
   useEffect(() => {
-    if (!computer) return;
-    cursor.current = undefined;
+    const g = ++generation.current;
+    roomView.current = { messages: [] };
+    lastRoomCached.current = 0;
+    nextSync.current = 0;
+    roomLoaded.current = Promise.resolve();
     setStaleWork(false);
     setCatchingUp(false);
     setDraftReady(false);
     followLatest.current = true;
     followAfterLayout.current = true;
     setLatest(true);
-    generation.current++;
     messagesRef.current = [];
     setMessages([]);
     setWork(undefined);
@@ -839,44 +1091,34 @@ function AppBody() {
     setText("");
     setTokens([]);
     setUploads([]);
-    const r = room,
-      g = generation.current;
-    setMembers([]);
+    setRoomMembers([]);
     setSkills([]);
-    if (r)
-      void cachedMessages(computer, r.roomId)
-        .then((v) => {
-          if (
-            g === generation.current &&
-            roomRef.current?.roomId === r.roomId &&
-            v
-          )
-            setMessages((old) => {
-              const next = mergeMessages(v, old);
-              messagesRef.current = next;
-              return next;
-            });
-        })
-        .catch(() => {});
-    if (r)
-      void readCache(computer, "draft:" + r.roomId)
-        .then((v) => {
-          if (g !== generation.current || roomRef.current?.roomId !== r.roomId)
-            return;
-          const seeded=initialDraft.current?.roomId===r.roomId?initialDraft.current:undefined;
-          if(seeded)initialDraft.current=undefined;
-          setText(seeded?.append&&v?.text?[v.text,seeded.text].join("\n\n"):v?.text??seeded?.text??"");
-          setTokens(v?.tokens ?? []);
-          setUploads(v?.uploads ?? []);
-          if (v?.replyToMessageId)
-            setReply({ messageId: v.replyToMessageId, text: "已引用消息" });
-          setDraftReady(true);
-        })
-        .catch(() => {
-          if (g === generation.current) setDraftReady(true);
-        });
+    if (!computer || !room) return;
+    const key = room.roomId;
+    const current = () => g === generation.current && roomRef.current?.roomId === key &&
+      computerRef.current?.credentialId === computer.credentialId;
+    roomLoaded.current = readCache(computer, "room-view:" + key).then((cached: MobileRoomView | undefined) => {
+      if (!cached || !current()) return;
+      roomView.current = cached;
+      messagesRef.current = cached.messages;
+      setMessages(cached.messages);
+      setWork(cached.work);
+      setRoomMembers(cached.members ?? []);
+    }).catch(() => {});
+    void readCache(computer, "draft:" + key)
+      .then((v) => {
+        if (!current()) return;
+        const seeded=initialDraft.current?.roomId===key?initialDraft.current:undefined;
+        if(seeded)initialDraft.current=undefined;
+        setText(seeded?.append&&v?.text?[v.text,seeded.text].join("\n\n"):v?.text??seeded?.text??"");
+        setTokens(v?.tokens ?? []);
+        setUploads(v?.uploads ?? []);
+        if (v?.replyToMessageId) setReply({ messageId: v.replyToMessageId, text: "已引用消息" });
+      })
+      .catch(() => {})
+      .finally(() => { if (current()) setDraftReady(true); });
     void refresh();
-  }, [room?.roomId]);
+  }, [room?.roomId, computer?.credentialId, refresh]);
   useEffect(() => {
     if (!computer || !room || !draftReady) return;
     const c = computer,
@@ -1112,21 +1354,12 @@ function AppBody() {
     const g = generation.current,
       before = messagesRef.current[0].roomSequence;
     try {
-      const local = await cachedMessages(c, r.roomId, before);
-      const rows = local.length
-        ? local
-        : (
-            await call("messages.page", {
-              roomId: r.roomId,
-              before,
-              tail: true,
-            })
-          ).messages;
-      if (!local.length) await cacheMessages(c, r.roomId, rows);
-      if (g !== generation.current || roomRef.current?.roomId !== r.roomId)
+      if (!connection.current?.isReady) return;
+      const page = await call("messages.page", { roomId: r.roomId, before, tail: true });
+      if (g !== generation.current || roomRef.current?.roomId !== r.roomId || messagesRef.current[0]?.roomSequence !== before)
         return;
-      if (!rows.length)
-        olderComplete.current.add(c.credentialId + ":" + r.roomId);
+      const rows = page.messages;
+      if (!page.hasMoreBefore) olderComplete.current.add(c.credentialId + ":" + r.roomId);
       const next = mergeMessages(messagesRef.current, rows);
       messagesRef.current = next;
       setMessages(next);
@@ -1136,33 +1369,39 @@ function AppBody() {
       olderLoading.current = false;
     }
   };
-  const viewFile = useCallback(
-    async (file: any, siblings?:any[]) => {
-      const request = ++previewRequest.current;
-      closeDiff();
-      const roomId = file.roomId ?? roomRef.current?.roomId;
-      const toolCallId = file.toolCallId ?? file.id;
-      const name = file.name ?? file.file?.name ?? "产物";
-      setPreview({ name, loading: true });
-      try {
-        const v = await call("artifacts.preview", {
-          roomId,
-          toolCallId,
-        });
-        if (request === previewRequest.current)
-          setPreview({ ...v, name: v.name ?? name, roomId, toolCallId, siblings });
-      } catch (e) {
-        if (request === previewRequest.current)
-          setPreview({
-            name,
-            error: names[errorText(e)] ?? errorText(e),
-            retry: file,
-            siblings,
-          });
-      }
-    },
-    [call],
-  );
+  const openAsset = useCallback(async (target: AssetTarget, siblings?: any[]) => {
+    const request = ++previewRequest.current;
+    closeDiff();
+    const context = { ...target, target, siblings };
+    const show = (value: any) => {
+      if (request !== previewRequest.current) return;
+      const next = { ...context, ...value };
+      previewRef.current = next;
+      setPreview(next);
+    };
+    show({ loading: true });
+    try {
+      const result = await readAsset(target, { onCached: value => show({ ...value, cached: true }) });
+      show({ ...result.preview, cached: result.cached });
+    } catch (error) {
+      show({ error: names[errorText(error)] ?? errorText(error) });
+    }
+  }, [readAsset]);
+  const viewFile = useCallback(async (file: any, siblings?: any[]) => {
+    const roomId = file.roomId ?? roomRef.current?.roomId;
+    if (!roomId) return;
+    if (connection.current?.isReady) void loadArtifactIndex(roomId).catch(() => {});
+    await openAsset({
+      roomId,
+      toolCallId: file.toolCallId ?? file.id,
+      name: file.name ?? file.file?.name ?? "产物",
+      sha256: file.sha256 ?? file.file?.sha256,
+    }, siblings);
+  }, [openAsset, loadArtifactIndex]);
+  useEffect(() => {
+    const cached = previewRef.current;
+    if (!offline && cached?.cached && cached.target) void openAsset(cached.target, cached.siblings);
+  }, [offline, openAsset]);
   const closePreview = () => {
     previewRequest.current++;
     closeDiff();
@@ -1365,29 +1604,60 @@ function AppBody() {
     }
   };
   const requestFiles = async () => {
-    setTab("产物");
-    setFiles([]);
-    try {
-      const selected = room ? [room] : rooms;
-      const all = await Promise.all(
-        selected.map(async (r) => ({
-          room: r,
-          ...(await call("artifacts.list", { roomId: r.roomId })),
-        })),
-      );
-      setFiles(
-        all.flatMap((v) =>
-          v.items.map((f: any) => ({
-            ...f,
-            roomId: v.room.roomId,
-            roomTitle: v.room.title,
-          })),
-        ),
-      );
-    } catch (e) {
-      tell(e);
+    const selected = visibleRooms(rooms);
+    const owner = computerRef.current;
+    const token = writeBarrier.current.token();
+    const request = ++filesRequest.current;
+    const current = () => request === filesRequest.current && computerRef.current?.credentialId === owner?.credentialId &&
+      writeBarrier.current.accepts(token);
+    const project = (source: any, items: ArtifactRow[]) => items
+      .filter(() => !blockedAssetRooms.current.has(source.roomId))
+      .map(file => ({ ...file, roomId: source.roomId, roomTitle: source.title }));
+    const cached = await Promise.all(selected.map(source => loadArtifactIndex(source.roomId, true)
+      .then(items => project(source, items)).catch(() => [])));
+    if (!current()) return;
+    const rows = new Map(selected.map((source, index) => [source.roomId, cached[index] ?? []]));
+    const show = () => setFiles([...rows.values()].flat().filter(file => !blockedAssetRooms.current.has(file.roomId))
+      .sort((a,b) => b.createdAt - a.createdAt));
+    show();
+    if (!connection.current?.isReady || networkAvailable.current === false) return;
+    for (let offset = 0; offset < selected.length && current() && connection.current?.isReady; offset += 4) {
+      await Promise.all(selected.slice(offset, offset + 4).map(async source => {
+        const result = await loadArtifactIndex(source.roomId).catch(() => undefined);
+        if (result && current()) rows.set(source.roomId, project(source, result));
+      }));
+      if (current()) show();
     }
   };
+  const loadFiles = useRef(requestFiles);
+  loadFiles.current = requestFiles;
+  const artifactRoomIds = JSON.stringify(visibleRooms(rooms).map(value => value.roomId));
+  useEffect(() => {
+    if (tab === "产物" && computer) void loadFiles.current();
+    return () => { filesRequest.current++; };
+  }, [tab, computer?.credentialId, artifactRoomIds, offline]);
+
+  const hotRooms = recentArtifactRooms(visibleRooms(rooms), room?.roomId);
+  const prefetchKey = JSON.stringify(hotRooms.map(value => [value.roomId, value.lastMessage?.messageId]));
+  const prefetchRooms = useRef(hotRooms);
+  prefetchRooms.current = hotRooms;
+  useEffect(() => {
+    if (offline || !computer) return;
+    let stopped = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (const source of prefetchRooms.current) {
+          if (stopped || !active.current || !connection.current?.isReady) return;
+          const files = await loadArtifactIndex(source.roomId).catch(() => []);
+          for (const file of files.filter(file => file.bytes <= 512 * 1024).slice(0, 2)) {
+            if (stopped || !active.current) return;
+            await readAsset({ ...file, roomId: source.roomId }, { preferCached: true }).catch(() => {});
+          }
+        }
+      })();
+    }, 600);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [offline, computer?.credentialId, prefetchKey, loadArtifactIndex, readAsset]);
   const decide = async (a: any, decision: string) => {
     if (!computer) return;
     const current = () => computerRef.current?.credentialId === computer.credentialId;
@@ -1509,7 +1779,8 @@ function AppBody() {
   const reversedMessages = useMemo(() => [...messages].reverse(), [messages]);
   const filtered = visibleRooms(rooms).filter((r) =>
       (r.title ?? "").toLowerCase().includes(queryText.toLowerCase()),
-    ),
+    ).sort((a,b) => Number(!!b.pinnedAt) - Number(!!a.pinnedAt)
+      || String(b.pinnedAt ?? "").localeCompare(String(a.pinnedAt ?? ""))),
     query = mentionQuery(text, text.length),
     choices = query
       ? mentionOptions.filter((m) =>
@@ -1552,7 +1823,21 @@ function AppBody() {
       );
   };
   const toolProps={colors,call,mutate:mutateTool,disabled:offline||writesLocked};
+  const organizeRoom = (target:any) => {
+    if (offline || writesLocked) return;
+    const organize = (action: "pin" | "unread") => void mutateTool("rooms.organize", {
+      roomId: target.roomId, action, expectedRevision: target.sidebarRevision ?? 0,
+      ...(action === "pin" ? { pinned: !target.pinnedAt } : {}),
+    }).catch(tell).finally(() => void refresh());
+    Alert.alert(target.title, "", [
+      { text: target.pinnedAt ? "取消置顶" : "置顶", onPress: () => organize("pin") },
+      { text: "标记未读", onPress: () => organize("unread") },
+      { text: "取消", style: "cancel" },
+    ]);
+  };
   const pendingRoom = uncertain.filter((v) => v.input?.roomId === room?.roomId);
+  const publishedCard = toolPanel?.kind === "published"
+    ? messages.find(message => message.messageId === toolPanel.messageId)?.assistantDailyCard : undefined;
   return (
     <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
       <StatusBar style={dark ? "light" : "dark"} />
@@ -1582,7 +1867,6 @@ function AppBody() {
             <Text numberOfLines={1} style={[s.title, { color: colors.text }]}>
               {room.title}
             </Text>
-            <Text style={[s.caption, { color: colors.muted }]}>{status}</Text>
           </View>
         ) : (
           <View style={{ flex: 1 }} />
@@ -1590,12 +1874,16 @@ function AppBody() {
         {room?.kind==="assistant"&&button("简报",()=>setToolPanel({kind:"daily",roomId:room.roomId}),undefined,offline||writesLocked)}
         {room&&button("工作",()=>Alert.alert(room.title,"",[
           {text:"工作记录",onPress:()=>setToolPanel({kind:"work",roomId:room.roomId})},
+          {text:"成员消息往来",onPress:()=>setToolPanel({
+            kind:"peers",roomId:room.roomId,
+            originIds:messagesRef.current.filter(message=>message.sender.kind==="user").slice(-100).map(message=>message.messageId),
+          })},
           {text:"例行任务",onPress:()=>setToolPanel({kind:"routines",roomId:room.roomId})},
           {text:"取消",style:"cancel"},
         ]),undefined,offline||writesLocked)}
         <GlassSurface interactive style={s.computerPill}>
           <Pressable
-            accessibilityLabel="电脑与连接"
+            accessibilityLabel={computer ? "电脑与连接，" + status : "连接电脑"}
             onPress={() => {
               if (tab === "我") {
                 const back = returnView.current;
@@ -1609,10 +1897,12 @@ function AppBody() {
             }}
             style={s.computerButton}
           >
-            <Monitor size={16} color={colors.green} />
+            {connecting ? <ActivityIndicator size="small" color={colors.muted} /> :
+              computer ? (offline || writesLocked ? <ZapOff size={16} color={colors.muted} /> : <Zap size={16} color={colors.green} />) :
+                <Monitor size={16} color={colors.green} />}
             <Text
               numberOfLines={1}
-              style={{ color: colors.text, fontSize: 12, maxWidth: 140 }}
+              style={{ color: colors.text, fontSize: 12, maxWidth: room ? 70 : 140 }}
             >
               {computer?.computerName ?? "连接电脑"}
             </Text>
@@ -1637,10 +1927,10 @@ function AppBody() {
           <ChevronRight size={16} color={colors.muted} />
         </Pressable>
       )}
-      {(error || (computer && offline)) && !connecting && !pairing && (
+      {(error || (computer && offline && !connecting)) && !pairing && (
         <View
           style={[
-            s.card,
+            s.connectionNotice,
             {
               backgroundColor: colors.panel,
               borderColor: colors.line,
@@ -1649,45 +1939,19 @@ function AppBody() {
             },
           ]}
         >
-          <Text style={[s.title, { color: colors.text }]}>
-            {computer && offline ? "暂时连接不上电脑" : "操作提示"}
+          <Text style={[s.caption, { color: colors.text, flex: 1 }]} accessibilityLiveRegion="polite">
+            {error || status}
           </Text>
-          <Text style={[s.caption, { color: colors.muted, marginTop: 8 }]}>
-            {error || "正在尝试连接电脑。"}
-          </Text>
-          {computer && offline ? <>
-          <Text style={[s.caption, { color: colors.muted, marginTop: 8 }]}>
-            确认电脑已联网并开启 KTeam。Wi-Fi 或 5G 均可连接；电脑恢复在线后会自动重连。
-          </Text>
-          <View style={s.actions}>
-            {computer &&
-              button(
-                "重新连接",
-                reconnect,
-                <RefreshCw size={16} color={colors.green} />,
-              )}
-            {button(
-              "重新扫码",
-              () => void startScan(),
-              <QrCode size={16} color={colors.green} />,
-            )}
-            {tab !== "我" && button("切换电脑", openConnections)}
-          </View>
-          </> : <View style={s.actions}>{button("关闭",()=>setError(""))}</View>}
+          {error ? button("关闭", () => setError("")) :
+            suspendedReconnect.current ? button("重新配对", () => void startScan()) :
+              networkAvailable.current !== false && button("重试", reconnect)}
         </View>
       )}
       {tab === "会话" && !room && (
         <View style={{ flex: 1 }}>
           {computer && (
             <View style={s.homeHeading}>
-              <Text style={[s.homeTitle, { color: colors.text }]}>
-                今天，想推进什么？
-              </Text>
-              <Text style={[s.caption, { color: colors.muted, marginTop: 10 }]}>
-                {connecting ? "正在连接电脑…" : offline ? "电脑暂时离线 · 可查看已同步内容" : status}
-              </Text>
-              {button("创建成员",()=>setToolPanel({kind:"member"}),<Plus size={16} color={colors.green}/>,offline||writesLocked)}
-              <View style={[s.searchBar, { backgroundColor: colors.panel }]}>
+              <View style={[s.searchBar, { backgroundColor: colors.panel, flex: 1 }]}>
                 <Search size={18} color={colors.muted} />
                 <TextInput
                   accessibilityLabel="搜索会话"
@@ -1703,6 +1967,7 @@ function AppBody() {
                   }}
                 />
               </View>
+              {button("创建成员",()=>setToolPanel({kind:"member"}),<Plus size={16} color={colors.green}/>,offline||writesLocked)}
             </View>
           )}
           {!computer ? (
@@ -1853,14 +2118,6 @@ function AppBody() {
                         >
                           交给小K
                         </Text>
-                        <Text
-                          style={[
-                            s.caption,
-                            { color: colors.muted, marginTop: 5 },
-                          ]}
-                        >
-                          说说你的想法，让团队接着做。
-                        </Text>
                       </View>
                       <ArrowUp
                         size={21}
@@ -1904,6 +2161,9 @@ function AppBody() {
               renderItem={({ item: r }) => (
                 <Pressable
                   onPress={() => openRoom(r)}
+                  onLongPress={() => organizeRoom(r)}
+                  accessibilityActions={[{ name: "organize", label: "会话选项" }]}
+                  onAccessibilityAction={event => { if (event.nativeEvent.actionName === "organize") organizeRoom(r); }}
                   style={[s.roomCard, { backgroundColor: colors.panel }]}
                 >
                   <View style={[s.avatar, { backgroundColor: colors.user }]}>
@@ -1927,6 +2187,7 @@ function AppBody() {
                   {r.unread && (
                     <View style={[s.dot, { backgroundColor: colors.green }]} />
                   )}
+                  {!!r.pinnedAt && <Pin size={15} color={colors.muted} accessibilityLabel="已置顶" />}
                   <ChevronRight size={17} color={colors.muted} />
                 </Pressable>
               )}
@@ -1999,12 +2260,30 @@ function AppBody() {
                   work={work}
                   bots={bots}
                   colors={colors}
-                  call={call}
-                  onOpen={setPreview}
                   onReply={setReply}
                   onFile={viewFile}
+                  onAsset={openAsset}
+                  readAsset={readAsset}
+                  offline={offline}
                   onWork={openWork}
                   onReference={openReferencedMessage}
+                  onBrief={(message:any)=>setToolPanel({kind:"published",roomId:room.roomId,messageId:message.messageId})}
+                  onCalendarDraft={(message:any)=>{
+                    const draft=message.assistantDailyCard?.calendarCheckDraft;
+                    if(room.kind==="assistant"&&draftReady&&draft)
+                      setText(value=>value.split("\n\n").includes(draft)?value:[value,draft].filter(Boolean).join("\n\n"));
+                  }}
+                  onAnswerOrigin={(receipt:any)=>{
+                    const source=rooms.find(candidate=>candidate.roomId===receipt.sourceRoomId);
+                    if(source&&!offline&&!writesLocked){openRoom(source);openWork(source.roomId,receipt.jobId);}
+                  }}
+                  directReceipt={room.kind==="direct"&&m.sender.kind==="user"&&work?.connection&&m.messageId===work.connection.pendingOriginId&&
+                    isSessionAgentSource(work.connection.driver)&&Date.parse(m.createdAt)>=work.connection.connectedAt
+                    ? work.connection.pendingPickedUp ? "收件端已取件，等待回复" : "消息已发送，等待取件"
+                    : undefined}
+                  onStarter={room.kind==="direct"&&messages.length===1&&m.roomSequence===1&&draftReady&&!text
+                    ? (starter:string)=>{setText(starter);composer.current?.focus();}
+                    : undefined}
                 />
               )}
             />
@@ -2044,8 +2323,17 @@ function AppBody() {
                   style={[s.caption, { color: colors.muted, marginTop: 6 }]}
                 >
                   {names[recoveryJob.reason ?? ""] ??
-                    "电脑上的执行已停止或结果待核对，请在电脑查看工作记录。"}
+                    "电脑上的执行已停止或结果待核对。"}
                 </Text>
+                <View style={s.actions}>
+                  {button("工作详情", () => openWork(room.roomId, recoveryJob.id), undefined, offline || writesLocked)}
+                  {work?.recovery?.canContinue && button("继续原工作", () => Alert.alert("继续原工作？", "", [
+                    { text: "取消", style: "cancel" },
+                    { text: "继续", onPress: () => void mutateTool("work.recover", {
+                      roomId: room.roomId, jobId: recoveryJob.id,
+                    }).catch(tell).finally(() => void refresh()) },
+                  ]), undefined, offline || writesLocked || busy)}
+                </View>
               </View>
             );
           })()}
@@ -2186,6 +2474,7 @@ function AppBody() {
               <Plus size={22} color={colors.text} />
             </Pressable>
             <TextInput
+              ref={composer}
               accessibilityLabel="消息"
               multiline
               placeholder={"给" + room.title + "发消息…"}
@@ -2390,7 +2679,7 @@ function AppBody() {
             <Text
               style={[s.caption, { color: colors.muted, marginVertical: 22 }]}
             >
-              生成的报告、文档和图片会显示在这里。
+              {offline ? "手机还没有保存产物。连接电脑后可同步最近的文件。" : "生成的报告、文档和图片会显示在这里。"}
             </Text>
           )}
           {files.map((f) => (
@@ -2513,9 +2802,11 @@ function AppBody() {
                       : "当前电脑"
                     : "切换到此电脑",
                   () => {
-                    void selectComputer(c);
-                    setComputer(c);
                     if (c.credentialId === computer?.credentialId) reconnect();
+                    else {
+                      void selectComputer(c);
+                      setComputer(c);
+                    }
                     setTab("会话");
                   },
                 )}
@@ -2625,7 +2916,6 @@ function AppBody() {
               accessibilityState={{ selected: tab === value }}
               onPress={() => {
                 setTab(value);
-                if (value === "产物") void requestFiles();
                 if (value === "收件箱") {
                   closeAttention();
                   if (!offline) void call("inbox.read").then(updateInbox).catch(tell);
@@ -2792,7 +3082,7 @@ function AppBody() {
         <SafeAreaView style={[s.safe,{backgroundColor:colors.bg}]}>
           <View style={[s.header,{borderBottomColor:colors.line}]}>
             <Text accessibilityRole="header" style={[s.title,{color:colors.text,flex:1}]}>
-              {toolPanel?.kind==="append"&&toolPanel.independent?"另提问题":toolPanel?({work:"工作记录",routines:"例行任务",daily:"简报",plugins:"插件",commands:"插件命令",member:"创建成员",reference:"引用其他会话的消息",append:"补充当前工作",mail:"邮箱能力",statusBoard:"团队状态板"})[toolPanel.kind]:""}
+              {toolPanel?.kind==="append"&&toolPanel.independent?"另提问题":toolPanel?({work:"工作记录",routines:"例行任务",daily:"简报",published:"简报详情",peers:"成员消息往来",plugins:"插件",commands:"插件命令",member:"创建成员",reference:"引用其他会话的消息",append:"补充当前工作",mail:"邮箱能力",statusBoard:"团队状态板"})[toolPanel.kind]:""}
             </Text>
             {toolPanel?.kind==="work"&&toolPanel.jobId&&button("全部工作",()=>setToolPanel({kind:"work",roomId:toolPanel.roomId}))}
             {button("关闭",()=>setToolPanel(undefined))}
@@ -2817,6 +3107,11 @@ function AppBody() {
             :<WorkListPanel key={toolPanel.roomId} roomId={toolPanel.roomId} onOpen={id=>openWork(toolPanel.roomId,id)}
               onMail={room?.roomId===toolPanel.roomId&&members.length===1?()=>setToolPanel({kind:"mail",roomId:toolPanel.roomId,botId:members[0].botId}):undefined} {...toolProps}/>)}
           {toolPanel?.kind==="mail"&&<MailCapabilityPanel key={toolPanel.roomId+":"+toolPanel.botId} roomId={toolPanel.roomId} botId={toolPanel.botId} {...toolProps}/>}
+          {toolPanel?.kind==="published"&&room?.roomId===toolPanel.roomId&&publishedCard&&
+            <PublishedBrief key={toolPanel.messageId} roomId={toolPanel.roomId} messageId={toolPanel.messageId}
+              card={publishedCard} onUpdate={()=>void refresh()} {...toolProps}/>}
+          {toolPanel?.kind==="peers"&&room?.roomId===toolPanel.roomId&&
+            <PeerExchangesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} originIds={toolPanel.originIds} bots={bots} {...toolProps}/>}
           {toolPanel?.kind==="routines"&&<RoutinesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps} onDaily={()=>setToolPanel({kind:"daily",roomId:toolPanel.roomId})} onResult={id=>void (async()=>{
             const result=await call("messages.get",{roomId:toolPanel.roomId,messageId:id});
             if(roomRef.current?.roomId!==toolPanel.roomId)return;
@@ -2847,7 +3142,8 @@ function AppBody() {
             setToolPanel(undefined);
           }}/>}
           {toolPanel?.kind==="member"&&<MemberPanel {...toolProps} onCreated={result=>{
-            if(result.presetId===planReviewPreset.id)initialDraft.current={roomId:result.roomId,text:planReviewPreset.firstTask};
+            const preset=memberPresets.find(candidate=>candidate.id===result.presetId);
+            if(preset)initialDraft.current={roomId:result.roomId,text:preset.firstTask};
             setToolPanel(undefined);
             openRoom({roomId:result.roomId,title:result.bot.name,kind:"direct",botId:result.bot.id});
           }}/>}
@@ -2871,12 +3167,14 @@ function AppBody() {
             {diff ? button("返回预览",closeDiff) : button("关闭", closePreview, <X size={18} color={colors.text} />)}
           </View>
           {preview?.roomId && <View style={[s.actions,{paddingHorizontal:16}]}>
-            {previewIndex > 0 && button("上一个产物",() => void viewFile(previewFiles[previewIndex-1],preview.siblings),undefined,offline)}
+            {previewIndex > 0 && button("上一个产物",() => void viewFile(previewFiles[previewIndex-1],preview.siblings))}
             {previewIndex >= 0 && previewIndex + 1 < previewFiles.length &&
-              button("下一个产物",() => void viewFile(previewFiles[previewIndex+1],preview.siblings),undefined,offline)}
+              button("下一个产物",() => void viewFile(previewFiles[previewIndex+1],preview.siblings))}
             {!diff && ["text","markdown"].includes(preview.kind) &&
               button("查看版本差异",() => void openDiff(),undefined,offline)}
           </View>}
+          {preview?.cached && !diff && <Text style={[s.caption,{color:colors.muted,paddingHorizontal:16}]}>正在显示手机缓存</Text>}
+          {preview?.truncated && !diff && <Text style={[s.caption,{color:colors.muted,paddingHorizontal:16}]}>仅显示文件开头</Text>}
           {diff?.view&&diffKey&&<ScrollView style={{flexGrow:0,maxHeight:280,paddingHorizontal:16}} keyboardShouldPersistTaps="handled">
             <ArtifactReviewActions key={diffKey} {...toolProps} roomId={preview.roomId} toolCallId={preview.toolCallId} view={diff.view} onRefresh={()=>void openDiff()}/>
           </ScrollView>}
@@ -2959,6 +3257,8 @@ function AppBody() {
                 <Text selectable style={{ color: colors.text }}>
                   {preview?.kind === "unsupported"
                     ? "此文件暂不支持手机预览，请在电脑核对。"
+                    : preview?.kind === "download"
+                      ? "可通过系统分享或文件查看器打开。"
                     : preview?.content}
                 </Text>
               )}
@@ -2969,10 +3269,10 @@ function AppBody() {
               <Text style={{ color: colors.text }}>
                 暂时无法打开：{preview.error}
               </Text>
-              {button("重试", () => void viewFile(preview.retry,preview.siblings))}
+              {preview.target && button("重试", () => void openAsset(preview.target,preview.siblings))}
             </View>
           )}
-          {!diff && preview?.content &&
+          {!diff && preview?.content && !preview?.truncated &&
             button("系统分享 / 外部打开", () => {
               void (async () => {
                 const f = new File(
@@ -2983,7 +3283,7 @@ function AppBody() {
                     String(preview.name).replace(/[^\p{L}\p{N}._-]/gu, "_"),
                 );
                 f.write(
-                  preview.kind === "image"
+                  preview.kind === "image" || preview.kind === "download"
                     ? new Uint8Array(Buffer.from(preview.content, "base64"))
                     : preview.content,
                 );
@@ -2995,49 +3295,30 @@ function AppBody() {
     </SafeAreaView>
   );
 }
-function Attachment({ message, file, call, onOpen, colors }: any) {
-  const [data, setData] = useState<any>();
+function Attachment({ message, file, readAsset, onOpen, offline, colors }: any) {
+  const target = useMemo<AssetTarget>(() => ({
+    roomId: message.roomId, messageId: message.messageId, fileId: file.fileId,
+    name: file.name, sha256: file.sha256, extension: file.extension,
+  }), [message.roomId, message.messageId, file.fileId, file.name, file.sha256, file.extension]);
+  const [image, setImage] = useState<{ mime?: string; content: string }>();
   useEffect(() => {
     let current = true;
-    void call("attachments.preview", {
-      roomId: message.roomId,
-      messageId: message.messageId,
-      fileId: file.fileId,
-    })
-      .then((v: any) => {
-        if (current) setData(v);
-      })
-      .catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [message.messageId, file.fileId]);
-  const image = data?.image;
+    setImage(undefined);
+    void readAsset(target, { preferCached: true }).then(({ preview }: any) => {
+      if (current && preview.kind === "image") setImage({ mime: preview.mediaType, content: preview.content });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [readAsset, target, offline]);
   return (
     <Pressable
-      onPress={() => {
-        if (image)
-          onOpen({
-            kind: "image",
-            name: file.name,
-            mediaType: image.mediaType,
-            content: image.base64,
-          });
-        else if (data?.preview !== undefined)
-          onOpen({
-            kind: file.extension === "md" ? "markdown" : "text",
-            name: file.name,
-            content: data.preview,
-          });
-      }}
+      onPress={() => void onOpen(target)}
+      accessibilityRole="button"
       style={image ? s.fileImage : [s.file, { borderColor: colors.line }]}
     >
       {image ? (
         <Image
           accessibilityLabel={file.name}
-          source={{
-            uri: "data:" + image.mediaType + ";base64," + image.base64,
-          }}
+          source={{ uri: "data:" + image.mime + ";base64," + image.content }}
           resizeMode="contain"
           style={{ width: 180, height: 120 }}
         />
@@ -3233,10 +3514,9 @@ const s = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-    padding: 22,
-    borderRadius: 28,
+    padding: 14,
+    borderRadius: 20,
     marginBottom: 12,
-    minHeight: 120,
   },
   assistantMark: {
     height: 54,
@@ -3254,7 +3534,22 @@ const s = StyleSheet.create({
     borderRadius: 22,
     marginBottom: 6,
   },
-  homeHeading: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 12 },
+  connectionNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
+  },
+  homeHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+  },
   homeTitle: {
     fontSize: 32,
     lineHeight: 41,
@@ -3267,7 +3562,6 @@ const s = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 16,
     borderRadius: 20,
-    marginTop: 24,
   },
   roomCard: {
     padding: 18,

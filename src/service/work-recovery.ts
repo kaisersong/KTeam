@@ -364,7 +364,7 @@ export class WorkRecovery {
    hasGeneratedFiles:this.store.hasGeneratedFiles(roomId,job.id), hasDraft: !!(job.answerDraft || job.partialText), completedReplies: (job.results ?? []).length,
    native: !!job.activeBotId && this.store.binding(job.activeBotId)?.kind === 'local-native'};
  }
- async continue(roomId: string, value: unknown, autoId?:string) {
+ async continue(roomId: string, value: unknown, autoId?:string, assertCurrent=()=>{}) {
   const input = record(value); fields(input, ['jobId','requestId','unexecutedReplyId']);
   const jobId = text(input.jobId, 'job_id'), requestId = text(input.requestId, 'request_id', 128);
   await this.coordinator.guardConversation(roomId);
@@ -403,6 +403,7 @@ export class WorkRecovery {
   const routine=routineWork(prior)?await new Routines(this.upstream,this.store).recoverySource(prior):undefined;
   if(!routine)await this.upstream.conversationMessage(roomId, prior.originId);
   await this.coordinator.guardConversation(roomId);
+  assertCurrent();
   return this.store.transaction(() => {
    if(autoId&&(this.store.operation(autoId)||this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_in_progress',409);
    const old = this.store.operation(operationId);

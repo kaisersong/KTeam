@@ -101,7 +101,7 @@ test("the actual phone transport retains idle revocation across reconnects and n
       "an undeclared relay must not be dialed",
     );
     assert.equal(directOpened.at(-1), url);
-    assert.match(direct.route, /^直接连接 /);
+    assert.equal(direct.computer.lastEndpoint, url);
     direct.close();
     const relayFirst = new MobileConnection({
       ...candidate,
@@ -114,7 +114,7 @@ test("the actual phone transport retains idle revocation across reconnects and n
     const relayOpened = opened.slice(beforeRelay);
     assert.equal(relayOpened[0], "ws://127.0.0.1:1/mobile/connect");
     assert.equal(relayOpened.includes(url), true);
-    assert.match(relayFirst.route, /^直接连接 /);
+    assert.equal(relayFirst.computer.lastEndpoint, url);
     relayFirst.close();
     const stalled = http.createServer();
     let stalledSocket: any;
@@ -196,6 +196,8 @@ test("the actual phone transport retains idle revocation across reconnects and n
     const blocked = phone.call("blocked.read");
     const stopped = assert.rejects(blocked, /连接已断开/);
     await readStarted;
+    await phone.checkAlive(0);
+    assert.equal(sockets.length, connectedCount, "a heartbeat bypasses a queued request and reuses the authenticated socket");
     const closeStart = Date.now();
     phone.close();
     await stopped;
@@ -204,6 +206,18 @@ test("the actual phone transport retains idle revocation across reconnects and n
     phone = new MobileConnection({ ...saved, relay: url });
     await phone.connect();
     assert.equal((await phone.call("hello")).ok, true);
+    const halfOpen = sockets.at(-1)!;
+    halfOpen.pause();
+    const beforeProbe = opened.length;
+    try {
+      await assert.rejects(phone.checkAlive(0), /请求超时/);
+      assert.equal(phone.isReady, false);
+      await phone.connect();
+      assert.equal((await phone.call("hello")).ok, true);
+      assert.equal(opened.length, beforeProbe + 1);
+    } finally {
+      halfOpen.resume();
+    }
     const closed = once(sockets.at(-1)!, "close");
     devices.configure({ action: "revoke", id: credential.deviceId });
     gateway.reconcile();
