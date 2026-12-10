@@ -16,8 +16,8 @@ from pathlib import Path
 from build_primary import Primary, valid_group
 
 SCOPE_FAILURES = {
-    "agent_approval_required", "agent_authentication_required", "agent_connection_changed",
-    "agent_link_not_found", "agent_link_revoked", "agent_room_forbidden",
+    "agent_approval_required", "agent_authentication_required", "agent_candidate_changed",
+    "agent_connection_changed", "agent_invite_expired", "agent_link_not_found", "agent_link_revoked", "agent_room_forbidden",
     "conversation_identity_changed", "private_connection_required", "source_change_pending",
 }
 

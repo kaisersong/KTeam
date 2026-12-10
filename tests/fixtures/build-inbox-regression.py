@@ -148,7 +148,8 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
 
     def test_busy_worker_distinguishes_revocation_from_temporary_transport_loss(self):
         self.worker.config.update(kteam='kteam', connectionFile='fixture')
-        for code in ('agent_link_revoked', 'agent_room_forbidden', 'agent_authentication_required'):
+        for code in ('agent_link_revoked', 'agent_room_forbidden', 'agent_authentication_required',
+                     'agent_candidate_changed', 'agent_invite_expired'):
             with patch.object(inbox.subprocess, 'run',
                               return_value=Mock(returncode=1, stderr=json.dumps({'code': code}).encode())):
                 with self.assertRaisesRegex(inbox.InboxError, 'waiting_for_binding'):
