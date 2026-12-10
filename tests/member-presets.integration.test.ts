@@ -5,9 +5,9 @@ import {mkdirSync} from 'node:fs';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
-import {planReviewPreset} from '../src/protocol/member-presets.js';
+import {memberPresets} from '../src/protocol/member-presets.js';
 
-test('a reviewed preset provisions one quiet member, preserves edited instructions and recovers after a lost receipt',async()=>{
+for(const preset of memberPresets) test(preset.id+' provisions one quiet member, preserves edits and recovers after a lost receipt',async()=>{
  const fixture=await realUpstreams();
  const root=join(fixture.root,'host');
  mkdirSync(root,{mode:0o700});
@@ -17,7 +17,7 @@ test('a reviewed preset provisions one quiet member, preserves edited instructio
   identity:async()=>({model:'fixture',fingerprint:'fixture-v1'}),
  });
  const user={requestSource:'user'};
- const setup={presetId:planReviewPreset.id,description:'核对合成评审材料',instructions:'请列出合成材料的证据缺口。'};
+ const setup={presetId:preset.id,description:preset.description+'（合成验证）',instructions:preset.instructions+'\n请列出证据缺口。'};
  const input={name:'合成方案评审',modelId:'fixture',requestId:'review-preset',setup};
  const upstream=fixture.upstream;
  const register=upstream.createBot.bind(upstream);
@@ -31,13 +31,14 @@ test('a reviewed preset provisions one quiet member, preserves edited instructio
  try {
   await assert.rejects(coordinator.createMember(input,{requestSource:'agent'}),/user_action_required/);
   await assert.rejects(coordinator.createMember({...input,setup:{...setup,workspace:'/tmp'}},user),/unknown_field/);
+  await assert.rejects(coordinator.createMember({...input,setup:{...setup,presetId:'unsupported'}},user),/member_preset_unknown/);
   assert.equal(creates,0);
   await assert.rejects(coordinator.createMember(input,user),/operation_result_unknown/);
   assert.equal(creates,1);
   await assert.rejects(coordinator.createMember({...input,setup:{...setup,instructions:'different'}},user),/bot_create_request_conflict/);
 
   const result=await coordinator.resumeCreation({id:'manual-member:'+input.requestId},user);
-  assert.equal(result.presetId,planReviewPreset.id);
+  assert.equal(result.presetId,preset.id);
   assert.deepEqual(await coordinator.createMember(input,user),result);
   assert.equal(creates,1);
   const agent=(await upstream.listBots()).agents.find((agent:any)=>agent.id===result.bot.id);

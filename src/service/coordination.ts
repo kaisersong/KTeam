@@ -6,19 +6,20 @@ import {TeamStore,type Binding} from './team-store.js';
 import {modelCatalog,modelIdentity} from '../runtime/native.js';
 import {CollaborationService,LOCAL_HUMAN} from './collaboration.js';
 import {intentHash} from '../protocol/aimp.js';
-import {planReviewPreset,type PlanReviewSetup} from '../protocol/member-presets.js';
+import {memberPresets,type MemberPresetSetup} from '../protocol/member-presets.js';
 
 export function normalizeTeamTitle(value:string){return value.trim().replace(/^(?:请)?(?:帮我|给我)?(?:创建|组建|建立|新建)(?:一[个支])?\s*/,'').replace(/(?:的)?(?:创建|组建)$/,'').trim()||value.trim();}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const initialPresetProfile = {revision:1,participation:'mentions',workspace:'',followup:false} as const;
 
-function parseMemberSetup(value:unknown):PlanReviewSetup|undefined{
+function parseMemberSetup(value:unknown):MemberPresetSetup|undefined{
  if(value===undefined)return undefined;
  const input=record(value);
  fields(input,['presetId','description','instructions']);
- if(input.presetId!==planReviewPreset.id)throw new KTeamError('member_preset_unknown');
+ const preset=memberPresets.find(preset=>preset.id===input.presetId);
+ if(!preset)throw new KTeamError('member_preset_unknown');
  return {
-  presetId:planReviewPreset.id,
+  presetId:preset.id,
   description:text(input.description,'member_preset_description',512).trim(),
   instructions:text(input.instructions,'member_preset_instructions',8192).trim(),
  };
@@ -26,7 +27,7 @@ function parseMemberSetup(value:unknown):PlanReviewSetup|undefined{
 
 type Identity={model:string;fingerprint:string;native?:{driver:string;path:string}};
 type Models={catalog:()=>Promise<{defaultModelId:string}>;identity:(id:string)=>Promise<Identity>;boundIdentity?:(binding:Pick<Binding,'botId'|'modelId'|'fingerprint'|'revision'>)=>Promise<Identity>};
-type Member={botId:string;name:string;modelId:string;model:string;fingerprint:string;existing:boolean;unbound?:boolean;external?:{driver:string};bindingRevision?:number;setup?:PlanReviewSetup};
+type Member={botId:string;name:string;modelId:string;model:string;fingerprint:string;existing:boolean;unbound?:boolean;external?:{driver:string};bindingRevision?:number;setup?:MemberPresetSetup};
 export type Proposal={kind?:'bot';id:string;hash:string;roomId:string;threadId:string;originId:string;botId:string;runId:string;bindingRevision:number;fingerprint:string;expiresAt:number;title:string;goal:string;members:Member[];firstMessage:string;startDiscussion:boolean};
 export type AgentContext={requestSource:'agent';roomId:string;threadId:string;originId:string;botId:string;runId:string;admission:Record<string,unknown>};
 /** Coordinates existing owners. Every external mutation has a durable intent and a read-only recovery path. */

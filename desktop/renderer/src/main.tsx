@@ -6,7 +6,7 @@ import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
 import {isPluginCommand} from '../../../src/protocol/plugins';
 import {QuickJump,type JumpTarget} from './quick-jump';
 import {MemberPresetFields} from './member-preset-fields';
-import {planReviewPreset,type PlanReviewSetup} from '../../../src/protocol/member-presets';
+import {memberPresets,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
 import {CodexDispatchDialog,CodexWorkBlocked,CodexWorkspaceApproval,CodexWorkspaceCard,isCodexMember,type CodexContinuation} from './codex-task';
 import {currentModelFailure} from '../../../src/protocol/model-failure-notice';
 import {ModelFailureNotice} from './execution-failure';
@@ -105,7 +105,7 @@ function App(){
  const [drafts,setDrafts]=useState<Record<string,string>>({}),[error,setError]=useState(''),[busy,setBusy]=useState(false),[modal,setModal]=useState<string>(),[models,setModels]=useState<any[]>([]),[modelId,setModelId]=useState('');
  const attachments=useComposerAttachments(roomId,(target,id)=>{const identity=sendIdentity.current.get(target);if(identity?.id!==id)return;setDrafts(value=>value[target]===identity.text?{...value,[target]:''}:value);sendIdentity.current.delete(target);});
  const [sendOutcome,setSendOutcome]=useState<''|'delivered'|'not_delivered'|'undetermined'>(''),[sendRechecking,setSendRechecking]=useState(false);
- const [memberSetup,setMemberSetup]=useState<PlanReviewSetup>();
+ const [memberSetup,setMemberSetup]=useState<MemberPresetSetup>();
  const [presetSubmitted,setPresetSubmitted]=useState(false);
  const suggestedPresetName=useRef<string>(undefined);
  const [agent,setAgent]=useState(BUILTIN);const botCreation=useRef(new AbortController());
@@ -287,22 +287,24 @@ function App(){
   if(!draft.trim())setDraft('我想自定义每日工作。');
   requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
  };
- const chooseMemberPreset=(active:boolean)=>{
-  if(!active){
+ const chooseMemberPreset=(id?:MemberPresetId)=>{
+  const preset=memberPresets.find(preset=>preset.id===id);
+  if(!preset){
    if(name===suggestedPresetName.current)setName('');
    setMemberSetup(undefined);
    return;
   }
   const names=new Set(bots.map(bot=>bot.name));
-  let suggestion:string=planReviewPreset.name;
-  for(let suffix=2;names.has(suggestion);suffix++)suggestion=planReviewPreset.name+' '+suffix;
+  let suggestion:string=preset.name;
+  for(let suffix=2;names.has(suggestion);suffix++)suggestion=preset.name+' '+suffix;
   if(!name.trim()||name===suggestedPresetName.current)setName(suggestion);
   suggestedPresetName.current=suggestion;
-  setMemberSetup({presetId:planReviewPreset.id,description:planReviewPreset.description,instructions:planReviewPreset.instructions});
+  setMemberSetup({presetId:preset.id,description:preset.description,instructions:preset.instructions});
  };
  const selectCreatedMember=(result:{roomId:string;presetId?:string})=>{
-  if(result.presetId===planReviewPreset.id){
-   setDrafts(previous=>previous[result.roomId]===undefined?{...previous,[result.roomId]:planReviewPreset.firstTask}:previous);
+  const preset=memberPresets.find(preset=>preset.id===result.presetId);
+  if(preset){
+   setDrafts(previous=>previous[result.roomId]===undefined?{...previous,[result.roomId]:preset.firstTask}:previous);
   }
   select(result.roomId);
  };
