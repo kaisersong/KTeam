@@ -2,7 +2,8 @@ import {ActiveConversationWork,MobileReferencePicker,MobileWorkInput} from "./sr
 import {messageAnchors,type MessageAnchor} from "../src/protocol/message-reference";
 import {AssistantConnectorGuide,AssistantDailyPanel} from "./src/assistant-daily";
 import {ArtifactReviewActions,MemberPanel,PluginCommandsPanel,PluginsPanel,RoutinesPanel,WorkDetailPanel,MailCapabilityPanel,WorkListPanel} from "./src/conversation-tools";
-import {planReviewPreset} from "../src/protocol/member-presets";
+import {memberPresets} from "../src/protocol/member-presets";
+import {isSessionAgentSource} from "../src/session-agent-sources";
 import {isPluginCommand} from "../src/protocol/plugins";
 import { ArtifactDiff } from "./src/artifact-diff";
 import { MobileStatusBoard } from "./src/status-board";
@@ -184,6 +185,8 @@ const MessageRow = memo(function MessageRow({
   onBrief,
   onCalendarDraft,
   onAnswerOrigin,
+  directReceipt,
+  onStarter,
 }: any) {
   const job = work?.jobs?.find((j: any) =>
       j.results?.some((r: any) => r.messageId === m.messageId) ||
@@ -269,6 +272,15 @@ const MessageRow = memo(function MessageRow({
           </Markdown>
         )}
       </Pressable>
+      {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
+        {directReceipt}
+      </Text>}
+      {onStarter && m.introductionSuggestions?.map((starter: string) => (
+        <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
+          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+          <Text style={{ color: colors.green }}>{starter}</Text>
+        </Pressable>
+      ))}
       {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
         style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
         <Text style={{ color: colors.green }}>查看简报与回复</Text>
@@ -398,6 +410,7 @@ function AppBody() {
   const [attentionSelection, setAttentionSelection] = useState<{id:string; kind:"approval"|"question"}>();
   const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
   const [attentionRoom, setAttentionRoom] = useState(false);
+  const composer = useRef<React.ComponentRef<typeof TextInput>>(null);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
   const restoreInbox = useRef(false);
@@ -451,6 +464,7 @@ function AppBody() {
     inboxRef = useRef<any>(undefined),
     active = useRef(AppState.currentState === "active" || AppState.currentState == null),
     refreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
+    overviewRefreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
     nextSync = useRef(0),
     refreshRoster = useRef(true),
     lastOverviewRead = useRef(0),
@@ -666,13 +680,15 @@ function AppBody() {
     const c = transport.computer;
     const g = generation.current;
     const r = roomRef.current;
-    const current = () => connection.current === transport && generation.current === g &&
-      computerRef.current?.credentialId === c.credentialId && roomRef.current?.roomId === r?.roomId;
+    const cacheToken = writeBarrier.current.token();
+    const sameScope = () => connection.current === transport && computerRef.current?.credentialId === c.credentialId &&
+      writeBarrier.current.accepts(cacheToken);
+    const current = () => sameScope() && generation.current === g && roomRef.current?.roomId === r?.roomId;
     const overviewReady = overviewLoaded.current;
     const roomReady = roomLoaded.current;
     const syncOverview = async (sections: readonly MobileOverviewSection[]) => {
       await overviewReady;
-      if (!current()) return;
+      if (!sameScope()) return;
       let changed: MobileOverview = {};
       if (!legacyOverview.current) {
         try {
@@ -681,7 +697,7 @@ function AppBody() {
             versions: mobileOverviewVersions(overview.current),
           }, 12000)).sections;
         } catch (error) {
-          if (errorText(error) !== "mobile_method_forbidden" || !current()) throw error;
+          if (errorText(error) !== "mobile_method_forbidden" || !sameScope()) throw error;
           legacyOverview.current = true;
         }
       }
@@ -693,25 +709,23 @@ function AppBody() {
         ]));
         if (changed.rooms) changed.rooms.value = changed.rooms.value.filter((row: any) => row.status === "active");
       }
-      if (!current()) return;
+      if (!sameScope()) return;
       if (changed.rooms) {
         const rows = changed.rooms.value;
+        const activeRoom = roomRef.current;
         const permitted = new Set(rows.map((row: any) => row.roomId));
         for (const previous of overview.current.rooms?.value ?? []) {
           if (!permitted.has(previous.roomId))
             void clearCacheEntry(c, "room-view:" + previous.roomId).catch(() => {});
         }
         setRooms(old => JSON.stringify(old) === JSON.stringify(rows) ? old : rows);
-        if (r && !permitted.has(r.roomId)) {
+        if (activeRoom && !permitted.has(activeRoom.roomId)) {
           generation.current++;
           setRoom(undefined);
-          void clearCacheEntry(c, "room-view:" + r.roomId).catch(() => {});
-          delete overview.current.rooms;
+          void clearCacheEntry(c, "room-view:" + activeRoom.roomId).catch(() => {});
           nextSync.current = 0;
-          return;
-        }
-        if (r) {
-          const remote = rows.find((row: any) => row.roomId === r.roomId);
+        } else if (activeRoom) {
+          const remote = rows.find((row: any) => row.roomId === activeRoom.roomId);
           setRoom((selected: any) => selected?.roomId === remote.roomId &&
             JSON.stringify(selected) !== JSON.stringify(remote) ? remote : selected);
         }
@@ -725,11 +739,9 @@ function AppBody() {
       if (inboxRef.current && overview.current.inbox?.value?.attentionCursor !== inboxRef.current.attentionCursor) {
         overview.current.inbox = { value: inboxRef.current };
       }
-      if (sections.includes("rooms")) lastOverviewRead.current = Date.now();
-      if (sections.includes("inbox")) lastInboxRead.current = Date.now();
       if (Object.keys(changed).length || Date.now() - lastOverviewCached.current >= 1800000) {
-        await writeCache(c, "overview", overview.current, current).catch(() => {});
-        if (current()) lastOverviewCached.current = Date.now();
+        await writeCache(c, "overview", overview.current, sameScope).catch(() => {});
+        if (sameScope()) lastOverviewCached.current = Date.now();
       }
     };
     const syncRoom = async () => {
@@ -784,24 +796,38 @@ function AppBody() {
         // Conversation reads keep live replies responsive. Read the global
         // projections less often, even if the user leaves a conversation open.
         const rosterDue = refreshRoster.current || recovered || now - lastOverviewRead.current >= 15000;
-        refreshRoster.current = false;
-        const overviewDue = rosterDue || !r || now - lastInboxRead.current >= 5000;
+        const overviewDue = rosterDue || now - lastInboxRead.current >= 5000;
         nextSync.current = now + (r ? 2000 : 5000);
-        const results = await Promise.allSettled([
-          syncRoom(),
-          overviewDue ? syncOverview(rosterDue ? mobileOverviewSections : ["inbox"]) : Promise.resolve(),
-        ]);
-        if (!current()) return;
-        const failure = results.find(result => result.status === "rejected");
-        if (failure?.status === "rejected") {
-          if (errorText(failure.reason) === "请求超时，操作结果待核对") {
+        let overviewTask = overviewRefreshing.current?.transport === transport ? overviewRefreshing.current.task : undefined;
+        if (overviewDue && !overviewTask) {
+          if (rosterDue) {
+            refreshRoster.current = false;
+            lastOverviewRead.current = now;
+          }
+          lastInboxRead.current = now;
+          const queued = syncOverview(rosterDue ? mobileOverviewSections : ["inbox"]).catch(async error => {
+            if (sameScope() && errorText(error) === "请求超时，操作结果待核对")
+              await transport.checkAlive().catch(() => {});
+          }).finally(() => {
+            if (overviewRefreshing.current?.task === queued) overviewRefreshing.current = undefined;
+          });
+          overviewRefreshing.current = { transport, task: queued };
+          overviewTask = queued;
+        }
+        // A large sidebar refresh must not delay the next conversation delta.
+        if (!r) {
+          await overviewTask;
+          return;
+        }
+        try { await syncRoom(); }
+        catch (error) {
+          if (!current()) return;
+          if (errorText(error) === "请求超时，操作结果待核对") {
             await transport.checkAlive(0);
             if (current()) nextSync.current = Date.now() + 3000;
-            return;
           }
-          if (!transport.isReady) throw failure.reason;
-          // A slow or unavailable projection can recover while cached content stays visible.
-          if (r && results[0]?.status === "rejected") setStaleWork(true);
+          if (!transport.isReady) throw error;
+          if (current()) setStaleWork(true);
         }
       } catch (error) {
         if (!current()) return;
@@ -2122,6 +2148,13 @@ function AppBody() {
                     const source=rooms.find(candidate=>candidate.roomId===receipt.sourceRoomId);
                     if(source&&!offline&&!writesLocked){openRoom(source);openWork(source.roomId,receipt.jobId);}
                   }}
+                  directReceipt={room.kind==="direct"&&m.sender.kind==="user"&&work?.connection&&m.messageId===work.connection.pendingOriginId&&
+                    isSessionAgentSource(work.connection.driver)&&Date.parse(m.createdAt)>=work.connection.connectedAt
+                    ? work.connection.pendingPickedUp ? "收件端已取件，等待回复" : "消息已发送，等待取件"
+                    : undefined}
+                  onStarter={room.kind==="direct"&&messages.length===1&&m.roomSequence===1&&draftReady&&!text
+                    ? (starter:string)=>{setText(starter);composer.current?.focus();}
+                    : undefined}
                 />
               )}
             />
@@ -2312,6 +2345,7 @@ function AppBody() {
               <Plus size={22} color={colors.text} />
             </Pressable>
             <TextInput
+              ref={composer}
               accessibilityLabel="消息"
               multiline
               placeholder={"给" + room.title + "发消息…"}
@@ -2980,7 +3014,8 @@ function AppBody() {
             setToolPanel(undefined);
           }}/>}
           {toolPanel?.kind==="member"&&<MemberPanel {...toolProps} onCreated={result=>{
-            if(result.presetId===planReviewPreset.id)initialDraft.current={roomId:result.roomId,text:planReviewPreset.firstTask};
+            const preset=memberPresets.find(candidate=>candidate.id===result.presetId);
+            if(preset)initialDraft.current={roomId:result.roomId,text:preset.firstTask};
             setToolPanel(undefined);
             openRoom({roomId:result.roomId,title:result.bot.name,kind:"direct",botId:result.bot.id});
           }}/>}
