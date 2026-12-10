@@ -56,7 +56,10 @@ export async function conversationReview(upstream:Upstreams,store:TeamStore,dest
   bytes+=size;
  }
  return {
-  evidence:{from:new Date(from).toISOString(),until:new Date(until).toISOString(),eligible:eligible.length,unavailable,omitted,
+  evidence:{from:new Date(from).toISOString(),until:new Date(until).toISOString(),roomCounts:{eligible:eligible.length,scanned:rooms.length,withMessages:rooms.filter(room=>room.messages.length>0).length,
+    partial:rooms.filter(room=>room.partial).length,unavailable,omitted},
+   messageCounts:{included:rooms.reduce((count,room)=>count+room.messages.length,0),
+    truncated:rooms.reduce((count,room)=>count+room.messages.filter(message=>message.truncated).length,0)},
    rooms:rooms.map(({revision,...view})=>view)},
   assertCurrent:async()=>{
    for(let offset=0;offset<rooms.length;offset+=6){

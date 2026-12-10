@@ -78,11 +78,11 @@ export class SkillLearning {
   }));
   const installed=[...names].filter(name=>!!catalog.get(name));
   await assertCurrent();
-  return JSON.stringify({candidates,installed});
+  return JSON.stringify({observedAt:new Date().toISOString(),candidates,installed});
  }
  tools(source:Source,assertCurrent:()=>Promise<void>){return [{permission:'safe',definition:{name:'propose_skill',description:'把本轮形成的可复用工作方法提出为待本人审阅的技能候选。只保存当前 Bot/会话的草稿，不安装、不改权限。仅保留方法与验收步骤，不含凭据或私人原文。原工作交付后本人可编辑、保存或忽略。',inputSchema:{type:'object',additionalProperties:false,required:['name','description','body'],properties:{name:{type:'string',pattern:'^[a-z][a-z0-9-]{2,63}$'},description:{type:'string',maxLength:256},body:{type:'string',maxLength:12000}}}},execute:async(value:unknown)=>JSON.stringify(await this.propose(source,value,assertCurrent))},{
   permission:'safe',
-  definition:{name:'read_skill_candidates',description:'核对当前 Bot 在本会话的指定技能候选、可审阅状态和已有技能。提交同名候选前先查此回执。',inputSchema:{
+  definition:{name:'read_skill_candidates',description:'核对当前 Bot 在本会话的指定技能候选、可审阅状态和已有技能。回执是当前状态，不能证明历史时点的安装状态。提交同名候选前先查此回执。',inputSchema:{
    type:'object',additionalProperties:false,required:['names'],properties:{names:{type:'array',maxItems:8,items:{type:'string',pattern:'^[a-z][a-z0-9-]{2,63}$'}}},
   }},
   execute:(value:unknown)=>this.reviewMethods(source,value,assertCurrent),
