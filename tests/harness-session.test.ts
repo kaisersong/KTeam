@@ -20,7 +20,7 @@ async function fixture(){
  const core=await sharedRuntime();
  const adapter={getModelName:()=> 'fixture',getModelPolicy:()=>({contextLimit:200000,compactThreshold:0.85}),async*stream(){yield {type:'text',delta:'done'};yield {type:'done'};}};
  const scope={root:join(root,'host-data'),botId:'bot-a',roomId:'room-a',bindingRevision:1,fingerprint:'fp-a',profileRevision:1};
- const open=async(extra={},options:{onCloseFailure?:()=>void}={})=>{const h=await createHarness({onCloseFailure:options.onCloseFailure,scope:{...scope,...extra},workspace:cwd,signal:AbortSignal.timeout(20000),assertCurrent:async()=>{},onPrompt:async()=>true});return h.prepare!(adapter,'fixture','仅使用真实结果。',[]);};
+ const open=async(extra={},options:{onCloseFailure?:()=>void;concisePrompt?:boolean}={})=>{const h=await createHarness({...options,scope:{...scope,...extra},workspace:cwd,signal:AbortSignal.timeout(20000),assertCurrent:async()=>{},onPrompt:async()=>true});return h.prepare!(adapter,'fixture','仅使用真实结果。',[]);};
  return {root,config,cwd,core,scope,open,close(){for(const[k,v]of Object.entries({KTEAM_MODEL_CONFIG_DIR:before.config,KTEAM_DISABLE_GLOBAL_PLUGINS:before.plugins}))if(v===undefined)delete process.env[k];else process.env[k]=v;rmSync(root,{recursive:true,force:true});}};
 }
 test('production platform factory preserves complete tool history and project instructions across runs, with room/binding isolation',async()=>{
@@ -37,6 +37,26 @@ test('production platform factory preserves complete tool history and project in
   owner=await f.open({roomId:'room-b'});assert.doesNotMatch(owner.system,/PRIVATE_ROOM_MEMORY_33/);assert.doesNotMatch(JSON.stringify(owner.session.getMessages()),/PERSISTED_SESSION_21/);await owner.close();owner=undefined;
   owner=await f.open({bindingRevision:2});assert.equal(owner.session.getMessages().length,0);
   assert.equal(existsSync(join(f.cwd,'.kteam/state/teams.json')),false);assert.equal(existsSync(join(f.cwd,'.kteam')),false);
+ }finally{await owner?.close();f.close();}
+});
+
+test('ordinary hosted prompt is shorter and preserves the real tool set and workspace guidance',async()=>{
+ const f=await fixture();let owner:any;
+ try{
+  writeFileSync(join(f.cwd,'AGENTS.md'),'PROJECT_GUIDANCE_58');
+  writeFileSync(join(f.cwd,'proof.txt'),'READ_PROOF_49');
+  owner=await f.open();
+  const full=owner.system;
+  const definitions=owner.registry.getToolDefinitions();
+  await owner.close();
+  owner=await f.open({},{concisePrompt:true});
+  assert.ok(Buffer.byteLength(owner.system)<Buffer.byteLength(full));
+  assert.doesNotMatch(owner.system,/# Intent delegation|# Parallel tools/);
+  assert.match(owner.system,/# Authorization/);
+  assert.match(owner.system,/Verify before claiming success/);
+  assert.match(owner.system,/PROJECT_GUIDANCE_58/);
+  assert.deepEqual(owner.registry.getToolDefinitions(),definitions);
+  assert.match(await owner.registry.executeTool('read',{file_path:'proof.txt'}),/READ_PROOF_49/);
  }finally{await owner?.close();f.close();}
 });
 
@@ -177,6 +197,13 @@ test('retiring an exclusively owned stale waiting batch preserves checkpoint res
   const calls=[{type:'tool_use',id:'completed-call',name:'read',input:{}},{type:'tool_use',id:'pending-call',name:'write',input:{}}];
   owner.session.appendAssistantBlocks(calls);
   owner.session.setToolBatch({version:1,id:'batch_'+'a'.repeat(32),ownerId:'old-owner',state:'waiting_approval',approvalId:'tool-approval:fixture',calls,results:[{type:'tool_result',tool_use_id:'completed-call',content:'CHECKPOINT_RESULT_93'}]});
+  await owner.close();owner=undefined;
+  const resume=await createHarness({scope:f.scope,concisePrompt:true,attachmentFirst:true,workspace:f.cwd,
+   signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},toolApprovalPort:{ownerId:'old-owner',prepare:async()=>{throw Error('must_not_execute');}}});
+  owner=await resume.prepare!({},'fixture','resume pending approval',[]);
+  assert.match(owner.system,/# Intent delegation/);
+  assert.equal(owner.session.getToolBatch()?.approvalId,'tool-approval:fixture');
+  assert.ok(owner.registry.getToolDefinitions().some((tool:any)=>tool.name==='read'));
   await owner.close();owner=undefined;
   let checks=0;
   const open=async(allow:boolean)=>{const h=await createHarness({scope:f.scope,workspace:f.cwd,signal:AbortSignal.timeout(15000),assertCurrent:async()=>{},toolApprovalPort:{ownerId:'new-owner',prepare:async()=>{throw Error('must_not_execute');},retireStaleBatch:async()=>{checks++;return allow;}}});return h.prepare!({},'fixture','verify',[]);};
