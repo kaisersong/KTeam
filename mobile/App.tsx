@@ -440,6 +440,7 @@ function AppBody() {
     setFiles(old => old.filter(file => file.roomId !== roomId));
     if (previewRef.current?.roomId === roomId) {
       previewRequest.current++;
+      previewRef.current = undefined;
       setPreview(undefined);
       closeDiff();
     }
@@ -1373,7 +1374,10 @@ function AppBody() {
     closeDiff();
     const context = { ...target, target, siblings };
     const show = (value: any) => {
-      if (request === previewRequest.current) setPreview({ ...context, ...value });
+      if (request !== previewRequest.current) return;
+      const next = { ...context, ...value };
+      previewRef.current = next;
+      setPreview(next);
     };
     show({ loading: true });
     try {
