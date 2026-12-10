@@ -6,6 +6,7 @@ import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import {BotCapabilities} from './bot-capabilities.js';
 import {profile} from './bot-profile.js';
+import {Routines} from './routines.js';
 import {sharedRuntime} from '../runtime/native.js';
 import {skillBindingRoot,withSkillMutation,type SkillScope} from '../runtime/skill-library.js';
 
@@ -25,9 +26,16 @@ export class SkillLearning {
  private async source(source:Source,requireDelivery=false,context?:{loaded:any;message:(id:string)=>Promise<any>;tasks:()=>Promise<any[]>}){
   const loaded=context?.loaded??await this.capabilities.catalog(source.botId,source.roomId),binding=this.store.binding(source.botId),job=this.store.job(source.jobId);
   if(binding?.kind!=='xiaok-hosted')throw new KTeamError('bot_skills_external',409);
-  if(!job||job.roomId!==source.roomId||job.originId!==source.originId||job.trigger||!((job.members??[]).includes(source.botId)||job.activeBotId===source.botId))throw new KTeamError('skill_learning_source_changed',409);
-  const origin=(context?await context.message(source.originId):(await this.upstream.conversationMessage(source.roomId,source.originId)).message) as any;
-  if(origin.sender?.kind!=='user')throw new KTeamError('skill_learning_source_changed',409);
+  if(!job||job.roomId!==source.roomId||job.originId!==source.originId||!((job.members??[]).includes(source.botId)||job.activeBotId===source.botId))throw new KTeamError('skill_learning_source_changed',409);
+  const scheduled=job.trigger==='routine'&&job.routine?.mode!=='read-only';
+  if(scheduled){
+   if(job.routine?.botId!==source.botId)throw new KTeamError('skill_learning_source_changed',409);
+   await new Routines(this.upstream,this.store).recoverySource(job);
+  }else{
+   if(job.trigger)throw new KTeamError('skill_learning_source_changed',409);
+   const origin=(context?await context.message(source.originId):(await this.upstream.conversationMessage(source.roomId,source.originId)).message) as any;
+   if(origin.sender?.kind!=='user')throw new KTeamError('skill_learning_source_changed',409);
+  }
   const result=job.results?.find((result:any)=>result.botId===source.botId);let message:any;
   if(job.state==='delivered'&&result){
    message=context?await context.message(result.messageId):(await this.upstream.conversationMessage(source.roomId,result.messageId)).message;
@@ -36,7 +44,7 @@ export class SkillLearning {
   }
   if(requireDelivery&&!message)throw new KTeamError('skill_learning_source_pending',409);
   const version=hash(JSON.stringify([source,loaded.room.revision,profile(loaded.bot).revision,binding.revision,binding.fingerprint,job.state,result?.messageId,result?.taskRef]));
-  return {...loaded,version,job,message,originMessageId:source.originId,resultMessageId:message?.messageId,sourceState:job.state};
+  return {...loaded,version,job,message,originMessageId:scheduled?undefined:source.originId,resultMessageId:message?.messageId,sourceState:job.state};
  }
  private entry(botId:string,roomId:string,id:unknown){const key=text(id,'learning_id',256),op=this.store.operation(key);if(!key.startsWith('skill-learning:')||!op||op.botId!==botId||op.roomId!==roomId)throw new KTeamError('skill_learning_not_found',404);return op;}
  private directory(scope:SkillScope){const root=skillBindingRoot(scope);mkdirSync(root,{recursive:true,mode:0o700});if(realpathSync(root)!==root)throw new KTeamError('skill_learning_path_invalid',403);const skills=join(root,'skills');mkdirSync(skills,{recursive:true,mode:0o700});if(realpathSync(skills)!==skills)throw new KTeamError('skill_learning_path_invalid',403);return root;}

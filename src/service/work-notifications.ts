@@ -69,11 +69,14 @@ export class WorkNotifications {
   if(!fact||fact.version!==input.version||preferences.revision!==input.settingsRevision||!this.eligible(fact,preferences))throw new KTeamError('notification_source_changed',409);
   const scope=await this.assertFact(fact),id=this.ledgerId(key);if(this.store.operation(id))return {ok:true,claimed:false};
   const token=randomUUID();this.store.transaction(()=>{if(notificationPreferences(this.store).revision!==preferences.revision||this.store.operation(id))throw new KTeamError('notification_source_changed',409);if(this.store.notificationAttemptCount(this.now()-60000)>=3)throw new KTeamError('notification_rate_limited',429);this.store.saveOperation({id,key,kind:fact.kind,status:'claimed',token,version:fact.version,claimedAt:this.now()},0);});
+  const job=this.store.job(fact.jobId);
+  const reviewReady=fact.kind==='completed'&&job?.trigger==='routine'&&
+   this.store.learningRecords(fact.botId,fact.roomId).some(item=>item.jobId===job.id&&item.status==='proposed');
   const generic={question:'有一条问题需要你回复',approval:'有一项工具操作需要你批准',completed:'成员已提交答复，等待你核对',blocked:fact.routingTimeout?'成员分派超时，消息已送达，暂未派发执行':'工作有未完成或结果待核对的事项'};
   const preview=preferences.showPreview
    ? (fact.approval?approvalNotificationPreview(fact.approval):fact.summary??scope.message?.text)
    : undefined;
-  return {ok:true,claimed:true,id,token,title:scope.title,body:(preview??generic[fact.kind]).slice(0,180),silent:!preferences.sound};
+  return {ok:true,claimed:true,id,token,title:scope.title,body:(reviewReady?(preview?'有新技能候选待审阅。'+preview:'例行复盘已交付，有新技能候选待审阅'):preview??generic[fact.kind]).slice(0,180),silent:!preferences.sound};
  }
  test(){const preferences=notificationPreferences(this.store);if(!preferences.enabled||notificationQuiet(preferences,this.now()))throw new KTeamError('notification_quiet',409);if(this.store.notificationAttemptCount(this.now()-60000,'test')>0)throw new KTeamError('notification_rate_limited',429);const key='test:'+randomUUID(),id=this.ledgerId(key),token=randomUUID();this.store.saveOperation({id,key,kind:'test',status:'claimed',token,version:'test',claimedAt:this.now()},0);return {ok:true,claimed:true,id,token,title:'KTeam 通知测试',body:'这是一条测试通知，不涉及工作、批准或消息已读。',silent:!preferences.sound};}
  acknowledge(value:unknown){const input=record(value);fields(input,['id','token','status']);const id=text(input.id,'notification_id'),row=this.store.operation(id);if(!row||!id.startsWith('desktop-notification:')||row.token!==input.token||!['issued','failed','unknown','skipped'].includes(String(input.status)))throw new KTeamError('notification_receipt_changed',409);if(row.status===input.status||input.status==='unknown'&&['issued','failed','skipped'].includes(row.status))return {ok:true,reused:true};this.store.saveOperation({...row,status:input.status,...(input.status==='issued'?{issuedAt:this.now()}:{})},row.revision);return {ok:true};}
