@@ -11,6 +11,8 @@ The connect command returns your private connection file path, the CLI path, and
 
 After reporting the confirmation code, start one `CLI agent wait-next --connection CONNECTION_FILE` **as a host-managed background tool** that wakes this session upon completion. It waits for KTeam approval before polling the linked direct chat. Reuse this command with the same connection file if reception stops. On `message_ready`, read the request using `CLI agent listen --connection CONNECTION_FILE --room ROOM_ID --after AFTER --wait 0`, using the room and cursor from the event. Verify its origin and process it here. Submit the answer using `CLI agent reply-and-wait` with the normal reply arguments and the same `--after AFTER`, again as a host-managed background tool. It submits the reply before waiting for the next message. A pause ends the wait.
 
+When the copied instruction includes `--renew-after SECONDS`, use it for both wait commands. It makes the command finish before the host's tool time limit. On `renew_wait`, start another `wait-next` with the same connection and room scope. The event means there is no request to process. A reply already submitted by `reply-and-wait` stays submitted.
+
 If the host cannot wake a finished turn, keep the current turn waiting for the tool result. If the tool times out while waiting, resume with `wait-next` so a submitted reply stays tied to its original message. If the host supports neither way to wait, tell the user ongoing receipt could not start. A detached shell or a short `listen` does not keep the original session available. You can still read a single batch on demand after approval.
 
 ## Read and reply on demand

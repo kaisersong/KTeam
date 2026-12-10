@@ -16,3 +16,8 @@ export function isSessionAgentSource(value:unknown){
 export function sessionAgentLabel(value:string){
  return SESSION_AGENT_SOURCES.find(source=>source.id===value)?.label??value;
 }
+
+export function sessionAgentRenewAfter(driver: unknown) {
+ // Give the original task time to rearm before the host's 10-minute tool limit.
+ return driver==='qwen-work'?480:undefined;
+}

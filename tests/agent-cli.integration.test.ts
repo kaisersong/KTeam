@@ -10,10 +10,19 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  assert.match(invite.command,/'agent' 'connect'/);
  assert.match(invite.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
  assert.doesNotMatch(invite.instruction,/await-approval/);
+ assert.equal(invite.instruction.includes("'--renew-after' '480'"),driver==='qwen-work');
  const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
  const resume=['resume','--root',root,'--invite',invite.connection.id,'--client-id',result.connection.candidate.clientId];
  const premature=await command(root,resume);
  assert.match(premature.stderr,/agent_approval_required/);
+ if(driver==='qwen-work'){
+  const idle=await command(root,['wait-next','--connection',connection,'--renew-after','1']);
+  assert.equal(idle.code,0,idle.stderr);
+  assert.deepEqual(JSON.parse(idle.stdout),{status:'renew_wait'});
+  const pending=await api.agentInvitation(invite.connection.id);
+  assert.equal(pending.connection.status,'candidate');
+  assert.equal(pending.connection.receiving,false);
+ }
  const useDirectWait=driver==='doubao-work'||driver==='qwen-work';
  const firstWake=useDirectWait?command(root,['wait-next','--connection',connection]):undefined;
  if(firstWake)assert.equal(await Promise.race([firstWake.then(()=>false),delay(700,true)]),true);
@@ -26,6 +35,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  assert.equal(recovery.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
  assert.match(recovery.command,/'agent' 'resume'/);
  assert.match(recovery.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
+ assert.equal(recovery.instruction.includes("'--renew-after' '480'"),driver==='qwen-work');
  const resumed=await command(root,resume);
  assert.equal(resumed.code,0,resumed.stderr);
  assert.equal(JSON.parse(resumed.stdout).connectionFile,connection);
@@ -45,8 +55,10 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   const wake=await next;
   assert.equal(wake.code,0,wake.stderr);
   assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:followup.messageId,after:2});
-  const reply=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',followup.messageId,'--text','第二条也已收到。']);
+  const replyArgs=['--connection',connection,'--room',roomId,'--origin',followup.messageId,'--text','第二条也已收到。'];
+  const reply=await command(root,driver==='qwen-work'?['reply-and-wait',...replyArgs,'--renew-after','1']:['reply',...replyArgs]);
   assert.equal(reply.code,0,reply.stderr);
+  if(driver==='qwen-work')assert.deepEqual(JSON.parse(reply.stdout),{status:'renew_wait'});
  }
  if(driver==='workbuddy'){
   const args=['--connection',connection,'--room',roomId,'--after','2'];
