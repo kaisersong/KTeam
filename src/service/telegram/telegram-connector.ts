@@ -81,6 +81,7 @@ export class TelegramStore {
  }
  load():State {
   this.checkPaths();
+  if(!existsSync(this.file)&&!existsSync(this.credential))return {version:1,inboxes:{}};
   this.checkEncryption();
   const read=(file:string):unknown=>JSON.parse(this.crypto.decryptString(readFileSync(file)));
   const state=existsSync(this.file)?stateSchema.parse(read(this.file)):{version:1 as const,inboxes:{}};

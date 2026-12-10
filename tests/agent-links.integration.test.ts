@@ -4,6 +4,51 @@ async function setup(){const f=await realUpstreams({agentClis:['codex']}),store=
 async function candidate(f:Awaited<ReturnType<typeof setup>>,name='原会话',botId?:string){const invitation=await f.links.invite({name,driver:'codex',requestId:randomBytes(16).toString('hex'),...(botId?{botId}:{})}),credential={id:invitation.id,token:randomBytes(32).toString('hex')},claim={clientId:randomBytes(16).toString('hex'),token:credential.token,workspace:f.root};const view=f.links.claim(invitation.id,claim);return{invitation,credential,claim,view};}
 async function connected(f:Awaited<ReturnType<typeof setup>>,name='原会话',botId?:string){const c=await candidate(f,name,botId),view=await f.links.approve({id:c.invitation.id,expectedHash:c.view.approvalHash});return{...c,view};}
 async function human(f:any,roomId:string,body='请说明你看到的测试材料'){return new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+randomBytes(16).toString('hex'),room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body});}
+test('explicit group mentions between external Bots wake only the addressed member, with bounded reply chains',async()=>{
+ const f=await setup();
+ try{
+  const alpha=await connected(f,'甲成员'),beta=await connected(f,'乙成员'),gamma=await connected(f,'Member C');
+  const delta=await connected(f,'丁成员'),outsider=await connected(f,'群外成员');
+  const group=await f.coordinator.createGroup({title:'测试群',goal:'',requestId:'peer-mention-group',
+   memberAgentIds:[alpha.view.botId,beta.view.botId,gamma.view.botId,delta.view.botId]},user);
+  const roomId=group.room.roomId;
+  const origin=await human(f,roomId);
+  assert.ok(typeof origin.messageId==='string');
+  const {messages}=await f.links.listen(alpha.credential,{roomId,after:0,wait:0});
+  const after=messages.at(-1)!.roomSequence;
+  const send=(agent:typeof alpha,originId:string,text:string)=>f.links.reply(agent.credential,{roomId,originId,text});
+  const read=(agent:typeof alpha,cursor=after)=>f.links.listen(agent.credential,{roomId,after:cursor,wait:0});
+  const waiting=f.links.listen(beta.credential,{roomId,after,wait:30});
+  const first=await send(alpha,origin.messageId,'@乙成员，请核对。@甲成员 @群外成员\n> @丁成员\n`@丁成员` 邮件 a@丁成员.example @丁成员二\n```text\n@丁成员\n```');
+  const [request]= (await waiting).requests;
+  assert.equal(request!.messageId,first.messageId);
+  assert.equal(request!.sender.logicalAgentId,alpha.view.botId);
+  assert.deepEqual((await read(delta)).requests,[]);
+  assert.deepEqual((await read(alpha)).requests,[]);
+  await assert.rejects(read(outsider),/agent_room_forbidden/);
+  await assert.rejects(send(delta,first.messageId,'未被点名'),/agent_origin_not_found/);
+  const peerBody='@甲成员，已核对。';
+  const second=await send(beta,first.messageId,peerBody);
+  assert.equal((await send(beta,first.messageId,peerBody)).messageId,second.messageId);
+  const [back]=(await read(alpha)).requests;
+  assert.equal(back!.messageId,second.messageId);
+  assert.equal(back!.sender.logicalAgentId,beta.view.botId);
+  const third=await send(alpha,second.messageId,'@Member C 请继续。');
+  assert.deepEqual((await read(gamma)).requests,[]);
+  await assert.rejects(send(gamma,third.messageId,'点名轮次已用完'),/agent_origin_not_found/);
+  const duplicate=await send(gamma,origin.messageId,'@乙成员，另一份点名。');
+  const betaPage=await read(beta);
+  assert.deepEqual(betaPage.requests.map(r=>[r.messageId,r.answered]),[[first.messageId,true]]);
+  await assert.rejects(send(beta,duplicate.messageId,'同一条用户原文只接一次点名'),/agent_reply_conflict/);
+  const next=await human(f,roomId);
+  assert.ok(typeof next.messageId==='string');
+  const newMention=await send(alpha,next.messageId,'(@member c) 请看下一条。');
+  assert.equal((await read(gamma)).requests.at(-1)?.messageId,newMention.messageId);
+  const recorded=(await f.upstream.messages(roomId,0,100)).messages;
+  assert.deepEqual(recorded.filter((m:any)=>[second.messageId,third.messageId].includes(m.messageId))
+   .map((m:any)=>m.replyToMessageId),[first.messageId,second.messageId]);
+ }finally{await f.close();}
+});
 test('model selection provisions the default assistant without naming; reopening never creates another Bot',async()=>{const f=await setup();try{const onboarding=new OnboardingService(f.store,f.coordinator,f.upstream);const before=(await f.upstream.listBots()).agents.length;assert.equal(onboarding.snapshot().step,'welcome');assert.equal((await f.upstream.listBots()).agents.length,before);onboarding.update({step:'create',name:'我的搭档'});const results=await Promise.all([onboarding.create({modelId:'fixture'}),onboarding.create({modelId:'fixture'})]);assert.equal(results[0].roomId,results[1].roomId);assert.equal((await f.upstream.listTeams()).rooms.length,1);const reopened=new OnboardingService(f.store,f.coordinator,f.upstream);assert.equal(reopened.snapshot().status,'done');assert.equal(reopened.snapshot().roomId,results[0].roomId);assert.equal((await f.upstream.getTeam(results[0].roomId)).room.title,'小K助理');}finally{await f.close();}});
 test('public invite is not authority; private claimant proof and exact visible hash need user approval',async()=>{const f=await setup();try{const before=(await f.upstream.listBots()).agents.length,c=await candidate(f);assert.equal((await f.upstream.listBots()).agents.length,before);assert.throws(()=>f.links.claim(c.invitation.id,{...c.claim,token:randomBytes(32).toString('hex')}),/agent_invite_claimed/);assert.throws(()=>f.links.session({...c.credential,token:randomBytes(32).toString('hex')}),/agent_authentication_required/);await assert.rejects(Promise.resolve().then(()=>f.links.rooms(c.credential)),/agent_approval_required/);await assert.rejects(f.links.approve({id:c.invitation.id,expectedHash:'changed'}),/agent_candidate_changed/);const results=await Promise.all(Array.from({length:5},()=>f.links.approve({id:c.invitation.id,expectedHash:c.view.approvalHash})));assert.equal(new Set(results.map(r=>r.roomId)).size,1);assert.equal((await f.upstream.listBots()).agents.length,before+1);assert.equal(f.store.binding(results[0].botId),null);assert.equal(f.links.view(c.invitation.id).receiving,false);assert.equal(JSON.stringify(f.links.view(c.invitation.id)).includes(c.credential.token),false);}finally{await f.close();}});
 test('original agent reads and replies to its own room as itself; one logical reply cannot change id or body',async()=>{const f=await setup();try{const c=await connected(f),origin=await human(f,c.view.roomId);const read=await f.links.listen(c.credential,{roomId:c.view.roomId,after:0,wait:0});assert.equal(read.requests[0]!.messageId,origin.messageId);assert.equal(read.requests[0]!.redelivered,false);assert.equal((await f.links.listen(c.credential,{roomId:c.view.roomId,after:0,wait:0})).requests[0]!.redelivered,true);const first=await f.links.reply(c.credential,{roomId:c.view.roomId,originId:origin.messageId,text:'原会话已收到合成材料。'});assert.equal((await f.links.reply(c.credential,{roomId:c.view.roomId,originId:origin.messageId,text:'原会话已收到合成材料。'})).messageId,first.messageId);await assert.rejects(f.links.reply(c.credential,{roomId:c.view.roomId,originId:origin.messageId,text:'另一份答复'}),/agent_reply_conflict/);assert.throws(()=>f.links.reply(c.credential,{roomId:c.view.roomId,originId:origin.messageId,text:'x',botId:'forged'}),/unknown_field/);const messages=(await f.upstream.messages(c.view.roomId,0,100)).messages;assert.equal(messages.length,2);assert.equal(messages[1].sender.logicalAgentId,c.view.botId);assert.equal(messages[1].sourceRef.verifiedExecution,false);assert.equal(f.store.jobs(c.view.roomId).length,0);const other=await connected(f,'另一个Agent');await assert.rejects(f.links.listen(c.credential,{roomId:other.view.roomId,after:0,wait:0}),/agent_room_forbidden/);}finally{await f.close();}});

@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {isSessionAgentSource} from '../session-agent-sources.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {Upstreams} from '../adapters/upstream.js';
@@ -6,19 +7,24 @@ import {TeamStore,type Binding} from './team-store.js';
 import {modelCatalog,modelIdentity} from '../runtime/native.js';
 import {CollaborationService,LOCAL_HUMAN} from './collaboration.js';
 import {intentHash} from '../protocol/aimp.js';
-import {planReviewPreset,type PlanReviewSetup} from '../protocol/member-presets.js';
+import {memberPresets,processReviewPreset,type MemberPresetSetup} from '../protocol/member-presets.js';
 
 export function normalizeTeamTitle(value:string){return value.trim().replace(/^(?:请)?(?:帮我|给我)?(?:创建|组建|建立|新建)(?:一[个支])?\s*/,'').replace(/(?:的)?(?:创建|组建)$/,'').trim()||value.trim();}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const initialPresetProfile = {revision:1,participation:'mentions',workspace:'',followup:false} as const;
+const processReviewProfile = {
+ ...initialPresetProfile,
+ toolScope:{version:1,files:{mode:'inherit',paths:[],write:false},terminal:'off',network:'inherit',mcp:{mode:'selected',servers:[]}},
+} as const;
 
-function parseMemberSetup(value:unknown):PlanReviewSetup|undefined{
+function parseMemberSetup(value:unknown):MemberPresetSetup|undefined{
  if(value===undefined)return undefined;
  const input=record(value);
  fields(input,['presetId','description','instructions']);
- if(input.presetId!==planReviewPreset.id)throw new KTeamError('member_preset_unknown');
+ const preset=memberPresets.find(preset=>preset.id===input.presetId);
+ if(!preset)throw new KTeamError('member_preset_unknown');
  return {
-  presetId:planReviewPreset.id,
+  presetId:preset.id,
   description:text(input.description,'member_preset_description',512).trim(),
   instructions:text(input.instructions,'member_preset_instructions',8192).trim(),
  };
@@ -26,7 +32,7 @@ function parseMemberSetup(value:unknown):PlanReviewSetup|undefined{
 
 type Identity={model:string;fingerprint:string;native?:{driver:string;path:string}};
 type Models={catalog:()=>Promise<{defaultModelId:string}>;identity:(id:string)=>Promise<Identity>;boundIdentity?:(binding:Pick<Binding,'botId'|'modelId'|'fingerprint'|'revision'>)=>Promise<Identity>};
-type Member={botId:string;name:string;modelId:string;model:string;fingerprint:string;existing:boolean;unbound?:boolean;external?:{driver:string};bindingRevision?:number;setup?:PlanReviewSetup};
+type Member={botId:string;name:string;modelId:string;model:string;fingerprint:string;existing:boolean;unbound?:boolean;external?:{driver:string};bindingRevision?:number;setup?:MemberPresetSetup};
 export type Proposal={kind?:'bot';id:string;hash:string;roomId:string;threadId:string;originId:string;botId:string;runId:string;bindingRevision:number;fingerprint:string;expiresAt:number;title:string;goal:string;members:Member[];firstMessage:string;startDiscussion:boolean};
 export type AgentContext={requestSource:'agent';roomId:string;threadId:string;originId:string;botId:string;runId:string;admission:Record<string,unknown>};
 /** Coordinates existing owners. Every external mutation has a durable intent and a read-only recovery path. */
@@ -53,6 +59,7 @@ export class TeamCoordinator{
  private async frozen(member:Member){if(member.unbound){if(this.store.binding(member.botId))throw new KTeamError('model_binding_changed',409);return;}const identity=await this.currentIdentity(member);if(identity.fingerprint!==member.fingerprint||identity.model!==member.model)throw new KTeamError('model_binding_changed',409);if(member.existing){const binding=this.store.binding(member.botId);if(!binding||binding.modelId!==member.modelId||binding.revision!==member.bindingRevision||binding.fingerprint!==member.fingerprint)throw new KTeamError('model_binding_changed',409);}}
  private async ensureMember(op:any,member:Member,index:number,validate:()=>Promise<void>){
   const nativeId=member.modelId.startsWith('local-agent:')?member.modelId.slice('local-agent:'.length):undefined;
+  const presetProfile=member.setup?.presetId===processReviewPreset.id?processReviewProfile:initialPresetProfile;
   const native=nativeId?(await this.currentIdentity(member)).native:undefined;
   // Original-session providers are recorded on the link. KSwarm keeps the delegated Bot entry.
   const runtimeType=member.external&&!isSessionAgentSource(member.external.driver)?member.external.driver:'xiaok';
@@ -64,11 +71,11 @@ export class TeamCoordinator{
     throw new KTeamError('member_identity_changed',409);
    if(agent.provisioning?.operationId!==op.id+':member:'+index)throw new KTeamError('member_identity_changed',409);
    if(member.setup&&(agent.description!==member.setup.description||agent.instructions!==member.setup.instructions||
-    Object.entries(initialPresetProfile).some(([key,value])=>agent.kteamProfile?.[key]!==value)))
+    Object.entries(presetProfile).some(([key,value])=>!isDeepStrictEqual(agent.kteamProfile?.[key],value))))
     throw new KTeamError('member_identity_changed',409);
    return {botId:agent.id};
   };
-  await this.stage(op,'member:'+index,async()=>{const agents=(await this.upstream.listBots()).agents as any[];const agent=agents.find(a=>a.id===member.botId);return agent?verify(agent):null;},async()=>{if(member.existing)throw new KTeamError('agent_not_found',404);return verify(record((await this.upstream.createBot({id:member.botId,name:member.name,description:member.setup?.description??'KTeam 团队成员',...(member.setup?{instructions:member.setup.instructions,kteamProfile:initialPresetProfile}:{}),runtimeType,runtimeSource:member.external?'kteam-external-agent':nativeId?'kteam-native-agent':'desktop-agent-runtime',...(nativeId?{kteamNativeDriver:nativeId}:{}),capabilities:[],maxConcurrentTasks:1,provisioning:{operationId:op.id+':member:'+index,roleKey:'kteam-member'}})).agent));},validate);
+  await this.stage(op,'member:'+index,async()=>{const agents=(await this.upstream.listBots()).agents as any[];const agent=agents.find(a=>a.id===member.botId);return agent?verify(agent):null;},async()=>{if(member.existing)throw new KTeamError('agent_not_found',404);return verify(record((await this.upstream.createBot({id:member.botId,name:member.name,description:member.setup?.description??'KTeam 团队成员',...(member.setup?{instructions:member.setup.instructions,kteamProfile:presetProfile}:{}),runtimeType,runtimeSource:member.external?'kteam-external-agent':nativeId?'kteam-native-agent':'desktop-agent-runtime',...(nativeId?{kteamNativeDriver:nativeId}:{}),capabilities:[],maxConcurrentTasks:1,provisioning:{operationId:op.id+':member:'+index,roleKey:'kteam-member'}})).agent));},validate);
   await validate();this.check(op);if(!member.existing&&!member.unbound){const prior=this.store.binding(member.botId);if(prior&&(prior.modelId!==member.modelId||prior.fingerprint!==member.fingerprint))throw new KTeamError('model_binding_changed',409);if(!prior)this.store.bind({botId:member.botId,modelId:member.modelId,fingerprint:member.fingerprint,model:member.model,revision:1,kind:member.modelId.startsWith('local-agent:')?'local-native':'xiaok-hosted'});}
  }
  private verifyRoom(result:any,roomId:string,title:string,goal:string,members:Member[]){
@@ -201,6 +208,7 @@ export class TeamCoordinator{
   const expectedFingerprint=input.expectedFingerprint===undefined?undefined:text(input.expectedFingerprint,'fingerprint',256);
   const name=text(input.name,'member_name',80).trim(),modelId=text(input.modelId,'model_id'),requestId=text(input.requestId,'request_id');
   const setup=parseMemberSetup(input.setup);
+  if(setup?.presetId===processReviewPreset.id&&modelId.startsWith('local-agent:'))throw new KTeamError('member_preset_builtin_required',409);
   const operationId='manual-member:'+requestId,requestHash=hash({name,modelId,...(setup?{setup}:{})});
   const checkRequest=(op:any)=>{
    if(op&&op.data.requestHash!==requestHash)throw new KTeamError('bot_create_request_conflict',409);

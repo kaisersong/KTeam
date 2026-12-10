@@ -59,6 +59,8 @@ function PlanCard({draft,previous,roomId,colors,call,mutate,disabled,onSaved,onC
   {previous&&<Text style={{color:colors.muted}}>当前 · {schedule(previous)}</Text>}
   <Text style={{color:colors.text}}>确认后 · {schedule(draft.config)}</Text>
   <Text style={{color:colors.muted}}>{draft.config.timeZone} · 工作日 {draft.config.weekdays.join("、")}</Text>
+  {draft.config.earlyMeetingBefore&&draft.config.schedule.evening&&<Text style={{color:colors.muted}}>每天 {draft.config.schedule.evening} 检查次日 {draft.config.earlyMeetingBefore} 前的会议。</Text>}
+  {!draft.config.earlyMeetingBefore&&previous?.earlyMeetingBefore&&<Text style={{color:colors.muted}}>关闭次日早会提醒。</Text>}
   {draft.config.middayUrgentOnly&&<Text style={{color:colors.muted}}>午报只显示紧急事项</Text>}
   {!!draft.change.removeSourceKinds?.length&&<Text style={{color:colors.muted}}>停用后台读取 · {draft.change.removeSourceKinds.map(kind=>sourceLabel[kind]).join("、")}</Text>}
   {draft.change.skipToday&&<Text style={{color:colors.muted}}>今日跳过{labels[draft.change.skipToday]}</Text>}
@@ -220,6 +222,10 @@ export function AssistantDailyPanel({roomId,rooms,onDraft,onAttention,...props}:
     const next=await mutate("dailyWork.preset",{roomId,preset:"sources",expectedRevision:plan.revision,expectedDraftId:null});
     lastId.current++;setPlan(next);
    })}>{plan.config.sources.length?"调整读取来源":"选择读取来源"}</ToolButton>
+   {plan.config.schedule.evening&&<ToolButton colors={colors} disabled={disabled||pending} onPress={()=>void act(async()=>{
+    const next=await mutate("dailyWork.preset",{roomId,preset:plan.config?.earlyMeetingBefore?"stop-early-meetings":"early-meetings",expectedRevision:plan.revision,expectedDraftId:null});
+    lastId.current++;setPlan(next);
+   })}>{plan.config.earlyMeetingBefore?"关闭次日早会提醒":"开启次日 10:00 前会议提醒"}</ToolButton>}
    <ToolButton colors={colors} disabled={disabled} onPress={()=>setShowChoices(true)}>更换简报安排</ToolButton>
    <ToolButton colors={colors} disabled={disabled} onPress={()=>onDraft(roomId,"我想自定义每日工作。")}>在对话中调整</ToolButton>
   </View>}

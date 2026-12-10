@@ -2813,7 +2813,7 @@ function AppBody() {
             :<WorkListPanel key={toolPanel.roomId} roomId={toolPanel.roomId} onOpen={id=>openWork(toolPanel.roomId,id)}
               onMail={room?.roomId===toolPanel.roomId&&members.length===1?()=>setToolPanel({kind:"mail",roomId:toolPanel.roomId,botId:members[0].botId}):undefined} {...toolProps}/>)}
           {toolPanel?.kind==="mail"&&<MailCapabilityPanel key={toolPanel.roomId+":"+toolPanel.botId} roomId={toolPanel.roomId} botId={toolPanel.botId} {...toolProps}/>}
-          {toolPanel?.kind==="routines"&&<RoutinesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps} onResult={id=>void (async()=>{
+          {toolPanel?.kind==="routines"&&<RoutinesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps} onDaily={()=>setToolPanel({kind:"daily",roomId:toolPanel.roomId})} onResult={id=>void (async()=>{
             const result=await call("messages.get",{roomId:toolPanel.roomId,messageId:id});
             if(roomRef.current?.roomId!==toolPanel.roomId)return;
             setToolPanel(undefined);

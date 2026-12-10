@@ -78,7 +78,7 @@ type Props={onOpenGrokBotDraft?:()=>void;codexDispatch?:{disabled:boolean;open:(
  <details className="workspace-section usage-details" onToggle={event=>{if(event.currentTarget.open&&!usage)void run(async()=>{const value=await api.usage(room.roomId);if(alive.current)setUsage(value);});}}><summary>用量<ArrowRight size={15}/></summary>{usage?<><p className="muted">{usage.scope}</p><dl><dt>模型调用</dt><dd>{usage.calls} 次</dd><dt>已报告输入</dt><dd>{usage.inputTokens.toLocaleString()} tokens</dd><dt>已报告输出</dt><dd>{usage.outputTokens.toLocaleString()} tokens</dd><dt>费用</dt><dd>模型未提供</dd></dl>{usage.latest&&<p className="muted">最近一次：{usage.latest.model}<br/>{usage.latest.contextLimit?`输入 ${usage.latest.inputTokens.toLocaleString()} / 上下文上限 ${usage.latest.contextLimit.toLocaleString()} tokens`:'上下文上限未提供'}<br/>统计不包含原 Agent 未报告的内部调用和缓存明细。</p>}</>:<p className="muted">正在读取实际用量…</p>}</details>
   </details>
  </>}
- {tab==='routines'&&<RoomRoutines roomId={room.roomId} bots={bots} onBack={()=>setTab('details')} onLocate={locate}/>}
+ {tab==='routines'&&<RoomRoutines allowConversationReview={room.kind==='direct'&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')} roomId={room.roomId} bots={bots} onToday={room.kind==='assistant'?p.onToday:undefined} onBack={()=>setTab('details')} onLocate={locate}/>}
  {(tab==='activity'||tab==='inspector')&&<>
   {tab==='inspector'&&<><WorkRecoveryNotice recovery={p.recovery} job={jobs[0]} bots={bots} busy={busy} reconnecting={p.reconnecting} onContinue={p.onContinue}/><ExecutionFailureDetails job={jobs[0]} bots={bots}/></>}
   <ConversationActivity focusJobId={p.focusJobId} roomId={room.roomId} jobs={jobs} tasks={tasks} bots={bots} mode={tab}

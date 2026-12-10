@@ -6,7 +6,7 @@ import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
 import {isPluginCommand} from '../../../src/protocol/plugins';
 import {QuickJump,type JumpTarget} from './quick-jump';
 import {MemberPresetFields} from './member-preset-fields';
-import {planReviewPreset,type PlanReviewSetup} from '../../../src/protocol/member-presets';
+import {memberPresets,processReviewPreset,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
 import {CodexDispatchDialog,CodexWorkBlocked,CodexWorkspaceApproval,CodexWorkspaceCard,isCodexMember,type CodexContinuation} from './codex-task';
 import {currentModelFailure} from '../../../src/protocol/model-failure-notice';
 import {ModelFailureNotice} from './execution-failure';
@@ -90,7 +90,7 @@ function App(){
   const merge=(exchanges:PeerExchange[])=>{if(navigation.current!==generation||activeRoom.current!==target)return;const current=new Set([...queried].filter(origin=>peerRequests.current.latest.get(key(origin))===sequence));if(!current.size)return;const previous=peerCache.current.get(target)??new Map<string,PeerExchange>(),map=new Map(previous);for(const [id,exchange] of map)if(!retained.has(exchange.originId)||current.has(exchange.originId))map.delete(id);for(const exchange of exchanges)if(current.has(exchange.originId))map.set(exchange.id,exchange);peerCache.current.set(target,map);observeActivityPeers(target,generation,activity?.epoch??0,activity?.at??0,activity?.live===true,current,map);setPeerExchanges(previous=>{const next=[...map.values()];return JSON.stringify(previous)===JSON.stringify(next)?previous:next;});};
   try{const result=await api.peerExchanges({roomId:target,originIds:[...queried]});merge(result.exchanges);}catch(error){merge([]);throw error;}
  },[observeActivityPeers]);
- const [bots,setBots]=useState<Bot[]>([]),[rooms,setRooms]=useState<Room[]>([]),[roomId,setRoomId]=useState<string>(),[query,setQuery]=useState('');
+ const [bots,setBots]=useState<Bot[]>([]),[rooms,setRooms]=useState<Room[]>([]),[roomId,setRoomId]=useState<string>();
  const [messages,setMessages]=useState<Message[]>([]),[settings,setSettings]=useState<any>(),[jobs,setJobs]=useState<any[]>([]),[tasks,setTasks]=useState<any[]>([]),[proposals,setProposals]=useState<any[]>([]),[inbox,setInbox]=useState<any>({proposals:[],jobs:[],creations:[]});
  const [inboxLoaded,setInboxLoaded]=useState(false),[inboxError,setInboxError]=useState('');const inboxGeneration=useRef(0);
  const loadInbox=useCallback(async()=>{const generation=++inboxGeneration.current;try{const value=await api.inbox();if(generation===inboxGeneration.current){setInbox(value);setInboxLoaded(true);setInboxError('');}}catch(error){if(generation===inboxGeneration.current)setInboxError(explain(error));}},[]);
@@ -105,7 +105,7 @@ function App(){
  const [drafts,setDrafts]=useState<Record<string,string>>({}),[error,setError]=useState(''),[busy,setBusy]=useState(false),[modal,setModal]=useState<string>(),[models,setModels]=useState<any[]>([]),[modelId,setModelId]=useState('');
  const attachments=useComposerAttachments(roomId,(target,id)=>{const identity=sendIdentity.current.get(target);if(identity?.id!==id)return;setDrafts(value=>value[target]===identity.text?{...value,[target]:''}:value);sendIdentity.current.delete(target);});
  const [sendOutcome,setSendOutcome]=useState<''|'delivered'|'not_delivered'|'undetermined'>(''),[sendRechecking,setSendRechecking]=useState(false);
- const [memberSetup,setMemberSetup]=useState<PlanReviewSetup>();
+ const [memberSetup,setMemberSetup]=useState<MemberPresetSetup>();
  const [presetSubmitted,setPresetSubmitted]=useState(false);
  const suggestedPresetName=useRef<string>(undefined);
  const [agent,setAgent]=useState(BUILTIN);const botCreation=useRef(new AbortController());
@@ -287,22 +287,25 @@ function App(){
   if(!draft.trim())setDraft('我想自定义每日工作。');
   requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
  };
- const chooseMemberPreset=(active:boolean)=>{
-  if(!active){
+ const chooseMemberPreset=(id?:MemberPresetId)=>{
+  const preset=memberPresets.find(preset=>preset.id===id);
+  if(!preset){
    if(name===suggestedPresetName.current)setName('');
    setMemberSetup(undefined);
    return;
   }
   const names=new Set(bots.map(bot=>bot.name));
-  let suggestion:string=planReviewPreset.name;
-  for(let suffix=2;names.has(suggestion);suffix++)suggestion=planReviewPreset.name+' '+suffix;
+  let suggestion:string=preset.name;
+  for(let suffix=2;names.has(suggestion);suffix++)suggestion=preset.name+' '+suffix;
   if(!name.trim()||name===suggestedPresetName.current)setName(suggestion);
   suggestedPresetName.current=suggestion;
-  setMemberSetup({presetId:planReviewPreset.id,description:planReviewPreset.description,instructions:planReviewPreset.instructions});
+  if(preset.id===processReviewPreset.id)setAgent(BUILTIN);
+  setMemberSetup({presetId:preset.id,description:preset.description,instructions:preset.instructions});
  };
  const selectCreatedMember=(result:{roomId:string;presetId?:string})=>{
-  if(result.presetId===planReviewPreset.id){
-   setDrafts(previous=>previous[result.roomId]===undefined?{...previous,[result.roomId]:planReviewPreset.firstTask}:previous);
+  const preset=memberPresets.find(preset=>preset.id===result.presetId);
+  if(preset){
+   setDrafts(previous=>previous[result.roomId]===undefined?{...previous,[result.roomId]:preset.firstTask}:previous);
   }
   select(result.roomId);
  };
@@ -475,7 +478,7 @@ function App(){
   onContinue={continuation=>setCodexDraft({roomId:job.roomId,text:'',botId:job.codexDispatch.botId,continuation})}/>;
  const accept=(proposal:any)=>{const generation=navigation.current;void act(async()=>{const result=await api.acceptProposal({roomId:proposal.roomId,proposalId:proposal.id,expectedHash:proposal.hash});if(navigation.current===generation)select(result.roomId);});};
  const proposalCard=(p:any)=><section className="proposal-card" key={p.id}><span className="eyebrow">{p.kind==='bot'?'Bot 创建方案':'群聊方案'}{p.operation?' · 已创建':''}</span><h3>{p.title}</h3><p className="proposal-goal">{p.goal.length>150?p.goal.slice(0,150)+'…':p.goal}</p><div className="proposal-members">{p.members.map((m:any,i:number)=><span key={m.botId}><Avatar {...bots.find(bot=>bot.id===m.botId)} name={m.name} id={m.botId}/><span>{m.name}<small>{m.existing?'现有成员':'新成员'}</small></span></span>)}</div><details className="proposal-details"><summary>{p.kind==='bot'?'使用的模型':'讨论起点与模型'}<ChevronDown size={13}/></summary><p>{p.goal}</p>{p.members.map((m:any)=><div key={m.botId}>{m.name}<span>{m.model}</span></div>)}</details><p className="proposal-effect">{p.kind==='bot'?'创建后直接与这位 Bot 私聊。':'建群后直接交流，共识会随讨论更新到共享。'}</p>{p.operation?<button className="secondary" onClick={()=>select(p.operation.roomId)}><Check size={15}/>进入会话<ArrowRight size={15}/></button>:<button className="primary" disabled={busy||p.expiresAt<=Date.now()} onClick={()=>accept(p)}>{p.expiresAt<=Date.now()?'方案已过期':p.partial?'核对并继续创建':p.kind==='bot'?'创建 Bot':'创建群聊'}<ArrowRight size={15}/></button>}</section>;
- return <UserProfileProvider profile={preferences}><div className="app-shell"><Sidebar buildInfo={status?.desktop} onConversationAction={conversationAction} onPin={(id,pinned)=>void act(async()=>{await api.pinConversation({roomId:id,pinned});await load();})} rooms={rooms} bots={bots} selected={roomId} onSelect={select} onCreate={()=>void open('create')} onSettings={()=>{setSettingsTab('general');void open('settings');}} onInbox={()=>setModal('inbox')} onStatusBoard={()=>setModal('status-board')} onJump={()=>{setModal('quick-jump');void loadInbox();}} query={query} setQuery={setQuery} workingBotIds={workingBotIds} attentionRoomIds={[...(inbox.questions??[]),...(inbox.approvals??[])].map((item:any)=>item.roomId)} inboxCount={inbox.unreadCount??0}/>
+ return <UserProfileProvider profile={preferences}><div className="app-shell"><Sidebar onConversationAction={conversationAction} onPin={(id,pinned)=>void act(async()=>{await api.pinConversation({roomId:id,pinned});await load();})} rooms={rooms} bots={bots} selected={roomId} onSelect={select} onCreate={()=>void open('create')} onSettings={()=>{setSettingsTab('general');void open('settings');}} onInbox={()=>setModal('inbox')} onStatusBoard={()=>setModal('status-board')} onJump={()=>{setModal('quick-jump');void loadInbox();}} workingBotIds={workingBotIds} attentionRoomIds={[...(inbox.questions??[]),...(inbox.approvals??[])].map((item:any)=>item.roomId)} inboxCount={inbox.unreadCount??0}/>
  <main className="main-area">
  {reconnecting&&!opening&&<div className="pending-note" role="status"><LoaderCircle size={14} className="spinner"/>正在自动连接团队服务，聊天记录和工作草稿已保留</div>}{legacyNotice&&(()=>{const actions=legacyNoticeActions({dismiss:()=>api.dismissLegacySharedNotice(),openServices:()=>{setSettingsTab('general');void open('settings');},hide:()=>setLegacyNotice(false)});return <LegacySharedNotice onSettings={()=>void actions.goToSettings().catch(()=>{})} onDismiss={()=>void actions.dismiss().catch(()=>{})}/>;})()}{!opening&&error&&!(sendRechecking&&error===explain('upstream_operation_unknown'))&&<div className="error-banner" role="alert"><span>{error}</span>{error===rejectedConversationRead
   ?<button onClick={()=>void refresh({force:true})}>刷新会话</button>
@@ -540,7 +543,7 @@ function App(){
    <MemberPresetFields setup={memberSetup} disabled={busy||presetSubmitted} onSelect={chooseMemberPreset} onChange={setMemberSetup}/>
    <label>名字<input placeholder="例如 方案评审、产品经理" maxLength={60} disabled={busy||presetSubmitted} value={name} onChange={event=>setName(event.target.value)}/></label>
    {!memberSetup&&<p className="form-note">取好名字，选择 Agent，就能开始。</p>}
-   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted} modelId={modelId}/>
+   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted||memberSetup?.presetId===processReviewPreset.id} modelId={modelId}/>
    {agent===BUILTIN&&<details className="advanced"><summary>更多设置<ChevronDown size={14}/></summary>
     <label>模型<select value={modelId} disabled={busy||presetSubmitted} onChange={event=>setModelId(event.target.value)}>
      {models.map(model=><option value={model.id} key={model.id}>{model.label}</option>)}

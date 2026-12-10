@@ -1,4 +1,4 @@
-/** Official release builds keep the wordmark quiet. Local/branch builds expose their actual stamp. */
+/** Only local and branch builds show a version tooltip. */
 export function buildTooltip(info:any){
  if(!info||info.official===true||typeof info.version!=='string'||typeof info.revision!=='string'||typeof info.builtAt!=='string')return undefined;
  const date=new Date(info.builtAt);if(!Number.isFinite(date.getTime()))return undefined;

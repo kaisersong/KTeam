@@ -4,3 +4,8 @@ export function parseSkillCommand(text:string):{name:string;arguments:string}|un
  return match?{name:match[1]!,arguments:match[2]?.trim()??''}:undefined;
 }
 export function skillCommandNeedsList(text:string){return /^\/(?:skills?|help)?\s*$/.test(text.trim());}
+
+export function parseConversationReviewCommand(text:string):string|undefined{
+ const match=/^\/复盘(?:\s+([\s\S]*))?$/u.exec(text.trim());
+ return match ? match[1]?.trim()??'' : undefined;
+}

@@ -15,18 +15,36 @@ function validate(value:any){
 }
 export function notificationPreferences(store:TeamStore){return validate(store.state('desktop-notification-preferences')??defaultNotificationPreferences());}
 export function saveNotificationPreferences(store:TeamStore,value:unknown){const input=record(value);fields(input,['expectedRevision',...booleans,'quietHours']);const current=notificationPreferences(store);if(input.expectedRevision!==current.revision)throw new KTeamError('notification_settings_changed',409);if(input.quietHours!==undefined)fields(record(input.quietHours),['enabled','start','end','timeZone']);const {expectedRevision,...patch}=input,next=validate({...current,...patch,quietHours:{...current.quietHours,...(input.quietHours as any??{})},revision:current.revision+1});store.setState('desktop-notification-preferences',next);return {ok:true,preferences:next};}
-interface Fact {key:string;kind:'question'|'approval'|'completed'|'blocked';roomId:string;sourceRoomId:string;botId:string;jobId:string;messageId?:string;taskRef?:string;referenceId?:string;version:string;at:number;expiresAt:number;summary?:string;routingTimeout?:boolean;approval?:ApprovalPreview}
+interface StoppedApproval {id:string;sourceRoomId:string;botId:string;jobId:string;reason?:string;status:string;cancelledAt?:number}
+interface Fact {key:string;kind:'question'|'approval'|'completed'|'blocked';roomId:string;sourceRoomId:string;botId:string;jobId:string;messageId?:string;taskRef?:string;referenceId?:string;version:string;at:number;expiresAt:number;summary?:string;routingTimeout?:boolean;terminalApproval?:boolean;approval?:ApprovalPreview}
 /** Delivery metadata over original jobs/questions/messages. No task owner, model, or timer. */
 export class WorkNotifications {
- constructor(private upstream:Upstreams,private store:TeamStore,private coordinator:TeamCoordinator,private questions:()=>any[],private approvals:()=>any[],private guardJob:(job:any)=>Promise<void>,private now=Date.now){}
+ constructor(private upstream:Upstreams,private store:TeamStore,private coordinator:TeamCoordinator,private questions:()=>any[],private approvals:()=>any[],private guardJob:(job:any)=>Promise<void>,private now=Date.now,private stoppedApprovals:()=>StoppedApproval[]=()=>[]){}
  private ledgerId(key:string){return 'desktop-notification:'+hash(key);}
  private facts():Fact[]{
   const facts:Fact[]=[];
   for(const question of this.questions()){const operation=this.store.operation(question.id);if(question.expiresAt<=this.now()||!operation||operation.status!=='pending')continue;facts.push({key:'question:'+question.id,kind:'question',roomId:question.roomId,sourceRoomId:question.sourceRoomId,botId:question.botId,jobId:question.jobId,messageId:question.messageId,referenceId:question.id,version:String(operation.revision),at:operation.createdAt??question.expiresAt-600000,expiresAt:question.expiresAt,summary:question.question});}
   for(const approval of this.approvals()){if(approval.expiresAt<=this.now())continue;facts.push({key:'approval:'+approval.id,kind:'approval',roomId:approval.roomId,sourceRoomId:approval.sourceRoomId,botId:approval.botId,jobId:approval.jobId,referenceId:approval.id,version:approval.hash,at:approval.expiresAt-120000,expiresAt:approval.expiresAt,approval});}
+  const stoppedJobs=new Set<string>();
+  for(const approval of this.stoppedApprovals()){
+   const at=approval.cancelledAt;
+   if(at===undefined||!Number.isFinite(at)||at>this.now()+60000||at+86400000<=this.now())continue;
+   const job=this.store.job(approval.jobId);
+   if(job?.roomId!==approval.sourceRoomId)continue;
+   const expired=approval.status==='expired'||approval.reason==='expired';
+   const reason=expired?'审批已过期':approval.reason==='runtime_changed_before_execution'?'运行环境已更新，原审批已作废':'原审批已作废';
+   const summary=reason+'，该操作未凭这条审批执行。仍需继续时，请回到原会话核对并重新发起。';
+   const rootId=job.peer?.rootJobId??job.masterRelay?.rootJobId;
+   const work=rootId?this.store.job(rootId):job;
+   if(!work||this.store.settings(work.roomId)?.kind==='peer')continue;
+   facts.push({key:'stopped-approval:'+approval.id,kind:'blocked',roomId:work.roomId,sourceRoomId:job.roomId,
+    botId:approval.botId,jobId:work.id,version:hash([at,approval.status,approval.reason,job.id,work.id]),
+    at,expiresAt:at+86400000,summary,terminalApproval:true});
+   stoppedJobs.add(work.id);
+  }
   for(const job of this.store.jobs()){if(job.trigger==='peer'||job.groupResponse?.researchAgreement||this.store.settings(job.roomId)?.kind==='peer')continue;const at=Date.parse(job.finishedAt??job.failure?.at??job.recoveredAt??'');if(!Number.isFinite(at)||this.now()-at>86400000||at>this.now()+60000)continue;
    const last=job.results?.at(-1);if(job.state==='delivered'&&!job.needsReview&&last)facts.push({key:'completed:'+job.id+':'+last.messageId,kind:'completed',roomId:job.roomId,sourceRoomId:job.roomId,botId:last.botId,jobId:job.id,messageId:last.messageId,taskRef:last.taskRef,version:last.messageId,at,expiresAt:at+86400000});
-   else if(['blocked','unknown'].includes(job.state)||job.needsReview){const failure=executionFailure(job);facts.push({key:'blocked:'+job.id,kind:'blocked',roomId:job.roomId,sourceRoomId:job.roomId,botId:job.activeBotId??job.members?.[0]??'',jobId:job.id,version:hash([job.state,job.reason,job.failure?.at]),routingTimeout:failure?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(failure.code),at,expiresAt:at+86400000});}
+   else if(!stoppedJobs.has(job.id)&&(['blocked','unknown'].includes(job.state)||job.needsReview)){const failure=executionFailure(job);facts.push({key:'blocked:'+job.id,kind:'blocked',roomId:job.roomId,sourceRoomId:job.roomId,botId:job.activeBotId??job.members?.[0]??'',jobId:job.id,version:hash([job.state,job.reason,job.failure?.at]),routingTimeout:failure?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(failure.code),at,expiresAt:at+86400000});}
   }return facts.sort((a,b)=>Number(b.kind==='question'||b.kind==='approval')-Number(a.kind==='question'||a.kind==='approval')||a.at-b.at).slice(0,200);
  }
  private eligible(fact:Fact,preferences:NotificationPreferences){return preferences.enabled&&!notificationQuiet(preferences,this.now())&&(fact.kind==='completed'?preferences.completed:fact.kind==='blocked'?preferences.blocked:preferences.input)&&fact.expiresAt>this.now()&&!this.store.settings(fact.sourceRoomId)?.quiet&&!this.store.settings(fact.roomId)?.quiet;}
@@ -45,8 +63,16 @@ export class WorkNotifications {
   if(!job||input&&!this.inputIsCurrent(fact,job)||
      (forDelivery&&fact.routingTimeout&&routingAcknowledgementDelivered(job,this.store.jobs(fact.roomId))))
    throw new KTeamError('notification_source_changed',409);
-  await this.guardJob(job);await this.coordinator.guardConversation(fact.sourceRoomId);if(fact.roomId!==fact.sourceRoomId)await this.coordinator.guardConversation(fact.roomId);
-  const scope=await this.upstream.membership(fact.roomId);if((scope.room as any).status!=='active'||!(scope.members as any[]).some(member=>member.status==='active'&&member.subject?.kind==='user'&&member.subject.userId==='user.local'))throw new KTeamError('notification_source_changed',409);
+  if(!fact.terminalApproval){
+   await this.guardJob(job);
+   if(fact.sourceRoomId!==fact.roomId)await this.coordinator.guardConversation(fact.sourceRoomId);
+  }
+  await this.coordinator.guardConversation(fact.roomId);
+  const scope=await this.upstream.membership(fact.roomId);
+  const source=fact.terminalApproval&&fact.sourceRoomId!==fact.roomId?await this.upstream.membership(fact.sourceRoomId):scope;
+  for(const context of [scope,source]){
+   if((context.room as any).status!=='active'||!(context.members as any[]).some(member=>member.status==='active'&&member.subject?.kind==='user'&&member.subject.userId==='user.local'))throw new KTeamError('notification_source_changed',409);
+  }
   let message:any;if(fact.messageId){message=(await this.upstream.conversationMessage(fact.roomId,fact.messageId)).message;if(message.sender?.logicalAgentId!==fact.botId)throw new KTeamError('notification_source_changed',409);}
   if(fact.taskRef){const task=((await this.upstream.aimp(fact.roomId,'tasks')).tasks as any[]).find(task=>task.taskRef===fact.taskRef);if(!task?.artifactVerification?.verified||!['delivered','accepted'].includes(task.state)||message.sourceRef?.taskRef!==fact.taskRef)throw new KTeamError('notification_source_changed',409);if(forDelivery&&Number.isSafeInteger(message.roomSequence)){
    const readThrough=this.store.state<{readThrough?:number}>('sidebar:'+fact.roomId)?.readThrough??0;
@@ -69,11 +95,14 @@ export class WorkNotifications {
   if(!fact||fact.version!==input.version||preferences.revision!==input.settingsRevision||!this.eligible(fact,preferences))throw new KTeamError('notification_source_changed',409);
   const scope=await this.assertFact(fact),id=this.ledgerId(key);if(this.store.operation(id))return {ok:true,claimed:false};
   const token=randomUUID();this.store.transaction(()=>{if(notificationPreferences(this.store).revision!==preferences.revision||this.store.operation(id))throw new KTeamError('notification_source_changed',409);if(this.store.notificationAttemptCount(this.now()-60000)>=3)throw new KTeamError('notification_rate_limited',429);this.store.saveOperation({id,key,kind:fact.kind,status:'claimed',token,version:fact.version,claimedAt:this.now()},0);});
-  const generic={question:'有一条问题需要你回复',approval:'有一项工具操作需要你批准',completed:'成员已提交答复，等待你核对',blocked:fact.routingTimeout?'成员分派超时，消息已送达，暂未派发执行':'工作有未完成或结果待核对的事项'};
+  const job=this.store.job(fact.jobId);
+  const reviewReady=fact.kind==='completed'&&job?.trigger==='routine'&&
+   this.store.learningRecords(fact.botId,fact.roomId).some(item=>item.jobId===job.id&&item.status==='proposed');
+  const generic={question:'有一条问题需要你回复',approval:'有一项工具操作需要你批准',completed:'成员已提交答复，等待你核对',blocked:fact.key.startsWith('stopped-approval:')?'操作审批已失效，请回到原会话核对。':fact.routingTimeout?'成员分派超时，消息已送达，暂未派发执行':'工作有未完成或结果待核对的事项'};
   const preview=preferences.showPreview
    ? (fact.approval?approvalNotificationPreview(fact.approval):fact.summary??scope.message?.text)
    : undefined;
-  return {ok:true,claimed:true,id,token,title:scope.title,body:(preview??generic[fact.kind]).slice(0,180),silent:!preferences.sound};
+  return {ok:true,claimed:true,id,token,title:scope.title,body:(reviewReady?(preview?'有新技能候选待审阅。'+preview:'例行复盘已交付，有新技能候选待审阅'):preview??generic[fact.kind]).slice(0,180),silent:!preferences.sound};
  }
  test(){const preferences=notificationPreferences(this.store);if(!preferences.enabled||notificationQuiet(preferences,this.now()))throw new KTeamError('notification_quiet',409);if(this.store.notificationAttemptCount(this.now()-60000,'test')>0)throw new KTeamError('notification_rate_limited',429);const key='test:'+randomUUID(),id=this.ledgerId(key),token=randomUUID();this.store.saveOperation({id,key,kind:'test',status:'claimed',token,version:'test',claimedAt:this.now()},0);return {ok:true,claimed:true,id,token,title:'KTeam 通知测试',body:'这是一条测试通知，不涉及工作、批准或消息已读。',silent:!preferences.sound};}
  acknowledge(value:unknown){const input=record(value);fields(input,['id','token','status']);const id=text(input.id,'notification_id'),row=this.store.operation(id);if(!row||!id.startsWith('desktop-notification:')||row.token!==input.token||!['issued','failed','unknown','skipped'].includes(String(input.status)))throw new KTeamError('notification_receipt_changed',409);if(row.status===input.status||input.status==='unknown'&&['issued','failed','skipped'].includes(row.status))return {ok:true,reused:true};this.store.saveOperation({...row,status:input.status,...(input.status==='issued'?{issuedAt:this.now()}:{})},row.revision);return {ok:true};}

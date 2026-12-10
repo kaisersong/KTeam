@@ -33,6 +33,17 @@ function fixture(t:TestContext) {
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  return {root,store};
 }
+test('empty storage opens without asking the OS for a key and still requires encryption to write',t=>{
+ const {root}=fixture(t);let checks=0;
+ const store=new TelegramStore(root,{
+  isEncryptionAvailable:()=>{checks++;return false;},
+  encryptString:()=>assert.fail('encryption unavailable'),decryptString:()=>assert.fail('no saved data'),
+ });
+ assert.deepEqual(store.load(),{version:1,inboxes:{}});
+ assert.equal(checks,0);
+ assert.throws(()=>store.save({version:1,inboxes:{}}),/telegram_secure_storage/);
+ assert.equal(checks,1);
+});
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const status=async(connector:TelegramConnector,chatId?:number)=>
  await connector.control({action:'status',chatId},'user') as TelegramStatus;

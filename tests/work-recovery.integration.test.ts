@@ -18,6 +18,21 @@ import {sharedRuntime} from '../src/runtime/native.js';
 
 const models={catalog:async()=>({defaultModelId:'fixture'}),identity:async(modelId:string)=>({modelId,model:'fixture-model',fingerprint:'frozen'})};
 const user={requestSource:'user' as const};
+test('startup recovery skips interrupted routing without an assigned Bot',async()=>{
+ const f=await realUpstreams(),store=new TeamStore(f.root);
+ try{
+  const roomId='routing-interrupted-fixture';
+  store.enqueue('routing-fixture',roomId,'origin');
+  const job=store.job('routing-fixture');
+  job.state='unknown';
+  job.reason='host_restarted_result_unknown';
+  job.failure={code:job.reason,phase:'routing',at:new Date().toISOString(),evidence:'captured'};
+  store.save(job);
+  await new WorkRecovery(f.upstream,store,new TeamCoordinator(f.upstream,store,1,models)).wakeSafe();
+  assert.equal(store.jobs(roomId).length,1);
+  assert.equal(store.job(job.id).state,'unknown');
+ }finally{store.close();await f.close();}
+});
 test('background maintenance reuses history, wakes on a database change and retries when idle',async t=>{
  const f=await realUpstreams(),store=new TeamStore(f.root);
  const coordinator=new TeamCoordinator(f.upstream,store,1,models);
