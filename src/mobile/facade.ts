@@ -419,12 +419,13 @@ export class MobileFacade {
           this.store,
           i.roomId,
           text(i.toolCallId, "tool_call_id"),
+          true,
         );
         await d.conversations.scope(i.roomId);
         return r;
       }
       case "attachments.preview":
-        return d.composerAttachments.preview(i);
+        return d.composerAttachments.preview(i, true);
       case "connectors.mailStatus": {
         fields(i, ["roomId","botId"]);
         return new BotCapabilities(d.upstream,this.store).mail(

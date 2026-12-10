@@ -111,6 +111,9 @@ test("original host mobile facade reads real rooms and receipts without main cre
     store.setState("assistant-proactivity", { enabled: false });
     const path = join(f.root, "mobile-report.md");
     writeFileSync(path, "# 合成手机产物\n");
+    const offlinePdfPath = join(f.root, "mobile-offline.pdf");
+    const offlinePdf = Buffer.from("%PDF-1.4\n% synthetic offline preview\n");
+    writeFileSync(offlinePdfPath, offlinePdf);
     for (const actor of [member, deliveryMember]) {
       const jobId = "mobile-file-job:" + actor.roomId;
       store.enqueue(jobId, actor.roomId, "synthetic-origin");
@@ -126,6 +129,10 @@ test("original host mobile facade reads real rooms and receipts without main cre
         state: "completed",
         botId: actor.bot.id,
         file: captureGeneratedFile(path, root, actor.roomId),
+      });
+      recordGeneratedFile(store, job, {
+        id: "offline-pdf", name: "write", state: "completed", botId: actor.bot.id,
+        file: captureGeneratedFile(offlinePdfPath, root, actor.roomId),
       });
     }
     store.switchSource(member.bot.id, null, "synthetic");
@@ -282,7 +289,8 @@ test("original host mobile facade reads real rooms and receipts without main cre
       "移动验收员",
     );
     const files = await phone.call("artifacts.list", { roomId: member.roomId });
-    assert.equal(files.items[0].name, "mobile-report.md");
+    const report = files.items.find((file: any) => file.toolCallId === "mobile-file-call");
+    assert.equal(report.name, "mobile-report.md");
     assert.doesNotMatch(JSON.stringify(files), new RegExp(f.root));
     assert.equal(
       (
@@ -293,10 +301,17 @@ test("original host mobile facade reads real rooms and receipts without main cre
       ).kind,
       "markdown",
     );
+    const pdf = await phone.call("artifacts.preview", { roomId: member.roomId, toolCallId: "offline-pdf" });
+    assert.equal(pdf.kind, "download");
+    assert.equal(pdf.sha256, files.items.find((file: any) => file.toolCallId === "offline-pdf").sha256);
+    assert.deepEqual(Buffer.from(pdf.content, "base64"), offlinePdf);
+    writeFileSync(offlinePdfPath, "# Changed after the receipt");
+    await assert.rejects(phone.call("artifacts.preview", { roomId: member.roomId, toolCallId: "offline-pdf" }),
+      /generated_file_changed/);
     const reviewTarget = {roomId:deliveryMember.roomId,toolCallId:"mobile-file-call"};
     assert.ok((await phone.call("hello")).capabilities.includes("artifact_review_read"));
     const diff = await phone.call("artifacts.review",reviewTarget);
-    assert.equal(diff.sha256,files.items[0].sha256);
+    assert.equal(diff.sha256,report.sha256);
     assert.deepEqual(diff.lines[0],{kind:"context",after:1,text:"# 合成手机产物"});
     assert.equal(diff.decision,undefined);
     const evidenceId="mobile-file-job:"+deliveryMember.roomId;

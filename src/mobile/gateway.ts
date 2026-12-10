@@ -255,7 +255,10 @@ export class MobileGateway {
               await respond();
               return;
             }
-            if (caller.kind === "device" && ["overview.read", "conversations.updates", "inbox.read", "statusBoard.refresh"].includes(request.method)) {
+            if (caller.kind === "device" && [
+              "overview.read", "conversations.updates", "inbox.read", "statusBoard.refresh",
+              "artifacts.list", "artifacts.preview", "attachments.preview",
+            ].includes(request.method)) {
               if (backgroundReads >= 4) {
                 send({ id: request.id, ok: false, code: "mobile_sync_busy" });
                 return;
