@@ -289,3 +289,50 @@ test('disconnect stops device authorization while waiting to poll', async t => {
   f.mock.wait = async () => {};
   await f.connect();
 });
+
+test('member CI observation is bound to the authorized repository and a stable default-branch commit', async t => {
+  const f = fixture(t);
+  await f.select();
+  await f.control({action: 'grantMember', revision: f.revision(), memberId: 'fixture-member'});
+  const original = f.mock.api;
+  let reads = 0;
+  let moving = false;
+  let total = 1;
+  let status = 'completed';
+  let conclusion: string | null = 'success';
+  f.mock.api = (url, method) => {
+    assert.equal(method, 'GET');
+    if (url.pathname === '/repos/' + repo) return Response.json({full_name: repo, id: 71, default_branch: 'releases/main'});
+    if (url.pathname.endsWith('/git/ref/heads/releases/main')) {
+      return Response.json({ref: 'refs/heads/releases/main', object: {
+        type: 'commit', sha: moving && ++reads === 2 ? '2'.repeat(40) : sha,
+      }});
+    }
+    if (url.pathname.endsWith('/commits/' + sha + '/check-runs')) {
+      assert.equal(url.searchParams.get('filter'), 'latest');
+      return Response.json({total_count: total, check_runs: total ? [{head_sha: sha, status, conclusion}] : []});
+    }
+    return original(url, method);
+  };
+  const query = {kind: 'default-branch-checks', repository: repo};
+  const read = async () => JSON.parse(await f.connector.readForMember('fixture-member', query));
+  await assert.rejects(f.connector.readForMember('other-member', query), /github_member_denied/);
+  await assert.rejects(f.connector.readForMember('fixture-member', {...query, ref: 'other'}), /github_invalid_input/);
+  assert.deepEqual(await read(), {
+    kind: query.kind, branch: 'releases/main', sha, totalChecks: 1, coverage: 'complete', allSuccessful: true,
+  });
+  status = 'in_progress';
+  conclusion = null;
+  assert.equal((await read()).allSuccessful, false);
+  status = 'completed';
+  conclusion = 'failure';
+  assert.equal((await read()).allSuccessful, false);
+  conclusion = 'success';
+  total = 101;
+  assert.equal((await read()).coverage, 'partial');
+  assert.equal((await read()).allSuccessful, false);
+  total = 0;
+  assert.equal((await read()).allSuccessful, false);
+  moving = true;
+  await assert.rejects(read(), /github_branch_changed/);
+});

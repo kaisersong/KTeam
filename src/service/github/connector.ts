@@ -16,6 +16,18 @@ const tokenResponse = z.object({
 });
 const identity = z.object({id: z.number().int().positive(), login: z.string().min(1)});
 const repoIdentity = z.object({id: z.number().int().positive(), full_name: repository});
+const defaultBranch = repoIdentity.extend({
+  default_branch: z.string().min(1).max(255).refine(branch =>
+    !/[\\\x00-\x20\x7f]/.test(branch) && branch.split('/').every(part => part && part !== '.' && part !== '..')),
+});
+const commitSha = z.string().regex(/^[0-9a-f]{40}$/);
+const refHead = z.object({ref: z.string(), object: z.object({type: z.literal('commit'), sha: commitSha})});
+const checkPage = z.object({
+  total_count: z.number().int().nonnegative(),
+  check_runs: z.array(z.object({
+    head_sha: commitSha, status: z.string(), conclusion: z.string().nullable(),
+  })).max(100),
+});
 const issue = z.object({
   number: z.number().int().positive(), title: z.string(), state: z.string(),
   body: z.string().nullable().optional(), user: z.object({login: z.string()}).nullable().optional(),
@@ -112,9 +124,11 @@ export class GitHubConnector {
     if (!account || account.needsReconnect || account.memberId !== memberId ||
       account.repository !== query.data.repository) return fail('member_denied');
     const input = query.data;
-    const {text} = input.kind === 'contents'
-      ? await this.readContents(account.revision, input.path, input.ref)
-      : await this.readIssues(account.revision, input.kind, input.number);
+    const {text} = input.kind === 'default-branch-checks'
+      ? await this.readDefaultBranchChecks(account.revision)
+      : input.kind === 'contents'
+        ? await this.readContents(account.revision, input.path, input.ref)
+        : await this.readIssues(account.revision, input.kind, input.number);
     this.current(account.revision);
     return text.length > 24000 ? text.slice(0, 24000) + '\n（结果已截断）' : text;
   }
@@ -301,6 +315,40 @@ export class GitHubConnector {
     const signal = this.authority.signal;
     const path = await this.verifyRepo(account, signal);
     return this.accountApi(account, path + endpoint, signal);
+  }
+
+  private async readDefaultBranchChecks(revision: string): Promise<GitHubReadResult> {
+    const account = this.current(revision);
+    const repo = account.repo;
+    if (!repo) return fail('repository_required');
+    const signal = this.authority.signal;
+    const path = repoPath(repo.name);
+    const metadata = async () => {
+      const actual = defaultBranch.parse(await this.accountApi(account, path, signal));
+      if (actual.id !== repo.id || actual.full_name !== repo.name) return fail('repository_changed');
+      return actual.default_branch;
+    };
+    const branch = await metadata();
+    const ref = 'refs/heads/' + branch;
+    const head = async () => {
+      const actual = refHead.parse(await this.accountApi(account, path + '/git/ref/heads/' + encodePath(branch), signal));
+      if (actual.ref !== ref) return fail('branch_changed');
+      return actual.object.sha;
+    };
+    const sha = await head();
+    const checks = checkPage.parse(await this.accountApi(
+      account, path + '/commits/' + sha + '/check-runs?filter=latest&per_page=100', signal,
+    ));
+    if (checks.check_runs.some(check => check.head_sha !== sha)) return fail('branch_changed');
+    if (await metadata() !== branch || await head() !== sha) return fail('branch_changed');
+    const complete = checks.total_count === checks.check_runs.length;
+    const allSuccessful = complete && checks.total_count > 0 && checks.check_runs.every(
+      check => check.status === 'completed' && check.conclusion === 'success',
+    );
+    return {text: JSON.stringify({
+      kind: 'default-branch-checks', branch, sha, totalChecks: checks.total_count,
+      coverage: complete ? 'complete' : 'partial', allSuccessful,
+    })};
   }
 
   private async readIssues(revision: string, kind: 'issues' | 'pulls', number?: number): Promise<GitHubReadResult> {
