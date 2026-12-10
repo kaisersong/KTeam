@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir,networkInterfaces} from 'node:os';
 import {createHash,generateKeyPairSync,randomUUID,sign,X509Certificate} from 'node:crypto';
 import https from 'node:https';
-import {createServer} from 'node:net';
+import {createConnection,createServer} from 'node:net';
 import {certificateDigest,createSharedTLS} from '../src/service/shared-tls.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {SharedDevices,sharedPairStatement,privateSharedEndpoint,verifySharedIdentity} from '../src/service/shared-devices.js';
@@ -92,8 +92,21 @@ test('IPv6 ULA 监听端口冲突可诊断，释放端口后通过真实 TLS 自
    certificateSha256:certificateDigest(new X509Certificate(material.certificate))});
   const gateway=new SharedGateway(devices,new Upstreams({brokerUrl:'http://127.0.0.1:1',kswarmUrl:'http://127.0.0.1:1'}));
   await assert.rejects(gateway.listen(material),{code:'shared_listener_unavailable',details:'EADDRINUSE'});
+  // A VPN address can accept bind() while the OS intercepts local connections to it.
+  // Keep the port-conflict assertion above, and require real TCP reachability for TLS.
+  reservation.on('connection',socket=>socket.end('ready'));
+  const reachable=await new Promise<boolean>(resolve=>{
+   const probe=createConnection({host:ula,port:address.port,family:6,localAddress:ula});
+   const finish=(ok:boolean)=>{probe.destroy();resolve(ok);};
+   probe.setTimeout(1000,()=>finish(false));
+   probe.once('error',()=>finish(false));
+   probe.once('data',bytes=>finish(bytes.toString()==='ready'));
+  });
   await new Promise<void>((resolve,reject)=>reservation.close(error=>error?reject(error):resolve()));
-  listener=await gateway.listen(material);
+  await t.test('释放端口后通过 IPv6 TLS 自探',async selfProbe=>{
+   if(!reachable)return selfProbe.skip('系统无法从该 IPv6 ULA 地址自连 TCP');
+   listener=await gateway.listen(material);
+  });
  }finally{
   if(reservation.listening)await new Promise<void>(resolve=>reservation.close(()=>resolve()));
   try{await listener?.close();}finally{store.close();rmSync(root,{recursive:true,force:true});}
