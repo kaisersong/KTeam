@@ -20,10 +20,10 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
   const common=['--root',dataRoot,'--invite',connection.id];
   const renewAfter=sessionAgentRenewAfter(connection.driver);
   const renewArgs=renewAfter?['--renew-after',String(renewAfter)]:[];
-  const wait=commandLine(['wait-next','--connection','CONNECTION_FILE',...renewArgs]);
+  const wait=commandLine(['wait-next','--connection','CONNECTION_FILE','--scope','joined',...renewArgs]);
   const renewal=renewAfter?`回传时给 reply-and-wait 加 --renew-after ${renewAfter}。收到 renew_wait 时只重新运行上面的等待命令，继续接收。`:'';
-  const receive='将下方命令的 CONNECTION_FILE 换成返回的 connectionFile。它会等待 KTeam 确认和首条新消息。\n\n'
-   +wait+'\n\n读取 skillFile。如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。收到 message_ready 后，根据事件的 after 用 listen --after AFTER --wait 0 读取消息，处理后用 reply-and-wait 回传并继续收件。'+renewal+'如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
+  const receive='将下方命令的 CONNECTION_FILE 换成返回的 connectionFile。它会等待 KTeam 确认，再接收单聊和已加入群的消息。\n\n'
+   +wait+'\n\n读取 skillFile。如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。收到 message_ready 后，按事件的 roomId 和 after 用 listen --room ROOM_ID --after AFTER --wait 0 读取消息，处理后用 reply-and-wait --scope joined 回传并继续收件。'+renewal+'如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
   if(connection.status==='connected'&&connection.candidate?.clientId){
    const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);
    const instruction=(lingee?'KTeam 已确认接入。请在 Lingee（灵基）的原「开发（Build）」任务中运行以下命令，恢复已有连接。':'KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。')+'\n\n'

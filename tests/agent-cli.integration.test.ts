@@ -9,6 +9,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  assert.equal(invite.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
  assert.match(invite.command,/'agent' 'connect'/);
  assert.match(invite.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
+ assert.match(invite.instruction,/'--scope' 'joined'/);
  assert.doesNotMatch(invite.instruction,/await-approval/);
  assert.equal(invite.instruction.includes("'--renew-after' '480'"),driver==='qwen-work');
  const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
@@ -60,6 +61,27 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   assert.equal(reply.code,0,reply.stderr);
   if(driver==='qwen-work')assert.deepEqual(JSON.parse(reply.stdout),{status:'renew_wait'});
  }
+ if(driver==='qwen-work'){
+  const group=await api.createTeam({title:'合成群收件',memberAgentIds:[approved.connection.botId],requestId:'external-group'});
+  const groupId=group.room.roomId;
+  await api.pause(groupId);
+  const pending=await api.send({roomId:groupId,text:'合成群消息'});
+  const joined=['--connection',connection,'--scope','joined'];
+  const idle=await command(root,['wait-next',...joined,'--renew-after','1']);
+  assert.equal(idle.code,0,idle.stderr);
+  assert.deepEqual(JSON.parse(idle.stdout),{status:'renew_wait'});
+  await api.resume(groupId);
+  const wake=await command(root,['wait-next',...joined,'--renew-after','6']);
+  assert.equal(wake.code,0,wake.stderr);
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId:groupId,origin:pending.messageId,after:0});
+  const next=command(root,['reply-and-wait',...joined,'--room',groupId,'--origin',pending.messageId,'--text','群消息已回执']);
+  const direct=await api.send({roomId,text:'群答复后的单聊'});
+  const followup=await next;
+  assert.equal(followup.code,0,followup.stderr);
+  assert.deepEqual(JSON.parse(followup.stdout),{status:'message_ready',roomId,origin:direct.messageId,after:4});
+  const groupHistory=await api.messages({roomId:groupId});
+  assert.equal(groupHistory.messages.filter((m:any)=>m.replyToMessageId===pending.messageId).length,1);
+ }
  if(driver==='workbuddy'){
   const args=['--connection',connection,'--room',roomId,'--after','2'];
   const next=command(root,['wait-next',...args]);
@@ -99,4 +121,4 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   assert.equal(revoked.code,1);
   assert.match(revoked.stderr,/agent_link_revoked/);
  }
- const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,useDirectWait?4:driver==='workbuddy'?5:2);assert.equal(history.messages[1].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[1].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});
+ const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,driver==='qwen-work'||driver==='workbuddy'?5:useDirectWait?4:2);assert.equal(history.messages[1].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[1].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});

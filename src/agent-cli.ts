@@ -44,16 +44,60 @@ async function waitForInboxApproval(connection: Connection, signal?: AbortSignal
 
 // The host uses command completion to wake its original session. Only routing
 // metadata belongs in that notification; listen still authorizes the body.
+async function inboxPage(connection: Connection, roomId: string, after: number, wait: number, signal?: AbortSignal) {
+  const query = new URLSearchParams({roomId, after: String(after), wait: String(wait)});
+  const page = await readWhileWaiting(connection, 'messages?' + query, signal);
+  if (page.roomId !== roomId || page.connection?.id !== connection.id) throw new KTeamError('agent_connection_changed');
+  return page;
+}
+
+function readyMessage(page: {roomId: string; requests: {answered: boolean; messageId: string; roomSequence: number}[]}) {
+  const next = page.requests.find(item => !item.answered);
+  if (next) return {status: 'message_ready', roomId: page.roomId, origin: next.messageId, after: next.roomSequence - 1};
+}
+
 async function waitForInbox(connection: Connection, roomId: string, after: number, signal?: AbortSignal) {
   let cursor = after;
   for (;;) {
-    const query = new URLSearchParams({roomId, after: String(cursor), wait: '10'});
-    const page = await readWhileWaiting(connection, 'messages?' + query, signal);
-    if (page.roomId !== roomId || page.connection?.id !== connection.id) throw new KTeamError('agent_connection_changed');
+    const page = await inboxPage(connection, roomId, cursor, 10, signal);
     if (page.paused) return {status: 'paused', roomId};
-    const next = page.requests.find((item: {answered: boolean}) => !item.answered);
-    if (next) return {status: 'message_ready', roomId, origin: next.messageId, after: next.roomSequence - 1};
+    const ready = readyMessage(page);
+    if (ready) return ready;
     for (const item of page.messages) cursor = Math.max(cursor, item.roomSequence);
+  }
+}
+
+async function waitForJoinedInbox(connection: Connection, directRoom: string, cursors: Map<string, number>, signal?: AbortSignal) {
+  let groupRooms: string[] = [];
+  let refreshAt = 0;
+  for (;;) {
+    if (Date.now() >= refreshAt) {
+      const result = await readWhileWaiting(connection, 'rooms', signal);
+      groupRooms = result.rooms.filter((room: {kind: string}) => room.kind === 'group').map((room: {roomId: string}) => room.roomId);
+      refreshAt = Date.now() + 15000;
+    }
+    let active = false;
+    for (const roomId of [directRoom, ...groupRooms]) {
+      const after = cursors.get(roomId) ?? 0;
+      let page;
+      try {
+        page = await inboxPage(connection, roomId, after, 0, signal);
+      } catch (error) {
+        // Membership may have changed since the authorized room list was read.
+        if (roomId === directRoom || !(error instanceof KTeamError)
+          || !['agent_room_forbidden', 'conversation_identity_changed'].includes(error.code)) throw error;
+        continue;
+      }
+      if (page.paused) continue;
+      active = true;
+      const ready = readyMessage(page);
+      if (ready) return ready;
+      let cursor = after;
+      for (const item of page.messages) cursor = Math.max(cursor, item.roomSequence);
+      cursors.set(roomId, cursor);
+    }
+    if (!active) return {status: 'paused', roomId: directRoom};
+    await delay(1500, undefined, {signal});
   }
 }
 const inviteLocator=/^invite-[a-f0-9]{32}$/;
@@ -67,7 +111,7 @@ function reportConnection(result:any,path:string){
  const renewAfter=sessionAgentRenewAfter(result.connection.driver);
  const waitLimit=renewAfter?` --renew-after ${renewAfter}`:'';
  const renewal=renewAfter?`给 reply-and-wait 加${waitLimit}；收到 renew_wait 后，重新启动 wait-next。`:'';
- const instruction=approval+'按 skillFile 在当前原会话启动 agent wait-next --connection CONNECTION_FILE'+waitLimit+'。将 CONNECTION_FILE 换成 connectionFile。它会等待 KTeam 确认和新消息。后台结果无法唤醒原会话时，在当前回合等待工具结果。收到 message_ready 后处理消息，再用 reply-and-wait 回传并继续接收。'+renewal;
+ const instruction=approval+'按 skillFile 在当前原会话启动 agent wait-next --connection CONNECTION_FILE --scope joined'+waitLimit+'。将 CONNECTION_FILE 换成 connectionFile。它会在确认后等待单聊或已加入群的消息。后台结果无法唤醒原会话时，在当前回合等待工具结果。收到 message_ready 后按事件的 roomId 读消息，再用 reply-and-wait --scope joined 回传并继续接收。'+renewal;
  process.stdout.write(JSON.stringify({...result,connectionFile:path,skillFile:skill,instruction},null,2)+'\n');
 }
 function previousConnection(options:Record<string,string>){
@@ -95,7 +139,7 @@ async function submitReply(connection:Connection,options:Record<string,string>){
  return request(connection,'reply',{roomId:options.room,originId:options.origin,text:body});
 }
 export async function agentMain(argv=process.argv.slice(2)){
- const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nwait-next: [--room ROOM_ID] [--after SEQUENCE] until a request or pause; omit --room to wait for approval and use the direct chat\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nBoth wait commands accept --renew-after SECONDS (1..3600) to return a renew_wait event before the host cuts off the tool.\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
+ const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nwait-next: [--room ROOM_ID] [--after SEQUENCE] until a request or pause; omit --room to wait for approval and use the direct chat\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nBoth wait commands accept --scope joined to wait in the direct chat and joined groups, and --renew-after SECONDS (1..3600) to return a renew_wait event before the host cuts off the tool.\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
  let path:string,connection:Connection;
  if(command==='connect'){
   if(Object.keys(options).some(k=>!['invite','root','connection'].includes(k))||!inviteLocator.test(options.invite??''))throw new KTeamError('agent_invite_invalid');const root=privateDirectory(resolve(options.root??join(homedir(),'.kteam'))),directory=privateDirectory(stateDirectory());path=options.connection?resolve(options.connection):join(directory,options.invite+'-'+randomBytes(8).toString('hex')+'.json');
@@ -125,18 +169,22 @@ export async function agentMain(argv=process.argv.slice(2)){
  if(command==='disconnect'){process.stdout.write(JSON.stringify(await request(connection,'disconnect',{}),null,2)+'\n');return;}
  if(command==='wait-next'||command==='reply-and-wait'){
   const replying=command==='reply-and-wait';
-  const waitOptions=['room','connection','after','renew-after'];
+  const waitOptions=['room','connection','after','renew-after','scope'];
   const allowed=replying?[...waitOptions,'origin','text','text-file']:waitOptions;
   if(Object.keys(options).some(k=>!allowed.includes(k))||(replying&&!options.room))throw new KTeamError('invalid_arguments');
   const explicitAfter=options.after===undefined?undefined:number(options.after,0,Number.MAX_SAFE_INTEGER);
+  const joined=options.scope==='joined';
+  if(options.scope!==undefined&&(!joined||(!replying&&(options.room!==undefined||explicitAfter!==undefined))))throw new KTeamError('invalid_arguments');
   const renewAfter=number(options['renew-after'],0,3600);
   if(options['renew-after']!==undefined&&renewAfter===0)throw new KTeamError('invalid_arguments');
   if(replying)await submitReply(connection,options);
   const signal=renewAfter?AbortSignal.timeout(renewAfter*1000):undefined;
   try {
-   const roomId=options.room??await waitForInboxApproval(connection,signal);
-   const after=explicitAfter??connection.cursors[roomId]??0;
-   const result=await waitForInbox(connection,roomId,after,signal);
+   const roomId=joined||options.room===undefined?await waitForInboxApproval(connection,signal):options.room;
+   const cursors=new Map(Object.entries(connection.cursors));
+   if(explicitAfter!==undefined)cursors.set(options.room??roomId,explicitAfter);
+   const result=joined?await waitForJoinedInbox(connection,roomId,cursors,signal)
+    :await waitForInbox(connection,roomId,cursors.get(roomId)??0,signal);
    process.stdout.write(JSON.stringify(result)+'\n');
   } catch(error) {
    if(!signal?.aborted||(error as NodeJS.ErrnoException).code!=='ABORT_ERR')throw error;
