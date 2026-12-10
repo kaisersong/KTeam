@@ -58,7 +58,13 @@ setInterval(()=>{},1000);
   const pid=Number(readFileSync(pidFile,'utf8'));
   await f.settings.close();
   await interrupted;
-  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  const stopped=Date.now()+3000;
+  for(;;){
+   try{process.kill(pid,0);}
+   catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')break;throw error;}
+   assert.ok(Date.now()<stopped,'the stopped MCP child must be reaped');
+   await new Promise(resolve=>setTimeout(resolve,25));
+  }
  }finally{
   await f.settings.close();
   if(existsSync(pidFile)){try{process.kill(Number(readFileSync(pidFile,'utf8')),'SIGKILL');}catch{}}

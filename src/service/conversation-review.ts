@@ -47,7 +47,8 @@ export async function conversationReview(upstream:Upstreams,store:TeamStore,dest
    }
    const messages=(page.messages as any[]).flatMap(message=>{
     const timestamp=Date.parse(message.createdAt),sender=message.sender;
-    if(!(timestamp>=from&&timestamp<=until)||!['user','agent'].includes(sender?.kind)||message.sourceRef?.kind==='aimp_event')return [];
+    if(!(timestamp>=from&&timestamp<=until)||!['user','agent'].includes(sender?.kind)||
+     ['aimp_event','bot_introduction'].includes(message.sourceRef?.kind))return [];
     const text=String(message.text??'');
     if(!text.trim())return [];
     const delivery=sender.kind==='agent'?deliveries.get(message.messageId):undefined;
