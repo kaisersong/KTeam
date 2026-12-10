@@ -1,5 +1,5 @@
 import {botMentionMembers} from '../../../src/protocol/mentions';
-import {isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
+import {LINGEE_SESSION_AGENT,isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
 import {ConversationWorkControls,ReferencePicker} from './conversation-work-controls';
 import {messageAnchors,type MessageAnchor} from '../../../src/protocol/message-reference';
 import {applyDailyCardUpdates,type DailyCardUpdates} from '../../../src/protocol/assistant-daily-card';

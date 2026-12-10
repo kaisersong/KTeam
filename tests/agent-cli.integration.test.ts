@@ -47,7 +47,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  if(firstWake){
   const wake=await firstWake;
   assert.equal(wake.code,0,wake.stderr);
-  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:message.messageId,after:0});
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:message.messageId,after:1});
  }
  const incoming=await command(root,['listen','--connection',connection,'--room',roomId,'--wait','0']);assert.equal(incoming.code,0,incoming.stderr);assert.equal(JSON.parse(incoming.stdout).requests[0].messageId,message.messageId);const reply=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(reply.code,0,reply.stderr);const retry=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(JSON.parse(reply.stdout).messageId,JSON.parse(retry.stdout).messageId);
  if(useDirectWait){
@@ -55,7 +55,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   const followup=await api.send({roomId,text:'合成验证：第二条消息。'});
   const wake=await next;
   assert.equal(wake.code,0,wake.stderr);
-  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:followup.messageId,after:2});
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:followup.messageId,after:3});
   const replyArgs=['--connection',connection,'--room',roomId,'--origin',followup.messageId,'--text','第二条也已收到。'];
   const reply=await command(root,driver==='qwen-work'?['reply-and-wait',...replyArgs,'--renew-after','1']:['reply',...replyArgs]);
   assert.equal(reply.code,0,reply.stderr);
@@ -78,12 +78,12 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   const direct=await api.send({roomId,text:'群答复后的单聊'});
   const followup=await next;
   assert.equal(followup.code,0,followup.stderr);
-  assert.deepEqual(JSON.parse(followup.stdout),{status:'message_ready',roomId,origin:direct.messageId,after:4});
+  assert.deepEqual(JSON.parse(followup.stdout),{status:'message_ready',roomId,origin:direct.messageId,after:5});
   const groupHistory=await api.messages({roomId:groupId});
   assert.equal(groupHistory.messages.filter((m:any)=>m.replyToMessageId===pending.messageId).length,1);
  }
  if(driver==='workbuddy'){
-  const args=['--connection',connection,'--room',roomId,'--after','2'];
+  const args=['--connection',connection,'--room',roomId,'--after','3'];
   const next=command(root,['wait-next',...args]);
   // Let the first ten-second long poll expire before publishing the request.
   await new Promise(resolve=>setTimeout(resolve,11000));
@@ -95,7 +95,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   const first:any=await sendProbe('msg_aaaabbbbccccddddeeeeffff12345679','first private body');
   const wake=await next;
   assert.equal(wake.code,0,wake.stderr);
-  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:first.messageId,after:2});
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:first.messageId,after:3});
   const nextAfterReply=command(root,['reply-and-wait',...args,'--origin',first.messageId,'--text','第一条已收到']);
   const second:any=await sendProbe('msg_aaaabbbbccccddddeeeeffff12345680','second private body');
   const secondWake=await nextAfterReply;
@@ -121,4 +121,4 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   assert.equal(revoked.code,1);
   assert.match(revoked.stderr,/agent_link_revoked/);
  }
- const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,driver==='qwen-work'||driver==='workbuddy'?5:useDirectWait?4:2);assert.equal(history.messages[1].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[1].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});
+ const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,driver==='qwen-work'||driver==='workbuddy'?6:useDirectWait?5:3);assert.ok(history.messages[0].introductionSuggestions?.length);assert.equal(history.messages[2].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[2].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});
