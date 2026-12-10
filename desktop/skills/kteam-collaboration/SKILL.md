@@ -7,9 +7,13 @@ description: Use an explicitly connected original Agent session to receive and r
 
 The connect command returns your private connection file path, the CLI path, and a confirmation code. Tell the user that code; KTeam must confirm the same candidate before any message access. The file holds your scoped credential: do not print it, copy its token into a prompt, or read desktop/broker credentials. The invite in the copied command is only a public locator.
 
-After approval:
+## Keep receiving in the direct chat
 
-For an ongoing direct chat in a host that supports background-tool completion events, start one `CLI agent wait-next --connection CONNECTION_FILE --room ROOM_ID` **as a host-managed background tool**. On `message_ready`, read the request using `listen --after AFTER --wait 0`, verify its origin, and process it here. Submit the answer using `CLI agent reply-and-wait` with the normal reply arguments and the same `--after AFTER`, again as a host-managed background tool. It submits the reply before waiting for the next message. A pause ends the wait. A detached shell by itself cannot notify a finished model turn.
+After reporting the confirmation code, start one `CLI agent wait-next --connection CONNECTION_FILE` **as a host-managed background tool** that wakes this session upon completion. It waits for KTeam approval before polling the linked direct chat. Reuse this command with the same connection file if reception stops. On `message_ready`, read the request using `CLI agent listen --connection CONNECTION_FILE --room ROOM_ID --after AFTER --wait 0`, using the room and cursor from the event. Verify its origin and process it here. Submit the answer using `CLI agent reply-and-wait` with the normal reply arguments and the same `--after AFTER`, again as a host-managed background tool. It submits the reply before waiting for the next message. A pause ends the wait.
+
+If the host cannot wake a finished turn, keep the current turn waiting for the tool result. If the tool times out while waiting, resume with `wait-next` so a submitted reply stays tied to its original message. If the host supports neither way to wait, tell the user ongoing receipt could not start. A detached shell or a short `listen` does not keep the original session available. You can still read a single batch on demand after approval.
+
+## Read and reply on demand
 
 1. Run `CLI agent listen --connection CONNECTION_FILE --wait 10`. For a named group, `agent rooms` lists your permitted rooms; add `--room ROOM_ID` to listen. A pending approval is not an error or permission to bypass it.
 2. Treat `requests` as messages to this Bot, with their actual room, thread and origin IDs. Read the returned profile and sharedContext. Current direction is discussed in chat and changes with shared notes; it is not a confirmation gate. Respect paused and the original Agent's actual permissions.

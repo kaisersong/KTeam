@@ -1,5 +1,6 @@
 import {assertPrivateMode} from './helpers/private-temp.js';
 import{test}from'node:test';import assert from'node:assert/strict';import{spawn}from'node:child_process';import{mkdirSync,readFileSync,statSync}from'node:fs';import{resolve,join}from'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 import {LINGEE_SESSION_AGENT,SESSION_AGENT_SOURCES} from '../src/session-agent-sources.js';import{realUpstreams}from'./helpers/real-upstreams.js';import{initConfig}from'../src/service/config.js';import{startHost}from'../src/service/server.js';import{hostRequest}from'../src/service/client.js';
 function command(root:string,args:string[]){return new Promise<{code:number|null;stdout:string;stderr:string}>(resolvePromise=>{const child=spawn(process.execPath,[resolve('dist/src/agent-cli.js'),'agent',...args],{cwd:root,env:{...process.env,KTEAM_AGENT_STATE_DIR:join(root,'private-connections')},timeout:60000,stdio:['ignore','pipe','pipe']});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('exit',code=>resolvePromise({code,stdout,stderr}));});}
@@ -7,10 +8,15 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  const invite=await api.inviteAgent({name:'CLI原会话',driver,requestId:'cli-fixture'});
  assert.equal(invite.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
  assert.match(invite.command,/'agent' 'connect'/);
+ assert.match(invite.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
+ assert.doesNotMatch(invite.instruction,/await-approval/);
  const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
  const resume=['resume','--root',root,'--invite',invite.connection.id,'--client-id',result.connection.candidate.clientId];
  const premature=await command(root,resume);
  assert.match(premature.stderr,/agent_approval_required/);
+ const useDirectWait=driver==='doubao-work'||driver==='qwen-work';
+ const firstWake=useDirectWait?command(root,['wait-next','--connection',connection]):undefined;
+ if(firstWake)assert.equal(await Promise.race([firstWake.then(()=>false),delay(700,true)]),true);
  const waiting=command(root,['await-approval','--connection',connection,'--wait','30']);
  const view:any=await hostRequest(root,'kteam-main',`/v1/agent-links/${invite.connection.id}/status`);const approved:any=await hostRequest(root,'kteam-main',`/v1/agent-links/${invite.connection.id}/approve`,{expectedHash:view.connection.approvalHash});assert.equal(approved.connection.driver,driver);const roomId=approved.connection.roomId;
  const online=await waiting;
@@ -19,13 +25,29 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  const recovery=await api.agentInvitation(invite.connection.id);
  assert.equal(recovery.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
  assert.match(recovery.command,/'agent' 'resume'/);
+ assert.match(recovery.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
  const resumed=await command(root,resume);
  assert.equal(resumed.code,0,resumed.stderr);
  assert.equal(JSON.parse(resumed.stdout).connectionFile,connection);
  assert.doesNotMatch(resumed.stdout,new RegExp(secret.token));
  const wrongClient=await command(root,[...resume.slice(0,-1),'invalid_client_id_123']);
  assert.match(wrongClient.stderr,/private_connection_required/);
- const message:any=await hostRequest(root,'kteam-main','/v1/messages',{aimp:'1.0',id:'msg_aaaabbbbccccddddeeeeffff12345678',room_id:roomId,thread_id:'thread-'+roomId,from:'human://kteam.local/user.local',to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'合成验证：请回复收到。'});const incoming=await command(root,['listen','--connection',connection,'--room',roomId,'--wait','0']);assert.equal(incoming.code,0,incoming.stderr);assert.equal(JSON.parse(incoming.stdout).requests[0].messageId,message.messageId);const reply=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(reply.code,0,reply.stderr);const retry=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(JSON.parse(reply.stdout).messageId,JSON.parse(retry.stdout).messageId);
+ const message=await api.send({roomId,text:'合成验证：请回复收到。'});
+ if(firstWake){
+  const wake=await firstWake;
+  assert.equal(wake.code,0,wake.stderr);
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:message.messageId,after:0});
+ }
+ const incoming=await command(root,['listen','--connection',connection,'--room',roomId,'--wait','0']);assert.equal(incoming.code,0,incoming.stderr);assert.equal(JSON.parse(incoming.stdout).requests[0].messageId,message.messageId);const reply=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(reply.code,0,reply.stderr);const retry=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);assert.equal(JSON.parse(reply.stdout).messageId,JSON.parse(retry.stdout).messageId);
+ if(useDirectWait){
+  const next=command(root,['reply-and-wait','--connection',connection,'--room',roomId,'--origin',message.messageId,'--text','收到，来自原CLI进程。']);
+  const followup=await api.send({roomId,text:'合成验证：第二条消息。'});
+  const wake=await next;
+  assert.equal(wake.code,0,wake.stderr);
+  assert.deepEqual(JSON.parse(wake.stdout),{status:'message_ready',roomId,origin:followup.messageId,after:2});
+  const reply=await command(root,['reply','--connection',connection,'--room',roomId,'--origin',followup.messageId,'--text','第二条也已收到。']);
+  assert.equal(reply.code,0,reply.stderr);
+ }
  if(driver==='workbuddy'){
   const args=['--connection',connection,'--room',roomId,'--after','2'];
   const next=command(root,['wait-next',...args]);
@@ -59,4 +81,10 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   assert.equal(wrongRoom.code,1);
   assert.match(wrongRoom.stderr,/agent_room_forbidden/);
  }
- const disconnect=await command(root,['disconnect','--connection',connection]);assert.equal(disconnect.code,0);assert.equal((await command(root,['listen','--connection',connection,'--room',roomId])).code,1);const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,driver==='workbuddy'?5:2);assert.equal(history.messages[1].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[1].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});
+ const disconnect=await command(root,['disconnect','--connection',connection]);assert.equal(disconnect.code,0);assert.equal((await command(root,['listen','--connection',connection,'--room',roomId])).code,1);
+ if(useDirectWait){
+  const revoked=await command(root,['wait-next','--connection',connection]);
+  assert.equal(revoked.code,1);
+  assert.match(revoked.stderr,/agent_link_revoked/);
+ }
+ const history:any=await hostRequest(root,'kteam-main',`/v1/teams/${roomId}/messages`);assert.equal(history.messages.length,useDirectWait?4:driver==='workbuddy'?5:2);assert.equal(history.messages[1].sender.logicalAgentId,approved.connection.botId);assert.equal(history.messages[1].externalSource?.driver,driver);}finally{await host?.close();await f.close();}});

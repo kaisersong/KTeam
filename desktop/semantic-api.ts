@@ -18,16 +18,19 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
   const {connection,dataRoot}=result;
   const lingee=connection.driver===LINGEE_SESSION_AGENT;
   const common=['--root',dataRoot,'--invite',connection.id];
+  const wait=commandLine(['wait-next','--connection','CONNECTION_FILE']);
+  const receive='将下方命令的 CONNECTION_FILE 换成返回的 connectionFile。它会等待 KTeam 确认和首条新消息。\n\n'
+   +wait+'\n\n读取 skillFile。如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。收到 message_ready 后，根据事件的 after 用 listen --after AFTER --wait 0 读取消息，处理后用 reply-and-wait 回传并继续收件。如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
   if(connection.status==='connected'&&connection.candidate?.clientId){
    const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);
    const instruction=(lingee?'KTeam 已确认接入。请在 Lingee（灵基）的原「开发（Build）」任务中运行以下命令，恢复已有连接。':'KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。')+'\n\n'
-    +command+'\n\n如果原会话保留了同一连接的 connectionFile，也可以直接复用。按 skillFile 恢复原任务持续收件，处理新消息并回传，不要输出连接文件的令牌。';
+    +command+'\n\n如果原会话保留了同一连接的 connectionFile，可直接复用。确认当前没有收件任务后，启动一个后台等待。'+receive;
    return {...result,command,instruction};
   }
   const command=commandLine(['connect',...common]);
   const location=lingee?'Lingee（灵基）的「开发（Build）」任务':'当前 Agent 的本机工作会话';
   const instruction='请在'+location+'中执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
-   +command+'\n\n先告诉我返回的确认码，然后在当前任务用同一个连接文件运行 agent await-approval --connection CONNECTION_FILE --wait 60，等待我在 KTeam 确认。确认后按 Skill 在原任务启用持续收件。连接文件的令牌应保留在本机。';
+   +command+'\n\n先告诉我返回的确认码。'+receive;
   return {...result,command,instruction};
  };
  return {
