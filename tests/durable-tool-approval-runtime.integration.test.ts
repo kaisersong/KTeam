@@ -33,6 +33,19 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   res.writeHead(200,{'content-type':'text/event-stream'});
   for(const chunk of [{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:requests===1?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}}])res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',...chunk})+'\n\n');res.end('data: [DONE]\n\n');
  });await new Promise<void>(resolve=>provider.listen(0,'127.0.0.1',resolve));
+ const cleanup=async()=>{
+  try{
+   await host?.close();
+   provider.closeAllConnections();
+   await new Promise<void>(resolve=>provider.close(()=>resolve()));
+   if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;
+   else process.env.KTEAM_MODEL_CONFIG_DIR=previous;
+   await f.close();
+  }catch(error){
+   if(failure)throw new AggregateError([failure,error],'artifact_test_and_cleanup_failed: '+String(failure)+'; cleanup: '+String(error));
+   throw error;
+  }
+ };
  try{
   if(scenario==='directory-routine')execFileSync('git',['init','--quiet',workspace]);
   const core=await sharedRuntime(),config=await core.loadConfig();config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as any).port+'/v1'};config.models.fixture={provider:'openai',model:'fixture'};config.defaultModelId='fixture';writeFileSync(join(configRoot,'config.json'),JSON.stringify(config));
@@ -87,5 +100,10 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   if(scenario==='directory-routine'){for(let index=0;index<8;index++)assert.equal(readFileSync(join(workspace,'nested','file-'+index+'.txt'),'utf8'),'ROUTINE_'+index);const job=(await api.work(member.roomId)).jobs.find((job:any)=>job.id===approval.jobId);assert.equal(job.state,'delivered');assert.ok(job.toolTrace.some((event:any)=>event.name==='bash'&&event.state==='completed'));}
   const tasks=(await f.upstream.aimp(member.roomId,'tasks')).tasks;assert.equal(tasks.length,1);assert.equal(tasks[0].taskRef,taskRef);assert.match(history,/ACTUAL_FIRST|写入|wrote|成功/i);assert.equal((await api.toolApprovals()).approvals.length,0);
   await host.close();host=await proofHost(root,configRoot,f.upstream.options);assert.equal(requests,2);assert.equal(readFileSync(hooks,'utf8'),scenario==='directory-routine'?'P'.repeat(10):decision==='deny'?'P':['allow_always','allow_directory','allow_directory_routine'].includes(decision)?'PP':'PAP');
- }catch(error){failure=error;throw error;}finally{try{await host?.close();provider.closeAllConnections();await new Promise<void>(resolve=>provider.close(()=>resolve()));if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}catch(cleanup){if(failure)throw new AggregateError([failure,cleanup],'artifact_test_and_cleanup_failed: '+String(failure)+'; cleanup: '+String(cleanup));throw cleanup;}}
+ }catch(error){
+  failure=error;
+  throw error;
+ }finally{
+  await cleanup();
+ }
 });
