@@ -21,7 +21,7 @@ export class Routines {
   if(!bot||!members.some(member=>member.status==='active'&&member.subject?.logicalAgentId===botId)||binding?.kind!=='xiaok-hosted')throw new KTeamError('routine_bot_unavailable',403);
   return {settings,membership,bot,binding,captured:{settingsRevision:settings.revision,roomRevision:(membership.room as any).revision,profileRevision:profile(bot).revision,bindingRevision:binding.revision,bindingModelId:binding.modelId,bindingFingerprint:binding.fingerprint}};
  }
- private projection(row:any){return {id:row.id,roomId:row.roomId,botId:row.botId,name:row.name,prompt:row.prompt,schedule:row.schedule,timeZone:row.timeZone,maxRuns:row.maxRuns,endAt:row.endAt??null,overlap:'skip',enabled:row.enabled,revision:row.revision,nextAt:row.nextAt??null,runCount:row.runCount,reason:row.reason??null,lastError:row.lastError??null,retryAt:row.retryAt??null,deleted:!!row.deletedAt};}
+ private projection(row:any){return {id:row.id,roomId:row.roomId,botId:row.botId,name:row.name,prompt:row.prompt,schedule:row.schedule,timeZone:row.timeZone,maxRuns:row.maxRuns,endAt:row.endAt??null,conversationReview:row.conversationReview===true,overlap:'skip',enabled:row.enabled,revision:row.revision,nextAt:row.nextAt??null,runCount:row.runCount,reason:row.reason??null,lastError:row.lastError??null,retryAt:row.retryAt??null,deleted:!!row.deletedAt};}
  private runs(id:string){return this.store.operationsWithPrefix('routine-run:'+id+':');}
  private runJob(run:any){
   let job=run.jobId?this.store.job(run.jobId):null;const seen=new Set<string>();
@@ -47,14 +47,18 @@ export class Routines {
   return {ok:true,items:this.store.operationsWithPrefix('routine:').filter(row=>row.roomId===roomId&&!row.deletedAt).slice(0,100).map(row=>({...this.projection(row),needsReview:this.runs(row.id).some(run=>{const job=this.runJob(run);return job&&(reviewStates.includes(job.state)||job.needsReview)&&!(row.reviewedJobIds??[]).includes(job.id);}),runs:this.runs(row.id).slice(0,20).map(run=>{const job=this.runJob(run);return {id:run.id,scheduledAt:run.scheduledAt,trial:run.trial===true,observedAt:run.observedAt??null,jobId:job?.id??null,state:job?.needsReview?'needs_review':job?.state??run.outcome,reason:job?.reason??run.reason??null,resultMessageIds:(job?.results??[]).map((result:any)=>result.messageId)};})}))};
  }
  async save(value:unknown,assertCurrent=()=>{}){
-  const input=record(value);fields(input,['id','roomId','botId','expectedRevision','requestId','name','prompt','schedule','timeZone','maxRuns','endAt','enabled','overlap']);
+  const input=record(value);fields(input,['id','roomId','botId','expectedRevision','requestId','name','prompt','schedule','timeZone','maxRuns','endAt','enabled','overlap','conversationReview']);
   const roomId=text(input.roomId,'room_id'),botId=text(input.botId,'bot_id'),requestId=text(input.requestId,'request_id',128),name=text(input.name,'routine_name',80).trim(),prompt=text(input.prompt,'routine_prompt',8192).trim(),schedule=routineSchedule(input.schedule),timeZone=routineTimeZone(input.timeZone),now=this.now();
   if(typeof input.enabled!=='boolean'||input.overlap!=='skip'||!Number.isSafeInteger(input.maxRuns)||Number(input.maxRuns)<1||Number(input.maxRuns)>365||!Number.isSafeInteger(input.expectedRevision)||Number(input.expectedRevision)<0)throw new KTeamError('routine_input_invalid');
   const endAt=input.endAt===null||input.endAt===undefined?undefined:input.endAt;if(endAt!==undefined&&!validTime(endAt))throw new KTeamError('routine_time_invalid');
   const nextAt=nextRoutineAt(schedule,timeZone,now,Number(endAt)||undefined);
   const id=input.id===undefined?'routine:'+hash([roomId,requestId]).slice(0,32):text(input.id,'routine_id');if(!/^routine:[a-f0-9]{32}$/.test(id))throw new KTeamError('routine_not_found',404);
-  const captured=await this.scope(roomId,botId);if(input.enabled&&(captured.settings.paused||captured.settings.quiet))throw new KTeamError('routine_room_paused',409);
-  const intent=hash({roomId,botId,name,prompt,schedule,timeZone,maxRuns:input.maxRuns,endAt: endAt??null,enabled:input.enabled,overlap:'skip'});
+  if(input.conversationReview!==undefined&&typeof input.conversationReview!=='boolean')throw new KTeamError('routine_input_invalid');
+  const review=input.conversationReview===true?{conversationReview:true}:{};
+  const captured=await this.scope(roomId,botId);
+  if(review.conversationReview&&captured.settings.kind!=='direct')throw new KTeamError('routine_review_private_required',403);
+  if(input.enabled&&(captured.settings.paused||captured.settings.quiet))throw new KTeamError('routine_room_paused',409);
+  const intent=hash({roomId,botId,name,prompt,...review,schedule,timeZone,maxRuns:input.maxRuns,endAt: endAt??null,enabled:input.enabled,overlap:'skip'});
   let reused=false;
   assertCurrent();
   const saved=this.store.transaction(()=>{
@@ -66,7 +70,7 @@ export class Routines {
    if((current?.revision??0)!==input.expectedRevision||current?.deletedAt)throw new KTeamError('routine_changed',409);
    if(!current&&this.store.operationsWithPrefix('routine:').filter(row=>row.roomId===roomId&&!row.deletedAt).length>=100)throw new KTeamError('routine_limit_reached',409);
    if(this.store.settings(roomId)?.revision!==captured.settings.revision||this.store.binding(botId)?.revision!==captured.binding?.revision||this.store.state('source-changing:'+botId))throw new KTeamError('routine_scope_changed',409);
-   return this.store.saveOperation({id,roomId,botId,name,prompt,schedule,timeZone,maxRuns:input.maxRuns,endAt,enabled:input.enabled,nextAt:input.enabled?nextAt:null,runCount:current?.runCount??0,configVersion:(current?.configVersion??0)+1,captured:captured.captured,reviewedJobIds:[...new Set([...(current?.reviewedJobIds??[]),...this.runs(id).flatMap(run=>{const job=this.runJob(run);return job&&(reviewStates.includes(job.state)||job.needsReview)?[job.id]:[];})])],lastRequestId:requestId,intent,createdAt:current?.createdAt??now,updatedAt:now,reason:input.enabled?null:'user_paused'},Number(input.expectedRevision));
+   return this.store.saveOperation({id,roomId,botId,name,prompt,...review,schedule,timeZone,maxRuns:input.maxRuns,endAt,enabled:input.enabled,nextAt:input.enabled?nextAt:null,runCount:current?.runCount??0,configVersion:(current?.configVersion??0)+1,captured:captured.captured,reviewedJobIds:[...new Set([...(current?.reviewedJobIds??[]),...this.runs(id).flatMap(run=>{const job=this.runJob(run);return job&&(reviewStates.includes(job.state)||job.needsReview)?[job.id]:[];})])],lastRequestId:requestId,intent,createdAt:current?.createdAt??now,updatedAt:now,reason:input.enabled?null:'user_paused'},Number(input.expectedRevision));
   });
   if(!reused)this.changed(saved.id);return {ok:true,reused,routine:this.projection(saved)};
  }
@@ -101,7 +105,7 @@ export class Routines {
     if((reviewStates.includes(job.state)||job.needsReview)&&!(row.reviewedJobIds??[]).includes(job.id))throw new KTeamError('routine_result_needs_review',409);
    }
    const scheduledAt=this.now(),jobId='job-'+hash(runId).slice(0,32);
-   this.store.enqueueFollowup({id:jobId,roomId,originId:runId,trigger:'routine',routine:{id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion,trial:true,mode}});
+   this.store.enqueueFollowup({id:jobId,roomId,originId:runId,trigger:'routine',routine:{id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion,...(row.conversationReview?{conversationReview:true}:{}),trial:true,mode}});
    this.store.saveOperation({id:runId,roomId,routineId:id,routineRevision:row.revision,scheduledAt,jobId,outcome:'enqueued',trial:true,mode},0);
    return {ok:true,jobId,reused:false};
   });
@@ -113,7 +117,7 @@ export class Routines {
  assertJob(job:any,bot?:any){
   if(!routineWork(job))return;
   const row=this.store.operation(job.routine?.id),binding=this.store.binding(row?.botId),settings=this.store.settings(job.roomId);
-  if(!row||!row.enabled&&!job.routine?.trial||row.deletedAt||row.roomId!==job.roomId||row.botId!==job.routine.botId||row.configVersion!==job.routine.configVersion||!settings||settings.paused||settings.quiet||settings.revision!==row.captured.settingsRevision||binding?.kind!=='xiaok-hosted'||binding.revision!==row.captured.bindingRevision||binding.modelId!==row.captured.bindingModelId||binding.fingerprint!==row.captured.bindingFingerprint)throw new KTeamError('routine_scope_changed',409);
+  if(!row||!row.enabled&&!job.routine?.trial||row.deletedAt||row.roomId!==job.roomId||row.botId!==job.routine.botId||row.configVersion!==job.routine.configVersion||!!row.conversationReview!==!!job.routine.conversationReview||!settings||settings.paused||settings.quiet||settings.revision!==row.captured.settingsRevision||binding?.kind!=='xiaok-hosted'||binding.revision!==row.captured.bindingRevision||binding.modelId!==row.captured.bindingModelId||binding.fingerprint!==row.captured.bindingFingerprint)throw new KTeamError('routine_scope_changed',409);
   const execution=job.executionScope?.binding;
   if(execution&&(execution.revision!==binding.revision||execution.modelId!==binding.modelId||execution.fingerprint!==binding.fingerprint))throw new KTeamError('routine_scope_changed',409);
   if(this.store.state('source-changing:'+row.botId))throw new KTeamError('source_change_pending',409);
@@ -159,7 +163,7 @@ export class Routines {
     const runCount=row.runCount+(outcome==='enqueued'?1:0),enabled=row.schedule.kind!=='once'&&next!==null&&runCount<row.maxRuns;
     if(!this.store.operation(runId)){
      const jobId=outcome==='enqueued'?'job-'+hash(runId).slice(0,32):undefined;
-     if(jobId)this.store.enqueueFollowup({id:jobId,roomId:row.roomId,originId:runId,trigger:'routine',routine:{id:row.id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion}});
+     if(jobId)this.store.enqueueFollowup({id:jobId,roomId:row.roomId,originId:runId,trigger:'routine',routine:{id:row.id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion,...(row.conversationReview?{conversationReview:true}:{})}});
      this.store.saveOperation({id:runId,roomId:row.roomId,routineId:row.id,scheduledAt,observedAt:now,jobId,outcome},0);
     }
     // A final queued occurrence remains enabled until it is admitted/settled; nextAt ends recurrence.

@@ -13,24 +13,37 @@ import {Routines} from '../src/service/routines.js';
 import {SkillLearning} from '../src/service/skill-learning.js';
 import {BotCapabilities} from '../src/service/bot-capabilities.js';
 import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
-import {skillBindingRoot} from '../src/runtime/skill-library.js';
+import {skillBindingRoot,sharedLearningRoot} from '../src/runtime/skill-library.js';
 import {initConfig} from '../src/service/config.js';
 import {startHost} from '../src/service/server.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 const models={catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({model:'fixture',fingerprint:'fixture'})},method={name:'review-method',description:'合成资料核对方法',body:'先核对原始来源，再列出缺口与待确认项。以实际证据判断交付。'};
-async function setup(hold=false,scheduled=false){const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=config;process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const store=new TeamStore(root),coordinator=new TeamCoordinator(f.upstream,store,1,models);let automation:TeamAutomation|undefined,release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);try{const a=await coordinator.createMember({name:'方法员',modelId:'fixture',requestId:'learning-a'},{requestSource:'user'}),b=await coordinator.createMember({name:'另一成员',modelId:'fixture',requestId:'learning-b'},{requestSource:'user'});await saveBotProfile(f.upstream,store,{botId:a.bot.id,expectedRevision:0,description:'核对合成资料',instructions:'使用虚构内容',workspace,participation:'auto',followup:false});const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_99999999999999999999999999999999',room_id:a.roomId,thread_id:'learning',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'请核对合成材料并提出可复用的方法候选。'});let jobId='learning-root',originId=String(origin.messageId);
+async function setup(hold=false,scheduled=false){const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=config;process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const store=new TeamStore(root),coordinator=new TeamCoordinator(f.upstream,store,1,models);let automation:TeamAutomation|undefined,release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);try{const a=await coordinator.createMember({name:'方法员',modelId:'fixture',requestId:'learning-a'},{requestSource:'user'}),b=await coordinator.createMember({name:'另一成员',modelId:'fixture',requestId:'learning-b'},{requestSource:'user'});await saveBotProfile(f.upstream,store,{botId:a.bot.id,expectedRevision:0,description:'核对合成资料',instructions:'使用虚构内容',workspace,participation:'auto',followup:false});const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_99999999999999999999999999999999',room_id:a.roomId,thread_id:'learning',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'请核对合成材料并提出可复用的方法候选。'});let jobId='learning-root',originId=String(origin.messageId),reviewGroup:string|undefined;
 if(scheduled){
+ reviewGroup=(await coordinator.createGroup({title:'合成协作群',memberAgentIds:[b.bot.id],requestId:'learning-review-group'},{requestSource:'user'})).room.roomId;
+ for(const [index,roomId] of [b.roomId,reviewGroup].entries()){
+  await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+String(index+1).repeat(32),room_id:roomId,thread_id:'learning-review',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'合成记录：重复催办，缺少接收回执。'});
+ }
  const now=Date.now(),at=now+1000;
  let clock=now;
  const routines=new Routines(f.upstream,store,()=>clock);
- await routines.save({roomId:a.roomId,botId:a.bot.id,expectedRevision:0,requestId:'learning-routine',name:'日常复盘',prompt:'用合成记录提出一个方法候选',schedule:{kind:'once',at},timeZone:'Asia/Shanghai',maxRuns:1,enabled:true,overlap:'skip'});
+ const reviewInput={roomId:a.roomId,botId:a.bot.id,expectedRevision:0,requestId:'learning-routine',conversationReview:true,name:'日常复盘',prompt:'用合成记录提出一个方法候选',schedule:{kind:'once',at},timeZone:'Asia/Shanghai',maxRuns:1,enabled:true,overlap:'skip'};
+ await assert.rejects(routines.save({...reviewInput,roomId:reviewGroup,botId:b.bot.id}),/routine_review_private_required/);
+ await routines.save(reviewInput);
  clock=at;
  await routines.wake();
  const [job]=store.jobs(a.roomId);
  jobId=job.id;
  originId=job.originId;
-}else store.enqueue(jobId,a.roomId,originId);let proposal:any,calls=0;automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;const tool=input.tools?.find(tool=>tool.definition.name==='propose_skill');assert.ok(tool);proposal=await tool.execute(method,{});if(hold)await gate;return {text:'合成材料已核对，方法候选已提出，等待本人审阅。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:10,outputTokens:5}};},coordinator);const running=automation.tick(),until=Date.now()+10000;while(!proposal&&Date.now()<until)await new Promise(r=>setTimeout(r,10));assert.ok(proposal);if(!hold)await running;const source={botId:a.bot.id,roomId:a.roomId,jobId,originId},learning=new SkillLearning(f.upstream,store),scope={root,botId:a.bot.id,roomId:a.roomId};return {...f,root,store,coordinator,a,b,source,scope,learning,proposal,running,release,calls:()=>calls,async end(){release();await automation?.close();await running.catch(()=>{});try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};}catch(error){release();await automation?.close();try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}}
+}else store.enqueue(jobId,a.roomId,originId);let proposal:any,calls=0;automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;
+if(scheduled){
+ const evidence=JSON.parse(input.prompt).evidence;
+ assert.ok(evidence.rooms.some((room:any)=>room.id===b.roomId&&room.messages.some((message:any)=>message.text.includes('重复催办'))));
+ assert.ok(evidence.rooms.some((room:any)=>room.id===reviewGroup&&room.messages.some((message:any)=>message.text.includes('接收回执'))));
+ assert.deepEqual(input.tools?.map(tool=>tool.definition.name),['propose_skill']);
+}
+const tool=input.tools?.find(tool=>tool.definition.name==='propose_skill');assert.ok(tool);proposal=await tool.execute(method,{});if(hold)await gate;return {text:'合成材料已核对，方法候选已提出，等待本人审阅。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:10,outputTokens:5}};},coordinator);const running=automation.tick(),until=Date.now()+10000;while(!proposal&&Date.now()<until)await new Promise(r=>setTimeout(r,10));assert.ok(proposal);if(!hold)await running;const source={botId:a.bot.id,roomId:a.roomId,jobId,originId},learning=new SkillLearning(f.upstream,store),scope={root,botId:a.bot.id,roomId:a.roomId};return {...f,root,store,coordinator,a,b,reviewGroup,source,scope,learning,proposal,running,release,calls:()=>calls,async end(){release();await automation?.close();await running.catch(()=>{});try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};}catch(error){release();await automation?.close();try{store.close();}catch{}if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}}
 const saveInput=(f:any,item:any,edit={})=>({botId:f.a.bot.id,roomId:f.a.roomId,id:item.id,expectedRevision:item.revision,expectedSourceVersion:item.source.version,...item.method,...edit});
 const undoInput=(f:any,item:any)=>({botId:f.a.bot.id,roomId:f.a.roomId,id:item.id,expectedRevision:item.revision});
 test('an actual work method remains a draft until a verified reply; user review installs the original Skill and can undo only that file',async()=>{const f=await setup(true);try{let view=await f.learning.list(f.a.bot.id,f.a.roomId),item=view.items[0]!;assert.equal(item.canSave,false);await assert.rejects(f.learning.save(saveInput(f,item)),/skill_learning_source_pending/);assert.equal(existsSync(join(skillBindingRoot(f.scope),'skills/review-method.md')),false);f.release();await f.running;view=await f.learning.list(f.a.bot.id,f.a.roomId);item=view.items[0]!;assert.equal(item.canSave,true);assert.equal(item.source!.state,'delivered');const input=saveInput(f,item,{name:'reviewed-method',body:'本人审阅后修订：先核对证据，再报告未完成项。'}),saved=await f.learning.save(input),path=join(skillBindingRoot(f.scope),'skills/reviewed-method.md');assert.equal(saved.status,'saved');assert.match(readFileSync(path,'utf8'),/本人审阅后修订/);const capabilities=new BotCapabilities(f.upstream,f.store),skills=await capabilities.view(f.a.bot.id,f.a.roomId);assert.ok(skills.skills.some((skill:any)=>skill.name==='reviewed-method'&&skill.source==='room'));assert.ok(!(await capabilities.view(f.b.bot.id,f.b.roomId)).skills.some((skill:any)=>skill.name==='reviewed-method'));assert.equal((await f.learning.save(input)).reused,true);view=await f.learning.list(f.a.bot.id,f.a.roomId);await f.learning.undo(undoInput(f,view.items[0]));assert.equal(existsSync(path),false);assert.equal((await f.learning.undo(undoInput(f,view.items[0]))).reused,true);assert.equal(f.calls(),1);}finally{await f.end();}});
@@ -44,7 +57,7 @@ test('scheduled review delivers a skill candidate that only an explicit review s
  const f=await setup(true,true);
  try{
   const read=async()=>(await f.learning.list(f.a.bot.id,f.a.roomId)).items[0]!;
-  const target=join(skillBindingRoot(f.scope),'skills/review-method.md');
+  const target=join(sharedLearningRoot(f.scope),'skills/review-method.md');
   assert.equal((await read()).canSave,false);
   assert.equal(existsSync(target),false);
   f.release();
@@ -62,7 +75,19 @@ test('scheduled review delivers a skill candidate that only an explicit review s
   assert.match(claimed.body!,/新技能候选待审阅/);
   assert.equal((await notifications.locate({id:claimed.id})).navigation.roomId,f.a.roomId);
   assert.equal((await notifications.pending()).items.length,0);
-  await f.learning.save(saveInput(f,item));
+  const input=saveInput(f,item,{destination:'shared'});
+  await f.learning.save(input);
+  assert.equal((await f.learning.save(input)).reused,true);
+  await assert.rejects(f.learning.save({...input,destination:'room'}),/skill_learning_changed/);
+  const capabilities=new BotCapabilities(f.upstream,f.store);
+  assert.ok((await capabilities.view(f.b.bot.id,f.b.roomId)).skills.some((skill:any)=>skill.name==='review-method'));
   assert.match(readFileSync(target,'utf8'),/先核对原始来源/);
+  for(const roomId of [f.b.roomId,f.reviewGroup!]){
+   const messages=(await f.upstream.messages(roomId,0,20)).messages as any[];
+   assert.ok(messages.every(message=>message.sender.logicalAgentId!==f.a.bot.id));
+  }
+  await f.learning.undo(undoInput(f,await read()));
+  assert.equal(existsSync(target),false);
+  assert.ok(!(await capabilities.view(f.b.bot.id,f.b.roomId)).skills.some((skill:any)=>skill.name==='review-method'));
  }finally{await f.end();}
 });
