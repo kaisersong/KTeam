@@ -1,4 +1,4 @@
-"""Receive new messages for a paired KTeam DM in a persistent Build ACP session."""
+"""Receive messages for a paired KTeam Bot in a persistent Build ACP session."""
 import fcntl
 import json
 import os
@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from build_primary import Primary
+from build_primary import Primary, valid_group
 
 
 class InboxError(Exception):
@@ -139,9 +139,18 @@ def confirmed_reply(export, session, workspace, prompt, stop_reason=None):
 
 
 class Inbox:
-    def __init__(self, directory):
-        self.dir = directory
+    def __init__(self, directory, group=None):
         self.config = json.loads((directory / "config.json").read_text())
+        self.direct_room = self.config["room"]
+        self.dir = directory
+        if group is not None:
+            require(valid_group(group) and group != self.direct_room, "invalid_group")
+            group_root = directory / "groups"
+            require(not group_root.is_symlink(), "invalid_group_directory")
+            self.dir = group_root / group
+            self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            require(not self.dir.is_symlink(), "invalid_group_directory")
+            self.config.update(room=group, cutover=0)
         self.env = {**os.environ, "KTEAM_BUILD_CLI_FALLBACK": "1"}
         if self.config.get("buildDir"):
             self.env["LINGEE_BUILD_DIR"] = self.config["buildDir"]
@@ -151,13 +160,18 @@ class Inbox:
             paths = [part for part in self.env.get("PATH", os.defpath).split(os.pathsep) if part]
             self.env["PATH"] = os.pathsep.join(dict.fromkeys([*paths, str(tool_bin)]))
         self.workspace = self.config["workspace"]
-        self.state_path = directory / "inbox.json"
+        self.state_path = self.dir / "inbox.json"
         self.state = (json.loads(self.state_path.read_text()) if self.state_path.exists()
                       else {"cursor": self.config["cutover"], "link": self.config["link"]})
         require(self.state["link"] == self.config["link"] and self.state["cursor"] >= self.config["cutover"],
                 "cutover_changed")
+        direct_state = directory / "inbox.json"
+        if group is not None and "session" not in self.state and direct_state.exists():
+            direct = json.loads(direct_state.read_text())
+            if direct.get("link") == self.config["link"] and direct.get("session"):
+                self.state["session"] = direct["session"]
         self.last_status = None
-        self.primary = Primary(directory, self.config) if self.config.get("desktopSession") else None
+        self.primary = Primary(self.dir, self.config) if self.config.get("desktopSession") else None
 
     def status(self, phase):
         if self.last_status != phase:
@@ -220,8 +234,9 @@ class Inbox:
     def handle(self, item):
         pending = self.state.get("pending")
         if pending is None:
+            destination = "原单聊" if self.config["room"] == self.direct_room else "原群聊"
             pending = {"origin": item["messageId"], "sequence": item["roomSequence"],
-                       "prompt": ("请直接在当前对话回答下面的用户消息，收件进程会把最终正文送回原单聊。"
+                       "prompt": (f"请直接在当前对话回答下面的用户消息，收件进程会把最终正文送回{destination}。"
                                   "无需配置消息连接、查找连接文件或调用收发工具。\n"
                                   "来信编号：" + item["messageId"] + "\n用户消息：\n" + item["text"].strip())}
             self.state["pending"] = pending
@@ -286,16 +301,17 @@ class Inbox:
             self.status("desktop_processing" if route["owner"] else "waiting_for_desktop")
             time.sleep(1)
 
-    def poll(self):
+    def poll(self, wait="8"):
         page = self.agent("listen", "--room", self.config["room"], "--after", str(self.state["cursor"]),
-                          "--wait", "8")
+                          "--wait", wait)
         link = page.get("connection", {})
         require((link.get("id"), link.get("botId"), link.get("roomId"), page.get("roomId")) ==
-                (self.config["link"], self.config["bot"], self.config["room"], self.config["room"]),
+                (self.config["link"], self.config["bot"], self.direct_room, self.config["room"]),
                 "waiting_for_binding")
         if page["paused"]:
             self.status("paused")
-            time.sleep(2)
+            if wait != "0":
+                time.sleep(2)
             return
         if self.primary and self.last_status == "paused":
             self.reopen_routes()
@@ -327,16 +343,45 @@ class Inbox:
         pending = self.state.get("pending", {})
         self.primary.reopen(pending.get("origin") if pending.get("dispatched") else None)
 
+    def refresh_groups(self, previous):
+        rooms = self.agent("rooms")["rooms"]
+        groups = {}
+        for room in rooms:
+            room_id = room.get("roomId")
+            if room.get("kind") == "group" and valid_group(room_id) and room_id != self.direct_room:
+                group = previous.get(room_id)
+                if group is None:
+                    group = Inbox(self.dir, group=room_id)
+                    group.reopen_routes()
+                groups[room_id] = group
+        return groups
+
     def serve(self):
         require(self.primary is not None, "desktop_binding_required")
         self.reopen_routes()
         self.status("listening")
+        groups = {}
+        refresh_at = 0
         while True:
             try:
-                self.poll()
+                self.poll("0" if groups else "8")
             except (InboxError, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
                 self.status(str(error) if isinstance(error, InboxError) else "service_unavailable")
                 time.sleep(5)
+            if time.monotonic() >= refresh_at:
+                try:
+                    groups = self.refresh_groups(groups)
+                except (InboxError, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError):
+                    refresh_at = time.monotonic() + 5
+                else:
+                    refresh_at = time.monotonic() + 10
+            for group in groups.values():
+                try:
+                    group.poll("0")
+                except (InboxError, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+                    group.status(str(error) if isinstance(error, InboxError) else "service_unavailable")
+            if groups:
+                time.sleep(1)
 
 
 def main():

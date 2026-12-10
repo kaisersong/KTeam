@@ -1,15 +1,29 @@
-"""Arbitrate one KTeam DM between its approved desktop task and a last-resort CLI."""
+"""Arbitrate KTeam messages between the approved desktop task and a last-resort CLI."""
 import fcntl
 import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import time
 from contextlib import closing
 from pathlib import Path
+
+
+def valid_group(room):
+    return isinstance(room, str) and re.fullmatch(r"room-[A-Za-z0-9_-]{1,100}", room) is not None
+
+
+def joined_routes(directory, config, routes):
+    yield config["room"], routes[config["room"]]
+    for path in sorted((directory / "groups").glob("room-*")):
+        if path.is_dir() and not path.is_symlink() and valid_group(path.name) and path.name != config["room"]:
+            if path.name not in routes:
+                routes[path.name] = Primary(path, {**config, "room": path.name})
+            yield path.name, routes[path.name]
 
 
 class Primary:
@@ -94,6 +108,10 @@ class Primary:
             db.commit()
             return row["receipt"]
 
+    def has_origin(self, origin):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT 1 FROM delivery WHERE origin=?", (origin,)).fetchone() is not None
+
     def finish(self, origin, receipt):
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -130,21 +148,28 @@ def tool(directory, request):
     if not desktop_parent(parent, cfg["desktopExecutable"]):
         raise ValueError("desktop_host_required")
     routes = Primary(directory, cfg)
+    routes_by_room = {cfg["room"]: routes}
 
     def parent_alive():
         return parent > 1 and os.getppid() == parent
 
-    def authorized(origin, seq):
+    def authorized(room, origin, seq):
         cmd = [cfg["kteam"], "agent", "listen", "--connection", cfg["connectionFile"],
-               "--room", cfg["room"], "--after", str(seq - 1), "--wait", "0"]
+               "--room", room, "--after", str(seq - 1), "--wait", "0"]
         check = subprocess.run(cmd, cwd=cfg["workspace"], capture_output=True, timeout=20)
         if check.returncode:
             return False
         page = json.loads(check.stdout)
         link = page.get("connection", {})
         return (parent_alive() and link.get("id") == cfg["link"] and link.get("botId") == cfg["bot"] and
-                page.get("roomId") == cfg["room"] and not page.get("paused", True) and
+                link.get("roomId") == cfg["room"] and page.get("roomId") == room and not page.get("paused", True) and
                 any(item["messageId"] == origin and not item["answered"] for item in page.get("requests", [])))
+
+    def submit_answer():
+        for _, route in joined_routes(directory, cfg, routes_by_room):
+            if route.has_origin(request["origin"]):
+                return route.submit(request["origin"], request["answer"])
+        raise ValueError("unknown_origin")
 
     if request["action"] in ("wait", "reply_and_wait"):
         invocation = request["invocation"]
@@ -153,19 +178,20 @@ def tool(directory, request):
         # Persist the answer before waiting. The inbox delivers it independently;
         # cancellation of this wait must not roll back a submitted reply.
         if request["action"] == "reply_and_wait":
-            routes.submit(request["origin"], request["answer"])
+            submit_answer()
         # Keep presence in the kernel. An idle desktop should not fsync a
         # heartbeat every second, and closing the task must release presence.
         with routes.path.with_suffix(".wait").open("a") as waiter:
             fcntl.flock(waiter, fcntl.LOCK_EX | fcntl.LOCK_NB)
             while parent_alive():
-                result = routes.claim(invocation, authorized)
-                if result is not None:
-                    return result
+                for room, route in joined_routes(directory, cfg, routes_by_room):
+                    result = route.claim(invocation, lambda origin, seq: authorized(room, origin, seq))
+                    if result is not None:
+                        return {**result, "roomId": room}
                 time.sleep(1)
             raise ValueError("desktop_parent_closed")
     if request["action"] == "reply":
-        receipt = routes.submit(request["origin"], request["answer"])
+        receipt = submit_answer()
         return {"accepted": True, "receipt": receipt}
     raise ValueError("invalid_action")
 
