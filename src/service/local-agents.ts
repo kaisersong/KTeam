@@ -32,7 +32,13 @@ export class LocalAgents{
     try{
      const result=await this.run(localAgentExecutable(installed),localArgs(installed.id,prompt,{...options,promptFile}),{
       ...input,cwd:isolated,
-      env:{...input.env,GROK_HOME:join(isolated,'home'),GROK_AUTH_PATH:authPath,GROK_WORKFLOWS:'0'},
+      env:{
+       ...input.env,GROK_HOME:join(isolated,'home'),GROK_AUTH_PATH:authPath,GROK_WORKFLOWS:'0',
+       GROK_CLAUDE_AGENTS_ENABLED:'0',GROK_CLAUDE_HOOKS_ENABLED:'0',GROK_CLAUDE_MCPS_ENABLED:'0',
+       GROK_CLAUDE_RULES_ENABLED:'0',GROK_CLAUDE_SKILLS_ENABLED:'0',
+       GROK_CURSOR_AGENTS_ENABLED:'0',GROK_CURSOR_HOOKS_ENABLED:'0',GROK_CURSOR_MCPS_ENABLED:'0',
+       GROK_CURSOR_RULES_ENABLED:'0',GROK_CURSOR_SKILLS_ENABLED:'0',
+      },
       onLine:line=>{toolset.onLine(line);input.onLine?.(line);},
      });
      if(result.code===0)toolset.assertObserved();
