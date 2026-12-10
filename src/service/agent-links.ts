@@ -67,7 +67,13 @@ export class AgentLinks{
  session(credential:AgentCredential){const row=this.auth(credential,false);return this.view(row.linkId);}
  private async scope(row:any,roomId:string){this.current(row);if(this.store.state('source-changing:'+row.result.botId))throw new KTeamError('source_change_pending',409);if(this.store.state<any>('external-bot:'+row.result.botId)?.linkId!==row.linkId||this.store.binding(row.result.botId))throw new KTeamError('agent_link_revoked',403);const settings=this.store.settings(roomId);if(!settings)throw new KTeamError('agent_room_forbidden',403);const membership=await this.upstream.membership(roomId);this.current(row);const active=(membership.members as any[]).filter(m=>m.status==='active');if(!active.some(m=>m.subject?.kind==='agent'&&m.subject.logicalAgentId===row.result.botId)||!active.some(m=>m.subject?.kind==='user'&&m.subject.userId==='user.local'&&m.role==='owner')||(membership.room as any)?.status!=='active')throw new KTeamError('agent_room_forbidden',403);await this.coordinator.guardConversation(roomId,membership);this.current(row);return membership;}
  rooms(credential:AgentCredential){const row=this.auth(credential);return this.track(row.linkId,async()=>{const rooms=(await this.upstream.listTeams()).rooms as any[],allowed=[];this.current(row);for(const room of rooms){if(!this.store.settings(room.roomId))continue;try{await this.scope(row,room.roomId);allowed.push({roomId:room.roomId,title:room.title,kind:this.store.settings(room.roomId)?.kind});}catch(error){this.current(row);if(!(error instanceof KTeamError)||!['agent_room_forbidden','conversation_identity_changed'].includes(error.code))throw error;}}this.current(row);return {ok:true,rooms:allowed};});}
- listen(credential:AgentCredential,{roomId,after,wait}:{roomId:string;after:number;wait:number}){
+ async readiness(credential:AgentCredential,options:{roomId:string;after:number;wait:number}){
+  const {connection,roomId,paused,messages,requests}=await this.listen(credential,options,true);
+  return {ok:true,connection:{id:connection.id},roomId,paused,
+   messages:messages.map(({roomSequence})=>({roomSequence})),
+   requests:requests.map(({messageId,roomSequence,answered})=>({messageId,roomSequence,answered}))};
+ }
+ listen(credential:AgentCredential,{roomId,after,wait}:{roomId:string;after:number;wait:number},readiness=false){
   const row=this.auth(credential),botId=row.result.botId;
   return this.track(row.linkId,async()=>{
    const end=this.now()+wait*1000;
@@ -85,7 +91,7 @@ export class AgentLinks{
     await new Promise(r=>setTimeout(r,200));
    }while(!this.closing);
    const bot=((await this.upstream.listBots()).agents as any[]).find(b=>b.id===botId);
-   const sharedContext=(await this.upstream.conversationData(roomId)).shared;
+   const sharedContext=readiness?undefined:(await this.upstream.conversationData(roomId)).shared;
    const activeBots=activeBotIds(await this.scope(row,roomId));
    const settings=this.store.settings(roomId)!;
    const group=settings.kind==='group',paused=this.store.workPaused()||settings.paused===true;
@@ -98,9 +104,9 @@ export class AgentLinks{
     const reply=this.store.agentReply(this.replyId(botId,roomId,m.messageId,peer));
     if(reply&&reply.originId!==m.messageId)continue;
     requests.push({messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,sender:m.sender,text:m.text,
-     answered:reply?.state==='sent',redelivered:this.store.agentDelivery(botId,roomId,m.messageId)>1});
+     answered:reply?.state==='sent',redelivered:!readiness&&this.store.agentDelivery(botId,roomId,m.messageId)>1});
    }
-   if(roomId===row.result.roomId&&requests.length){
+   if(!readiness&&roomId===row.result.roomId&&requests.length){
     const latest=this.store.latestSubmittedMessage(roomId),key='agent-pickup:'+row.linkId;
     if(latest&&requests.some(request=>!request.answered&&request.messageId===latest)&&this.store.state(key)!==latest)this.store.setState(key,latest);
    }
