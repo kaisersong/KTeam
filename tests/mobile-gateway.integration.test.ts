@@ -405,6 +405,9 @@ test("original host mobile facade reads real rooms and receipts without main cre
       history.messages.filter((m: any) => m.text === "合成手机发送验收").length,
       1,
     );
+    const savedView = await phone.call("conversations.updates", { roomId: member.roomId });
+    assert.equal(savedView.reset, true);
+    assert.ok(savedView.messages.messages.some((message: any) => message.messageId === first.messageId));
     const uploadId = "upload_" + randomUUID().replace(/-/g, "");
     await phone.call("attachments.stage", {
       operationId: randomUUID(),
@@ -414,13 +417,33 @@ test("original host mobile facade reads real rooms and receipts without main cre
       data: Buffer.from("# 合成附件").toString("base64"),
     });
     const attachmentId = "msg_" + randomUUID().replace(/-/g, "");
-    await phone.call("attachments.send", {
+    const attachment = await phone.call("attachments.send", {
       operationId: randomUUID(),
       roomId: member.roomId,
       id: attachmentId,
       text: "附件验收",
       uploadIds: [uploadId],
     });
+    phone.close();
+    phone = await mobileClient(url, {
+      credentialId: credential.deviceId,
+      secret: credential.secret,
+      publicKey: credential.publicKey,
+    }, pair.key);
+    const resumed = await phone.call("conversations.updates", {
+      roomId: member.roomId, cursor: savedView.cursor,
+    });
+    assert.equal(resumed.reset, false);
+    assert.ok(resumed.messages.messages.some((message: any) => message.messageId === attachment.messageId));
+    assert.ok(!resumed.messages.messages.some((message: any) => message.messageId === first.messageId));
+    await assert.rejects(phone.call("conversations.updates", {
+      roomId: deliveryMember.roomId, cursor: savedView.cursor,
+    }), /conversation_cursor_scope/);
+    const replaced = await phone.call("conversations.updates", {
+      roomId: member.roomId, cursor: "expired-cursor",
+    });
+    assert.equal(replaced.reset, true);
+    assert.ok(replaced.messages.messages.some((message: any) => message.messageId === attachment.messageId));
     const room = (await f.upstream.membership(member.roomId)).room;
     f.broker.room.archiveRoom(
       { roomId: member.roomId, expectedRoomRevision: room.revision },
