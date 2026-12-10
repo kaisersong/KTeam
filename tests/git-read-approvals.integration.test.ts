@@ -96,6 +96,31 @@ test('a previously parked read approval is reconciled by current policy without 
   assert.equal(await f.approvals.prepareDurable(scope,'bash',probe,resumedFacts,'allow','command',async()=>{},guard),true);
   f.approvals.finishDurable(job.id,probeFacts.batchId,0,true);
 
+  const scratch=join(realpathSync(f.root),'api-spec.json');
+  const filtered={command:`cd ${realpathSync(f.repo)} && curl -sS --max-time 25 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' https://example.org/openapi.json -o ${scratch} -w 'http=%{http_code} bytes=%{size_download}\\n' && grep -o '"/2/[^"]*"' ${scratch} | sort -u | head -40`,workdir:f.repo};
+  const single={command:'curl -sS https://api.fxtwitter.com/2/openapi.json -o '+scratch,workdir:f.repo};
+  for(const [batchId,request] of [['parked-filter-download',filtered],['parked-single-download',single]] as const){
+   const filterFacts={...facts,batchId};
+   await assert.rejects(f.approvals.prepareDurable(scope,'bash',request,filterFacts,'prompt','command',
+    row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));
+   job.state='waiting';f.store.save(job);
+   const filterApproval=f.approvals.list()[0]!;
+   writeFileSync(scratch,'existing');
+   await f.approvals.reconcilePendingPolicy(true);
+   assert.equal(f.store.operation(filterApproval.id).status,'pending');
+   rmSync(scratch);
+   await f.approvals.reconcileRuntimeVersion();
+   assert.equal(f.store.operation(filterApproval.id).decision,'policy_allow');
+   const revision=f.store.operation(filterApproval.id).revision;
+   await f.approvals.reconcilePendingPolicy(true);
+   assert.equal(f.store.operation(filterApproval.id).revision,revision);
+   assert.equal(existsSync(scratch),false);
+   const filterHandoff=f.store.operation(job.currentHandoffId);
+   f.store.saveOperation({...filterHandoff,status:'returned'},filterHandoff.revision);job.state='running';f.store.save(job);
+   assert.equal(await f.approvals.prepareDurable(scope,'bash',request,{...currentFacts,batchId:filterFacts.batchId},'allow','command',async()=>{},guard),true);
+   f.approvals.finishDurable(job.id,filterFacts.batchId,0,true);
+  }
+
   const opaque={command:'for repo in example/project; do curl -s "https://api.github.com/repos/$repo"; done',workdir:f.repo};
   const opaqueFacts={...facts,batchId:'prior-opaque-public-github'};
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',opaque,opaqueFacts,'prompt','command',
@@ -110,6 +135,19 @@ test('a previously parked read approval is reconciled by current policy without 
   const deferredWait=f.store.operation(job.currentHandoffId);
   f.store.saveOperation({...deferredWait,status:'returned'},deferredWait.revision);job.state='running';f.store.save(job);
   assert.equal(await f.approvals.prepareDurable(scope,'bash',opaque,{...currentFacts,batchId:opaqueFacts.batchId},'deny','command',async()=>{},guard),false);
+
+  const specialized={command:`curl -s --max-time 20 https://api.fxtwitter.com/2/openapi.json | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(p) for p in d["paths"]]'`,workdir:f.repo};
+  const specializedFacts={...facts,batchId:'parked-openapi-paths'};
+  await assert.rejects(f.approvals.prepareDurable(scope,'bash',specialized,specializedFacts,'prompt','command',
+   row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));
+  job.state='waiting';f.store.save(job);
+  const pathsApproval=f.approvals.list()[0]!;
+  await f.approvals.reconcileRuntimeVersion();
+  assert.equal(f.store.operation(pathsApproval.id).decision,'policy_allow');
+  const pathsWait=f.store.operation(job.currentHandoffId);
+  f.store.saveOperation({...pathsWait,status:'returned'},pathsWait.revision);job.state='running';f.store.save(job);
+  assert.equal(await f.approvals.prepareDurable(scope,'bash',specialized,{...currentFacts,batchId:specializedFacts.batchId},'allow','command',async()=>{},guard),true);
+  f.approvals.finishDurable(job.id,specializedFacts.batchId,0,true);
 
   const directory=join(f.repo,'human-reviewed-directory'),routine={command:`cd ${f.repo} && git checkout -b release/1.1.6 origin/release/1.1.6 2>&1 | tail -1 && git merge origin/main --no-edit 2>&1 | tail -6; echo ===; git status -s | head`,workdir:f.repo};
   await assert.rejects(f.approvals.prepareDurable(scope,'bash',routine,{...facts,runtimeRevision:await runtimeArtifactRevision(),batchId:'prior-routine-batch'},'prompt','command',row=>handoffs.waitForApproval({roomId:member.roomId,botId:member.bot.id,jobId:job.id,originId:job.originId,admission:{},signal:new AbortController().signal,assertCurrent:guard},job,row),guard));job.state='waiting';f.store.save(job);

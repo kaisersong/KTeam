@@ -49,6 +49,11 @@ export class TeamStore {
  stateOnce(key:string,value:unknown){this.db.prepare('INSERT OR IGNORE INTO product_state VALUES(?,?)').run(key,JSON.stringify(value));return this.state(key);}
  installationId():string{return this.stateOnce('installation-id',randomUUID()) as string;}
  peerContacts(roomId:string,originIds?:string[]):any[]{if(originIds?.length===0)return [];return this.db.prepare("SELECT o.value_json FROM product_operations o JOIN team_jobs j ON j.id=json_extract(o.value_json,'$.rootJobId') WHERE substr(o.id,1,12)='bot-contact:' AND j.room_id=?"+(originIds?' AND j.origin_id IN ('+originIds.map(()=>'?').join(',')+')':'')+' ORDER BY o.rowid').all(roomId,...(originIds??[])).map(row=>JSON.parse(String(row.value_json)));}
+ sentRelays(roomId:string,originIds:string[]):any[]{
+  if(!originIds.length)return [];
+  const keys=originIds.map(()=>'?').join(',');
+  return this.db.prepare("SELECT o.value_json,j.origin_id AS originId,json_extract(j.value_json,'$.createdAt') AS createdAt FROM product_operations o JOIN team_jobs j ON j.id=json_extract(o.value_json,'$.sourceJobId') WHERE o.id GLOB 'master-relay:*' AND j.room_id=? AND j.origin_id IN ("+keys+") AND json_extract(o.value_json,'$.status')='sent' ORDER BY o.rowid").all(roomId,...originIds).map(row=>({...JSON.parse(String(row.value_json)),originId:row.originId,createdAt:row.createdAt}));
+ }
  workingBotIds():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.activeBotId') AS bot FROM team_jobs WHERE state IN ('routing','running','stopping') AND json_extract(value_json,'$.activeBotId') IS NOT NULL").all().map(row=>String(row.bot));}
  learningRecords(botId:string,roomId:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'skill-learning:*' AND json_extract(value_json,'$.botId')=? AND json_extract(value_json,'$.roomId')=? ORDER BY json_extract(value_json,'$.createdAt') DESC LIMIT 100").all(botId,roomId).map(row=>JSON.parse(String(row.value_json)));}
  learningPendingCount(botId:string,roomId:string){return Number(this.db.prepare("SELECT count(*) AS n FROM product_operations WHERE id GLOB 'skill-learning:*' AND json_extract(value_json,'$.botId')=? AND json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.status') IN ('proposed','applying','reverting','unknown')").get(botId,roomId)?.n??0);}
@@ -219,6 +224,10 @@ export class TeamStore {
   const prior=this.db.prepare('SELECT intent_hash FROM team_outbox WHERE id=?').get(id);
   if(prior&&prior.intent_hash!==intentHash)throw new KTeamError('aimp_id_conflict',409);
   this.db.prepare("INSERT OR IGNORE INTO team_outbox VALUES(?,?,?,?,'pending',NULL)").run(id,roomId,intentHash,JSON.stringify(envelope));
+ }
+ latestSubmittedMessage(roomId:string){
+  const row=this.db.prepare("SELECT origin_id FROM team_outbox WHERE room_id=? AND state='sent' ORDER BY rowid DESC LIMIT 1").get(roomId);
+  return row?.origin_id as string|undefined;
  }
  pendingSubmissionFacts(){return this.db.prepare("SELECT id,room_id AS roomId,intent_hash AS intentHash,json_extract(envelope_json,'$.ts') AS timestamp FROM team_outbox WHERE state='pending' ORDER BY rowid LIMIT 100").all() as {id:string;roomId:string;intentHash:string;timestamp?:string}[];}
  pendingSubmissions(roomId?:string){return this.db.prepare("SELECT id,room_id AS roomId,intent_hash AS intentHash FROM team_outbox WHERE state='pending' "+(roomId?'AND room_id=? ':'')+'ORDER BY rowid LIMIT 100').all(...(roomId?[roomId]:[])) as {id:string;roomId:string;intentHash:string}[];}

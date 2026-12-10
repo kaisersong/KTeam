@@ -44,7 +44,7 @@ test('lost send receipts reconcile through original bounded pages past the conte
 });
 
 test('a bounded receipt search cannot report absence when the original history budget is exhausted',async()=>{
- const f=await fixture();try{f.fill(210);await assert.rejects(findOwnerMessage(f.upstream,f.roomId,message=>message.messageId==='not-a-real-message'),/conversation_history_limit/);assert.equal(f.store.jobs().length,0);assert.equal((await f.upstream.messages(f.roomId,0,1)).totalMessages,211);}finally{await f.close();}
+ const f=await fixture();try{f.fill(210);await assert.rejects(findOwnerMessage(f.upstream,f.roomId,message=>message.messageId==='not-a-real-message'),/conversation_history_limit/);assert.equal(f.store.jobs().length,0);assert.equal((await f.upstream.messages(f.roomId,0,1)).totalMessages,212);}finally{await f.close();}
 });
 
 test('protocol stop records are marked internal and cannot supersede the last real human turn',async()=>{

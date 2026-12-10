@@ -4,7 +4,7 @@ import {AssistantWatches} from './assistant-watch';
 import {AssistantWatchPrompts} from './assistant-watch-prompts';
 import type {WatchPrompt,WatchProposal} from '../../../src/protocol/assistant-watch';
 import {Check,ChevronRight,Reply} from 'lucide-react';
-import {dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
+import {dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
 import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../../../src/protocol/assistant-daily';
 
 const slots=['morning','midday','evening'] as const;
@@ -37,12 +37,12 @@ function describePlan(config:DailyConfiguration) {
  return schedule.length?schedule.join(' · '):'未设置简报时段';
 }
 
-export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=false}:{onPlan:()=>void;onConnect?:(connector:keyof AssistantConnectorSetup)=>void;showConfirmed?:boolean;onApplied?:()=>void}){
+export function AssistantDailyPlan({onPlan,onConnect,onApplied,onOpenSetup,conversation=false,showConfirmed=false}:{onPlan:()=>void;onConnect?:(connector:keyof AssistantConnectorSetup)=>void;onApplied?:()=>void;onOpenSetup?:()=>void;conversation?:boolean;showConfirmed?:boolean}){
  const [data,setData]=useState<Plan>();
  const [loadError,setLoadError]=useState('');
  const [choiceError,setChoiceError]=useState('');
  const [showChoices,setShowChoices]=useState(false);
- const [choosing,setChoosing]=useState<DailyPreset|'sources'>();
+ const [choosing,setChoosing]=useState<DailyPresetSelection['preset']>();
  const request=useRef(0);
  const load=useCallback(async()=>{
   const id=++request.current;
@@ -57,7 +57,7 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   return ()=>{clearInterval(timer);request.current++;};
  },[load]);
  if(!data)return loadError?<p className="settings-error" role="alert">{loadError}</p>:null;
- const choose=async(preset:DailyPreset|'sources')=>{
+ const choose=async(preset:DailyPresetSelection['preset'])=>{
   if(choosing)return;
   setChoosing(preset);setChoiceError('');
   try{
@@ -78,8 +78,9 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   <span>云之家需要重新登录，小 K 暂时无法读取已选来源。</span>
   {onConnect&&<button type="button" className="secondary" onClick={()=>onConnect('enterprise')}>前往登录</button>}
  </aside>:connect}
-  <AssistantWatchPrompts proposal={data.watchProposal} prompts={data.watchPrompts} onUpdate={load}/>
+  {conversation&&<AssistantWatchPrompts proposal={data.watchProposal} prompts={data.watchPrompts} onUpdate={load}/>}
  </>;
+ if(conversation)return <>{guide}{data.draft&&<button type="button" className="secondary" onClick={onOpenSetup}>查看待确认的简报安排<ChevronRight size={15}/></button>}</>;
  if(showChoices||!data.config&&!data.draft)return <>{guide}<section className="proposal-card assistant-daily-choices" aria-label="选择每日工作方案">
   <h3>选一个简报安排</h3>
   {!data.config&&<p>默认在周一到周五运行。选好后可以添加读取来源。</p>}
@@ -105,6 +106,7 @@ export function AssistantDailyPlan({onPlan,onConnect,onApplied,showConfirmed=fal
   {!data.config.sources.length&&<span>当前未设置读取来源。</span>}
   {choiceError&&<p role="alert">{choiceError}</p>}
   {data.next&&<span>下次{slotLabel[data.next.slot]} {format(data.next.next,data.config.timeZone)}</span>}
+  {data.config.schedule.evening&&<button type="button" className="secondary" disabled={Boolean(choosing)} onClick={()=>void choose(data.config?.earlyMeetingBefore?'stop-early-meetings':'early-meetings')}>{data.config.earlyMeetingBefore?'关闭次日早会提醒':'开启次日 10:00 前会议提醒'}</button>}
   <button className="secondary" onClick={()=>setShowChoices(true)}>更换简报安排</button>
   <button className="secondary" onClick={onPlan}>在对话中调整</button>
  </div></>;
@@ -128,6 +130,8 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
   {previous&&<p>当前 · {describePlan(previous)}</p>}
   <p>确认后 · {describePlan(draft.config)}</p>
   <p>{draft.config.timeZone} · 周{draft.config.weekdays.join('、')}</p>
+  {draft.config.earlyMeetingBefore&&draft.config.schedule.evening&&<p>每天 {draft.config.schedule.evening} 检查次日 {draft.config.earlyMeetingBefore} 前的会议。</p>}
+  {!draft.config.earlyMeetingBefore&&previous?.earlyMeetingBefore&&<p>关闭次日早会提醒。</p>}
   {draft.config.middayUrgentOnly&&<p>午报只显示紧急事项</p>}
   {draft.change.skipToday&&<p>今日跳过{slotLabel[draft.change.skipToday]}</p>}
   {draft.change.sourceKinds?.length!==undefined&&draft.change.sourceKinds.length>0&&<p>待选择来源 · {draft.change.sourceKinds.map(kind=>kindLabel[kind]).join('、')}</p>}

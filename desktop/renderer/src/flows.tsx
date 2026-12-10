@@ -4,6 +4,7 @@ import {BotToolScopes} from './bot-tool-scopes';
 import {SkillLearning} from './skill-learning';
 import {BotSkills,BotFollowups} from './bot-capabilities';
 import {ModelSettingsPanel} from './model-settings';
+import {SettingsTabs} from './settings-shared';
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowRight,Check,Copy,Link,MessageCircle,ChevronDown,LoaderCircle} from 'lucide-react';
 import {api,explain,type Bot,type Room} from './api';
@@ -55,8 +56,8 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    <button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button>
   </form>):connection.status==='connected'?<div className="connection-ready">
    <h3>{connection.name} · {connection.receiving?'最近有接收':'等待原会话接收'}</h3>
-   <p>{connection.receiving?'原会话近期已请求消息。':lingee?'请把继续接收指令粘贴到灵基原来的「开发（Build）」任务中发送。待回复的消息会保留在 KTeam。':'接入已确认。将继续接收指令发回原 Agent 会话，待回复的消息会保留在 KTeam。'}</p>
-   {!connection.receiving&&command('复制继续接收指令')}
+   <p>{connection.receiving?'原会话近期已请求消息。收件中断时可复制下方指令恢复。':lingee?'把继续接收指令发回灵基原来的「开发（Build）」任务。待回复的消息会保留在 KTeam。':'接入已确认。把继续接收指令发回原会话，待回复的消息会保留在 KTeam。'}</p>
+   {command('复制继续接收指令')}
    <button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button>
   </div>:['expired','revoked'].includes(connection.status)?<>
    <p className="form-note">{connection.status==='expired'?'邀请已过期，请重新生成接入指令。':'邀请已撤销，请重新生成接入指令。'}</p>
@@ -84,7 +85,8 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
 export function WelcomeFlow({state,onClose,onDone,onConnect,onPrepared}:{onPrepared?:(roomId:string)=>Promise<void>;state:any;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onConnect:(id?:string)=>void}){
  const alive=useRef(new AbortController());useEffect(()=>()=>alive.current.abort(),[]);
  const [catalog,setCatalog]=useState<any>(),[discovery,setDiscovery]=useState<LocalDiscoveryCatalog|null>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const [scanAttempt,setScanAttempt]=useState(0);
+ const [scanAttempt,setScanAttempt]=useState(0),[setupPath,setSetupPath]=useState<'agent'|'model'>();
+ const path=setupPath??(discovery&&!discovery.agents.length?'model':'agent');
  const pending=useRef(false);
  const start=async(driver:string)=>{
   if(pending.current)return;pending.current=true;setBusy(true);setError('');
@@ -102,20 +104,27 @@ export function WelcomeFlow({state,onClose,onDone,onConnect,onPrepared}:{onPrepa
   <div className="onboarding-hero"><img src="./icon.svg" alt=""/><h1>{catalog?.models.length?'选择要使用的模型':'选择如何开始'}</h1><p>使用这台电脑上的 Agent，或接入一个模型，让小K助理开始工作。</p></div>
   {error&&<p className="flow-error" role="alert">{error}</p>}
   {busy?<p className="settings-loading" role="status"><LoaderCircle size={18} className="spinner"/>正在连接模型，准备小K助理…</p>:<>
-   {discovery===undefined&&<p className="settings-loading" role="status">正在查找本机 Agent 和模型…</p>}
-   {discovery===null&&<button type="button" className="secondary" onClick={()=>{setDiscovery(undefined);setScanAttempt(attempt=>attempt+1);}}>重新扫描本机 Agent 和模型</button>}
-   {!!discovery?.agents.length&&<section className="onboarding-actions onboarding-discovery-agents">
-    <h3>本机 Agent</h3>
-    {discovery.agents.map(agent=><div className="settings-row onboarding-discovery-row" key={agent.id}>
-     <div><strong>{agent.label}</strong><p className="form-note">{agent.models.length?agent.models.join('、'):'使用该 Agent 的本机模型设置'}</p></div>
-     <button type="button" className="secondary" aria-label={`使用 ${agent.label} 开始`} onClick={()=>void start(agent.id)}>使用</button>
-    </div>)}
-   </section>}
-   <ModelSettingsPanel onboarding discoveredModelSources={discovery?.modelSources} onSaved={async saved=>{
-    const value=await api.models();setCatalog(value);const ready=await api.onboarding();if(saved?.assistantSetup?.state==='needs_attention')return;
-    if(ready.onboarding.assistantConfigured){if(alive.current.signal.aborted)await onPrepared?.(ready.onboarding.roomId);else await onDone(ready.onboarding.roomId);}
-   }} onFinished={onDone}/>
-   <details className="advanced"><summary>其他 Agent<ChevronDown size={14}/></summary><button className="secondary full" onClick={()=>{void api.saveOnboarding({step:'connect'}).then(()=>onConnect(state.inviteId)).catch(e=>setError(explain(e)));}}><Link size={18}/>接入外部 Agent 会话</button></details>
+   <SettingsTabs label="接入方式" panelGroup="welcome" value={path} onChange={setSetupPath} tabs={[{id:'agent',label:'使用本机 Agent'},{id:'model',label:'接入 API 模型'}]}/>
+   <div role="tabpanel" id="welcome-panel" aria-labelledby={'welcome-tab-'+path}>
+    <div hidden={path!=='agent'}>
+     {discovery===undefined&&<p className="settings-loading" role="status">正在查找本机 Agent…</p>}
+     {discovery!==undefined&&!discovery?.agents.length&&<p className="form-note">未找到可直接使用的本机 Agent。</p>}
+     {discovery===null&&<button type="button" className="secondary" onClick={()=>{setDiscovery(undefined);setScanAttempt(attempt=>attempt+1);}}>重新扫描本机 Agent</button>}
+     {!!discovery?.agents.length&&<div className="onboarding-actions onboarding-discovery-agents">
+      {discovery.agents.map(agent=><div className="settings-row onboarding-discovery-row" key={agent.id}>
+       <div><strong>{agent.label}</strong>{agent.models.length>0&&<details className="model-discovery-details"><summary>可用模型</summary><p className="form-note">{agent.models.join('、')}</p></details>}</div>
+       <button type="button" className="secondary" aria-label={`使用 ${agent.label} 开始`} onClick={()=>void start(agent.id)}>使用</button>
+      </div>)}
+     </div>}
+     <details className="advanced"><summary>其他 Agent<ChevronDown size={14}/></summary><button className="secondary full" onClick={()=>{void api.saveOnboarding({step:'connect'}).then(()=>onConnect(state.inviteId)).catch(e=>setError(explain(e)));}}><Link size={18}/>接入外部 Agent 会话</button></details>
+    </div>
+    <div hidden={path!=='model'}>
+     <ModelSettingsPanel onboarding discoveredModelSources={discovery?.modelSources} onSaved={async saved=>{
+      const value=await api.models();setCatalog(value);const ready=await api.onboarding();if(saved?.assistantSetup?.state==='needs_attention')return;
+      if(ready.onboarding.assistantConfigured){if(alive.current.signal.aborted)await onPrepared?.(ready.onboarding.roomId);else await onDone(ready.onboarding.roomId);}
+     }} onFinished={onDone}/>
+    </div>
+   </div>
    <button className="text-button" onClick={()=>{void api.finishOnboarding({skipped:true}).then(onClose).catch(e=>setError(explain(e)));}}>稍后设置</button>
   </>}
  </Modal>;

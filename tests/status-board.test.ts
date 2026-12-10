@@ -31,6 +31,22 @@ const snapshot=statusBoardSnapshot({
  run:{at:'2026-01-01T00:00:00.000Z',failures:[{source:'teams',code:confidential.key}]},
 });
 
+test('work awaiting a current decision is only counted in the inbox block',()=>{
+ const jobs=['approval-job','grouped-job','question-job','expired-job','other-job'].map(id=>({id,roomId:'room',state:'waiting'}));
+ const approvals=[
+  {roomId:'room',jobId:'approval-job',relatedJobIds:['grouped-job'],toolName:'bash',status:'pending',expiresAt:Date.parse('2026-01-02')},
+  {roomId:'room',jobId:'expired-job',toolName:'bash',status:'pending',expiresAt:Date.parse('2025-12-31')},
+ ];
+ const questions=[{roomId:'peer',sourceRoomId:'room',jobId:'question-job',question:'Confirm this fixture'}];
+ const source={jobs,approvals,questions,proposals:[],creations:[],workingBotIds:[],teams:1,rooms:{},bots:{},run:{at:'2026-01-01T00:00:00.000Z',failures:[]}};
+ const awaiting=statusBoardSnapshot(source);
+ assert.deepEqual(awaiting.blocks.inProgress.map(item=>item.jobId),['expired-job','other-job']);
+ assert.equal(awaiting.numbers.needsYou,2);
+ const resolved=statusBoardSnapshot({...source,approvals:[],questions:[],jobs:jobs.map(job=>job.id==='approval-job'?{...job,state:'delivered'}:job)});
+ assert.equal(resolved.numbers.needsYou,0);
+ assert.equal(resolved.numbers.inProgress,4);
+});
+
 test('share omits commands, secrets, questions and task content from all free-form fields',()=>{
  const html=statusBoardSharePage(snapshot);
  for(const value of Object.values(confidential))assert.ok(!html.includes(value));

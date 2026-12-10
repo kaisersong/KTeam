@@ -16,6 +16,7 @@ const title = z.string().trim().min(1).max(256).regex(/^[^\r\n]+$/);
 const body = z.string().max(16000).refine(value => !value.includes('\0'));
 const write = {revision, requestId: z.string().uuid()};
 export const memberQuery = z.discriminatedUnion('kind', [
+  z.object({kind: z.literal('default-branch-checks'), repository}).strict(),
   z.object({kind: z.enum(['issues', 'pulls']), repository, number: number.optional()}).strict(),
   z.object({kind: z.literal('contents'), repository, path: z.union([path, z.literal('')]), ref: ref.optional()}).strict(),
 ]);

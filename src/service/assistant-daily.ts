@@ -4,9 +4,11 @@ import {KTeamError} from '../errors.js';
 import {nativeTurn,sharedRuntime} from '../runtime/native.js';
 import {invitationCalendar,invitationContext,messageCalendarDate,type CalendarContext} from './assistant-calendar-context.js';
 import {calendarWindow} from '../runtime/calendar.js';
+import {nextRoutineAt} from '../protocol/routine-calendar.js';
+import {transcriptExcerpt} from './assistant-message-attention.js';
 import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,defaultDaily,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailySource} from '../protocol/assistant-daily.js';
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems,type BriefDelivery} from './assistant-daily-delivery.js';
-import {dailyKinds,dailyCoverageState,dailyPresets,dailySlotLabels,isDailyCalendar,isDailyDirectChats,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery} from '../protocol/assistant-daily-types.js';
+import {dailyKinds,dailyCoverageState,dailyPresets,dailySlots,dailySlotLabels,isDailyCalendar,isDailyDirectChats,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery,type DailyRoutineSummary} from '../protocol/assistant-daily-types.js';
 import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
@@ -34,6 +36,7 @@ const checkInterval=10*60000;
 const mailCheckInterval=60*60000;
 const calendarCheckInterval=5*60000;
 const meetingReminderLead=15*60000;
+const everyDay=[1,2,3,4,5,6,7];
 function periodicSourceInterval(source:DailySource){
  if(source.kind==='mail')return mailCheckInterval;
  if(isDailyMessage(source))return recentGroupsInterval;
@@ -140,6 +143,7 @@ export class AssistantDaily {
   const restored=change.restore?current?.previous:undefined;
   const config={...restored?.config??base};
   if(change.schedule) config.schedule={...config.schedule,...change.schedule};
+  if(change.earlyMeetingBefore!==undefined)config.earlyMeetingBefore=change.earlyMeetingBefore;
   if(change.weekdays)config.weekdays=[...new Set(change.weekdays)].sort();
   if(change.paused!==undefined)config.paused=change.paused;
   const removedKinds=change.removeSourceKinds;
@@ -165,6 +169,10 @@ export class AssistantDaily {
    if(!draft)this.propose({},'daily-source-edit');
    return this.planView();
   }
+  if(input.preset==='early-meetings'||input.preset==='stop-early-meetings'){
+   this.propose({earlyMeetingBefore:input.preset==='early-meetings'?'10:00':null},'daily-preset:'+input.preset);
+   return this.planView();
+  }
   const {schedule,middayUrgentOnly}=dailyPresets[input.preset];
   this.propose({schedule,middayUrgentOnly,paused:false},'daily-preset:'+input.preset,input.preset);
   return this.planView();
@@ -184,9 +192,10 @@ export class AssistantDaily {
    },
   },{
    permission:'safe',
-   definition:{name:'propose_daily_work_plan',description:'仅把用户明确要求长期启用或调整的每日工作整理成同一私聊中的待确认草案。今天跳过某期用 skipToday，取消某期时把该时段设为 null。sourceKinds 建议新增类别，具体账户和会话由用户在卡片选择。用户明确要求以后不查某类来源用 removeSourceKinds。没有确认不能声称已生效。',inputSchema:{
+   definition:{name:'propose_daily_work_plan',description:'仅为用户明确要求的长期变更生成待确认草案。要求前一晚提醒次日早会时，earlyMeetingBefore 填次日会议开始时间的上限，如 10:00。提醒在 schedule.evening 的时间运行。今天跳过某期用 skipToday，取消某期时把该时段设为 null。sourceKinds 建议新增类别，具体来源由用户选择。没有确认不能声称已生效。',inputSchema:{
     type:'object',additionalProperties:false,properties:{
      schedule:{type:'object',additionalProperties:false,properties:Object.fromEntries(['morning','midday','evening'].map(slot=>[slot,{type:['string','null']}]))},
+     earlyMeetingBefore:{type:['string','null']},
      weekdays:{type:'array',items:{type:'integer',minimum:1,maximum:7}},
      sourceKinds:{type:'array',items:{enum:dailyKinds}},
      removeSourceKinds:{type:'array',items:{enum:dailyKinds}},
@@ -278,6 +287,21 @@ export class AssistantDaily {
   const summary=this.summary(),loginNotice=this.store.state<YzjLoginNotice>(yzjLoginNoticeKey);
   const yzjNeedsLogin=!!summary.config?.sources.some(source=>source.kind.startsWith('yzj-'))&&!!loginNotice&&loginNotice.roomId===this.assistantRoom();
   return {ok:true,...summary,...this.watches.prompts(),effectivePaused:this.blocked()||summary.config?.paused===true,yzjNeedsLogin,draft:draft?.committedRevision?undefined:draft};
+ }
+ routineSummary(roomId:string):DailyRoutineSummary|undefined {
+  if(roomId!==this.assistantRoom()||this.store.settings(roomId)?.kind!=='assistant')return;
+  const plan=this.plan(),draft=this.draft();
+  const config=plan?.config;
+  const paused=this.blocked()||config?.paused===true;
+  const slots:DailyRoutineSummary['slots']=config?dailySlots.flatMap(id=>{
+   const time=config.schedule[id];
+   return time?[{id,label:dailySlotLabels[id],time,weekdays:config.weekdays,timeZone:config.timeZone,paused}]:[];
+  }):[];
+  if(config?.earlyMeetingBefore&&config.schedule.evening)slots.push({
+   id:'early-meetings',label:'次日早会提醒（'+config.earlyMeetingBefore+' 前）',time:config.schedule.evening,
+   weekdays:everyDay,timeZone:config.timeZone,paused:paused||!config.sources.some(isDailyCalendar),
+  });
+  return {slots,pendingConfirmation:!!draft&&!draft.committedRevision&&draft.previousRevision===(plan?.revision??0)};
  }
  async clientPlan(){
   const connectorSetup=await this.sources.connectorSetup?.();
@@ -618,8 +642,70 @@ export class AssistantDaily {
    });
   }
   await this.deliverMeetingReminders(plan,guard,controller.signal);
+  await this.deliverEarlyMeetingReminder(plan,guard,controller.signal);
   await this.deliverBriefs(plan,guard,controller.signal);
   await this.deliverMessageNotice(plan,guard,controller.signal);
+ }
+ private async deliverEarlyMeetingReminder(plan:Plan,guard:()=>void,signal:AbortSignal){
+  const {earlyMeetingBefore,schedule,timeZone,sources}=plan.config;
+  const roomId=this.assistantRoom(),now=this.now();
+  if(!this.publishBrief||!roomId||!earlyMeetingBefore||!schedule.evening)return;
+  const due=nextRoutineAt({kind:'daily',time:schedule.evening,weekdays:everyDay},timeZone,now-briefDeliveryWindow);
+  if(due===null||due>now||due<plan.changedAt)return;
+  const day=calendarWindow(new Date(due),timeZone).today;
+  if(plan.skips.includes(day+':evening'))return;
+  const target=new Date(day+'T00:00:00Z');
+  target.setUTCDate(target.getUTCDate()+1);
+  const tomorrow=target.toISOString().slice(0,10);
+  const id='assistant-daily-early-meetings:'+roomId+':'+tomorrow;
+  const previous=this.store.operation(id);
+  if(previous&&(previous.status!=='retry'||now-previous.checkedAt<briefSourceRetryInterval))return;
+  const checks=new Map<string,Promise<boolean>>();
+  const calendars=sources.filter(isDailyCalendar);
+  if(!calendars.length)return;
+  const scans=await Promise.all(calendars.map(async source=>{
+   try{
+    if(!await this.current(source,checks,signal))return;
+    return {source,scan:await this.sources.scan(source,now,now,timeZone,signal,undefined,tomorrow)};
+   }catch{return;}
+  }));
+  await this.verifyScope?.();
+  guard();
+  const times=new Intl.DateTimeFormat('en-GB',{timeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const core=await sharedRuntime(),meetings=new Map<string,{start:number;title:string;source:DailySource}>();
+  for(const result of scans){
+   if(!result)continue;
+   for(const item of result.scan.items){
+    const start=item.deadline;
+    if(item.calendarBusy!==true||!start||!Number.isFinite(start)||calendarWindow(new Date(start),timeZone).today!==tomorrow||times.format(start)>=earlyMeetingBefore)continue;
+    const title=transcriptExcerpt(item.title,text=>core.redactSecrets(text).text,100);
+    if(title)meetings.set(JSON.stringify([start,title]),{start,title,source:result.source});
+   }
+  }
+  const partial=scans.some(result=>!result||result.scan.partial);
+  const rows=[...meetings.values()].sort((a,b)=>a.start-b.start).slice(0,10);
+  if(!rows.length){
+   this.store.saveOperation({id,roomId,checkedAt:now,status:partial?'retry':'empty'},previous?.revision??0);
+   return;
+  }
+  const assertCurrent=async()=>{
+   await this.verifyScope?.();
+   guard();
+   if(this.assistantRoom()!==roomId||this.now()>=due+briefDeliveryWindow)throw new KTeamError('daily_brief_scope_changed',409);
+   const current=new Map<string,Promise<boolean>>();
+   for(const {source} of rows)if(!await this.current(source,current,signal))throw new KTeamError('daily_source_changed',409);
+   guard();
+  };
+  await assertCurrent();
+  const attempt=this.store.saveOperation({id,roomId,checkedAt:now,status:'attempted'},previous?.revision??0);
+  const lines=rows.map(row=>'- '+times.format(row.start)+' · '+row.title);
+  const body='**明天 '+earlyMeetingBefore+' 前的会议**（'+tomorrow+'）\n\n'+lines.join('\n')+(partial?'\n\n部分日历未查全。':'');
+  try{
+   const messageId=await this.publishBrief({kind:'meeting-reminder',id,roomId,body,deadline:due+briefDeliveryWindow,guard:assertCurrent});
+   this.store.saveOperation({...attempt,status:'sent',messageId},attempt.revision);
+  }catch{
+   this.store.saveOperation({...attempt,status:'unconfirmed'},attempt.revision);
+  }
  }
  private async deliverMeetingReminders(plan:Plan,guard:()=>void,signal:AbortSignal){
   const roomId=this.assistantRoom();

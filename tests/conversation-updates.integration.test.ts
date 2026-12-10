@@ -25,7 +25,11 @@ async function fixture(){
  const f=await realUpstreams(),store=new TeamStore(f.root),coordinator=new TeamCoordinator(f.upstream,store,1,models),conversations=new ConversationService(f.root,f.upstream,store),approvals=new ToolApprovals(store),roles=new TeamRoles(f.upstream,store);let calls=0;
  const automation=new TeamAutomation(f.upstream,store,1,async()=>{calls++;throw Error('read_must_not_execute');},coordinator,undefined,conversations,approvals,undefined,roles),links=new AgentLinks(f.upstream,store,coordinator),recovery=new WorkRecovery(f.upstream,store,coordinator);
  const create=(epoch='fixture-epoch')=>new ConversationUpdates(f.upstream,store,conversations,automation,coordinator,approvals,links,recovery,roles,epoch);
- const member=await coordinator.createMember({name:'Synthetic member',modelId:'fixture',requestId:'cursor-member'},{requestSource:'user'});store.pause(member.roomId);store.setState('assistant-proactivity',{enabled:false});
+ const user={requestSource:'user'};
+ const created=await coordinator.createMember({name:'Synthetic member',modelId:'fixture',requestId:'cursor-member'},user);
+ // Cursor fixtures start from an empty conversation so the synthetic sequence numbers are explicit.
+ const fresh=await coordinator.newConversation({botId:created.bot.id,requestId:'cursor-conversation'},user);
+ const member={...created,roomId:fresh.roomId};store.pause(member.roomId);store.setState('assistant-proactivity',{enabled:false});
  return {...f,store,coordinator,conversations,approvals,automation,member,roomId:member.roomId,updates:create(),create,get calls(){return calls;},async send(body:string){const roomId=member.roomId,envelope={aimp:'1.0',id:'msg_'+crypto.randomUUID().replaceAll('-',''),room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body};const membership=await f.upstream.membership(roomId);return f.upstream.sendMessage(roomId,{expectedRoomRevision:membership.room.revision,kind:'text',text:body,threadId:envelope.thread_id,contextScope:{kind:'room_only'},responsePolicy:'none',mentions:[],idempotencyKey:'aimp:'+envelope.id,sourceRef:{kind:'aimp_l0',envelope,intentHash:intentHash(envelope as any)}});},async close(){await automation.close();approvals.close();store.close();await f.close();}};
 }
 

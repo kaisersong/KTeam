@@ -57,6 +57,15 @@ export class IntegrationSettings{
    try{return await connection.client.listTools(undefined,{signal:controller.signal,timeout:15000});}
    finally{await connection.close();}
   };
+  const stopProbe=async()=>{
+   controller.abort();
+   const deadline=Date.now()+4000;
+   // The SDK closes its immediate child. Require the supervisor's process-tree receipt as well.
+   while([...processes.values()].some(state=>state!=='stopped')){
+    if([...processes.values()].includes('unknown')||Date.now()>=deadline)throw new KTeamError('mcp_probe_stop_unconfirmed',503);
+    await delay(25);
+   }
+  };
   const check=async()=>{
    try{
     if(!owned)return await probe();
@@ -69,13 +78,7 @@ export class IntegrationSettings{
      record:({invocationId,state}:{invocationId:string;state:string})=>{processes.set(invocationId,state);},
     },probe);
    }finally{
-    controller.abort();
-    const deadline=Date.now()+4000;
-    // The SDK closes its immediate child. Require the supervisor's process-tree receipt as well.
-    while([...processes.values()].some(state=>state!=='stopped')){
-     if([...processes.values()].includes('unknown')||Date.now()>=deadline)throw new KTeamError('mcp_probe_stop_unconfirmed',503);
-     await delay(25);
-    }
+    await stopProbe();
    }
   };
   const pending=check();

@@ -335,7 +335,9 @@ export class WorkRecovery {
   for(const roomId of new Set(readJobs().map(job=>job.roomId))){
    const jobs=readJobs(roomId),job=latestWork(jobs);
    if(!job||!interrupted(job)||!(job.reason==='tool_batch_execution_unknown'||executionFailure(job)?.code==='host_restarted_result_unknown')||this.store.settings(roomId)?.paused||jobs.some(job=>active(job)||job.state==='waiting')||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
-   const botId=job.activeBotId,binding=this.store.binding(botId);if(!binding||binding.kind!=='xiaok-hosted'||job.stopResultUnknown||this.store.state('harness-fence:'+botId))continue;
+   const botId=job.activeBotId;
+   if(typeof botId!=='string'||!botId)continue;
+   const binding=this.store.binding(botId);if(!binding||binding.kind!=='xiaok-hosted'||job.stopResultUnknown||this.store.state('harness-fence:'+botId))continue;
    let release:(()=>void)|undefined;
    try{
     const bot=((await this.upstream.listBots()).agents as any[]).find(bot=>bot.id===botId&&!bot.archivedAt);if(!bot)continue;

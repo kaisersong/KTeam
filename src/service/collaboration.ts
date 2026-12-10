@@ -1,6 +1,8 @@
+import {isDirectoryMember} from './member-directory.js';
 import {inlineCardMessageText} from '../protocol/inline-card.js';
 import {artifactReplyAttachment,attachmentMessageView,parseAttachmentMessage} from '../protocol/message-attachments.js';
 import {findOwnerMessage,originalMessage,ownerPage} from './room-reads.js';
+import type {TeamStore} from './team-store.js';
 import { Upstreams } from '../adapters/upstream.js';
 import { intentHash, validateL0 } from '../protocol/aimp.js';
 import {verifyMessageReferences} from './message-references.js';
@@ -13,11 +15,25 @@ function rows(value: unknown): Record<string, unknown>[] {
   return value.map(record);
 }
 export class CollaborationService {
-  constructor(private upstream: Upstreams) {}
+  constructor(private upstream: Upstreams,private store?:TeamStore) {}
+  async assertTargets(roomId:string,snapshot:any,to:string[],mentions:string[]){
+    const allowed = new Set([LOCAL_HUMAN, ...rows(snapshot.members).filter(m => m.status === 'active').flatMap(member => {
+      const subject = record(member.subject);
+      return subject.kind === 'agent' && typeof subject.logicalAgentId === 'string' ? [agentAddress(subject.logicalAgentId)] : [];
+    })]);
+    if(to.some(id=>!allowed.has(id)))throw new KTeamError('recipient_not_member',403);
+    if(mentions.every(id=>allowed.has(id)))return;
+    if(['direct','assistant'].includes(this.store?.settings(roomId)?.kind??'')){
+      for(const bot of rows((await this.upstream.listBots()).agents)){
+        if(this.store&&typeof bot.id==='string'&&isDirectoryMember(this.store,bot)&&this.store.binding(bot.id))allowed.add(agentAddress(bot.id));
+      }
+    }
+    if(mentions.some(id=>!allowed.has(id)))throw new KTeamError('recipient_not_member',403);
+  }
   async bots() {
     const result = await this.upstream.listBots();
     return { ok: true, bots: rows(result.agents).map(agent => ({
-      id: agent.id, name: agent.name, description: agent.description, instructions:agent.instructions,profile:agent.kteamProfile??{revision:0,participation:'auto',workspace:'',followup:false}, status: agent.status,
+      id: agent.id, name: agent.name, directoryMember: !!this.store && isDirectoryMember(this.store,agent), description: agent.description, instructions:agent.instructions,profile:agent.kteamProfile??{revision:0,participation:'auto',workspace:'',followup:false}, status: agent.status,
       runtimeType: agent.runtimeType, runtimeSource: agent.runtimeSource,
       // Existing project harness support is NOT KTeam execution admission.
       kteamExecution: 'not_verified',
@@ -54,11 +70,7 @@ export class CollaborationService {
     await verifyMessageReferences(this.upstream,envelope.room_id,parseAttachmentMessage(body)?.text??body);
     const team = await this.upstream.membership(envelope.room_id);
     await assertSnapshot?.(team);
-    const allowed = new Set([LOCAL_HUMAN, ...rows(team.members).filter(m => m.status === 'active').flatMap(member => {
-      const subject = record(member.subject);
-      return subject.kind === 'agent' && typeof subject.logicalAgentId === 'string' ? [agentAddress(subject.logicalAgentId)] : [];
-    })]);
-    if ([...envelope.to, ...envelope.mentions].some(id => !allowed.has(id))) throw new KTeamError('recipient_not_member', 403);
+    await this.assertTargets(envelope.room_id,team,envelope.to,envelope.mentions);
     let replyToMessageId: unknown;
     if (envelope.reply_to) {
       let target=await originalMessage(this.upstream,envelope.room_id,String(envelope.reply_to));
@@ -97,6 +109,10 @@ export async function visibleRoomPage(upstream:Upstreams,roomId:string,after:num
 }
 
 export function projectMessage(message:Record<string,unknown>){
+  const introduction = message.sourceRef as {kind?:string;suggestions?:unknown} | undefined;
+  const suggestions = introduction?.kind==='bot_introduction' && message.roomSequence===1
+    && (message.sender as {kind?:string})?.kind==='agent' && Array.isArray(introduction.suggestions)
+    ? introduction.suggestions.filter((item):item is string=>typeof item==='string'&&item.length<=120).slice(0,4) : undefined;
   const artifact=artifactReplyAttachment(message);
   const attachment=artifact??attachmentMessageView(message);
   return {
@@ -105,6 +121,7 @@ export function projectMessage(message:Record<string,unknown>){
       text: (message.sender as {kind?:string}|undefined)?.kind==='agent'&&typeof message.text==='string'?inlineCardMessageText(message.text):message.text,
       replyToMessageId:message.replyToMessageId, roomSequence: message.roomSequence, createdAt: message.createdAt,
       ...(attachment?{attachmentView:true}:{}),
+      ...(suggestions?{introductionSuggestions:suggestions}:{}),
       ...(artifact?{artifactReplyMessageId:record(message.sourceRef).artifactReplyMessageId}:{}),
       ...(message.sourceRef && record(message.sourceRef).kind === 'aimp_l0'
         ? { envelope: record(message.sourceRef).envelope } : { protocol: 'legacy_display_only' }),

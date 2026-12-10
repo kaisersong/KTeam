@@ -44,7 +44,11 @@ export function ArtifactViewer({roomId}:{roomId?:string}){
  const data=preview?.source===identity?preview?.data:undefined;
  const html=useMemo(()=>data?.kind==='html'?htmlPreview(data.content):'', [data]);
  if(!identity)return null;
- const close=()=>{setIdentity(undefined);setExpanded(false);if(trigger.current?.isConnected)trigger.current.focus();};
+ const close=()=>{
+  const previous=trigger.current;
+  setIdentity(undefined);setExpanded(false);
+  requestAnimationFrame(()=>{if(previous?.isConnected&&previous.getClientRects().length)previous.focus({preventScroll:true});});
+ };
  const generated='toolCallId' in identity?identity:undefined;
  const source='toolCallId' in identity?{roomId:identity.roomId,toolCallId:identity.toolCallId}:
   {roomId:identity.roomId,messageId:identity.messageId,fileId:identity.fileId};
@@ -73,7 +77,7 @@ export function ArtifactViewer({roomId}:{roomId?:string}){
     {generated&&<button className="icon-button" aria-label="浏览器打开" title="浏览器打开" disabled={busy||!data} onClick={()=>void external('browser')}><ExternalLink size={16}/></button>}
     <button className="icon-button" aria-label="系统默认打开" title="系统默认打开" disabled={busy||!data} onClick={()=>void external('system')}><Monitor size={16}/></button>
     <button className="icon-button" aria-label="打开所在文件夹" title="打开所在文件夹" disabled={busy||!data} onClick={()=>void external('folder')}><FolderOpen size={16} aria-hidden="true"/></button>
-    <button className="icon-button" aria-label={expanded?'缩小预览':'展开预览'} onClick={()=>setExpanded(value=>!value)}>{expanded?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>
+    <button className="icon-button artifact-expand" aria-label={expanded?'缩小预览':'展开预览'} title={expanded?'缩小预览':'展开预览'} aria-pressed={expanded} onClick={()=>setExpanded(value=>!value)}>{expanded?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>
     <button ref={closeButton} className="icon-button" aria-label="关闭产物预览" onClick={close}><X size={19}/></button>
    </div>
   </header>

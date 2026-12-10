@@ -680,3 +680,68 @@ test('two published suggestions for the same incoming message share one durable 
   assert.equal(count,1);
  }finally{first.close();second.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('an assistant evening reminder shows in routines and reads only the next morning from approved calendars',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-early-meetings-'));
+ const store=new TeamStore(root),roomId='assistant-room';
+ const source:DailySource={kind:'yzj-calendar',id:'calendar',label:'合成日历',account:'fixture',revision:'1'};
+ const due=Date.parse('2026-12-13T12:00:00Z'); // Sunday 20:00 in Shanghai.
+ let now=due-60000;
+ const requestedDates:string[]=[],notices:BriefDelivery[]=[];
+ store.configure({roomId,kind:'assistant',goal:'',mode:'auto',paused:false,quiet:false,maxRuns:5,dailyCalls:5,revision:0},0);
+ store.setState('assistant-daily-plan',{revision:1,changedAt:now-86400000,skips:[],config:{
+  ...defaultDaily('Asia/Shanghai'),schedule:{morning:null,midday:null,evening:'20:00'},sources:[source],
+ }});
+ const daily=new AssistantDaily(store,{
+  catalog:async()=>({sources:[source],yzjAvailable:true}),current:async()=>true,original:async()=>({url:undefined}),
+  newsSource:async()=>assert.fail('not a news plan'),
+  scan:async(_source,_from,_at,_zone,_signal,_cursor,date)=>{
+   if(!date)return {partial:false,items:[]};
+   requestedDates.push(date);
+   const meeting=(id:string,title:string,iso:string,calendarBusy=true)=>{
+    const deadline=Date.parse(iso);
+    return {source,id,title,detail:'私有备注',observedAt:now,urgent:false,deadline,calendarEnd:deadline+1800000,calendarBusy};
+   };
+   const morning=meeting('early','合成早会','2026-12-14T01:30:00Z');
+   return {partial:false,items:[morning,{...morning,id:'duplicate'},
+    meeting('late','正好十点','2026-12-14T02:00:00Z'),
+    meeting('free','透明日程','2026-12-14T01:10:00Z',false),
+    meeting('other-day','隔日早会','2026-12-15T01:00:00Z')]};
+  },
+ },()=>roomId,()=>now,async()=>{},async notice=>{
+  await notice.guard();notices.push(notice);
+  throw Error('ambiguous receipt');
+ });
+ try{
+  const {draft}=await daily.choosePreset({preset:'early-meetings',expectedRevision:1,expectedDraftId:null});
+  assert.equal(daily.routineSummary('other-room'),undefined);
+  assert.equal(daily.routineSummary(roomId)?.pendingConfirmation,true);
+  assert.equal(daily.routineSummary(roomId)?.slots.some(slot=>slot.id==='early-meetings'),false);
+  await daily.confirm({id:draft!.id,expectedRevision:1,sources:[source]});
+  assert.equal(daily.routineSummary(roomId)?.pendingConfirmation,false);
+  assert.deepEqual(daily.routineSummary(roomId)?.slots.find(slot=>slot.id==='early-meetings'),{
+   id:'early-meetings',label:'次日早会提醒（10:00 前）',time:'20:00',weekdays:[1,2,3,4,5,6,7],timeZone:'Asia/Shanghai',paused:false,
+  });
+  await daily.refresh();
+  assert.equal(requestedDates.length,0);
+  now=due+60000;
+  await daily.refresh();
+  await daily.refresh();
+  assert.deepEqual(requestedDates,['2026-12-14']);
+  assert.equal(notices.length,1);
+  assert.match(notices[0]!.body,/明天 10:00 前的会议.*09:30 · 合成早会/s);
+  assert.equal(notices[0]!.body.match(/合成早会/g)?.length,1);
+  assert.doesNotMatch(notices[0]!.body,/正好十点|透明日程|隔日早会|私有备注/);
+  assert.equal(store.operation('assistant-daily-early-meetings:'+roomId+':2026-12-14').status,'unconfirmed');
+ }finally{await daily.close();store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('reply suggestions do not infer a position from topic keywords',()=>{
+ const at=Date.now(),source:DailySource={kind:'yzj-message',id:'direct',account:'one',revision:'1',label:'单聊'};
+ const choices=(text:string)=>dailyQuickReply({source,id:'item',title:'联系人',detail:text,urgent:true,observedAt:at,originalId:'message',
+  messageAttention:{kind:'reply',group:'联系人',at,text},replyTarget:{kind:'direct',id:'contact',name:'联系人'}},value=>value,'UTC')!.choices;
+ const baseline=choices('这件事你怎么看？');
+ for(const text of ['管培生试用期表现如何？预测下可以过试用期的不？','这个新人能留下来吗？','请问产品有试用版本了吗？我想申请试用。']){
+  assert.deepEqual(choices(text),baseline);
+ }
+});

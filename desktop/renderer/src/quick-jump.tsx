@@ -67,9 +67,9 @@ export function QuickJump({targets,currentRoom,loading,onClose,onOpen}:{
 
   return <Modal title="快速跳转" onClose={onClose} className="quick-jump">
     <div className="jump-search"><Search size={18}/><input ref={input} role="combobox"
-      aria-label="搜索会话和待办" aria-autocomplete="list" aria-expanded="true" aria-controls={id}
+      aria-label="搜索会话、待办或当前会话文件" aria-autocomplete="list" aria-expanded="true" aria-controls={id}
       aria-activedescendant={active?id+'-'+index:undefined} value={query}
-      placeholder="搜索会话、成员或事项"
+      placeholder="搜索会话、待办或当前会话文件"
       onChange={event=>{setQuery(event.target.value);setSelected(undefined);}}
       onKeyDown={event=>{
         if(event.nativeEvent.isComposing||event.keyCode===229)return;

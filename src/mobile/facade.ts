@@ -12,6 +12,7 @@ import { modelCatalog } from "../runtime/native.js";
 import { BotCapabilities } from "../service/bot-capabilities.js";
 import { mobileApprovalOperationId } from "../protocol/mobile-approval-operation.js";
 import { projectInbox } from "../service/inbox.js";
+import { routineExecutionMode } from "../protocol/routine-execution.js";
 
 const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft"]);
 const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove"]);
@@ -251,6 +252,7 @@ export class MobileFacade {
           bots: result.bots.map((b: any) => ({
             id: b.id,
             name: b.name,
+            canContact: b.directoryMember && !!this.store.binding(b.id),
             isAssistant: d.automation.assistant.identity()?.botId === b.id,
           })),
         };
@@ -323,10 +325,12 @@ export class MobileFacade {
           d.automation.routines.list(roomId),d.collaboration.bots(),d.conversations.scope(roomId),
         ]);
         const ids=new Set(scope.members.filter((member:any)=>member.status==="active"&&member.subject.kind==="agent").map((member:any)=>member.subject.logicalAgentId));
-        const candidates=catalog.bots.filter((bot:any)=>ids.has(bot.id)&&this.store.binding(bot.id)?.kind==="xiaok-hosted")
-          .map(({id,name}:any)=>({id,name}));
+        const candidates=catalog.bots.flatMap(({id,name}:any)=>{
+          const executionMode=ids.has(id)&&routineExecutionMode(this.store.binding(id));
+          return executionMode?[{id,name,executionMode}]:[];
+        });
         await d.conversations.scope(roomId);
-        return {...routines,candidates};
+        return {...routines,candidates,assistantDaily:d.automation.dailyWork?.routineSummary(roomId)};
       }
       case "messages.get": {
         fields(i, ["roomId","messageId"]);

@@ -9,13 +9,17 @@ import {encodeAttachmentMessage,parseAttachmentMessage,artifactReplyAttachment,a
 import type {TeamStore} from './team-store.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import {ConversationService,decodeLibraryUpload,libraryFileIdentity} from './conversation.js';
-import {CollaborationService,LOCAL_HUMAN,agentAddress} from './collaboration.js';
+import {CollaborationService,LOCAL_HUMAN} from './collaboration.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sha=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
 const sending=new Set<string>();
 const uploadId=(value:unknown)=>{const id=text(value,'upload_id',64);if(!/^upload_[a-f0-9]{32}$/.test(id))throw new KTeamError('attachment_invalid');return id;};
 const equalFile=(a:any,b:any)=>['fileId','name','bytes','sha256','hostId','extension'].every(key=>a?.[key]===b?.[key]);
 /** Private pending bytes; published files and message bodies retain their original owners. */
+function unlinkIfPresent(path:string){
+ try{unlinkSync(path);}
+ catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+}
 export class ComposerAttachments {
  constructor(private root:string,private upstream:Upstreams,private store:TeamStore,private conversations:ConversationService,private reconcile:(roomId:string)=>Promise<void>=async()=>{},private acceptMessage?:(roomId:string,id:string,messageId:string)=>Promise<void>){}
  private save(op:any,changes:any){return this.store.saveOperation({...op,...changes},op.revision);}
@@ -23,15 +27,31 @@ export class ComposerAttachments {
  private directory(){const path=join(this.root,'composer-uploads');mkdirSync(path,{recursive:true,mode:0o700});if(realpathSync(path)!==path)throw new KTeamError('attachment_storage_invalid',403);return path;}
  private path(id:string){return join(this.directory(),uploadId(id)+'.bin');}
  private bytes(op:any){const fd=openSync(this.path(op.uploadId),constants.O_RDONLY|constants.O_NOFOLLOW|(constants.O_NONBLOCK??0));try{const stat=fstatSync(fd);if(!stat.isFile()||stat.nlink!==1||stat.size!==op.file.bytes||stat.size>4*1024*1024)throw new KTeamError('attachment_changed',409);const bytes=readFileSync(fd);if(sha(bytes)!==op.file.sha256)throw new KTeamError('attachment_changed',409);return bytes;}finally{closeSync(fd);}}
- private cleanup(id:string){try{unlinkSync(this.path(id));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+ private cleanup(id:string){unlinkIfPresent(this.path(id));}
  private project(op:any){return {id:op.uploadId,status:op.status,file:op.file,sendId:op.sendId,createdAt:op.createdAt};}
  async stage(value:unknown){
   const input=record(value);fields(input,['roomId','id','name','data']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.owner(roomId);const decoded=decodeLibraryUpload({name:input.name,data:input.data}),checksum=sha(decoded.bytes),intent=digest([roomId,decoded.name,checksum]);let op=this.store.operation('composer-upload:'+id);
-  if(op){if(op.roomId!==roomId||op.intent&&op.intent!==intent)throw new KTeamError('attachment_id_conflict',409);if(op.status==='cancelled')return {ok:true,cancelled:true};if(op.sendId||op.status==='attached')throw new KTeamError('attachment_already_used',409);try{this.bytes(op);if(op.status==='writing')op=this.save(op,{status:'staged'});return {ok:true,reused:true,upload:this.project(op)};}catch(error){if(!(error instanceof KTeamError)||error.code!=='attachment_changed'){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}}
+  if(op){if(op.roomId!==roomId||op.intent&&op.intent!==intent)throw new KTeamError('attachment_id_conflict',409);if(op.status==='cancelled')return op.duplicateOf?{ok:true,duplicateOf:String(op.duplicateOf)}:{ok:true,cancelled:true};if(op.sendId||op.status==='attached')throw new KTeamError('attachment_already_used',409);try{this.bytes(op);if(op.status==='writing')op=this.save(op,{status:'staged'});return {ok:true,reused:true,upload:this.project(op)};}catch(error){if(!(error instanceof KTeamError)||error.code!=='attachment_changed'){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}}
   const hostId=hostname();
   const file:MessageAttachment={fileId:libraryFileIdentity(roomId,decoded.name,checksum,hostId),name:decoded.name,extension:decoded.extension,hostId,bytes:decoded.bytes.length,sha256:checksum};
-  op=this.store.transaction(()=>{const usage=this.store.composerUploadUsage(roomId);if(!op&&(usage.roomCount>=4||usage.totalCount>=64||usage.totalBytes+decoded.bytes.length>64*1024*1024))throw new KTeamError('attachment_limit',409);return op?this.save(op,{status:'writing'}):this.store.saveOperation({id:'composer-upload:'+id,uploadId:id,roomId,intent,file,status:'writing',createdAt:Date.now()},0);});
-  const path=this.path(id),temporary=path+'.'+randomUUID();let fd:number|undefined;try{fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,decoded.bytes);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temporary,path);}finally{if(fd!==undefined)closeSync(fd);try{unlinkSync(temporary);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+  op=this.store.transaction(()=>{
+   if(op)return this.save(op,{status:'writing'});
+   const duplicate=this.store.composerUploads(roomId).find(other=>!other.sendId&&['staged','writing'].includes(other.status)&&other.file?.name===file.name&&other.file?.sha256===checksum);
+   const createdAt=Date.now(),operation={id:'composer-upload:'+id,uploadId:id,roomId,intent,createdAt};
+   if(duplicate){
+    try{this.bytes(duplicate);}catch(error){
+     if(!(error instanceof KTeamError&&error.code==='attachment_changed')&&(error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+     this.save(duplicate,{status:'needs_reupload'});
+    }
+    if(this.store.operation(duplicate.id)?.status!=='needs_reupload')
+     return this.store.saveOperation({...operation,status:'cancelled',duplicateOf:duplicate.uploadId},0);
+   }
+   const usage=this.store.composerUploadUsage(roomId);
+   if(usage.roomCount>=4||usage.totalCount>=64||usage.totalBytes+decoded.bytes.length>64*1024*1024)throw new KTeamError('attachment_limit',409);
+   return this.store.saveOperation({...operation,file,status:'writing'},0);
+  });
+  if(op.duplicateOf)return {ok:true,duplicateOf:String(op.duplicateOf)};
+  const path=this.path(id),temporary=path+'.'+randomUUID();let fd:number|undefined;try{fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);writeFileSync(fd,decoded.bytes);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temporary,path);}finally{if(fd!==undefined)closeSync(fd);unlinkIfPresent(temporary);}
   await this.conversations.scope(roomId);const current=this.entry(id,roomId);if(current.status==='cancelled'){this.cleanup(id);return {ok:true,cancelled:true};}op=this.save(current,{status:'staged'});return {ok:true,upload:this.project(op)};
  }
  async cancel(value:unknown){const input=record(value);fields(input,['roomId','id']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.scope(roomId);const op=this.store.operation('composer-upload:'+id);if(op&&op.roomId!==roomId)throw new KTeamError('attachment_not_found',404);if(op?.status==='attached'||op?.sendId)throw new KTeamError('attachment_already_used',409);if(!op)this.store.saveOperation({id:'composer-upload:'+id,uploadId:id,roomId,status:'cancelled',createdAt:Date.now()},0);else if(op.status!=='cancelled')this.save(op,{status:'cancelled'});this.cleanup(id);return {ok:true};}
@@ -46,13 +66,15 @@ export class ComposerAttachments {
  }
  async send(value:unknown){
   const input=record(value);fields(input,['roomId','id','text','uploadIds','replyToMessageId','mentions']);const roomId=text(input.roomId,'room_id'),id=text(input.id,'message_id',64);if(!/^msg_[a-f0-9]{32}$/.test(id)||typeof input.text!=='string'||input.text.length>24000||!Array.isArray(input.uploadIds)||input.uploadIds.length<1||input.uploadIds.length>4)throw new KTeamError('attachment_invalid');const uploadIds=input.uploadIds.map(uploadId);if(new Set(uploadIds).size!==uploadIds.length)throw new KTeamError('attachment_invalid');await this.conversations.owner(roomId);if(input.replyToMessageId!==undefined)await this.upstream.conversationMessage(roomId,text(input.replyToMessageId,'message_id'));
-  const mentions=validateL0({aimp:'1.0',id,room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',body:input.text.trim()?input.text:'[附件]'}).mentions;const membership=await this.upstream.membership(roomId),allowed=new Set([LOCAL_HUMAN,...(membership.members as any[]).filter(member=>member.status==='active'&&member.subject?.kind==='agent').map(member=>agentAddress(member.subject.logicalAgentId))]);if(mentions.some(address=>!allowed.has(address)))throw new KTeamError('recipient_not_member',403);const operationId='composer-send:'+id,key=this.root+':'+id,intent=digest([roomId,input.text,uploadIds,input.replyToMessageId??null,...(mentions.length?[mentions]:[])]);if(sending.has(key))throw new KTeamError('attachment_send_busy',409);sending.add(key);
+  const mentions=validateL0({aimp:'1.0',id,room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',body:input.text.trim()?input.text:'[附件]'}).mentions;const collaboration=new CollaborationService(this.upstream,this.store);
+  await collaboration.assertTargets(roomId,await this.upstream.membership(roomId),[],mentions);
+  const operationId='composer-send:'+id,key=this.root+':'+id,intent=digest([roomId,input.text,uploadIds,input.replyToMessageId??null,...(mentions.length?[mentions]:[])]);if(sending.has(key))throw new KTeamError('attachment_send_busy',409);sending.add(key);
   try{let op=this.store.operation(operationId);if(op&&(op.roomId!==roomId||op.intent!==intent))throw new KTeamError('attachment_id_conflict',409);if(op){if(op.status==='cancelled')throw new KTeamError('attachment_send_cancelled',409);await this.reconcile(roomId);const known=await this.confirm(op);if(known)return known;if(op.status==='message_sending')throw new KTeamError('attachment_delivery_unknown',503);}else if(this.store.submission(id)||this.store.operation('work-input:'+id))throw new KTeamError('attachment_id_conflict',409);
    await verifyMessageReferences(this.upstream,roomId,input.text);
    const uploads=uploadIds.map(upload=>this.entry(upload,roomId));for(const upload of uploads)if(upload.sendId&&upload.sendId!==id||['cancelled','attached','writing'].includes(upload.status))throw new KTeamError('attachment_not_ready',409);if(new Set(uploads.map(upload=>upload.file.fileId)).size!==uploads.length)throw new KTeamError('attachment_duplicate',409);let body:string;try{body=encodeAttachmentMessage(input.text,uploads.map(upload=>upload.file));}catch{throw new KTeamError('attachment_message_invalid');}const envelope=validateL0({aimp:'1.0',id,room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions,ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(input.replyToMessageId?{reply_to:input.replyToMessageId}:{}),body}),envelopeHash=intentHash(envelope);
    if(!op)op=this.store.transaction(()=>{for(const upload of uploads)this.save(upload,{sendId:id});this.store.prepareSubmission(id,roomId,envelopeHash,envelope);return this.store.saveOperation({id:operationId,roomId,messageId:id,intent,bodyHash:sha(body),envelopeHash,mentions,uploadIds,status:'registering_files',createdAt:Date.now()},0);});
    for(const upload of uploadIds)await this.register(this.entry(upload,roomId));for(const upload of uploads){const actual=await this.conversations.file(roomId,upload.file.fileId);if(!equalFile(actual.file,upload.file))throw new KTeamError('attachment_changed',409);}await this.conversations.owner(roomId);op=this.save(this.store.operation(operationId),{status:'message_sending'});
-   const result=await new CollaborationService(this.upstream).send(envelope,actual=>this.store.prepareSubmission(id,roomId,intentHash(actual),actual),()=>this.conversations.owner(roomId));op=this.save(this.store.operation(operationId),{originId:String(result.messageId)});const confirmed=await this.confirm(op);if(!confirmed)throw new KTeamError('attachment_delivery_unknown',503);return {...confirmed,reused:false};
+   const result=await collaboration.send(envelope,actual=>this.store.prepareSubmission(id,roomId,intentHash(actual),actual),()=>this.conversations.owner(roomId));op=this.save(this.store.operation(operationId),{originId:String(result.messageId)});const confirmed=await this.confirm(op);if(!confirmed)throw new KTeamError('attachment_delivery_unknown',503);return {...confirmed,reused:false};
   }finally{sending.delete(key);}
  }
  async view(roomId:string){await this.conversations.scope(roomId);await this.reconcile(roomId);for(const upload of this.store.composerUploads(roomId).filter(op=>op.status==='writing')){try{this.bytes(upload);this.save(upload,{status:'staged'});}catch{this.save(upload,{status:'needs_reupload'});}}for(const op of this.store.composerSends(roomId)){if(op.status==='message_sending'||op.status==='registering_files'&&this.store.submission(op.messageId)?.state==='sent'){try{await this.confirm(op);}catch{/* Only confirmed facts advance receipts. */}}}const current=await this.conversations.scope(roomId);return {ok:true,canAttach:(current.members as any[]).some(m=>m.status==='active'&&m.role==='owner'&&m.subject?.kind==='user'&&m.subject.userId==='user.local'),uploads:this.store.composerUploads(roomId).map(op=>this.project(op)),sends:this.store.composerSends(roomId).map(op=>({id:op.messageId,status:op.status,messageId:op.originId,active:sending.has(this.root+':'+op.messageId),replyToMessageId:this.store.submissionEnvelope(op.messageId)?.reply_to,mentions:op.mentions??this.store.submissionEnvelope(op.messageId)?.mentions??[],uploadIds:op.uploadIds,createdAt:op.createdAt,text:parseAttachmentMessage(this.store.submissionEnvelope(op.messageId)?.body)?.text}))};}

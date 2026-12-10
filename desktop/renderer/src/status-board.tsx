@@ -12,7 +12,7 @@ function BoardList({title,items}:{title:string;items:BoardItem[]}) {
   {items.length===0?<p className="form-note">暂无记录</p>:<ul>{items.map((item,index)=>
    <li key={'jobId' in item?item.jobId:index}>
     <strong>{item.label}</strong>
-    {(item.roomTitle||item.memberName)&&<small>{[item.roomTitle,item.memberName].filter(Boolean).join(' · ')}</small>}
+    {(item.roomTitle||item.memberName)&&<small>{[...new Set([item.roomTitle,item.memberName].filter(Boolean))].join(' · ')}</small>}
     {'title' in item&&item.title&&<small>{item.title}</small>}
    </li>)}</ul>}
  </section>;

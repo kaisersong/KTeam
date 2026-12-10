@@ -1,7 +1,7 @@
 import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {useEffect,useState} from 'react';
 import {api,explain,type Bot,type Message,type Room} from './api';
-import {activeWorkLabels,conversationWork} from '../../../src/protocol/conversation-work';
+import {activeWorkLabels,conversationWork,workAttentionLabel} from '../../../src/protocol/conversation-work';
 import type {MessageReference} from '../../../src/protocol/message-reference';
 import {WorkControlSymbol,workControlSymbols} from './work-control-symbol';
 import {confirmedManualWorkStop} from '../../../src/protocol/work-recovery-view';
@@ -9,8 +9,16 @@ import {confirmedManualWorkStop} from '../../../src/protocol/work-recovery-view'
 const stopLabels={manual:'手动暂停',fleet:'全队暂停',timeout:'执行超时',budget:'调用额度耗尽'};
 type StoppedWork={id:string;stopNotice?:{confirmed:boolean;cause:keyof typeof stopLabels;lastProgressAt?:string}};
 
-export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,recoveryJob,onOpen,onAttention,onAppend,onStop,onContinue,onFiles}:{
- roomId:string;jobs:any[];attention:any[];bots:Bot[];disabled:boolean;
+function toolActivity(events:any[],bots:Bot[]){
+ const descriptions:Record<string,string>={read:'正在查阅本机资料',glob:'正在定位资料',grep:'正在检索资料',bash:'正在检查本机资料',web_fetch:'正在核对网络资料',web_search:'正在查找公开来源',update_shared_context:'正在整理共享纪要',ask_user:'等待你在私聊中确认'};
+ const event=[...events].reverse().find(e=>(e.name==='contact_bot'||descriptions[e.name]));
+ if(!event||event.state!=='running')return undefined;
+ if(event.name==='contact_bot'){try{const input=typeof event.input==='string'?JSON.parse(event.input):event.input;const name=bots.find(b=>b.id===input.botId)?.name;return name?'正在与'+name+'核对，等待对方答复':'正在与另一位成员核对';}catch{return '正在与另一位成员核对';}}
+ return descriptions[event.name];
+}
+
+export function ConversationWorkControls({roomId,jobs,attention,routingStatus,bots,disabled,recoveryJob,onOpen,onAttention,onAppend,onStop,onContinue,onFiles}:{
+ roomId:string;jobs:any[];attention:any[];routingStatus?:{jobId:string;label:string};bots:Bot[];disabled:boolean;
  recoveryJob?:StoppedWork;
  onContinue?:()=>void;onFiles?:()=>void;
  onOpen:(id:string)=>void;onAttention:(roomId:string,id:string)=>void;onAppend:(id:string,independent?:boolean)=>void;onStop:(id:string)=>void;
@@ -31,12 +39,20 @@ export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,re
   </div>;
  }
  const count=rows.filter(row=>row.attention).length;
- const activeText=(count?count+' 项等待你处理':rows.length+' 项工作进行中')+(rows[0]?.progress?' · '+rows[0].progress:'');
+ const waiting=rows.find(row=>row.attention)?.attention;
+ const label=(job:{id:string;state:string})=>routingStatus&&routingStatus.jobId===job.id?routingStatus.label:activeWorkLabels[job.state];
+ const progressLabel=({job,attention,progress}:typeof rows[number])=>!attention&&job.state==='running'?(toolActivity(job.toolTrace??[],bots)??progress):undefined;
+ const currentProgress=rows.length===1?progressLabel(rows[0]):undefined;
+ const activeText=(waiting?(count===1?workAttentionLabel(waiting):count+' 项工作等待你处理'):
+  rows.length===1?label(rows[0].job):rows.length+' 项工作进行中')
+  +(!waiting&&currentProgress?' · '+currentProgress:'');
  return <div className="conversation-work-controls" aria-label="会话工作状态">
- {rows.length>0&&<details className="conversation-work-disclosure">
-  <summary title={activeText}><span>{activeText}</span></summary>
-  <ul>{rows.map(({job,attention,progress})=><li key={job.id}>
-   <span>{bots.find(bot=>bot.id===job.activeBotId)?.name??'会话工作'} · {attention?'等待你处理':activeWorkLabels[job.state]}{progress?' · '+progress:''}</span>
+ {rows.length>0&&<details className="conversation-work-disclosure" data-dismiss-on-modal>
+  <summary title={activeText}><span aria-live="polite">{activeText}</span></summary>
+  <ul>{rows.map(row=>{
+   const {job,attention}=row,progress=progressLabel(row);
+   return <li key={job.id}>
+   <span>{bots.find(bot=>bot.id===job.activeBotId)?.name??'会话工作'} · {attention?workAttentionLabel(attention):label(job)}{progress?' · '+progress:''}</span>
    <div className="conversation-work-actions">
     {attention&&<button type="button" onClick={()=>onAttention(attention.roomId,attention.id)}>去处理</button>}
     <button type="button" onClick={()=>onOpen(job.id)}>查看记录</button>
@@ -44,7 +60,8 @@ export function ConversationWorkControls({roomId,jobs,attention,bots,disabled,re
     <button type="button" disabled={disabled} onClick={()=>onAppend(job.id,true)}>另提问题</button>
     <button type="button" disabled={disabled} onClick={()=>onStop(job.id)}>停止</button></>}
    </div>
-  </li>)}</ul>
+   </li>;
+  })}</ul>
  </details>}
  </div>;
 }

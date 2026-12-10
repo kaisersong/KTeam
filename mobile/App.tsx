@@ -108,6 +108,7 @@ import {
   attachmentImageType,
 } from "../src/protocol/message-attachments";
 import {
+  botMentionMembers,
   mentionQuery,
   rebaseMentions,
   selectedMentions,
@@ -1254,13 +1255,16 @@ function AppBody() {
       setBusy(false);
     }
   };
+  const mentionOptions = room?.kind === "direct" || room?.kind === "assistant"
+    ? botMentionMembers(bots.filter(bot => bot.canContact && !members.some(member => member.botId === bot.id)))
+    : members;
   const send = async () => {
     if (!room || !computer || (!text.trim() && !uploads.length)) return;
     if(isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
     setBusy(true);
     const operationId = uid(),
       id = "msg_" + uid(),
-      mentions = selectedMentions(text, tokens, members),
+      mentions = selectedMentions(text, tokens, mentionOptions),
       method = uploads.length ? "attachments.send" : "messages.send",
       input: any = {
         roomId: room.roomId,
@@ -1508,7 +1512,7 @@ function AppBody() {
     ),
     query = mentionQuery(text, text.length),
     choices = query
-      ? members.filter((m) =>
+      ? mentionOptions.filter((m) =>
           m.name.toLowerCase().includes(query.query.toLowerCase()),
         )
       : [];
@@ -2813,7 +2817,7 @@ function AppBody() {
             :<WorkListPanel key={toolPanel.roomId} roomId={toolPanel.roomId} onOpen={id=>openWork(toolPanel.roomId,id)}
               onMail={room?.roomId===toolPanel.roomId&&members.length===1?()=>setToolPanel({kind:"mail",roomId:toolPanel.roomId,botId:members[0].botId}):undefined} {...toolProps}/>)}
           {toolPanel?.kind==="mail"&&<MailCapabilityPanel key={toolPanel.roomId+":"+toolPanel.botId} roomId={toolPanel.roomId} botId={toolPanel.botId} {...toolProps}/>}
-          {toolPanel?.kind==="routines"&&<RoutinesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps} onResult={id=>void (async()=>{
+          {toolPanel?.kind==="routines"&&<RoutinesPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps} onDaily={()=>setToolPanel({kind:"daily",roomId:toolPanel.roomId})} onResult={id=>void (async()=>{
             const result=await call("messages.get",{roomId:toolPanel.roomId,messageId:id});
             if(roomRef.current?.roomId!==toolPanel.roomId)return;
             setToolPanel(undefined);

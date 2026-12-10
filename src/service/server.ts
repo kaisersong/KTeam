@@ -115,8 +115,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   if (tokens.some(v => v.token.length < 32) || new Set(tokens.map(v => v.token)).size !== tokens.length) throw new KTeamError('client_credentials_invalid');
   const upstream = new Upstreams(options.upstream);
   const owner = acquireOwner(options.root);
-  const collaboration = new CollaborationService(upstream);
   const teamStore = new TeamStore(options.root);
+  const collaboration = new CollaborationService(upstream,teamStore);
   initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
   const localDiscovery=new LocalDiscovery();
@@ -136,7 +136,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const composerAttachments=new ComposerAttachments(options.root,upstream,teamStore,conversations,roomId=>automation.reconcileSubmissions(roomId),(roomId,id,messageId)=>automation.automatic!.accept(roomId,id,messageId));
   const workRecovery = new WorkRecovery(upstream,teamStore,coordinator);
   let ensuringServices: Promise<void> | undefined;
-  const notifications=new WorkNotifications(upstream,teamStore,coordinator,()=>automation.privateChats?.questions()??[],()=>approvals.list(),async job=>{await automation.routines.guard(job);await automation.handoffs?.guard(job);await automation.privateChats?.validatePeer(job);});
+  const notifications=new WorkNotifications(upstream,teamStore,coordinator,()=>automation.privateChats?.questions()??[],()=>approvals.list(),async job=>{await automation.routines.guard(job);await automation.handoffs?.guard(job);await automation.privateChats?.validatePeer(job);},Date.now,()=>approvals.recent(undefined,200));
   const sidebar=new ConversationSidebar(upstream,teamStore,roomId=>automation.pause(roomId));
   const links=new AgentLinks(upstream,teamStore,coordinator);
   const conversationUpdates=new ConversationUpdates(upstream,teamStore,conversations,automation,coordinator,approvals,links,workRecovery,teamRoles,String(owner.epoch));
@@ -413,7 +413,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname==='/v1/routines'||url.pathname==='/v1/routines/remove'||url.pathname==='/v1/routines/pause'||url.pathname==='/v1/routines/trial'){
         if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
-        if(url.pathname==='/v1/routines'&&req.method==='GET')return send(res,200,await automation.routines.list(url.searchParams.get('roomId')??''));
+        if(url.pathname==='/v1/routines'&&req.method==='GET'){
+          const roomId=url.searchParams.get('roomId')??'';
+          const routines=await automation.routines.list(roomId);
+          return send(res,200,{...routines,assistantDaily:dailyWork.routineSummary(roomId)});
+        }
         if(url.pathname==='/v1/routines'&&req.method==='POST')return send(res,200,await automation.routines.save(await body(req)));
         if(url.pathname==='/v1/routines/trial'&&req.method==='POST'){const result=await automation.routines.trial(await body(req));void automation.tick();return send(res,200,result);}
         if(url.pathname==='/v1/routines/pause'&&req.method==='POST')return send(res,200,await automation.routines.pause(await body(req)));
