@@ -235,10 +235,11 @@ class Inbox:
         pending = self.state.get("pending")
         if pending is None:
             destination = "原单聊" if self.config["room"] == self.direct_room else "原群聊"
+            source = "群内 Bot 的点名" if item.get("sender", {}).get("kind") == "agent" else "用户消息"
             pending = {"origin": item["messageId"], "sequence": item["roomSequence"],
-                       "prompt": (f"请直接在当前对话回答下面的用户消息，收件进程会把最终正文送回{destination}。"
+                       "prompt": (f"请直接在当前对话回复下面的{source}，收件进程会把最终正文送回{destination}。"
                                   "无需配置消息连接、查找连接文件或调用收发工具。\n"
-                                  "来信编号：" + item["messageId"] + "\n用户消息：\n" + item["text"].strip())}
+                                  f"来信编号：{item['messageId']}\n{source}：\n{item['text'].strip()}")}
             self.state["pending"] = pending
             self.save()
         require(pending["origin"] == item["messageId"], "pending_origin_changed")

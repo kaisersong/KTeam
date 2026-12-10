@@ -48,12 +48,15 @@ class Primary:
     def route(self, item, now=None):
         now = time.time() if now is None else now
         origin = item["messageId"]
+        body = item["text"]
+        if item.get("sender", {}).get("kind") == "agent":
+            body = "群内 Bot 点名你的消息：\n" + body
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO delivery(origin,seq,body,deadline) VALUES(?,?,?,?)",
-                       (origin, item["roomSequence"], item["text"], now + 20))
+                       (origin, item["roomSequence"], body, now + 20))
             row = db.execute("SELECT * FROM delivery WHERE origin=? AND seq=?", (origin, item["roomSequence"])).fetchone()
-            if row is None or (row["body"] != item["text"] and not row["receipt"]):
+            if row is None or (row["body"] != body and not row["receipt"]):
                 raise ValueError("different_message")
             if row["owner"] is None and now >= row["deadline"]:
                 db.execute("UPDATE delivery SET owner='cli' WHERE origin=?", (origin,))

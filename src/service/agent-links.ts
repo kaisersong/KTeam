@@ -8,11 +8,26 @@ import {TeamCoordinator} from './coordination.js';
 import {modelIdentity} from '../runtime/native.js';
 import {CollaborationService} from './collaboration.js';
 import {SESSION_AGENT_SOURCES} from '../session-agent-sources.js';
+import {plainMentionTargets} from '../protocol/mentions.js';
 /** The pinned KSwarm now detects Windows CLIs via PATH/PATHEXT. Installation,
  * external-message capability and explicit candidate approval are still checked below. */
 export const AGENT_DRIVERS=['xiaok','codex','kimi','zcode',...SESSION_AGENT_SOURCES.map(source=>source.id)] as const;
 export const agentLinkSupported=(driver:string,_platform:NodeJS.Platform=process.platform)=>(AGENT_DRIVERS as readonly string[]).includes(driver);
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const MAX_PEER_MENTION_HOPS=2;
+type PeerMentions={rootId:string;depth:number;targets:string[]};
+function activeBotIds(membership:any):Set<string>{
+ return new Set(membership.members.filter((m:any)=>m.status==='active'&&m.subject.kind==='agent')
+  .map((m:any)=>m.subject.logicalAgentId));
+}
+function peerRequest(message:any,botId:string,activeBots:Set<string>):PeerMentions|undefined{
+ // Route only a mention resolved by the host when the reply was published.
+ const sender=message.sender,source=message.sourceRef,route=source?.peerMentions;
+ if(sender?.kind==='agent'&&sender.logicalAgentId!==botId&&activeBots.has(sender.logicalAgentId)&&
+  source?.kind==='external_agent_reply'&&typeof route?.rootId==='string'&&
+  Number.isInteger(route.depth)&&route.depth>=1&&route.depth<=MAX_PEER_MENTION_HOPS&&
+  Array.isArray(route.targets)&&route.targets.includes(botId))return route;
+}
 const same=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 export interface AgentCredential{id:string;token:string}
 /** Original-session message bridge. It never launches a model, shell or native harness. */
@@ -44,17 +59,79 @@ export class AgentLinks{
  session(credential:AgentCredential){const row=this.auth(credential,false);return this.view(row.linkId);}
  private async scope(row:any,roomId:string){this.current(row);if(this.store.state('source-changing:'+row.result.botId))throw new KTeamError('source_change_pending',409);if(this.store.state<any>('external-bot:'+row.result.botId)?.linkId!==row.linkId||this.store.binding(row.result.botId))throw new KTeamError('agent_link_revoked',403);const settings=this.store.settings(roomId);if(!settings)throw new KTeamError('agent_room_forbidden',403);const membership=await this.upstream.membership(roomId);this.current(row);const active=(membership.members as any[]).filter(m=>m.status==='active');if(!active.some(m=>m.subject?.kind==='agent'&&m.subject.logicalAgentId===row.result.botId)||!active.some(m=>m.subject?.kind==='user'&&m.subject.userId==='user.local'&&m.role==='owner')||(membership.room as any)?.status!=='active')throw new KTeamError('agent_room_forbidden',403);await this.coordinator.guardConversation(roomId,membership);this.current(row);return membership;}
  rooms(credential:AgentCredential){const row=this.auth(credential);return this.track(row.linkId,async()=>{const rooms=(await this.upstream.listTeams()).rooms as any[],allowed=[];this.current(row);for(const room of rooms){if(!this.store.settings(room.roomId))continue;try{await this.scope(row,room.roomId);allowed.push({roomId:room.roomId,title:room.title,kind:this.store.settings(room.roomId)?.kind});}catch(error){this.current(row);if(!(error instanceof KTeamError)||!['agent_room_forbidden','conversation_identity_changed'].includes(error.code))throw error;}}this.current(row);return {ok:true,rooms:allowed};});}
- listen(credential:AgentCredential,input:{roomId:string;after:number;wait:number}){const row=this.auth(credential);return this.track(row.linkId,async()=>{const end=this.now()+input.wait*1000;await this.scope(row,input.roomId);this.store.setState('agent-heartbeat:'+row.linkId,{at:this.now()});let result:any;
-   do{this.current(row);await this.scope(row,input.roomId);result=await ownerPage(this.upstream,input.roomId,{after:input.after,limit:50});await this.scope(row,input.roomId);this.current(row);if((result.messages as any[]).some(m=>m.sender.kind==='user')||this.now()>=end)break;await new Promise(r=>setTimeout(r,200));}while(!this.closing);
-   await this.scope(row,input.roomId);this.current(row);const settings=this.store.settings(input.roomId)!;let requests=(this.store.workPaused()||settings.paused?[]:result.messages as any[]).filter(m=>m.sender.kind==='user').map(m=>{const key=this.replyId(row.result.botId,input.roomId,m.messageId),answered=this.store.agentReply(key)?.state==='sent';return {messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,text:m.text,answered,redelivered:this.store.agentDelivery(row.result.botId,input.roomId,m.messageId)>1};});const bot=((await this.upstream.listBots()).agents as any[]).find(b=>b.id===row.result.botId);if(settings.kind==='group'&&bot?.kteamProfile?.participation==='mentions')requests=requests.filter(r=>String(r.text).includes('@'+bot.name));await this.scope(row,input.roomId);const sharedContext=(await this.upstream.conversationData(input.roomId)).shared;this.current(row);const paused=this.store.workPaused()||this.store.settings(input.roomId)?.paused===true;if(paused)requests=[];return {ok:true,connection:this.view(row.linkId),roomId:input.roomId,goal:settings.goal,paused,sharedContext,profile:bot?{name:bot.name,description:bot.description,instructions:bot.instructions,profile:bot.kteamProfile}:null,goalConfirmed:true,messages:(result.messages as any[]).map(m=>({messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,sender:m.sender,text:m.text})),requests};
-  });}
- private replyId(botId:string,roomId:string,originId:string){return 'external-reply-'+hash([botId,roomId,originId]);}
+ listen(credential:AgentCredential,{roomId,after,wait}:{roomId:string;after:number;wait:number}){
+  const row=this.auth(credential),botId=row.result.botId;
+  return this.track(row.linkId,async()=>{
+   const end=this.now()+wait*1000;
+   await this.scope(row,roomId);
+   this.store.setState('agent-heartbeat:'+row.linkId,{at:this.now()});
+   let messages:any[];
+   do{
+    await this.scope(row,roomId);
+    const page=await ownerPage(this.upstream,roomId,{after,limit:50});
+    const membership=await this.scope(row,roomId);
+    const activeBots=activeBotIds(membership),group=this.store.settings(roomId)?.kind==='group';
+    messages=page.messages as any[];
+    if(messages.some(m=>m.sender.kind==='user'||(group&&peerRequest(m,botId,activeBots)))||
+     page.hasMoreAfter||this.now()>=end)break;
+    await new Promise(r=>setTimeout(r,200));
+   }while(!this.closing);
+   const bot=((await this.upstream.listBots()).agents as any[]).find(b=>b.id===botId);
+   const sharedContext=(await this.upstream.conversationData(roomId)).shared;
+   const activeBots=activeBotIds(await this.scope(row,roomId));
+   const settings=this.store.settings(roomId)!;
+   const group=settings.kind==='group',paused=this.store.workPaused()||settings.paused===true;
+   const requests=[];
+   if(!paused)for(const m of messages){
+    const human=m.sender.kind==='user';
+    const peer=group?peerRequest(m,botId,activeBots):undefined;
+    if(!human&&!peer)continue;
+    if(human&&group&&bot?.kteamProfile?.participation==='mentions'&&!String(m.text).includes('@'+bot.name))continue;
+    const reply=this.store.agentReply(this.replyId(botId,roomId,m.messageId,peer));
+    if(reply&&reply.originId!==m.messageId)continue;
+    requests.push({messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,sender:m.sender,text:m.text,
+     answered:reply?.state==='sent',redelivered:this.store.agentDelivery(botId,roomId,m.messageId)>1});
+   }
+   return {ok:true,connection:this.view(row.linkId),roomId,goal:settings.goal,paused,sharedContext,
+    profile:bot?{name:bot.name,description:bot.description,instructions:bot.instructions,profile:bot.kteamProfile}:null,
+    goalConfirmed:true,messages:messages.map(m=>({messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,sender:m.sender,text:m.text})),requests};
+  });
+ }
+ private replyId(botId:string,roomId:string,originId:string,peer?:PeerMentions){
+  // Each target can answer one peer mention per user-origin discussion.
+  return peer?'external-peer-reply-'+hash([botId,roomId,peer.rootId]):'external-reply-'+hash([botId,roomId,originId]);
+ }
+ private async outgoingPeerMentions(body:string,botId:string,activeBots:Set<string>,rootId:string,depth:number){
+  if(depth>MAX_PEER_MENTION_HOPS||!body.includes('@'))return undefined;
+  const roster=((await this.upstream.listBots()).agents as any[])
+   .filter(bot=>activeBots.has(bot.id)&&!bot.archivedAt).map(bot=>({address:bot.id,name:bot.name}));
+  const targets=plainMentionTargets(body,roster).filter(id=>id!==botId&&
+   this.store.state(`external-bot:${id}`)&&!this.store.binding(id));
+  return targets.length?{rootId,depth,targets}:undefined;
+ }
  private async reconcile(value:any){const found=await findOwnerMessage(this.upstream,value.roomId,m=>m.sender?.kind==='agent'&&m.sender.logicalAgentId===value.botId&&m.sourceRef?.kind==='external_agent_reply'&&m.sourceRef.replyKey===value.id);if(!found)return null;if(found.replyToMessageId!==value.originId||hash([value.botId,value.roomId,value.originId,value.threadId,String(found.text)])!==value.hash)throw new KTeamError('agent_reply_conflict',409);return this.store.completeAgentReply(value.id,found.messageId);}
- reply(credential:AgentCredential,value:unknown){const input=record(value);fields(input,['roomId','originId','text']);const row=this.auth(credential),roomId=text(input.roomId,'room_id'),originId=text(input.originId,'origin_id'),body=text(input.text,'reply',32768),id=this.replyId(row.result.botId,roomId,originId);return this.single(id+':'+hash(body),()=>this.track(row.linkId,async()=>{
-   await this.scope(row,roomId);const settings=this.store.settings(roomId)!;
-   await this.scope(row,roomId);const origin=await originalMessage(this.upstream,roomId,originId);await this.scope(row,roomId);if(!origin||origin.sender?.kind!=='user')throw new KTeamError('agent_origin_not_found',404);const digest=hash([row.result.botId,roomId,originId,origin.threadId,body]),prior=this.store.agentReply(id);if(prior){if(prior.state==='rejected')throw new KTeamError(prior.code,409);if(prior.hash!==digest)throw new KTeamError('agent_reply_conflict',409);const receipt=prior.state==='sent'?prior:await this.reconcile(prior);if(!receipt)throw new KTeamError('agent_reply_result_unknown',409);this.current(row);return {ok:true,messageId:receipt.messageId,reused:true};}
-   const membership=await this.scope(row,roomId);await this.upstream.requireExternalMessages();this.current(row);const currentSettings=this.store.settings(roomId);if(this.store.workPaused()||currentSettings?.paused)throw new KTeamError('team_paused',409);const intent={id,linkId:row.linkId,botId:row.result.botId,roomId,originId,threadId:origin.threadId,hash:digest};this.store.prepareAgentReply(intent);
-   try{const result=await this.upstream.externalReply(roomId,{logicalAgentId:row.result.botId,text:body,threadId:origin.threadId,replyToMessageId:originId,idempotencyKey:id,expectedRoomRevision:(membership.room as any).revision,sourceRef:{kind:'external_agent_reply',linkId:row.linkId,replyKey:id,intentHash:digest,driver:row.driver,verifiedExecution:false}});const message=result.message as any;const receipt=this.store.completeAgentReply(id,message.messageId);return {ok:true,messageId:receipt.messageId};}
+ reply(credential:AgentCredential,value:unknown){const input=record(value);fields(input,['roomId','originId','text']);const row=this.auth(credential),botId=row.result.botId,roomId=text(input.roomId,'room_id'),originId=text(input.originId,'origin_id'),body=text(input.text,'reply',32768);return this.single(this.replyId(botId,roomId,originId)+':'+hash(body),()=>this.track(row.linkId,async()=>{
+   await this.scope(row,roomId);
+   const origin=await originalMessage(this.upstream,roomId,originId);
+   const membership=await this.scope(row,roomId);
+   const group=this.store.settings(roomId)?.kind==='group',activeBots=activeBotIds(membership);
+   const peer=origin&&group?peerRequest(origin,botId,activeBots):undefined;
+   if(!origin||(origin.sender?.kind!=='user'&&!peer))throw new KTeamError('agent_origin_not_found',404);
+   const id=this.replyId(botId,roomId,originId,peer);
+   const digest=hash([botId,roomId,originId,origin.threadId,body]),prior=this.store.agentReply(id);
+   if(prior){
+    if(prior.originId!==originId)throw new KTeamError('agent_reply_conflict',409);
+    if(prior.state==='rejected')throw new KTeamError(prior.code,409);
+    if(prior.hash!==digest)throw new KTeamError('agent_reply_conflict',409);
+    const receipt=prior.state==='sent'?prior:await this.reconcile(prior);
+    if(!receipt)throw new KTeamError('agent_reply_result_unknown',409);
+    this.current(row);return {ok:true,messageId:receipt.messageId,reused:true};
+   }
+   await this.upstream.requireExternalMessages();
+   const peerMentions=group?await this.outgoingPeerMentions(body,botId,activeBots,peer?.rootId??originId,(peer?.depth??0)+1):undefined;
+   this.current(row);const currentSettings=this.store.settings(roomId);if(this.store.workPaused()||currentSettings?.paused)throw new KTeamError('team_paused',409);
+   const intent={id,linkId:row.linkId,botId,roomId,originId,threadId:origin.threadId,hash:digest};this.store.prepareAgentReply(intent);
+   try{const result=await this.upstream.externalReply(roomId,{logicalAgentId:botId,text:body,threadId:origin.threadId,replyToMessageId:originId,idempotencyKey:id,expectedRoomRevision:(membership.room as any).revision,sourceRef:{kind:'external_agent_reply',linkId:row.linkId,replyKey:id,intentHash:digest,driver:row.driver,verifiedExecution:false,...(peerMentions?{peerMentions}:{})}});const message=result.message as any;const receipt=this.store.completeAgentReply(id,message.messageId);return {ok:true,messageId:receipt.messageId};}
    catch(error){if(error instanceof KTeamError&&error.status>=400&&error.status<500){this.store.rejectAgentReply(id,error.code);throw error;}const receipt=await this.reconcile(intent).catch(()=>null);if(receipt)return {ok:true,messageId:receipt.messageId,reused:true};throw new KTeamError('agent_reply_result_unknown',503);}
   }));}
  async revoke(id:string){let row=this.row(id);if(row.status==='revoked')return this.view(id);row=this.save({...row,status:'revoking'});await Promise.allSettled([...(this.active.get(id)??[])]);for(const pending of this.store.pendingAgentReplies(id))await this.reconcile(pending).catch(()=>{});if(!this.store.pendingAgentReplies(id).length){row=this.row(id);this.save({...row,status:'revoked',revokedAt:this.now()});}return this.view(id);}
