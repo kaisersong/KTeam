@@ -380,7 +380,9 @@ class Inbox:
             self.save()
         require(pending["origin"] == item["messageId"], "pending_origin_changed")
         if not pending.get("dispatched"):
-            if self.config["room"] == self.direct_room and self.config.get("desktopProvider"):
+            desktop_provider = self.config.get("desktopProvider")
+            if (self.config["room"] == self.direct_room and desktop_provider and
+                    os.path.isfile(desktop_provider) and os.access(desktop_provider, os.X_OK)):
                 self.run_desktop(item, pending)
             else:
                 client = self.open_session()

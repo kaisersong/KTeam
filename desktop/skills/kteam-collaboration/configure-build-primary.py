@@ -41,18 +41,13 @@ def configure(directory, session):
     if Path(executable).name != executable:
         raise ValueError("invalid_desktop_executable")
     host = (bundle / "Contents/MacOS" / executable).resolve(strict=True)
-    if cfg.get("provider"):
-        # The presence of a provider is the existing opt-in for background work.
-        # Use the approved Build profile with the binary shipped by this app.
-        bundled = (bundle / "Contents/Resources/bin/lingeebuild").resolve(strict=True)
-        if bundle not in bundled.parents or not os.access(bundled, os.X_OK) or not cfg.get("buildDir"):
-            raise ValueError("desktop_fallback_profile_required")
-        profile = Path(cfg["buildDir"]).resolve(strict=True)
-        if not profile.is_dir():
-            raise ValueError("desktop_fallback_profile_required")
-        cfg.update(desktopProvider=str(bundled), buildDir=str(profile))
-    else:
-        cfg.pop("desktopProvider", None)
+    cfg.pop("desktopProvider", None)
+    bundled = bundle / "Contents/Resources/bin/lingeebuild"
+    if cfg.get("provider") and cfg.get("buildDir") and bundled.is_file() and os.access(bundled, os.X_OK):
+        bundled = bundled.resolve(strict=True)
+        profile = Path(cfg["buildDir"])
+        if bundle in bundled.parents and profile.is_dir():
+            cfg.update(desktopProvider=str(bundled), buildDir=str(profile.resolve(strict=True)))
     schema = Path(cfg["kteam"]).resolve().parents[1] / "app.asar.unpacked/node_modules/zod/index.js"
     schema.resolve(strict=True)
     plugin_dir = workspace / ".lingeebuild/plugins"

@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import json
+import plistlib
+import subprocess
 import threading
 import tempfile
 import sys
@@ -287,7 +289,9 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
 
     def test_original_desktop_turn_is_journaled_before_launch_and_recovered_by_its_export(self):
         worker = self.primary_worker()
-        worker.config['desktopProvider'] = '/usr/bin/true'
+        bundled = self.directory / 'bundled-provider'
+        bundled.touch(mode=0o700)
+        worker.config['desktopProvider'] = str(bundled)
         worker.config['provider'] = '/usr/bin/false'
         worker.state['session'] = 'ses_Previous'
         worker.agent = Mock(return_value=self.page)
@@ -300,7 +304,7 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
         proc.stdout = iter((b'{"kind":"end_turn"}',))
 
         def launch(args, **_):
-            self.assertEqual(args[:9], ['/usr/bin/true', 'run', '--session', 'original', '--dir', workspace,
+            self.assertEqual(args[:9], [str(bundled), 'run', '--session', 'original', '--dir', workspace,
                                        '--no-interactive', '--format', 'jsonl'])
             pending = json.loads(worker.state_path.read_text())['pending']
             self.assertEqual(pending['target']['session'], 'original')
@@ -322,6 +326,7 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
             {'info': {'role': 'assistant', 'parentID': 'expected', 'finish': 'stop'},
              'parts': [{'type': 'text', 'text': '唯一答复'}]},
         ]}
+        bundled.unlink()
         worker.agent = Mock(return_value={'ok': True, 'messageId': 'one-receipt'})
         with patch.object(inbox.subprocess, 'Popen', side_effect=AssertionError('already dispatched')):
             worker.route_item(self.item)
@@ -391,6 +396,68 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
             worker.route_item(self.item)
         self.assertIsNone(worker.primary.route(self.item)['owner'])
         self.assertEqual(worker.primary.claim('returned', lambda *_: True)['origin'], 'new')
+
+    def test_binding_keeps_legacy_provider_when_bundled_executable_or_profile_is_missing(self):
+        workspace = str(self.directory.resolve())
+        link = 'invite-' + 'a' * 32
+        binding = self.directory / 'config.json'
+        resources = self.directory / 'kteam' / 'Resources'
+        kteam = resources / 'bin' / 'kteam'
+        kteam.parent.mkdir(parents=True)
+        schema = resources / 'app.asar.unpacked' / 'node_modules' / 'zod' / 'index.js'
+        schema.parent.mkdir(parents=True)
+        schema.touch()
+        connection = dict(status='connected', id=link, roomId='dm', botId='worker', driver='lingee',
+                          candidate=dict(workspace=workspace))
+        kteam.write_text(f'#!/usr/bin/python3\nprint({json.dumps(dict(connection=connection))!r})\n')
+        kteam.chmod(0o700)
+        app = self.directory / 'Build.app'
+        host = app / 'Contents' / 'MacOS' / 'Build'
+        host.parent.mkdir(parents=True)
+        host.touch()
+        (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Build')))
+        bundled = app / 'Contents' / 'Resources' / 'bin' / 'lingeebuild'
+        legacy = '/usr/bin/true'
+        config = dict(self.config, link=link, kteam=str(kteam), connectionFile='fixture', desktopApp=str(app),
+                      provider=legacy, desktopProvider=str(bundled))
+        configure = ['/usr/bin/python3', '-B', str(source.with_name('configure-build-primary.py')),
+                     str(self.directory), 'ses_Original']
+
+        binding.write_text(json.dumps(config))
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertEqual(configured['desktopSession'], 'ses_Original')
+        self.assertEqual(configured['provider'], legacy)
+        self.assertEqual(configured['buildDir'], config['buildDir'])
+        self.assertNotIn('desktopProvider', configured)
+
+        bundled.parent.mkdir(parents=True)
+        bundled.touch(mode=0o700)
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertEqual(configured['desktopProvider'], str(bundled.resolve()))
+        configured.pop('buildDir')
+        binding.write_text(json.dumps(configured))
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertNotIn('desktopProvider', configured)
+        self.assertEqual(configured['provider'], legacy)
+
+    def test_disappeared_bundled_cli_routes_fresh_message_to_previous_session(self):
+        worker = self.primary_worker()
+        worker.config.update(provider='/usr/bin/true', desktopProvider=str(self.directory / 'removed'))
+        worker.state['session'] = 'ses_Previous'
+        worker.agent = Mock(side_effect=[self.page, {'ok': True, 'messageId': 'legacy-receipt'}])
+        worker.read_reply = Mock(return_value='旧会话的答复')
+        client = Mock()
+        client.call.side_effect = [{'agentCapabilities': {'loadSession': True}}, {}, {'stopReason': 'end_turn'}]
+        worker.primary.route(self.item, now=1)
+        with patch.object(inbox, 'ACP', return_value=client):
+            worker.route_item(self.item)
+        self.assertEqual([call.args[0] for call in client.call.call_args_list],
+                         ['initialize', 'session/load', 'session/prompt'])
+        self.assertEqual(client.call.call_args.args[1]['sessionId'], 'ses_Previous')
+        self.assertEqual(worker.state['lastDelivery']['receipt'], 'legacy-receipt')
 
     def test_wait_rejects_a_different_desktop_session_or_pairing(self):
         import build_primary
