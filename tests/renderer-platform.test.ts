@@ -39,7 +39,7 @@ test('mail settings gate OAuth credential inputs and submission on host availabi
 test('external Agent setup retains existing sources and shows Build guidance for Lingee',()=>{
  const flows=readFileSync('desktop/renderer/src/flows.tsx','utf8');
  const connect=flows.slice(flows.indexOf('export function AgentConnect'),flows.indexOf('export function WelcomeFlow'));
- assert.deepEqual(SESSION_AGENT_SOURCES.map(source=>source.id),['lingee','workbuddy','doubao-work','qwen-work','other']);
+ assert.deepEqual(SESSION_AGENT_SOURCES.map(source=>source.id),['lingee','workbuddy','doubao-work','qwen-work','muse','other']);
  assert.match(connect,/<select value=\{driver\}[^>]*>[\s\S]*?SESSION_AGENT_SOURCES\.map\(/);
  assert.match(connect,/api\.inviteAgent\(\{name,driver,requestId:/);
  assert.match(connect,/driver===LINGEE_SESSION_AGENT\s*\?'[^']*开发（Build）/);

@@ -6,6 +6,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {mkdirSync,lstatSync,readFileSync,writeFileSync,existsSync,realpathSync,openSync,fsyncSync,closeSync,renameSync,readdirSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {homedir} from 'node:os';
+import {installWaitTool} from './agent-wait-tool.js';
 import {KTeamError} from './errors.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {sessionAgentRenewAfter} from './session-agent-sources.js';
@@ -139,7 +140,7 @@ async function submitReply(connection:Connection,options:Record<string,string>){
  return request(connection,'reply',{roomId:options.room,originId:options.origin,text:body});
 }
 export async function agentMain(argv=process.argv.slice(2)){
- const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nwait-next: [--room ROOM_ID] [--after SEQUENCE] until a request or pause; omit --room to wait for approval and use the direct chat\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nBoth wait commands accept --scope joined to wait in the direct chat and joined groups, and --renew-after SECONDS (1..3600) to return a renew_wait event before the host cuts off the tool.\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
+ const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nenable-wait-tool --connection PRIVATE_FILE --session BUILD_SESSION_ID\nwait-next: [--room ROOM_ID] [--after SEQUENCE] until a request or pause; omit --room to wait for approval and use the direct chat\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nBoth wait commands accept --scope joined to wait in the direct chat and joined groups, and --renew-after SECONDS (1..3600) to return a renew_wait event before the host cuts off the tool.\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
  let path:string,connection:Connection;
  if(command==='connect'){
   if(Object.keys(options).some(k=>!['invite','root','connection'].includes(k))||!inviteLocator.test(options.invite??''))throw new KTeamError('agent_invite_invalid');const root=privateDirectory(resolve(options.root??join(homedir(),'.kteam'))),directory=privateDirectory(stateDirectory());path=options.connection?resolve(options.connection):join(directory,options.invite+'-'+randomBytes(8).toString('hex')+'.json');
@@ -163,6 +164,12 @@ export async function agentMain(argv=process.argv.slice(2)){
    if(!['candidate','confirming'].includes(result.connection.status))throw new KTeamError('agent_approval_required',403);
    await delay(1000);
   }
+ }
+ if(command==='enable-wait-tool'){
+  if(Object.keys(options).some(key=>!['session','connection'].includes(key)))throw new KTeamError('invalid_arguments');
+  const {connection:approved}=await request(connection,'session');
+  process.stdout.write(JSON.stringify(installWaitTool(approved,path,options.session??'',process.argv[1]!))+'\n');
+  return;
  }
  if(command==='status'){process.stdout.write(JSON.stringify(await request(connection,'session'),null,2)+'\n');return;}
  if(command==='rooms'){process.stdout.write(JSON.stringify(await request(connection,'rooms'),null,2)+'\n');return;}

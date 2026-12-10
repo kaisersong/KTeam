@@ -35,9 +35,7 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
  }else{
   const attention=item.messageAttention;
   if(item.source.kind!=='yzj-message'||!attention||attention.kind==='follow-up')return;
-  if((attention.kind==='decision'||attention.kind==='reply')&&/(?:申请|想|能否|可以).{0,8}试用|有.{0,4}试用(?:版|名额)/u.test(attention.text)){
-   choices=['我先确认一下能否安排试用，再回复你。','你计划什么时候开始试用？我一起确认一下。'];
-  }else switch(attention.kind){
+  switch(attention.kind){
    case 'invitation': {
     const date=messageCalendarDate(attention.text,attention.at,timeZone,'invitation');
     choices=[date?'我会参加这场会议。':'请确认一下会议日期和时间，我核对后再答复。','这场会议我无法参加，麻烦会后把需要我确认的事项发我。',

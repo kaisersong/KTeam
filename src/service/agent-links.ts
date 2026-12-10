@@ -44,7 +44,15 @@ export class AgentLinks{
  private track<T>(id:string,fn:()=>Promise<T>){const promise=Promise.resolve().then(fn),set=this.active.get(id)??new Set();set.add(promise);this.active.set(id,set);void promise.finally(()=>{set.delete(promise);if(!set.size)this.active.delete(id);}).catch(()=>{});return promise;}
  view(id:string){const row=this.row(id),seen=this.store.state<any>('agent-heartbeat:'+id);return {id:row.linkId,name:row.name,driver:row.driver,status:row.status!=='connected'&&row.expiresAt<=this.now()&&['issued','candidate'].includes(row.status)?'expired':row.status,expiresAt:row.expiresAt,revision:row.revision,...(row.candidate?{candidate:{clientId:row.candidate.clientId,workspace:row.candidate.workspace,confirmationCode:hash([row.candidate.clientId,row.candidate.tokenHash]).slice(0,6).toUpperCase()},approvalHash:this.approval(row)}:{}),...(row.result??{}),receiving:row.status==='connected'&&!!seen&&seen.at>this.now()-15000};}
  forBot(botId:string){const ref=this.store.state<any>('external-bot:'+botId);return ref?this.view(ref.linkId):null;}
- forRoom(roomId:string){const ref=this.store.state<any>('external-room:'+roomId);return ref?this.forBot(ref.botId):null;}
+ forRoom(roomId:string){
+  const ref=this.store.state<{botId:string}>('external-room:'+roomId);
+  const connection=ref&&this.forBot(ref.botId);
+  if(!ref||!connection||connection.status!=='connected')return connection??null;
+  const last=this.store.latestSubmittedMessage(roomId);
+  const pendingOriginId=last&&this.store.agentReply(this.replyId(ref.botId,roomId,last))?.state!=='sent'?last:null;
+  const pendingPickedUp=!!pendingOriginId&&this.store.state('agent-pickup:'+connection.id)===pendingOriginId;
+  return {...connection,connectedAt:this.row(connection.id).connectedAt,pendingOriginId,pendingPickedUp};
+ }
  list(){return this.store.operationsWithPrefix('agent-link:').map(row=>this.view(row.linkId));}
  async invite(value:unknown){const input=record(value);fields(input,['name','driver','requestId','botId']);const name=text(input.name,'name',60).trim(),driver=text(input.driver,'driver'),requestId=text(input.requestId,'request_id');if(!(AGENT_DRIVERS as readonly string[]).includes(driver))throw new KTeamError('agent_driver_invalid');if(input.botId===undefined&&!agentLinkSupported(driver))throw new KTeamError('agent_link_windows_unsupported',501);const status=await this.upstream.probe();if(!status.ready||!status.broker.externalAgentMessages)throw new KTeamError('agent_service_upgrade_required',503);
   if(input.botId!==undefined){const botId=text(input.botId,'bot_id');if(!this.store.binding(botId)&&!this.store.state('external-bot:'+botId))throw new KTeamError('bot_not_managed',403);const bot=((await this.upstream.listBots()).agents as any[]).find(a=>a.id===botId&&!a.archivedAt);if(!bot)throw new KTeamError('agent_not_found',404);}
@@ -91,6 +99,10 @@ export class AgentLinks{
     if(reply&&reply.originId!==m.messageId)continue;
     requests.push({messageId:m.messageId,roomSequence:m.roomSequence,threadId:m.threadId,sender:m.sender,text:m.text,
      answered:reply?.state==='sent',redelivered:this.store.agentDelivery(botId,roomId,m.messageId)>1});
+   }
+   if(roomId===row.result.roomId&&requests.length){
+    const latest=this.store.latestSubmittedMessage(roomId),key='agent-pickup:'+row.linkId;
+    if(latest&&requests.some(request=>!request.answered&&request.messageId===latest)&&this.store.state(key)!==latest)this.store.setState(key,latest);
    }
    return {ok:true,connection:this.view(row.linkId),roomId,goal:settings.goal,paused,sharedContext,
     profile:bot?{name:bot.name,description:bot.description,instructions:bot.instructions,profile:bot.kteamProfile}:null,

@@ -5,7 +5,7 @@ import{codeBuddyArgs,parseCodeBuddyOutput}from'./codebuddy-cli.js';
 import{buildHarnessChildEnv,generationProbeArgv}from'../vendor/kswarm/runtime-capabilities.js';
 // @ts-ignore Verbatim KSwarm Kimi argv builder.
 import{buildKimiCliArgs}from'../vendor/kswarm/kimi-cli-harness.js';
-export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']}] as const;
+export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']},{id:'muse',label:'Muse CLI',bins:['muse']}] as const;
 export type LocalAgentId=typeof LOCAL_AGENTS[number]['id'];
 export const isLocalAgent=(value:unknown):value is LocalAgentId=>LOCAL_AGENTS.some(a=>a.id===value);
 export const isNativeModel=(id:string)=>id.startsWith('local-agent:');
@@ -69,6 +69,11 @@ export function grokRoutineToolset() {
 }
 export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string;publicSearch?:boolean}={}){
  const {sessionId,readonly,probe}=options;
+ if(id==='muse'){
+  if(!options.promptFile)throw new KTeamError('native_prompt_missing',500);
+  return ['exec','--json','--prompt-file',options.promptFile,...(sessionId?['--session-id',sessionId]:[]),
+   ...(readonly||probe?['--preset','empty','--disable-shell','--disable-write','--disable-web-tools','--disable-reminders','--disable-request-user-input']:[])];
+ }
  if(id==='codebuddy')return codeBuddyArgs(options);
  if(id==='codex'){
   if(!sessionId&&probe)return generationProbeArgv('codex')!.map((a:string,i:number,all:string[])=>i===all.length-1?prompt:a);
@@ -100,8 +105,19 @@ const sessionUuid=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const tokenCount=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:0;
 export interface NativeOutput{text:string;sessionId?:string;model?:string;usage:{inputTokens:number;outputTokens:number};toolCalls?:unknown[];usageReported?:boolean}
 export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOutput{
+ if(id==='muse'&&result.code!==0&&/missing meta credentials/i.test(result.stderr))throw new KTeamError('native_login_required',503);
  if(id!=='codebuddy'&&result.code!==0)throw new KTeamError(nativeFailure(result),503);
  const values:any[]=[];try{values.push(JSON.parse(result.stdout.trim()));}catch{for(const line of result.stdout.split('\n')){try{values.push(JSON.parse(line));}catch{/* Native diagnostics are not assistant messages. */}}}
+ if(id==='muse'){
+  const terminal=values.filter(event=>event?.stream?.kind==='session'&&event.payload?.kind==='run_terminal');
+  const done=terminal[0];
+  if(terminal.length!==1||done.payload_type!=='run.terminal.completed'||done.payload.terminal!=='completed'||
+   !sessionUuid.test(done.stream.id)||typeof done.payload.text!=='string'||!done.payload.text.trim())throw new KTeamError('native_response_invalid',502);
+  const models=values.find(event=>event?.payload_type==='run.usage'&&event.stream?.id===done.stream.id&&event.payload?.command_id===done.payload.command_id)?.payload.models;
+  const usage={inputTokens:0,outputTokens:0};
+  if(Array.isArray(models))for(const model of models){usage.inputTokens+=tokenCount(model?.input_tokens);usage.outputTokens+=tokenCount(model?.output_tokens);}
+  return {text:done.payload.text,sessionId:done.stream.id,usage,usageReported:Array.isArray(models)};
+ }
  if(id==='codebuddy')return parseCodeBuddyOutput(values,result);
  if(id==='antigravity'){
   const frames=values.filter(v=>v?.event==='result'),done=frames[0]?.result;
@@ -124,10 +140,13 @@ export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOu
  if(id==='grok'){
   if(values.some(v=>v?.type==='error'))throw new KTeamError(nativeFailure(result),503);
   const ends=values.filter(v=>v?.type==='end'),done=ends[0];
-  if(ends.length!==1||values.at(-1)!==done||
-   !['end_turn','stop_sequence'].includes(done?.stopReason))throw new KTeamError('native_response_invalid',502);
+  if(ends.length!==1||values.at(-1)!==done)throw new KTeamError('native_response_invalid',502);
   const sessionId=done.sessionId;
   if(typeof sessionId!=='string'||!sessionUuid.test(sessionId))throw new KTeamError('native_session_invalid',502);
+  if(done.stopReason==='cancelled'&&values.some(v=>v?.type==='tool_call_update'&&v.status==='failed')&&
+   /^permission required: [^\r\n]*was not run, as a headless run cannot ask for approval\s*$/im.test(result.stderr))
+   throw new KTeamError('native_headless_approval_required',409,{sessionId});
+  if(!['end_turn','stop_sequence'].includes(done.stopReason))throw new KTeamError('native_response_invalid',502);
   const text=values.filter(v=>v?.type==='text'&&typeof v.data==='string').map(v=>v.data).join('').trim();
   if(!text)throw new KTeamError('native_response_invalid',502);
   const toolCalls=values.filter(v=>v?.type==='tool_call'||v?.type==='tool_call_update');

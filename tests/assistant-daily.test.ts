@@ -735,3 +735,13 @@ test('an assistant evening reminder shows in routines and reads only the next mo
   assert.equal(store.operation('assistant-daily-early-meetings:'+roomId+':2026-12-14').status,'unconfirmed');
  }finally{await daily.close();store.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('reply suggestions do not infer a position from topic keywords',()=>{
+ const at=Date.now(),source:DailySource={kind:'yzj-message',id:'direct',account:'one',revision:'1',label:'单聊'};
+ const choices=(text:string)=>dailyQuickReply({source,id:'item',title:'联系人',detail:text,urgent:true,observedAt:at,originalId:'message',
+  messageAttention:{kind:'reply',group:'联系人',at,text},replyTarget:{kind:'direct',id:'contact',name:'联系人'}},value=>value,'UTC')!.choices;
+ const baseline=choices('这件事你怎么看？');
+ for(const text of ['管培生试用期表现如何？预测下可以过试用期的不？','这个新人能留下来吗？','请问产品有试用版本了吗？我想申请试用。']){
+  assert.deepEqual(choices(text),baseline);
+ }
+});

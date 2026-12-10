@@ -116,18 +116,28 @@ async function open(target,signal,headers){
 }
 `;
 
+
 export const publicDownloadWorker=publicHttpRequest+String.raw`
 const {createWriteStream,promises:fs}=require('node:fs');
 const {dirname,basename,join}=require('node:path');
 const {pipeline}=require('node:stream/promises');
 const {Transform}=require('node:stream');
-const {url,destination,redirect,fail,timeout,format}=JSON.parse(process.argv[1]);
-const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*1024;
-(async()=>{
+async function download({url,destination,redirect,fail,timeout,format,userAgent,accept,report,directoryId,filters}){
+ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=(report||filters?2:64)*1024*1024;
+ const headers={};
+ if(userAgent)headers['user-agent']=userAgent;
+ if(accept)headers.accept=accept;
+ const parent=dirname(destination);
+ process.chdir(parent);
+ if(process.cwd()!==parent)throw Error('临时目录已变化');
+ if(directoryId){
+  const current=await fs.stat('.',{bigint:true});
+  if(String(current.dev)!==directoryId.dev||String(current.ino)!==directoryId.ino)throw Error('成员工作目录已变化');
+ }
  const original=new URL(url);
  let target=original,response;
  for(let hop=0;;hop++){
-  response=await open(target,signal);
+  response=await open(target,signal,headers);
   if(!redirect||![301,302,303,307,308].includes(response.statusCode)||!response.headers.location)break;
   response.destroy();
   const next=new URL(response.headers.location,target);
@@ -135,72 +145,107 @@ const signal=AbortSignal.timeout(timeout*1000),started=Date.now(),limit=64*1024*
   target=next;
  }
  if(fail&&response.statusCode>=400){response.destroy();throw Error('HTTP '+response.statusCode);}
- if(Number(response.headers['content-length'])>limit){response.destroy();throw Error('下载超过 64 MiB');}
- const parent=dirname(destination);
- process.chdir(parent);
- if(process.cwd()!==parent){response.destroy();throw Error('临时目录已变化');}
+ if(Number(response.headers['content-length'])>limit){response.destroy();throw Error('下载超过 '+limit/1048576+' MiB');}
  const stage=await fs.mkdtemp('.kteam-download-');
  const file=join(stage,'body');
  let bytes=0;
  try{
-  const counter=new Transform({transform(chunk,_encoding,done){bytes+=chunk.length;done(bytes>limit?Error('下载超过 64 MiB'):null,chunk);}});
+  const parts=[];
+  const counter=new Transform({transform(chunk,_encoding,done){
+   bytes+=chunk.length;
+   if(bytes>limit){done(Error('下载超过 '+limit/1048576+' MiB'));return;}
+   if(report||filters)parts.push(chunk);
+   done(null,chunk);
+  }});
   await pipeline(response,counter,createWriteStream(file,{mode:0o600,flags:'wx'}),{signal});
   await fs.link(file,basename(destination));
   const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
-  process.stdout.write(format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n'));
+  const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
+  if(!report){
+   process.stdout.write(status);
+   if(filters){
+    let output=Buffer.concat(parts,bytes);
+    for(const [index,{tool,args}] of filters.entries()){
+     const result=spawnSync(tool,args,{input:output,env:{},timeout:3000,maxBuffer:limit});
+     if(result.error)throw result.error;
+     if(result.status!==0&&!(tool==='/usr/bin/grep'&&result.status===1))throw Error('下载内容筛选失败');
+     if(index===filters.length-1)process.exitCode=result.status;
+     output=result.stdout;
+    }
+    process.stdout.write(output);
+   }
+   return;
+  }
+  console.log(report.statusPrefix+status);
+  console.log(report.caption);
+  // Project the response bytes, never reopen a workspace pathname after publication.
+  const jq=spawnSync('/usr/bin/jq',['-L','/dev/null','-c',report.filter],{
+   input:Buffer.concat(parts,bytes),env:{},timeout:3000,maxBuffer:limit,encoding:'utf8',
+  });
+  if(jq.error)throw jq.error;
+  const preview=(jq.stdout+jq.stderr).trimEnd().split('\n').slice(0,report.lines).join('\n');
+  if(preview)console.log(preview);
+  if(jq.status!==0)throw Error('JSON 解析失败');
  }finally{await fs.rm(stage,{recursive:true,force:true});}
+}
+(async()=>{
+ const input=JSON.parse(process.argv[1]);
+ if(!Array.isArray(input))return download(input);
+ for(const row of input){
+  console.log(row.report.title);
+  try{await download(row);}
+  catch(error){console.error(row.report.errorPrefix+error.message);process.exitCode=1;}
+ }
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;
 
-export const publicGitHubReadWorker=publicHttpRequest+String.raw`
-const {url,timeout,jq,textFilters,head}=JSON.parse(process.argv[1]);
+export const publicApiReadWorker=publicHttpRequest+String.raw`
+const {url,timeout,filters,userAgent,accept,format,fail,openApiPaths}=JSON.parse(process.argv[1]);
+const fromShell=typeof fail==='boolean',started=Date.now();
+const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
-function truncate(output){
- if(!head)return output;
- if(head.unit==='-c'||head.limit===0)return output.subarray(0,head.limit);
- let index=-1;
- for(let line=0;line<head.limit;line++){
-  index=output.indexOf(10,index+1);
-  if(index<0)return output;
- }
- return output.subarray(0,index+1);
-}
 (async()=>{
  const response=await open(new URL(url),AbortSignal.timeout(timeout*1000),{
-  'user-agent':'KTeam','accept':'application/vnd.github+json',
+  'user-agent':userAgent||'KTeam','accept':accept||(github?'application/vnd.github+json':'application/json'),
  });
- if(response.statusCode<200||response.statusCode>=300){
+ if(openApiPaths&&response.statusCode!==200){response.destroy();throw Error('OpenAPI HTTP '+response.statusCode);}
+ if((github||!fromShell||fail)&&(response.statusCode<200||response.statusCode>=300)){
   response.destroy();
   const reset=Number(response.headers['x-ratelimit-reset']);
   const retry=response.headers['x-ratelimit-remaining']==='0'&&Number.isSafeInteger(reset)&&reset>0&&reset<1e10?
    '，匿名 API 配额已用完，重置时间 '+new Date(reset*1000).toISOString():'';
-  throw Error('GitHub API HTTP '+response.statusCode+retry);
+  throw Error(service+' HTTP '+response.statusCode+retry);
  }
  const parts=[];
  let bytes=0;
  try{
-  if(Number(response.headers['content-length'])>limit)throw Error('GitHub API 响应超过 2 MiB');
+  if(Number(response.headers['content-length'])>limit)throw Error(service+' 响应超过 2 MiB');
   for await(const chunk of response){
    bytes+=chunk.length;
-   if(bytes>limit)throw Error('GitHub API 响应超过 2 MiB');
+   if(bytes>limit)throw Error(service+' 响应超过 2 MiB');
    parts.push(chunk);
   }
  }finally{response.destroy();}
  let output=Buffer.concat(parts,bytes);
- if(jq){
-  const flags=jq.raw?['-r']:[];
-  const result=spawnSync('/usr/bin/jq',['-L','/dev/null',...flags,jq.filter],{
-   input:output,env:{},maxBuffer:limit,timeout:3000,
-  });
-  if(result.error?.code==='ENOENT')throw Error('系统 jq 不可用');
-  if(result.status!==0||result.error)throw Error('GitHub API JSON 处理失败');
+ if(openApiPaths){
+  const paths=JSON.parse(output.toString('utf8')).paths;
+  if(!paths||typeof paths!=='object'||Array.isArray(paths))throw Error('OpenAPI paths 无效');
+  output=Buffer.from(Object.keys(paths).map(path=>path+'\n').join(''));
+ }else if(!github&&!fromShell){try{JSON.parse(output.toString('utf8'));}catch{throw Error('公开 API 未返回有效 JSON');}}
+ if(format){
+  const values={http_code:response.statusCode,response_code:response.statusCode,size_download:bytes,content_type:response.headers['content-type']??'',time_total:((Date.now()-started)/1000).toFixed(6)};
+  const status=format.replace(/%\{(\w+)\}|\\n|%%/g,(match,key)=>key?String(values[key]??''):match==='%%'?'%':'\n');
+  output=Buffer.concat([output,Buffer.from(status)]);
+ }
+ for(const [i,{tool,args,mergeError}] of filters.entries()){
+  // Duplicate stderr only when requested. The fixed command and all arguments remain separate argv.
+  const argv=mergeError?['-c','exec "$@" 2>&1','filter',tool,...args]:args;
+  const result=spawnSync(mergeError?'/bin/sh':tool,argv,{input:output,env:{},maxBuffer:limit,timeout:3000});
+  if(result.error)throw result.error;
+  if(result.status!==0&&!(tool==='/usr/bin/grep'&&result.status===1)&&!(mergeError&&i<filters.length-1))
+   throw Error(service+' 输出筛选失败');
   output=result.stdout;
  }
- for(const {tool,args,allowNoMatches} of textFilters){
-  const result=spawnSync(tool,args,{input:output,env:{},maxBuffer:limit,timeout:3000});
-  if(result.error||result.status!==0&&!(result.status===1&&allowNoMatches))throw Error('GitHub API 输出筛选失败');
-  output=result.stdout;
- }
- process.stdout.write(truncate(output));
+ process.stdout.write(output);
 })().catch(error=>{console.error(error.message);process.exitCode=1;});
 `;

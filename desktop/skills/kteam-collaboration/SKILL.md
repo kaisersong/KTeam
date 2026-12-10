@@ -32,3 +32,6 @@ Do not claim a file/command ran unless your original harness returned evidence. 
 每次 listen 都先读取返回的 profile（职责、工作习惯、participation）和 sharedContext、paused。requests 包含用户消息和群内其他外部 Bot 对你的点名，sender 标明发信方。被点名时回应针对你的问题。需要另一位 Bot 接话时，在正文中用 `@群成员名` 点名并给出具体问题。每个 Bot 在同一条用户消息引出的讨论中最多接一次 Bot 的点名，讨论最多传递两轮点名。点名不会扩大权限。
 
 其余发言按职责和能否推进目标判断。先读其他成员的答复，再补充新事实，不代其他 Bot 发言。方向未定时围绕当前消息澄清。明确暂停时不执行。原会话保持接收时才算正在接收，结束会话后不声称后台在线。
+## 原开发任务持续接收单聊
+
+在支持项目工具的灵基 Build 桌面端，用户要求持续收件时，在已批准的连接工作区运行 `CLI agent enable-wait-tool --connection CONNECTION_FILE --session ORIGINAL_SESSION_ID`，使用原任务的实际 ID。重新打开项目后，在该任务中调用返回的 `kteam_wait_…` 工具。等待期间工具保持挂起。处理返回的消息、用原连接收到 reply 回执后，再调用同一工具。用户可在原任务中停止等待。关闭原任务或退出开发端后，重新打开原任务并启动等待。

@@ -7,7 +7,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {memberPresets,processReviewPreset} from '../src/protocol/member-presets.js';
 
-for(const preset of memberPresets) test(preset.id+' provisions one quiet member, preserves edits and recovers after a lost receipt',async()=>{
+for(const preset of memberPresets) test(preset.id+' provisions one member, preserves edits and recovers after a lost receipt',async()=>{
  const fixture=await realUpstreams();
  const root=join(fixture.root,'host');
  mkdirSync(root,{mode:0o700});
@@ -49,7 +49,15 @@ for(const preset of memberPresets) test(preset.id+' provisions one quiet member,
   assert.equal(agent.instructions,setup.instructions);
   assert.deepEqual(agent.kteamProfile,{revision:1,participation:'mentions',workspace:'',followup:false,
    ...(preset.id===processReviewPreset.id?{toolScope:{version:1,files:{mode:'inherit',paths:[],write:false},terminal:'off',network:'inherit',mcp:{mode:'selected',servers:[]}}}:{})});
-  assert.deepEqual((await upstream.messages(result.roomId,0,20)).messages,[]);
+  const messages=(await upstream.messages(result.roomId,0,20)).messages;
+  if(preset.id===processReviewPreset.id)assert.deepEqual(messages,[]);
+  else{
+   const messages=(await upstream.messages(result.roomId,0,20)).messages;
+   assert.equal(messages.length,1);
+   assert.equal(messages[0].sender.logicalAgentId,result.bot.id);
+   assert.match(messages[0].text,/方案/);
+   assert.deepEqual(messages[0].sourceRef.suggestions,['帮我评审一份方案','先列出需要验证的假设']);
+  }
   assert.deepEqual(store.jobs(result.roomId),[]);
 
   const custom={name:'合成自定义成员',modelId:'fixture',requestId:'plain-member'};

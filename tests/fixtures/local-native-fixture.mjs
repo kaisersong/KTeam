@@ -5,10 +5,17 @@ if(mode==='descendant'||mode==='success-descendant'){const descendant=spawn(proc
  if(process.env.GROK_WORKFLOWS==='0'&&mode!=='grok-missing-inventory'){
   console.log(JSON.stringify({type:'available_commands',tools:mode==='grok-unexpected-tools'?['web_search','run_terminal_command']:['web_search']}));
  }
+ if(mode==='headless-approval'||mode==='unexplained-cancel'){
+  console.log(JSON.stringify({type:'tool_call_update',toolCallId:'fixture-call',status:'failed'}));
+  if(mode==='headless-approval')console.error('permission required: Execute `date -u` was not run, as a headless run cannot ask for approval');
+  console.log(JSON.stringify({type:'end',stopReason:'cancelled',sessionId}));
+  process.exitCode=0;
+ }else{
  if(mode==='grok-used-tool')console.log(JSON.stringify({type:'tool_call',toolName:'read_file'}));
  console.log(JSON.stringify({type:'text',data:text.slice(0,5)}));
  console.log(JSON.stringify({type:'text',data:text.slice(5)}));
  console.log(JSON.stringify({type:'end',stopReason:'end_turn',sessionId,usage:{input_tokens:10,output_tokens:2}}));
+ }
 }else if(driver==='codebuddy'){
  const session_id=mode==='wrong-native-session'?'bc58d476-ef9a-4d49-bedd-5130251c004e':'bc58d476-ef9a-4d49-bedd-5130251c004d';
  console.log(JSON.stringify({type:'system',subtype:'init',session_id,model:'fixture-model'}));

@@ -6,10 +6,10 @@ import {randomUUID} from 'node:crypto';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
+import {analyzeTerminalCommand,diagnosticShell,enterpriseApprovalTargets,prepareDiagnosticShell,terminalEnterpriseReadRequest} from '../src/service/terminal-diagnostics.js';
 import {createHarness} from '../src/runtime/harness.js';
 import {sharedRuntime} from '../src/runtime/native.js';
-import {readOnlyTerminalCommands} from '../src/service/terminal-permissions.js';
+import {readOnlyTerminalCommands,terminalConfirmation,rawTerminalRequiresConfirmation} from '../src/service/terminal-permissions.js';
 import {verifiableApprovalQuery} from '../src/service/tool-approval-policy.js';
 import {defaultToolScope} from '../src/runtime/tool-scope.js';
 
@@ -111,7 +111,7 @@ test('automatic public GitHub reads require a literal GET pipeline and retain to
    `${pipeline} && rm fixture`,
   ];
   for(const candidate of unsafe){
-   assert.equal(diagnosticShell(candidate)?.publicGitHub,undefined,candidate);
+   assert.equal(diagnosticShell(candidate)?.publicApi,undefined,candidate);
    assert.notEqual(await policy(candidate),'allow',candidate);
    assert.equal(verifiableApprovalQuery(core,'bash',{...invocation,command:candidate}),false,candidate);
   }
@@ -573,4 +573,176 @@ test('two fixed aliases and a specific app version plist read keep all operation
  assert.deepEqual(plan.stages.filter(stage=>stage.words[1]?.value==='--version').map(stage=>stage.words[0]?.value),[a,b]);
  assert.equal(diagnosticShell(command.replace('defaults read','defaults write')),undefined);
  assert.equal(diagnosticShell(command.replace('CFBundleShortVersionString','SecretKey')),undefined);
+});
+
+test('literal public downloads filter only their own fresh response',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-filter-')));
+ try{
+  const path=join(workspace,'api.json');
+  const cmd=`cd ${workspace} && curl -sS --max-time 25 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' https://example.org/openapi.json -o ${path} -w 'http=%{http_code} bytes=%{size_download}\\n' && grep -o '"/2/[^"]*"' ${path} | sort -u | head -40`;
+  const h=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(8000),assertCurrent:async()=>{}});
+  const check=(command:string)=>h.registryOptions.permissionManager.check('bash',{command,workdir:workspace});
+  assert.equal(await check(cmd),'allow');
+  for(const [before,after] of [['-sS','-sS -d payload'],['-sS','-sS -H "Cookie: abc"'],['sort -u','sort -o result'],
+   [' | sort',' /etc/hosts | sort'],['head -40','head -40 /etc/hosts'],[' | sort','; echo EXTRA | sort -o output']]){
+   assert.notEqual(await check(cmd.replace(before!,after!)),'allow',after);
+  }
+  symlinkSync(join(workspace,'missing'),path);
+  assert.notEqual(await check(cmd),'allow');
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('public profile reads offer validated web_fetch targets without executing a shell loop or Python',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-profile-')));
+ try{
+  const context={workspace,recoveryReview:true,signal:AbortSignal.timeout(5000),assertCurrent:async()=>{}};
+  const h=await createHarness(context),policy=h.registryOptions.permissionManager;
+  const args={command: `cd ${workspace} && for h in alice bob; do echo "== $h"; curl -sS --max-time 25 -A 'Mozilla/5.0' "https://api.fxtwitter.com/2/profile/$h/statuses?count=3" -w '\\nhttp=%{http_code}\\n' | python3 -c 'import sys,json;
+print(sys.stdin.read())'; done`,workdir:workspace};
+  assert.equal(await policy.check('bash',args),'deny');
+  const message=policy.denialMessage('bash',args);
+  assert.ok(message);
+  assert.match(message,/web_fetch/);
+  const urls=message.split('\n').slice(1);
+  assert.deepEqual(urls,['alice','bob'].map(name=>'https://api.fxtwitter.com/2/profile/'+name+'/statuses?count=3'));
+  const restricted=await createHarness({...context,toolScope:{...defaultToolScope(),network:'off'}});
+  for(const url of urls){
+   assert.equal(await policy.check('web_fetch',{url}),'allow');
+   assert.equal(await restricted.registryOptions.permissionManager.check('web_fetch',{url}),'deny');
+  }
+  const other=urls[0]!.replace('count=3','auth=xyz');
+  assert.notEqual(await policy.check('web_fetch',{url:other}),'allow');
+  for(const suffix of [' -o saved.json',' -d payload',' -H "Authorization: secret"']){
+   const changed={...args,command:args.command.replace('-sS','-sS'+suffix)};
+   assert.notEqual(await policy.check('bash',changed),'allow');
+   assert.equal(policy.denialMessage('bash',changed),undefined);
+  }
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('a literal public API GET can write to stdout and bound its preview',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-api-stdout-')));
+ try{
+  const h=await createHarness({workspace,recoveryReview:true,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+  const p=h.registryOptions.permissionManager;
+  const url='https://api.fxtwitter.com/2/profile/openclaw/statuses?count=3';
+  const req=`curl -sS --max-time 20 -A 'Mozilla/5.0' "${url}"`;
+  const decide=(command:string)=>p.check('bash',{command,workdir:workspace});
+  const core=await sharedRuntime();
+  for(const command of [req,req+' | head -c 1500',req+' | jq -r ".results" | head -n 5',
+    req+" | grep -o 'status' | sort -u | head -5",req.replace('-sS',"-sS -X GET -H 'Accept: application/json'")]){
+   assert.equal(await decide(command),'allow',command);
+   assert.equal(verifiableApprovalQuery(core,'bash',{command,workdir:workspace}),true);
+  }
+  const profile=req.replace('openclaw','OpenMausBot');
+  const format=String.raw`.results[] | "\(.created_at) | \(.text|gsub("\n";" ")|.[0:100]) | ♥\(.likes) 🔁\(.reposts) 👁\(.views)"`;
+  const formatted=profile+" | jq -r '"+format+"' 2>&1 | head -10";
+  assert.equal(await decide(formatted),'allow');
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:formatted,workdir:workspace}),true);
+  for(const filter of ['env','input_filename','include "fixture"; .',String.raw`"\(.text|env)"`,
+    String.raw`"\(.text|gsub(".*";"x"))"`]){
+   const opaque={command:formatted.replace(format,filter),workdir:workspace};
+   assert.equal(await p.check('bash',opaque),'deny',filter);
+   assert.ok(p.denialMessage('bash',opaque)?.includes('/profile/OpenMausBot/statuses?count=3'));
+  }
+  for(const suffix of [' > result.txt',' private.txt',' && echo extra']){
+   const changed={command:formatted.replace(format,'env')+suffix,workdir:workspace};
+   assert.notEqual(await p.check('bash',changed),'allow');
+   assert.equal(p.denialMessage('bash',changed),undefined);
+  }
+  assert.equal(await decide(req+" -H 'Accept: application/json' -o "+join(workspace,'fresh.json')),'allow');
+  for(const option of ['-d payload','-H "Cookie: session"','--upload-file local','-X DELETE','--location']){
+   assert.notEqual(await decide(req.replace('-sS','-sS '+option)+' | head -c 1500'),'allow',option);
+  }
+  assert.notEqual(await decide(req+' | head -c 1500 secret.txt'),'allow');
+  const unsupported={command:req+" | python3 -c 'import json,sys; print(json.load(sys.stdin))'",workdir:workspace};
+  assert.equal(await p.check('bash',unsupported),'deny');
+  assert.ok(p.denialMessage('bash',unsupported)?.includes(url));
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('equivalent public GET forms use the same filter decisions in live and resumed work',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-get-forms-')));
+ try{
+  const url='https://api.fxtwitter.com/2/openapi.json',req='curl -sS "'+url+'"';
+  const core=await sharedRuntime();
+  const loop='for h in alice bob; do curl -sS "https://api.fxtwitter.com/2/profile/$h/statuses?count=3"';
+  for(const recoveryReview of [false,true]){
+   const h=await createHarness({workspace,recoveryReview,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+   const p=h.registryOptions.permissionManager,call=(command:string)=>({command,workdir:workspace});
+   for(const start of [req,'/usr/bin/curl -m20 -XGET --url "'+url+'"']){
+    for(const suffix of ['',' | head -c 1500 | wc -c',' | tail -n 2'," | grep -o 'openapi' | sort | uniq | head -5",
+      ' | /usr/bin/jq -r ".info.title" | /usr/bin/head -c 100']){
+     const args=call(start+suffix);
+     assert.equal(await p.check('bash',args),'allow',args.command);
+     assert.equal(verifiableApprovalQuery(core,'bash',args),true,args.command);
+    }
+    for(const filter of ['jq -c -r "keys"',"python3 -c 'import sys; print(sys.stdin.read())'"]){
+     const args=call(start+' | '+filter+' 2>&1 | head -n 2 | wc -l');
+     assert.equal(await p.check('bash',args),'deny');
+     assert.ok(p.denialMessage('bash',args)?.endsWith('\n'+url));
+    }
+   }
+   for(const suffix of [" | jq -r '.results[]' | head -5; done",'; done']){
+    const args=call(loop+suffix);
+    assert.equal(await p.check('bash',args),'deny');
+    assert.deepEqual(p.denialMessage('bash',args)?.split('\n').slice(1),
+     ['alice','bob'].map(name=>'https://api.fxtwitter.com/2/profile/'+name+'/statuses?count=3'));
+   }
+   for(const command of [req+" | jq --slurpfile saved private.json '.'",req+' | wc -c private.txt',req+' | sort -o saved',
+    req+' | head > saved',req+' | head -5 private.txt',req+' -XPOST',req+" -H'Cookie: session'",req+' --upload-file private.txt',
+    req.replace('https://api.fxtwitter.com','https://127.0.0.1'),loop+' | wc -c private.txt; done']){
+    const args=call(command);
+    assert.notEqual(await p.check('bash',args),'allow',command);
+    assert.equal(p.denialMessage('bash',args),undefined,command);
+    assert.equal(verifiableApprovalQuery(core,'bash',args),false,command);
+   }
+   const aliasDeny=new (p.constructor as any)({mode:'default',cwd:workspace,denyRules:['bash:head *']});
+   assert.equal(await aliasDeny.check('bash',call(req+' | /usr/bin/head -c 1500')),'deny');
+  }
+  assert.equal(terminalConfirmation(core,req+' | wc -c private.txt')?.segment,'wc -c private.txt');
+  const scratch=join(workspace,'fresh.json');
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch}),true);
+  assert.equal(verifiableApprovalQuery(core,'bash',{command:req+' -o '+scratch+' && echo additional'}),false);
+ }finally{rmSync(workspace,{recursive:true,force:true});}
+});
+
+test('one public-read disposition drives execution, retry, confirmation copy and durable review',{skip:process.platform==='win32'},async()=>{
+ const workspace=realpathSync(mkdtempSync(join(tmpdir(),'public-read-disposition-')));
+ try{
+  const core=await sharedRuntime(),url='https://api.fxtwitter.com/2/openapi.json',request='curl -s --max-time 20 '+url;
+  // This exact request used to match both the native OpenAPI reader and the Python retry recognizer.
+  const specialized=request+" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(p) for p in d[\"paths\"]]'";
+  const retry=request+" | python3 -c 'import sys; print(sys.stdin.read())'";
+  const confirm=request+' | wc -c extra.txt';
+  const scenarios=[
+   [specialized,'execute','allow'],[retry,'retry','deny'],[confirm,'confirm','prompt'],
+  ] as const;
+  for(const recoveryReview of [false,true]){
+   const h=await createHarness({workspace,recoveryReview,signal:AbortSignal.timeout(10000),assertCurrent:async()=>{}});
+   const policy=h.registryOptions.permissionManager;
+   for(const [command,kind,permission] of scenarios){
+    const input={command,workdir:workspace},analysis=analyzeTerminalCommand(command);
+    assert.equal(analysis.kind,kind);
+    assert.equal(await policy.check('bash',input),permission);
+    assert.equal(verifiableApprovalQuery(core,'bash',input,[],analysis),kind==='execute');
+    assert.equal(rawTerminalRequiresConfirmation(core,command,analysis),true,'the raw shell is never a reusable substitute');
+    if(analysis.kind==='execute'){
+     assert.equal(analysis.diagnostic.openApiUrl,url);
+     assert.ok(prepareDiagnosticShell(analysis.diagnostic,workspace,workspace,()=>true));
+     assert.equal(policy.denialMessage('bash',input),undefined);
+     assert.equal(terminalConfirmation(core,command,analysis),undefined);
+    }else if(analysis.kind==='retry'){
+     assert.deepEqual(analysis.urls,[url]);
+     assert.equal(analysis.diagnostic,undefined);
+     assert.ok(policy.denialMessage('bash',input)?.endsWith('\n'+url));
+     assert.equal(terminalConfirmation(core,command,analysis),undefined);
+    }else if(analysis.kind==='confirm'){
+     assert.equal(analysis.diagnostic,undefined);
+     assert.equal(policy.denialMessage('bash',input),undefined);
+     assert.deepEqual(terminalConfirmation(core,command,analysis),{reason:analysis.reason,segment:'wc -c extra.txt'});
+    }
+   }
+  }
+ }finally{rmSync(workspace,{recursive:true,force:true});}
 });

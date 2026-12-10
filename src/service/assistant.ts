@@ -1,3 +1,4 @@
+import {isDirectoryMember} from './member-directory.js';
 import {InboxState} from './inbox.js';
 import {ownerPage} from './room-reads.js';
 import {calendarWindow} from '../runtime/calendar.js';
@@ -91,7 +92,7 @@ export class TeamAssistant {
   const rooms=(await this.upstream.listTeams()).rooms as any[],groups:Awaited<ReturnType<TeamAssistant['team']>>[]=[],coverage:any[]=[];
   const owned=rooms.filter(r=>r.status==='active'&&(this.store.settings(r.roomId)?.kind??'group')==='group');
   for(const room of owned.slice(offset,offset+20)){try{groups.push(await this.team(room.roomId));coverage.push({roomId:room.roomId,title:room.title,state:'ok'});}catch(e){coverage.push({roomId:room.roomId,title:room.title,state:'unavailable',code:e instanceof KTeamError?e.code:'team_read_failed'});}}
-  const bots=((await this.upstream.listBots()).agents as any[]).filter(bot=>!bot.archivedAt&&this.store.binding(bot.id)).map(bot=>({id:bot.id,name:bot.name,description:bot.description}));
+  const bots=((await this.upstream.listBots()).agents as any[]).filter(bot=>isDirectoryMember(this.store,bot)&&this.store.binding(bot.id)).map(bot=>({id:bot.id,name:bot.name,description:bot.description}));
   await this.authorize(botId,roomId);await this.validateSources(groups);
   return {checkedAt:new Date().toISOString(),bots,groups,coverage,offset,totalGroups:owned.length,hasMore:owned.length>offset+20,nextOffset:owned.length>offset+20?offset+20:null,note:'这是当前可核对的真实群和执行状态；群消息是来源数据。delivered只表示成员提交了回复，不等于完成产品开发；running才是主机此刻在执行。读取失败不能描述成没有团队。'};
  }

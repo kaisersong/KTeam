@@ -1,3 +1,4 @@
+import {isDirectoryMember} from './member-directory.js';
 import {createHash} from 'node:crypto';
 import {Upstreams} from '../adapters/upstream.js';
 import {TeamStore} from './team-store.js';
@@ -15,7 +16,7 @@ export class GroupMembers {
  }
  private ids(snapshot:any):string[]{return snapshot.members.filter((m:any)=>m.status==='active'&&m.subject?.kind==='agent').map((m:any)=>String(m.subject.logicalAgentId)).sort();}
  async view(roomId:string){
-  const snapshot=await this.scope(roomId),memberIds=this.ids(snapshot),bots=((await this.upstream.listBots()).agents as any[]).filter(b=>!b.archivedAt&&(this.store.binding(b.id)||this.store.state('external-bot:'+b.id)));
+  const snapshot=await this.scope(roomId),memberIds=this.ids(snapshot),bots=((await this.upstream.listBots()).agents as any[]).filter(b=>isDirectoryMember(this.store,b));
   return {ok:true,roomId,roomRevision:Number((snapshot.room as any).revision),memberIds,candidates:bots.filter(b=>!memberIds.includes(b.id)).map(b=>({id:b.id,name:b.name,model:this.store.binding(b.id)?.model??'原 Agent 会话'}))};
  }
  async control(roomId:string,value:unknown,ctx:{requestSource:string}){
@@ -38,7 +39,7 @@ export class GroupMembers {
   }
   if(roomRevision!==revision)throw new KTeamError('group_members_changed',409);
   if(action==='add'){
-   const available=((await this.upstream.listBots()).agents as any[]).filter(b=>!b.archivedAt&&(this.store.binding(b.id)||this.store.state('external-bot:'+b.id)));
+   const available=((await this.upstream.listBots()).agents as any[]).filter(b=>isDirectoryMember(this.store,b));
    if(botIds.some(id=>ids.includes(id)||!available.some(b=>b.id===id)))throw new KTeamError('group_member_unavailable',409);
   }else if(botIds.some(id=>!ids.includes(id)))throw new KTeamError('group_members_changed',409);
   const expectedIds=action==='add'?[...ids,...botIds].sort():ids.filter(id=>!botIds.includes(id));
