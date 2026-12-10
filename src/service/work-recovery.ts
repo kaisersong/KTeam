@@ -359,7 +359,7 @@ export class WorkRecovery {
   const priorTask = tasks.find(task => task.taskRef === job.task?.taskRef);
   const needsStop = priorTask && ['proposed','committed','working','blocked'].includes(priorTask.state);
   return {jobId: job.id, state: job.state, hostInterrupted: failure?.code === 'host_restarted_result_unknown',
-   canContinue: !job.artifactPeerReview && !this.store.workPaused() && !this.store.settings(roomId)?.paused && !jobs.some(active) && !needsStop && !continuation,
+   canContinue: job.handoffRecovery!=='interrupted' && !job.artifactPeerReview && !this.store.workPaused() && !this.store.settings(roomId)?.paused && !jobs.some(active) && !needsStop && !continuation,
    reason: this.store.workPaused() || this.store.settings(roomId)?.paused ? 'team_paused' : needsStop ? 'recovery_waiting_stop' : undefined,
    hasGeneratedFiles:this.store.hasGeneratedFiles(roomId,job.id), hasDraft: !!(job.answerDraft || job.partialText), completedReplies: (job.results ?? []).length,
    native: !!job.activeBotId && this.store.binding(job.activeBotId)?.kind === 'local-native'};

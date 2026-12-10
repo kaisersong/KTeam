@@ -11,9 +11,9 @@ export interface MailReader {
 }
 const cursorSchema=z.object({accountId:z.string(),validity:z.string().regex(/^\d+$/),before:z.number().int().positive(),since:z.string().datetime({offset:true})}).strict();
 const cap=(s:unknown,n=1000)=>typeof s==='string'?s.slice(0,n):'';
-function message(row:{uid:number;envelope?:{subject?:string;from?:Array<{name?:string;address?:string}>};internalDate?:Date|string;flags?:Set<string>},validity:string):MailMessageDto{
- const date=new Date(row.internalDate??0);
- return {id:`${validity}:${row.uid}`,subject:cap(row.envelope?.subject),from:cap(row.envelope?.from?.map(a=>a.name?`${a.name} <${a.address??''}>`:a.address??'').join(', ')),receivedAt:Number.isFinite(date.getTime())?date.toISOString():'',unread:!row.flags?.has('\\Seen')};
+function message(row:{uid:number;envelope?:{subject?:string;messageId?:string;inReplyTo?:string;from?:Array<{name?:string;address?:string}>};internalDate?:Date|string;flags?:Set<string>},validity:string):MailMessageDto{
+ const date=new Date(row.internalDate??0),threadId=row.envelope?.inReplyTo||row.envelope?.messageId;
+ return {id:`${validity}:${row.uid}`,...(typeof threadId==='string'&&threadId.length<=1024?{threadId}:{}),subject:cap(row.envelope?.subject),from:cap(row.envelope?.from?.map(a=>a.name?`${a.name} <${a.address??''}>`:a.address??'').join(', ')),receivedAt:Number.isFinite(date.getTime())?date.toISOString():'',unread:!row.flags?.has('\\Seen')};
 }
 export class ImapMailReader implements MailReader {
  private readonly active=new Map<string,Set<ImapFlow>>();
