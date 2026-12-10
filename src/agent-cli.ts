@@ -9,7 +9,7 @@ import {homedir} from 'node:os';
 import {installWaitTool} from './agent-wait-tool.js';
 import {KTeamError} from './errors.js';
 import {setTimeout as delay} from 'node:timers/promises';
-import {sessionAgentRenewAfter,WORKBUDDY_SESSION_AGENT,workBuddyWaitInstruction} from './session-agent-sources.js';
+import {sessionAgentRenewAfter,sessionAgentWaitInstruction} from './session-agent-sources.js';
 interface Connection{version:1;id:string;root:string;clientId:string;token:string;workspace:string;cursors:Record<string,number>}
 function flags(values:string[]){const result:Record<string,string>={};for(let i=0;i<values.length;i+=2){const key=values[i],value=values[i+1];if(!key?.startsWith('--')||value===undefined||Object.hasOwn(result,key.slice(2)))throw new KTeamError('invalid_arguments');result[key.slice(2)]=value;}return result;}
 function privateDirectory(path:string){ensurePrivateRoot(path);return realpathSync(path);}
@@ -112,7 +112,7 @@ function reportConnection(result:any,path:string){
  const renewAfter=sessionAgentRenewAfter(result.connection.driver);
  const waitLimit=renewAfter?` --renew-after ${renewAfter}`:'';
  const renewal=renewAfter?`给 reply-and-wait 加${waitLimit}；收到 renew_wait 后，重新启动 wait-next。`:'';
- const waitTool=result.connection.driver===WORKBUDDY_SESSION_AGENT?workBuddyWaitInstruction:'后台结果无法唤醒原会话时，在当前回合等待工具结果。';
+ const waitTool=sessionAgentWaitInstruction(result.connection.driver);
  const instruction=approval+'按 skillFile 在当前原会话启动 agent wait-next --connection CONNECTION_FILE --scope joined'+waitLimit+'。将 CONNECTION_FILE 换成 connectionFile。它会在确认后等待单聊或已加入群的消息。'+waitTool+'收到 message_ready 后按事件的 roomId 读消息，再用 reply-and-wait --scope joined 回传并继续接收。'+renewal;
  process.stdout.write(JSON.stringify({...result,connectionFile:path,skillFile:skill,instruction},null,2)+'\n');
 }
