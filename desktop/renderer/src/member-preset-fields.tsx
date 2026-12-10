@@ -1,4 +1,4 @@
-import {memberPresets,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
+import {memberPresets,processReviewPreset,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
 
 export function MemberPresetFields({setup,disabled,onSelect,onChange}:{
  setup:MemberPresetSetup|undefined;
@@ -27,6 +27,7 @@ export function MemberPresetFields({setup,disabled,onSelect,onChange}:{
     <textarea rows={5} maxLength={8192} required value={setup.instructions} disabled={disabled}
      onChange={event=>onChange({...setup,instructions:event.target.value})}/>
    </label>
+   {setup.presetId===processReviewPreset.id&&<p className="form-note">使用内置 Agent。默认关闭文件写入和终端，技能候选由你审阅后保存。</p>}
    <p className="form-note">创建后会在会话输入框填好第一条任务草稿。你可以补充任务重点、添加附件，再发送。</p>
   </>}
  </>;

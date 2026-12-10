@@ -6,7 +6,7 @@ import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
 import {isPluginCommand} from '../../../src/protocol/plugins';
 import {QuickJump,type JumpTarget} from './quick-jump';
 import {MemberPresetFields} from './member-preset-fields';
-import {memberPresets,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
+import {memberPresets,processReviewPreset,type MemberPresetId,type MemberPresetSetup} from '../../../src/protocol/member-presets';
 import {CodexDispatchDialog,CodexWorkBlocked,CodexWorkspaceApproval,CodexWorkspaceCard,isCodexMember,type CodexContinuation} from './codex-task';
 import {currentModelFailure} from '../../../src/protocol/model-failure-notice';
 import {ModelFailureNotice} from './execution-failure';
@@ -299,6 +299,7 @@ function App(){
   for(let suffix=2;names.has(suggestion);suffix++)suggestion=preset.name+' '+suffix;
   if(!name.trim()||name===suggestedPresetName.current)setName(suggestion);
   suggestedPresetName.current=suggestion;
+  if(preset.id===processReviewPreset.id)setAgent(BUILTIN);
   setMemberSetup({presetId:preset.id,description:preset.description,instructions:preset.instructions});
  };
  const selectCreatedMember=(result:{roomId:string;presetId?:string})=>{
@@ -542,7 +543,7 @@ function App(){
    <MemberPresetFields setup={memberSetup} disabled={busy||presetSubmitted} onSelect={chooseMemberPreset} onChange={setMemberSetup}/>
    <label>名字<input placeholder="例如 方案评审、产品经理" maxLength={60} disabled={busy||presetSubmitted} value={name} onChange={event=>setName(event.target.value)}/></label>
    {!memberSetup&&<p className="form-note">取好名字，选择 Agent，就能开始。</p>}
-   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted} modelId={modelId}/>
+   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted||memberSetup?.presetId===processReviewPreset.id} modelId={modelId}/>
    {agent===BUILTIN&&<details className="advanced"><summary>更多设置<ChevronDown size={14}/></summary>
     <label>模型<select value={modelId} disabled={busy||presetSubmitted} onChange={event=>setModelId(event.target.value)}>
      {models.map(model=><option value={model.id} key={model.id}>{model.label}</option>)}

@@ -5,7 +5,7 @@ import {mkdirSync} from 'node:fs';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
-import {memberPresets} from '../src/protocol/member-presets.js';
+import {memberPresets,processReviewPreset} from '../src/protocol/member-presets.js';
 
 for(const preset of memberPresets) test(preset.id+' provisions one quiet member, preserves edits and recovers after a lost receipt',async()=>{
  const fixture=await realUpstreams();
@@ -32,6 +32,9 @@ for(const preset of memberPresets) test(preset.id+' provisions one quiet member,
   await assert.rejects(coordinator.createMember(input,{requestSource:'agent'}),/user_action_required/);
   await assert.rejects(coordinator.createMember({...input,setup:{...setup,workspace:'/tmp'}},user),/unknown_field/);
   await assert.rejects(coordinator.createMember({...input,setup:{...setup,presetId:'unsupported'}},user),/member_preset_unknown/);
+  if(preset.id===processReviewPreset.id){
+   await assert.rejects(coordinator.createMember({...input,modelId:'local-agent:codex'},user),/member_preset_builtin_required/);
+  }
   assert.equal(creates,0);
   await assert.rejects(coordinator.createMember(input,user),/operation_result_unknown/);
   assert.equal(creates,1);
@@ -44,7 +47,8 @@ for(const preset of memberPresets) test(preset.id+' provisions one quiet member,
   const agent=(await upstream.listBots()).agents.find((agent:any)=>agent.id===result.bot.id);
   assert.equal(agent.description,setup.description);
   assert.equal(agent.instructions,setup.instructions);
-  assert.deepEqual(agent.kteamProfile,{revision:1,participation:'mentions',workspace:'',followup:false});
+  assert.deepEqual(agent.kteamProfile,{revision:1,participation:'mentions',workspace:'',followup:false,
+   ...(preset.id===processReviewPreset.id?{toolScope:{version:1,files:{mode:'inherit',paths:[],write:false},terminal:'off',network:'inherit',mcp:{mode:'selected',servers:[]}}}:{})});
   assert.deepEqual((await upstream.messages(result.roomId,0,20)).messages,[]);
   assert.deepEqual(store.jobs(result.roomId),[]);
 
