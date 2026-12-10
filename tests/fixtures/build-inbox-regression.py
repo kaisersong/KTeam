@@ -189,17 +189,57 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
         def authorize(*args, **kwargs):
             self.assertEqual(routes.route(self.item)['answer'], request['answer'])
             return Mock(returncode=0, stdout=json.dumps(dict(
-                connection=dict(id='approved', botId='worker'), roomId='dm', paused=False,
+                connection=dict(id='approved', botId='worker', roomId='dm'), roomId='dm', paused=False,
                 requests=[dict(messageId='following', answered=False)])))
         with patch.object(build_primary, 'desktop_parent', return_value=True), \
                 patch.object(build_primary.subprocess, 'run', side_effect=authorize), \
                 patch.object(build_primary.time, 'sleep', side_effect=AssertionError('next request was ready')):
             for attempt in range(2):
                 self.assertEqual(build_primary.tool(self.directory, request),
-                                 dict(origin='following', body='下一条'))
+                                 dict(origin='following', body='下一条', roomId='dm'))
         self.assertIsNone(routes.claim('another-wait', lambda *_: True))
         routes.finish('new', 'only-receipt')
         self.assertEqual(routes.submit('new', request['answer']), 'only-receipt')
+
+    def test_joined_group_claims_in_the_desktop_and_replies_to_the_group_origin(self):
+        import build_primary
+        worker = self.primary_worker()
+        self.config.update(desktopKeyHash=hashlib.sha256(b'fixture').hexdigest(),
+                           desktopExecutable='desktop', kteam='kteam', connectionFile='fixture')
+        (self.directory / 'config.json').write_text(json.dumps(self.config))
+        worker.agent = Mock(return_value={'rooms': [
+            {'roomId': 'dm', 'kind': 'direct'},
+            {'roomId': 'room-group', 'kind': 'group'},
+            {'roomId': '../bad', 'kind': 'group'},
+        ]})
+        groups = worker.refresh_groups({})
+        self.assertEqual(list(groups), ['room-group'])
+        group = groups['room-group']
+        item = dict(self.item, messageId='group-origin')
+        page = dict(self.page, roomId='room-group', requests=[item], messages=[item])
+        group.agent = Mock(return_value=page)
+        group.open_session = Mock(side_effect=AssertionError('CLI fallback ran'))
+        worker.primary.route(self.item)
+        with patch.object(inbox.time, 'sleep'):
+            group.poll("0")
+        request = dict(action='wait', key='fixture', session='original', link='approved', invocation='group')
+
+        def authorize(command, **_):
+            room = command[command.index('--room') + 1]
+            requests = [] if room == 'dm' else [item]
+            return Mock(returncode=0, stdout=json.dumps(dict(page, roomId=room, requests=requests)))
+        with patch.object(build_primary, 'desktop_parent', return_value=True), \
+                patch.object(build_primary.subprocess, 'run', side_effect=authorize):
+            self.assertEqual(build_primary.tool(self.directory, request),
+                             dict(origin='group-origin', body=item['text'], roomId='room-group'))
+            reply = dict(request, action='reply', origin='group-origin', answer='群答复')
+            self.assertTrue(build_primary.tool(self.directory, reply)['accepted'])
+        group.agent = Mock(return_value={'ok': True, 'messageId': 'group-receipt'})
+        group.route_item(item)
+        self.assertEqual(group.agent.call_args.args[:5], ('reply', '--room', 'room-group', '--origin', 'group-origin'))
+        self.assertEqual(group.state['cursor'], 13)
+        self.assertEqual(worker.state['cursor'], 12)
+        self.assertIsNone(worker.primary.route(self.item)['receipt'])
 
     def test_late_desktop_loses_atomic_race_but_wins_next_message(self):
         routes = self.primary_worker().primary

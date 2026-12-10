@@ -55,8 +55,8 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    <button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button>
   </form>):connection.status==='connected'?<div className="connection-ready">
    <h3>{connection.name} · {connection.receiving?'最近有接收':'等待原会话接收'}</h3>
-   <p>{connection.receiving?'原会话近期已请求消息。':lingee?'请把继续接收指令粘贴到灵基原来的「开发（Build）」任务中发送。待回复的消息会保留在 KTeam。':'接入已确认。将继续接收指令发回原 Agent 会话，待回复的消息会保留在 KTeam。'}</p>
-   {!connection.receiving&&command('复制继续接收指令')}
+   <p>{connection.receiving?'原会话近期已请求消息。收件中断时可复制下方指令恢复。':lingee?'把继续接收指令发回灵基原来的「开发（Build）」任务。待回复的消息会保留在 KTeam。':'接入已确认。把继续接收指令发回原会话，待回复的消息会保留在 KTeam。'}</p>
+   {command('复制继续接收指令')}
    <button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button>
   </div>:['expired','revoked'].includes(connection.status)?<>
    <p className="form-note">{connection.status==='expired'?'邀请已过期，请重新生成接入指令。':'邀请已撤销，请重新生成接入指令。'}</p>
