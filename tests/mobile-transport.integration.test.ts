@@ -286,7 +286,7 @@ test("the actual phone transport pairs and retains revocation across reconnects"
       await once(alternative, "listening");
       alternative.on("connection", peer => gateway.accept(peer));
       const address = `ws://127.0.0.1:${(alternative.address() as { port: number }).port}/mobile/connect`;
-      const routed = new MobileConnection({ ...saved, lastEndpoint: url, endpoints: [url], relay: address });
+      const routed = new MobileConnection({ ...saved, lastEndpoint: url, endpoints: [url, address], relay: undefined });
       try {
         await routed.connect();
         assert.equal(opened.at(-1), url);
