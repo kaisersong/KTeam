@@ -9,6 +9,12 @@ export function mobileOverviewVersions(overview: MobileOverview) {
   }));
 }
 
+export const mobileReconnectLimit = 4;
+
+export function mobileReconnectDue(failures: number, retryAt: number, now: number) {
+  return failures < mobileReconnectLimit && now >= retryAt;
+}
+
 export function mobileRetryDelay(failures: number) {
   return Math.min(20_000, 1_000 * 2 ** Math.min(5, Math.max(0, failures - 1)));
 }

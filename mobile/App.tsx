@@ -137,6 +137,8 @@ import {
 import {
   mobileOverviewSections,
   mobileOverviewVersions,
+  mobileReconnectDue,
+  mobileReconnectLimit,
   mobileRetryDelay,
   mobileRecentMessages,
   reconcileMobileRoom,
@@ -160,6 +162,7 @@ import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-aut
 import {
   MobileWriteGate,
   MobileWriteRefused,
+  isMobileWrite,
   mobileActionDisabled,
   performMobileCall,
 } from "../src/protocol/mobile-write-entry";
@@ -580,6 +583,7 @@ function AppBody() {
   const historyDrag = useRef(false);
   const earlierBoundary = useRef<number | undefined>(undefined);
   const roomHistoryChecked = useRef(false);
+  const transcriptThrough = useRef(0);
   const [earlier, setEarlier] = useState<number>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
@@ -602,7 +606,7 @@ function AppBody() {
     overviewLoaded = useRef<Promise<void>>(Promise.resolve()),
     inboxRef = useRef<any>(undefined),
     active = useRef(AppState.currentState === "active" || AppState.currentState == null),
-    refreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
+    refreshing = useRef<{ transport: MobileConnection; generation: number; task: Promise<void> } | undefined>(undefined),
     overviewRefreshing = useRef<{ transport: MobileConnection; task: Promise<void> } | undefined>(undefined),
     nextSync = useRef(0),
     refreshRoster = useRef(true),
@@ -611,6 +615,8 @@ function AppBody() {
     lastOverviewCached = useRef(0),
     lastRoomCached = useRef(0),
     reconnectFailures = useRef(0),
+    reconnectAfter = useRef(0),
+    connectionCycle = useRef(0),
     suspendedReconnect = useRef(false),
     verifyConnection = useRef(false),
     legacyOverview = useRef(false),
@@ -679,7 +685,7 @@ function AppBody() {
       computerRef.current = locked;
       setComputer(locked);
       setAuthorityLock(true);
-      if (event.code === 4401 || event.code === 4403) setStatus("连接已失效");
+      if (event.code === 4403) setStatus("连接已失效");
       void saveComputer(locked);
       return;
     }
@@ -700,6 +706,12 @@ function AppBody() {
     async (method: string, input: any = {}, timeoutMs?: number) => {
       const transport = connection.current;
       if (!transport) throw Error("请先连接电脑");
+      if (!transport.isReady) {
+        if (isMobileWrite(method)) throw new MobileWriteRefused(false);
+        throw Error("电脑暂未连接");
+      }
+      const requestedGeneration = generation.current;
+      const requestedCycle = connectionCycle.current;
       let result: any;
       try {
         result = await performMobileCall({
@@ -738,6 +750,8 @@ function AppBody() {
         }
         if (
           connection.current === transport &&
+          (!["messages.page", "conversations.updates"].includes(method) ||
+            requestedGeneration === generation.current && requestedCycle === connectionCycle.current) &&
           [
             "team_scope_changed",
             "conversation_not_managed",
@@ -869,18 +883,21 @@ function AppBody() {
     const transport = connection.current;
     if (!transport || networkAvailable.current === false || !active.current || suspendedReconnect.current)
       return Promise.resolve();
+    if (!transport.isReady && !mobileReconnectDue(reconnectFailures.current, reconnectAfter.current, Date.now()))
+      return Promise.resolve();
     if (immediate) {
       nextSync.current = 0;
       refreshRoster.current = true;
     }
-    if (refreshing.current?.transport === transport) return refreshing.current.task;
+    const g = generation.current;
+    if (refreshing.current?.transport === transport && refreshing.current.generation === g) return refreshing.current.task;
     if (Date.now() < nextSync.current) return Promise.resolve();
     const c = transport.computer;
-    const g = generation.current;
     const r = roomRef.current;
+    const cycle = connectionCycle.current;
     const cacheToken = writeBarrier.current.token();
-    const sameScope = () => connection.current === transport && computerRef.current?.credentialId === c.credentialId &&
-      writeBarrier.current.accepts(cacheToken);
+    const sameScope = () => connection.current === transport && connectionCycle.current === cycle &&
+      computerRef.current?.credentialId === c.credentialId && writeBarrier.current.accepts(cacheToken);
     const current = () => sameScope() && generation.current === g && roomRef.current?.roomId === r?.roomId;
     const overviewReady = overviewLoaded.current;
     const roomReady = roomLoaded.current;
@@ -952,6 +969,44 @@ function AppBody() {
       if (!r) return;
       await roomReady;
       if (!current()) return;
+      const publishMessages = (messages: any[]) => {
+        if (messages === messagesRef.current) return;
+        followAfterLayout.current = followLatest.current;
+        messagesRef.current = messages;
+        setMessages(messages);
+      };
+      const cacheRoom = async (view: MobileRoomView) => {
+        await writeCache(c, "room-view:" + r.roomId, { ...view, messages: mobileRecentMessages(view.messages) }, current).catch(() => {});
+        if (current()) lastRoomCached.current = Date.now();
+      };
+      const syncTranscript = async () => {
+        const after = transcriptThrough.current || messagesRef.current.at(-1)?.roomSequence || 0;
+        const page = await call("messages.page", { roomId: r.roomId, ...(after ? { after } : { tail: true }) }, 8500);
+        if (!current()) return false;
+        if (!after) {
+          updateEarlier(mobileHistoryBefore(page));
+          if (!roomHistoryChecked.current && roomView.current.cursor) roomView.current = { ...roomView.current, cursor: undefined };
+        }
+        transcriptThrough.current = page.toSequence ?? after;
+        roomHistoryChecked.current = true;
+        setHistoryState("ready");
+        setCatchingUp(page.hasMoreAfter === true);
+        if (page.hasMoreAfter) nextSync.current = 0;
+        const messages = mergeMessages(messagesRef.current, page.messages);
+        if (messages !== messagesRef.current) {
+          const next = { ...roomView.current, messages };
+          roomView.current = next;
+          publishMessages(messages);
+          await cacheRoom(next);
+        }
+        return true;
+      };
+      // Open the transcript without waiting for shared state, jobs or task metadata.
+      const previewSequence = Number(r.lastMessage?.roomSequence ?? 0);
+      const latestSequence = Number(messagesRef.current.at(-1)?.roomSequence ?? 0);
+      const readTranscript = (!roomHistoryChecked.current || previewSequence > latestSequence) &&
+        await syncTranscript().catch(() => false);
+      if (!current()) return;
       const previous = roomView.current;
       const recent = previous.messages.slice(-100);
       const cursor = mobileRoomReadCursor(previous, roomHistoryChecked.current);
@@ -965,23 +1020,15 @@ function AppBody() {
           ...(dailyCardIds.length ? { dailyCardIds } : {}),
         }, 12000);
       } catch (error) {
-        if (!current() || !transport.isReady || messagesRef.current.length || roomHistoryChecked.current) throw error;
-        // An unavailable work projection must not block access to the chat transcript.
-        const page = await call("messages.page", { roomId: r.roomId, tail: true }, 8500);
-        if (!current()) return;
-        roomHistoryChecked.current = true;
-        updateEarlier(mobileHistoryBefore(page));
-        const next = { ...previous, cursor: undefined, messages: page.messages };
-        roomView.current = next;
-        messagesRef.current = next.messages;
-        setMessages(next.messages);
-        setHistoryState("ready");
-        setStaleWork(true);
-        await writeCache(c, "room-view:" + r.roomId, { ...next, messages: mobileRecentMessages(next.messages) }, current).catch(() => {});
+        if (!current() || !transport.isReady) throw error;
+        if (!readTranscript && !await syncTranscript().catch(() => false)) throw error;
+        if (current()) setStaleWork(true);
         return;
       }
       if (!current()) return;
       if (v.reset || !roomHistoryChecked.current && !previous.messages.length) updateEarlier(mobileHistoryBefore(v.messages));
+      const observed = v.messages.toSequence ?? 0;
+      transcriptThrough.current = v.reset ? observed : Math.max(transcriptThrough.current, observed);
       roomHistoryChecked.current = true;
       setHistoryState("ready");
       setStaleWork(v.errors?.some((section: { section: string }) => section.section === "work") === true);
@@ -989,23 +1036,18 @@ function AppBody() {
       if (v.messages?.hasMoreAfter) nextSync.current = 0;
       const next = reconcileMobileRoom({ ...previous, messages: messagesRef.current }, v);
       roomView.current = next;
-      if (next.messages !== messagesRef.current) {
-        followAfterLayout.current = followLatest.current;
-        messagesRef.current = next.messages;
-        setMessages(next.messages);
-      }
+      publishMessages(next.messages);
       if (next.work !== previous.work) setWork(next.work);
       if (next.members !== previous.members) setRoomMembers(next.members ?? []);
       const sinceCached = Date.now() - lastRoomCached.current;
       if (v.reset || next.messages !== previous.messages || next.work !== previous.work || next.members !== previous.members ||
           next.cursor !== previous.cursor && sinceCached >= 120000 || sinceCached >= 1800000) {
-        await writeCache(c, "room-view:" + r.roomId, { ...next, messages: mobileRecentMessages(next.messages) }, current).catch(() => {});
-        if (current()) lastRoomCached.current = Date.now();
+        await cacheRoom(next);
       }
     };
     const task = (async () => {
       try {
-        if (!transport.isReady) setConnecting(reconnectFailures.current === 0);
+        if (!transport.isReady) setConnecting(true);
         await transport.connect();
         if (verifyConnection.current) {
           verifyConnection.current = false;
@@ -1014,6 +1056,7 @@ function AppBody() {
         if (!current()) return;
         const recovered = reconnectFailures.current > 0;
         reconnectFailures.current = 0;
+        reconnectAfter.current = 0;
         setConnecting(false);
         setOffline(false);
         setStatus("已连接");
@@ -1060,21 +1103,26 @@ function AppBody() {
       } catch (error) {
         if (!current()) return;
         const code = errorText(error);
-        suspendedReconnect.current = ["mobile_auth_required", "mobile_device_revoked", "mobile_host_key_changed"].includes(code);
-        nextSync.current = Date.now() + mobileRetryDelay(++reconnectFailures.current);
+        suspendedReconnect.current = ["mobile_auth_required", "mobile_device_revoked", "mobile_host_key_changed", "mobile_authority_unproven", "电脑身份不一致"].includes(code);
+        const failures = ++reconnectFailures.current;
+        reconnectAfter.current = Date.now() + mobileRetryDelay(failures);
         setConnecting(false);
         setOffline(!transport.isReady);
-        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : "离线 · 显示已同步内容");
+        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : failures >= mobileReconnectLimit
+          ? "自动重连未成功 · 显示已同步内容"
+          : "正在自动重连 · 显示已同步内容");
       }
     })().finally(() => {
       if (refreshing.current?.task === task) refreshing.current = undefined;
     });
-    refreshing.current = { transport, task };
+    refreshing.current = { transport, generation: g, task };
     return task;
   }, [call, updateInbox, updateEarlier]);
   const reconnect = () => {
     if (networkAvailable.current === false) return;
     setError("");
+    reconnectFailures.current = 0;
+    reconnectAfter.current = 0;
     verifyConnection.current = true;
     void refresh();
   };
@@ -1111,6 +1159,7 @@ function AppBody() {
     refreshRoster.current = true;
     lastOverviewCached.current = 0;
     reconnectFailures.current = 0;
+    reconnectAfter.current = 0;
     suspendedReconnect.current = false;
     legacyOverview.current = false;
     verifyConnection.current = false;
@@ -1151,10 +1200,16 @@ function AppBody() {
       (event) => {
         if (connection.current === transport) applyAuthority(event);
       },
-      () => {
+      (code) => {
         if (connection.current !== transport) return;
+        connectionCycle.current++;
+        refreshing.current = undefined;
+        overviewRefreshing.current = undefined;
+        refreshRoster.current = true;
+        if (code === "mobile_device_revoked" || code === "mobile_auth_required") suspendedReconnect.current = true;
         setOffline(true);
-        setStatus("离线 · 显示已同步内容");
+        setConnecting(false);
+        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : "正在自动重连 · 显示已同步内容");
         nextSync.current = 0;
         verifyConnection.current = false;
       },
@@ -1197,6 +1252,8 @@ function AppBody() {
         return;
       }
       if (previous && previous !== signature) {
+        reconnectFailures.current = 0;
+        reconnectAfter.current = 0;
         verifyConnection.current = true;
         void refresh();
       }
@@ -1211,7 +1268,16 @@ function AppBody() {
   }, [computer?.credentialId, computer?.secret, refresh]);
   useEffect(() => {
     const id = setInterval(() => void refresh(false), 500);
-    return () => clearInterval(id);
+    const heartbeat = setInterval(() => {
+      const transport = connection.current;
+      if (active.current && networkAvailable.current !== false && transport?.isReady) {
+        void transport.checkAlive(15000).catch(() => {});
+      }
+    }, 5000);
+    return () => {
+      clearInterval(id);
+      clearInterval(heartbeat);
+    };
   }, [refresh]);
   useEffect(() => {
     const g = ++generation.current;
@@ -1223,6 +1289,7 @@ function AppBody() {
     olderError.current = false;
     historyDrag.current = false;
     roomHistoryChecked.current = false;
+    transcriptThrough.current = 0;
     updateEarlier(undefined);
     setLoadingEarlier(false);
     setEarlierFailed(false);
@@ -1751,6 +1818,7 @@ function AppBody() {
     } catch (e) {
       setSendFeedback(current => current === feedback ? undefined : current);
       if (!currentComputer()) return;
+      if (e instanceof MobileWriteRefused && !e.sent) await clearPending(computer, operationId).catch(() => {});
       if (errorText(e) === "upstream_rejected") setError("发送操作未完成，草稿已保留。请先查看会话中是否已有这条消息。");
       else tell(e);
       await getPending(computer);
@@ -1926,18 +1994,16 @@ function AppBody() {
     }
   };
   const markSeen = useRef(({ viewableItems }: any) => {
-    if (!active.current || !roomRef.current || !connection.current) return;
+    if (!active.current || !roomRef.current || !connection.current?.isReady) return;
     const sequences = viewableItems
       .map((v: any) => v.item.roomSequence)
       .filter(Number.isSafeInteger);
     if (sequences.length)
-      void connection.current
-        .call("messages.seen", {
-          operationId: uid(),
-          roomId: roomRef.current.roomId,
-          sequences,
-        })
-        .catch(() => {});
+      void call("messages.seen", {
+        operationId: uid(),
+        roomId: roomRef.current.roomId,
+        sequences,
+      }).catch(() => {});
   }).current;
   const button = (
     label: string,
@@ -2237,7 +2303,7 @@ function AppBody() {
           {button("返回待办",returnToAttention)}
         </View>
       )}
-      {(error || (computer && offline && !connecting)) && !pairing && (
+      {(error || (computer && offline)) && !pairing && (
         <View
           style={[
             s.connectionNotice,
@@ -2250,13 +2316,11 @@ function AppBody() {
           ]}
         >
           <Text style={[s.caption, { color: colors.text, flex: 1 }]} accessibilityLiveRegion="polite">
-            {error || status}
+            {error && computer && offline ? `${error}\n${status}` : error || status}
           </Text>
-          {error ? (tab === "我" && pairRetry
-            ? button("重试连接", () => void pair(pairRetry))
-            : button("关闭", () => setError(""))) :
-            suspendedReconnect.current ? button("重新配对", () => void startScan()) :
-              networkAvailable.current !== false && button("重试", reconnect)}
+          {suspendedReconnect.current ? button("重新配对", () => void startScan()) :
+            !connecting && networkAvailable.current !== false && reconnectFailures.current >= mobileReconnectLimit ? button("重新连接", reconnect) :
+              error && (tab === "我" && pairRetry ? button("重试连接", () => void pair(pairRetry)) : button("关闭", () => setError("")))}
         </View>
       )}
       {tab === "会话" && !room && (
@@ -2285,11 +2349,11 @@ function AppBody() {
                 disabled={offline || writesLocked}
                 onPress={() => setToolPanel({ kind: "member" })}
                 style={[s.iconControl, s.createMember, {
-                  backgroundColor: colors.green,
+                  backgroundColor: colors.user,
                   opacity: offline || writesLocked ? 0.45 : 1,
                 }]}
               >
-                <Plus size={25} strokeWidth={2.4} color={colors.bg} />
+                <Plus size={25} strokeWidth={2.4} color={colors.green} />
               </Pressable>
             </View>
           )}
