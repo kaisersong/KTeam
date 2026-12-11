@@ -9,7 +9,7 @@ import { ArtifactDiff } from "./src/artifact-diff";
 import { MobileStatusBoard } from "./src/status-board";
 import { PublishedBrief } from "./src/published-brief";
 import { PeerExchangesPanel } from "./src/peer-exchanges";
-import { MobileAvatar } from "./src/avatar";
+import { MobileAvatar, MobileGroupPortrait } from "./src/avatar";
 import { MobileGroupActivity } from "./src/group-activity";
 import { attentionMessageExcerpt } from "../src/protocol/assistant-daily-card";
 import { readMobileAsset } from "./src/offline-asset";
@@ -135,6 +135,7 @@ import {
   visibleRooms,
 } from "../src/protocol/mobile-message-cache";
 import {
+  mobileGroupMemberIds,
   mobileOverviewSections,
   mobileOverviewVersions,
   mobileReconnectDue,
@@ -167,6 +168,7 @@ import {
   performMobileCall,
 } from "../src/protocol/mobile-write-entry";
 const uid = () => Crypto.randomUUID().replace(/-/g, "");
+type GroupPortraits = Record<string, { ids?: string[]; revision?: number; checkedAt: number }>;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const names: Record<string, string> = {
   model_authentication_failed:
@@ -489,6 +491,7 @@ function AppBody() {
     [preview, setPreview] = useState<any>(),
     [latest, setLatest] = useState(true),
     [permission, requestPermission] = useCameraPermissions();
+  const [groupPortraits, setGroupPortraits] = useState<GroupPortraits>({});
   const members = useMemo(() => roomMembers.flatMap((member: any) => {
     if (member.status !== "active" || member.subject?.kind !== "agent") return [];
     const botId = member.subject.logicalAgentId;
@@ -603,6 +606,7 @@ function AppBody() {
     roomView = useRef<MobileRoomView>({ messages: [] }),
     roomLoaded = useRef<Promise<void>>(Promise.resolve()),
     overview = useRef<MobileOverview>({}),
+    groupRosters = useRef<GroupPortraits>({}),
     overviewLoaded = useRef<Promise<void>>(Promise.resolve()),
     inboxRef = useRef<any>(undefined),
     active = useRef(AppState.currentState === "active" || AppState.currentState == null),
@@ -729,7 +733,7 @@ function AppBody() {
       } catch (e) {
         const code = errorText(e);
         if (connection.current === transport && typeof input.roomId === "string" &&
-          ["artifacts.list", "artifacts.preview", "attachments.preview"].includes(method) &&
+          ["artifacts.list", "artifacts.preview", "attachments.preview", "group.members"].includes(method) &&
           ["team_scope_changed", "conversation_not_managed", "room_not_found", "room_member_required"].includes(code)) {
           const roomId = input.roomId;
           const remaining = (rows: any[]) => rows.filter(row => row.roomId !== roomId);
@@ -881,7 +885,7 @@ function AppBody() {
   };
   const refresh = useCallback((immediate = true) => {
     const transport = connection.current;
-    if (!transport || networkAvailable.current === false || !active.current || suspendedReconnect.current)
+    if (!transport || !active.current || suspendedReconnect.current || !transport.isReady && networkAvailable.current === false)
       return Promise.resolve();
     if (!transport.isReady && !mobileReconnectDue(reconnectFailures.current, reconnectAfter.current, Date.now()))
       return Promise.resolve();
@@ -964,6 +968,28 @@ function AppBody() {
         await writeCache(c, "overview", overview.current, sameScope).catch(() => {});
         if (sameScope()) lastOverviewCached.current = Date.now();
       }
+      if (!sameScope() || !sections.includes("rooms")) return;
+      const previous = groupRosters.current;
+      const pinned = (overview.current.rooms?.value ?? []).filter((row: any) => row.kind === "group" && row.pinnedAt);
+      const next: GroupPortraits = Object.fromEntries(pinned.flatMap((row: any) => {
+        const entry = previous[row.roomId];
+        return entry ? [[row.roomId, entry]] : [];
+      }));
+      const now = Date.now();
+      const due = pinned.filter((row: any) => !Array.isArray(row.memberAgentIds) &&
+        (next[row.roomId]?.revision !== row.revision || now - (next[row.roomId]?.checkedAt ?? 0) >= 60000))
+        .sort((a: any, b: any) => (next[a.roomId]?.checkedAt ?? 0) - (next[b.roomId]?.checkedAt ?? 0));
+      await Promise.all(due.slice(0, 2).map(async (row: any) => {
+        const result = await call("group.members", { roomId: row.roomId }, 5000).catch(() => undefined);
+        if (!sameScope()) return;
+        next[row.roomId] = result ? { ids: mobileGroupMemberIds(result.members), revision: row.revision, checkedAt: now } :
+          { ...next[row.roomId], revision: row.revision, checkedAt: now - 45000 };
+      }));
+      if (!sameScope()) return;
+      if (!due.length && Object.keys(previous).length === Object.keys(next).length) return;
+      groupRosters.current = next;
+      setGroupPortraits(next);
+      await writeCache(c, "group-rosters", next, sameScope).catch(() => {});
     };
     const syncRoom = async () => {
       if (!r) return;
@@ -1073,10 +1099,7 @@ function AppBody() {
             lastOverviewRead.current = now;
           }
           lastInboxRead.current = now;
-          const queued = syncOverview(rosterDue ? mobileOverviewSections : ["inbox"]).catch(async error => {
-            if (sameScope() && errorText(error) === "请求超时，操作结果待核对")
-              await transport.checkAlive().catch(() => {});
-          }).finally(() => {
+          const queued = syncOverview(rosterDue ? mobileOverviewSections : ["inbox"]).catch(() => {}).finally(() => {
             if (overviewRefreshing.current?.task === queued) overviewRefreshing.current = undefined;
           });
           overviewRefreshing.current = { transport, task: queued };
@@ -1091,8 +1114,7 @@ function AppBody() {
         catch (error) {
           if (!current()) return;
           if (errorText(error) === "请求超时，操作结果待核对") {
-            await transport.checkAlive(0);
-            if (current()) nextSync.current = Date.now() + 3000;
+            nextSync.current = Date.now() + 3000;
           }
           if (!transport.isReady) throw error;
           if (current()) {
@@ -1153,6 +1175,8 @@ function AppBody() {
     filesRequest.current++;
     roomView.current = { messages: [] };
     overview.current = {};
+    groupRosters.current = {};
+    setGroupPortraits({});
     inboxRef.current = undefined;
     lastOverviewRead.current = 0;
     lastInboxRead.current = 0;
@@ -1209,7 +1233,8 @@ function AppBody() {
         if (code === "mobile_device_revoked" || code === "mobile_auth_required") suspendedReconnect.current = true;
         setOffline(true);
         setConnecting(false);
-        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : "正在自动重连 · 显示已同步内容");
+        setStatus(suspendedReconnect.current ? "连接已失效，请重新配对" : networkAvailable.current === false ?
+          "手机当前未联网" : "正在自动重连 · 显示已同步内容");
         nextSync.current = 0;
         verifyConnection.current = false;
       },
@@ -1219,10 +1244,14 @@ function AppBody() {
     const current = () => connection.current === transport && computerRef.current?.credentialId === computer.credentialId;
     const canHydrate = () => current() && writeBarrier.current.accepts(cacheToken);
     overviewLoaded.current = (async () => {
-      const cached = await readCache(computer, "overview");
+      const [cached, portraits] = await Promise.all([
+        readCache(computer, "overview"), readCache(computer, "group-rosters").catch(() => undefined),
+      ]);
       const [rooms, bots] = cached ? [undefined, undefined] :
         await Promise.all([readCache(computer, "rooms"), readCache(computer, "bots")]);
       if (!canHydrate()) return;
+      groupRosters.current = portraits ?? {};
+      setGroupPortraits(groupRosters.current);
       overview.current = cached ?? {
         ...(rooms ? { rooms: { value: rooms } } : {}),
         ...(bots ? { bots: { value: bots } } : {}),
@@ -1245,10 +1274,11 @@ function AppBody() {
       networkSignature.current = signature;
       networkAvailable.current = state.isConnected;
       if (!state.isConnected) {
-        if (previous !== signature) transport.disconnect();
-        setConnecting(false);
-        setOffline(true);
-        setStatus("手机当前未联网");
+        if (!transport.isReady) {
+          setConnecting(false);
+          setOffline(true);
+          setStatus("手机当前未联网");
+        }
         return;
       }
       if (previous && previous !== signature) {
@@ -1270,7 +1300,7 @@ function AppBody() {
     const id = setInterval(() => void refresh(false), 500);
     const heartbeat = setInterval(() => {
       const transport = connection.current;
-      if (active.current && networkAvailable.current !== false && transport?.isReady) {
+      if (active.current && transport?.isReady) {
         void transport.checkAlive(15000).catch(() => {});
       }
     }, 5000);
@@ -2122,12 +2152,10 @@ function AppBody() {
       { text: "取消", style: "cancel" },
     ]);
   };
+  const roomMemberIds = (target: any): string[] => target.memberAgentIds ?? groupPortraits[target.roomId]?.ids ?? [];
   const roomAvatar = (target: any) => (
-    target.kind === "group" && Array.isArray(target.memberAgentIds) && target.memberAgentIds.length > 1
-      ? <View style={s.groupRoomAvatar}>{target.memberAgentIds.slice(0, 4).map((id: string) => {
-          const member = bots.find(bot => bot.id === id);
-          return <MobileAvatar key={id} {...member} id={id} name={member?.name ?? "群成员"} size={20} />;
-        })}</View>
+    target.kind === "group"
+      ? <MobileGroupPortrait ids={roomMemberIds(target)} bots={bots} color={colors.muted} />
       : <MobileAvatar {...bots.find(bot => bot.id === (target.botId ?? target.memberAgentIds?.[0]))}
           id={target.botId ?? target.memberAgentIds?.[0] ?? target.roomId}
           name={roomTitle(target)} isAssistant={target.kind === "assistant"} />
@@ -2163,12 +2191,12 @@ function AppBody() {
   const assistantOpen = room?.kind === "assistant";
   const groupMembers = useMemo(() => {
     if (room?.kind !== "group") return [];
-    const ids: string[] = members.length ? members.map(member => member.botId) : room.memberAgentIds ?? [];
+    const ids: string[] = members.length ? members.map(member => member.botId) : room.memberAgentIds ?? groupPortraits[room.roomId]?.ids ?? [];
     return [...new Set(ids)].map(id => {
       const bot = bots.find(candidate => candidate.id === id);
       return { ...bot, id, name: bot?.name?.replace(/ · KTeam .+$/, "") ?? "群成员" };
     });
-  }, [bots, members, room]);
+  }, [bots, groupPortraits, members, room]);
   const liveWork = !offline && !staleWork && historyState === "ready";
   const liveMotion = foreground && motionAllowed && liveWork;
   const availableHistory = earlier !== undefined && !offline;
@@ -2481,7 +2509,8 @@ function AppBody() {
                       <View key={r.roomId} style={[s.pinnedCell, { width: width >= 700 ? "20%" : "33.333%" }]}>
                         <View style={[s.pinnedCard, { backgroundColor: colors.panel }]}>
                           <Pressable accessibilityRole="button" accessibilityLabel={roomTitle(r)}
-                            accessibilityHint={r.unread ? "置顶，未读" : "置顶"}
+                            accessibilityHint={["置顶", r.unread && "未读", r.kind === "group" && roomMemberIds(r).length > 0 &&
+                              `${roomMemberIds(r).length} 位 Bot`].filter(Boolean).join("，")}
                             onPress={() => openRoom(r)} onLongPress={() => organizeRoom(r)} style={s.pinnedTarget}>
                             {roomAvatar(r)}
                             <Text numberOfLines={2} style={[s.caption, { color: colors.text, textAlign: "center" }]}>{roomTitle(r)}</Text>
@@ -3918,7 +3947,6 @@ const s = StyleSheet.create({
     paddingRight: 5,
   },
   roomDirectory: { flex: 1, width: "100%", maxWidth: 900, alignSelf: "center" },
-  groupRoomAvatar: { width: 40, flexDirection: "row", flexWrap: "wrap", flexShrink: 0 },
   headerTitle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   roomTarget: { flex: 1, minHeight: 68, paddingVertical: 10, paddingLeft: 14, flexDirection: "row", gap: 12, alignItems: "center" },
   pinnedSection: { gap: 7, marginBottom: 9 },

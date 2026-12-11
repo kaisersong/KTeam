@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { Animated, Easing, View, StyleSheet } from "react-native";
-import { UserRound } from "lucide-react-native";
+import { UserRound, UsersRound } from "lucide-react-native";
 import { SvgXml } from "react-native-svg";
 import { botAngle, botFamily, type BotAngle, type BotAppearanceIdentity, type BotFamily } from "../../src/bot-appearance";
 import { activityCues, type ActivityCue } from "../../src/protocol/group-activity";
@@ -117,6 +117,30 @@ export const MobileAvatar = memo(function MobileAvatar({ name, id, description, 
   );
 });
 
+export function MobileGroupPortrait({ ids, bots, color }: {
+  ids: readonly string[];
+  bots: Array<BotAppearanceIdentity & { id: string }>;
+  color: string;
+}) {
+  const portrait = ids.slice(0, 4);
+  return (
+    <View style={styles.portrait} accessible accessibilityRole="image" accessibilityLabel="群成员头像">
+      {!portrait.length ? <UsersRound size={24} color={color} /> :
+        [portrait.slice(0, 2), portrait.slice(2)].filter(row => row.length).map(row => (
+          <View key={row[0]} style={styles.portraitRow}>
+            {row.map(id => {
+              const bot = bots.find(member => member.id === id);
+              return <MobileAvatar key={id} {...bot} id={id} name={bot?.name ?? "群成员"}
+                size={portrait.length === 1 ? 38 : 20} />;
+            })}
+          </View>
+        ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   avatar: { borderRadius: 100, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  portrait: { width: 42, height: 40, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  portraitRow: { flexDirection: "row", justifyContent: "center", gap: 2 },
 });

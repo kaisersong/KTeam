@@ -71,7 +71,7 @@ export function MobileGroupActivity({ roomId, members, messages, work, online, f
 
 const styles = StyleSheet.create({
   scroll: { flexGrow: 0, flexShrink: 0 },
-  rail: { alignItems: "center", gap: 5, paddingHorizontal: 16, paddingBottom: 8 },
+  rail: { flexGrow: 1, justifyContent: "center", alignItems: "center", gap: 5, paddingHorizontal: 16, paddingBottom: 8 },
   actor: { width: 59, gap: 2, alignItems: "center" },
   cue: { position: "absolute", top: 0, right: 2, fontSize: 12 },
   name: { fontSize: 11, maxWidth: "100%" },

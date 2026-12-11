@@ -256,7 +256,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const header=typeof req.headers.authorization==='string'?req.headers.authorization:'',match=/^Agent (invite-[a-f0-9]{32})\.([a-f0-9]{64})$/.exec(header);if(!match)throw new KTeamError('agent_authentication_required',401);const credential:AgentCredential={id:match[1]!,token:match[2]!};
         if(route==='session'&&req.method==='GET')return send(res,200,{ok:true,connection:links.session(credential)});
         if(route==='rooms'&&req.method==='GET')return send(res,200,await links.rooms(credential));
-        if(route==='messages'&&req.method==='GET')return send(res,200,await links.listen(credential,{roomId:incomingUrl.searchParams.get('roomId')??'',after:page(incomingUrl.searchParams.get('after'),0,Number.MAX_SAFE_INTEGER),wait:page(incomingUrl.searchParams.get('wait'),0,10)}));
+        if(route==='messages'&&req.method==='GET'){
+          const options={roomId:incomingUrl.searchParams.get('roomId')??'',after:page(incomingUrl.searchParams.get('after'),0,Number.MAX_SAFE_INTEGER),wait:page(incomingUrl.searchParams.get('wait'),0,10)};
+          return send(res,200,incomingUrl.searchParams.get('view')==='readiness'?await links.readiness(credential,options):await links.listen(credential,options));
+        }
         if(route==='reply'&&req.method==='POST')return send(res,201,await links.reply(credential,await body(req)));
         if(route==='disconnect'&&req.method==='POST'){links.session(credential);return send(res,200,{ok:true,connection:await links.revoke(credential.id)});}
         throw new KTeamError('agent_operation_forbidden',403);

@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {LINGEE_SESSION_AGENT,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
+import {LINGEE_SESSION_AGENT,WORKBUDDY_SESSION_AGENT,workBuddyWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
 type Call=(route:string,value?:unknown)=>Promise<any>;
 const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32768)throw Error('invalid_input');return value;};
@@ -18,13 +18,15 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  const invitation=(result:any)=>{
   const {connection,dataRoot}=result;
   const lingee=connection.driver===LINGEE_SESSION_AGENT;
+  const workBuddy=connection.driver===WORKBUDDY_SESSION_AGENT;
+  const waitTool=workBuddy?workBuddyWaitInstruction:'如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。';
   const common=['--root',dataRoot,'--invite',connection.id];
   const renewAfter=sessionAgentRenewAfter(connection.driver);
   const renewArgs=renewAfter?['--renew-after',String(renewAfter)]:[];
   const wait=commandLine(['wait-next','--connection','CONNECTION_FILE','--scope','joined',...renewArgs]);
   const renewal=renewAfter?`回传时给 reply-and-wait 加 --renew-after ${renewAfter}。收到 renew_wait 时只重新运行上面的等待命令，继续接收。`:'';
   const receive='将下方命令的 CONNECTION_FILE 换成返回的 connectionFile。它会等待 KTeam 确认，再接收单聊和已加入群的消息。\n\n'
-   +wait+'\n\n读取 skillFile。如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。收到 message_ready 后，按事件的 roomId 和 after 用 listen --room ROOM_ID --after AFTER --wait 0 读取消息，处理后用 reply-and-wait --scope joined 回传并继续收件。'+renewal+'如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
+   +wait+'\n\n读取 skillFile。'+waitTool+'收到 message_ready 后，按事件的 roomId 和 after 用 listen --room ROOM_ID --after AFTER --wait 0 读取消息。仅处理匹配 origin 的未回复请求，处理后用 reply-and-wait --room ROOM_ID --origin ORIGIN --scope joined 回传并继续收件。'+renewal+'如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
   const instructionFor=(prompt:string)=>lingee?'lingee-cli run --runtime local --interactive -- '+shellQuote(prompt):prompt;
   if(connection.status==='connected'&&connection.candidate?.clientId){
    const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);

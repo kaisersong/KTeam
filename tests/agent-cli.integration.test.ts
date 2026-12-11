@@ -32,6 +32,7 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  assert.doesNotMatch(initialPrompt,/await-approval/);
  assert.equal(initialPrompt.includes("'--renew-after' '480'"),driver==='qwen-work');
  assert.equal(initialPrompt.includes("'--renew-after' '120'"),driver===LINGEE_SESSION_AGENT);
+ assert.equal(initialPrompt.includes('run_in_background: true'),driver==='workbuddy');
  const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
  const resume=['resume','--root',root,'--invite',invite.connection.id,'--client-id',result.connection.candidate.clientId];
  const premature=await command(root,resume);
@@ -105,6 +106,13 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
   assert.equal(groupHistory.messages.filter((m:any)=>m.replyToMessageId===pending.messageId).length,1);
  }
  if(driver==='workbuddy'){
+  assert.match(result.instruction,/TaskOutput/);
+  assert.match(recovery.instruction,/run_in_background: true/);
+  const joined=['--connection',connection,'--scope','joined'];
+  const competing=await Promise.all([1,2].map(()=>command(root,['wait-next',...joined,'--renew-after','2'])));
+  assert.deepEqual(competing.map(result=>JSON.parse(result.stdout).status).sort(),['renew_wait','waiting_elsewhere']);
+  const rearmed=await command(root,['wait-next',...joined,'--renew-after','1']);
+  assert.equal(JSON.parse(rearmed.stdout).status,'renew_wait');
   const args=['--connection',connection,'--room',roomId,'--after','3'];
   const next=command(root,['wait-next',...args]);
   // Let the first ten-second long poll expire before publishing the request.
