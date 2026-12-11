@@ -9,6 +9,17 @@ export function mobileOverviewVersions(overview: MobileOverview) {
   }));
 }
 
+export function mobileGroupMemberIds(members: Array<{ status?: string; subject?: { kind?: string; logicalAgentId?: string } }>) {
+  return [...new Set(members.flatMap(({ status, subject }) =>
+    (!status || status === "active") && subject?.kind === "agent" && subject.logicalAgentId ? [subject.logicalAgentId] : []))];
+}
+
+export const mobileReconnectLimit = 4;
+
+export function mobileReconnectDue(failures: number, retryAt: number, now: number) {
+  return failures < mobileReconnectLimit && now >= retryAt;
+}
+
 export function mobileRetryDelay(failures: number) {
   return Math.min(20_000, 1_000 * 2 ** Math.min(5, Math.max(0, failures - 1)));
 }

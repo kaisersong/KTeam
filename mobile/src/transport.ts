@@ -114,6 +114,10 @@ export class MobileConnection {
   private cancelOpen?: () => void;
   get isReady() { return this.ready && !this.closed; }
   private lastReceivedAt = 0;
+  private receivedFrames = 0;
+  private missedProbes = 0;
+  private connectedRoute?: string;
+  private interruptedRoute?: { address: string; retryAfter: number };
   private routeGeneration = 0;
   private authorityError?: Error;
   private connecting?: Promise<void>;
@@ -132,7 +136,7 @@ export class MobileConnection {
       epoch?: number;
       seq?: number;
     }) => void,
-    private onDisconnect?: () => void,
+    private onDisconnect?: (code?: string) => void,
   ) {
     this.discovery = new Zeroconf();
     this.discovery.on("resolved", (s: any) => {
@@ -174,7 +178,12 @@ export class MobileConnection {
     while (Date.now() < deadline) {
       if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
       const plan = mobileConnectPlan(this.computer, this.discovered);
-      const address = mobileDialOrder(plan, this.preferRelay).find(value => !attempted.has(value));
+      const remainingRoutes = mobileDialOrder(plan, this.preferRelay).filter(value => !attempted.has(value));
+      const recentlyInterrupted = this.interruptedRoute && Date.now() < this.interruptedRoute.retryAfter ? this.interruptedRoute.address : undefined;
+      const preferred = remainingRoutes[0];
+      const otherRoute = plan.relay !== preferred && plan.relay && remainingRoutes.includes(plan.relay) ? plan.relay : remainingRoutes[1];
+      // Give the other route one chance, then retain the interrupted route as a fallback.
+      const address = !attempted.size && preferred === recentlyInterrupted ? otherRoute ?? preferred : preferred;
       if (!address) {
         if (!pairing || retrying) break;
         // The first scan may prompt for local-network access while iOS is opening a socket.
@@ -201,7 +210,7 @@ export class MobileConnection {
         if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
         this.dropSocket();
         if (this.authorityError) throw this.authorityError;
-        if (e instanceof Error && e.message === "mobile_host_key_changed") {
+        if (e instanceof Error && ["mobile_host_key_changed", "mobile_authority_unproven", "电脑身份不一致"].includes(e.message)) {
           this.authorityError = e;
           throw e;
         }
@@ -270,21 +279,22 @@ export class MobileConnection {
       socket.onclose = (event) => {
         clearTimeout(timer);
         if (this.socket !== socket || this.closed) return;
-        const authFailure = event.code === 4401 && event.reason !== "authentication timeout";
+        const rejectedInvite = !ready && this.computer.credentialId.startsWith("invite-") &&
+          event.code === 4401 && event.reason !== "authentication timeout";
         const code =
           event.code === 4403
             ? "mobile_device_revoked"
-            : authFailure
-              ? "mobile_auth_required"
-              : "连接中断，操作结果待核对";
-        // Revocation is terminal for this identity, even with no request in flight.
-        // A later route failure must never hide the authority decision as offline.
-        if (authFailure || event.code === 4403)
-          this.authorityError = Error(code);
-        if (!ready) reject(Error(code));
-        if (ready || this.authorityError) this.onAuthority?.({ type: "close", code: event.code });
+            : rejectedInvite ? "mobile_auth_required" : "连接中断，操作结果待核对";
+        // An invalid invitation or a revoked device must stop. A generic close
+        // on a paired device is a transport failure and can be retried.
+        if (rejectedInvite || event.code === 4403) this.authorityError = Error(code);
+        if (ready) {
+          this.disconnect(Error(code), event.code);
+          return;
+        }
+        reject(Error(code));
+        if (this.authorityError) this.onAuthority?.({ type: "close", code: event.code });
         this.dropSocket(Error(code));
-        if (ready) this.onDisconnect?.();
       };
       socket.onmessage = (event) => {
         if (this.socket !== socket || this.closed) return;
@@ -302,6 +312,8 @@ export class MobileConnection {
           const value = this.frames.receive(message.packet);
           if (!value) return;
           this.lastReceivedAt = Date.now();
+          this.receivedFrames++;
+          this.missedProbes = 0;
           if (value.type === "device-revoked") {
             this.onAuthority?.({
               type: "revoke",
@@ -356,6 +368,7 @@ export class MobileConnection {
             clearTimeout(timer);
             ready = true;
             this.ready = true;
+            this.connectedRoute = address;
             this.cancelOpen = undefined;
             resolve();
             return;
@@ -380,8 +393,15 @@ export class MobileConnection {
     if (!this.isReady || Date.now() - this.lastReceivedAt < maxIdleMs) return;
     if (this.probing) return this.probing;
     const socket = this.socket;
+    const received = this.receivedFrames;
     const task = this.call("hello", {}, 4500).then(() => {}, error => {
-      if (this.socket === socket) this.disconnect();
+      if (this.socket !== socket || !(error instanceof Error)) return;
+      if (["mobile_auth_required", "mobile_device_revoked"].includes(error.message)) {
+        this.authorityError = error;
+      } else if (received !== this.receivedFrames || ++this.missedProbes < 2) {
+        return;
+      }
+      this.disconnect(error);
       throw error;
     }).finally(() => {
       if (this.probing === task) this.probing = undefined;
@@ -416,6 +436,8 @@ export class MobileConnection {
     const socket = this.socket;
     this.socket = undefined;
     this.ready = false;
+    this.missedProbes = 0;
+    this.connectedRoute = undefined;
     this.frames = undefined;
     this.cancelOpen?.();
     this.cancelOpen = undefined;
@@ -426,12 +448,15 @@ export class MobileConnection {
     this.pending.clear();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
   }
-  disconnect() {
+  disconnect(error?: Error, closeCode?: number) {
     this.routeGeneration++;
     this.connecting = undefined;
-    if (this.ready && !this.closed) this.onAuthority?.({ type: "close" });
-    this.dropSocket();
-    if (!this.closed) this.onDisconnect?.();
+    if (this.ready && !this.closed) {
+      if (this.connectedRoute) this.interruptedRoute = { address: this.connectedRoute, retryAfter: Date.now() + 45000 };
+      this.onAuthority?.({ type: "close", code: closeCode });
+    }
+    this.dropSocket(error);
+    if (!this.closed) this.onDisconnect?.(error?.message);
   }
   close() {
     this.closed = true;

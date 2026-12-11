@@ -20,7 +20,7 @@
           "NSAllowsLocalNetworking": true
         }
       },
-      "buildNumber": "30"
+      "buildNumber": "32"
     },
     "android": {
       "adaptiveIcon": {
