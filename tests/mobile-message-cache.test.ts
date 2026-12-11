@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeMessages, visibleRooms } from "../src/protocol/mobile-message-cache.js";
-import { mobileHistoryBefore, mobileOverviewVersions, mobileRecentMessages, mobileReconnectDue, mobileRetryDelay, mobileRoomReadCursor, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
+import { mobileGroupMemberIds, mobileHistoryBefore, mobileOverviewVersions, mobileRecentMessages, mobileReconnectDue, mobileRetryDelay, mobileRoomReadCursor, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
+
+test("group portraits use active Bot IDs from both complete and legacy member rows", () => {
+  const agent = (logicalAgentId: string, status?: string) => ({ status, subject: { kind: "agent", logicalAgentId } });
+  assert.deepEqual(mobileGroupMemberIds([
+    agent("one", "active"), { subject: { kind: "user" } }, agent("retired", "removed"), agent("two"), agent("one"),
+  ]), ["one", "two"]);
+});
 test("unchanged polling preserves message and array identity, older pages and updates merge without losing history", () => {
   const rows = Array.from({ length: 400 }, (_, i) => ({
     messageId: String(i),
