@@ -264,6 +264,13 @@ test("the actual phone transport pairs and retains revocation across reconnects"
     } finally {
       halfOpen.resume();
     }
+    const interrupted = sockets.at(-1)!;
+    const interruptedClose = once(interrupted, "close");
+    interrupted.close(4401, "connection refused");
+    await interruptedClose;
+    assert.equal(phone.isReady, false);
+    await phone.connect();
+    assert.equal((await phone.call("hello")).ok, true);
     const closed = once(sockets.at(-1)!, "close");
     devices.configure({ action: "revoke", id: credential.deviceId });
     gateway.reconcile();

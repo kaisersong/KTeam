@@ -270,12 +270,15 @@ export class MobileConnection {
       socket.onclose = (event) => {
         clearTimeout(timer);
         if (this.socket !== socket || this.closed) return;
+        const rejectedInvite = !ready && this.computer.credentialId.startsWith("invite-") &&
+          event.code === 4401 && event.reason !== "authentication timeout";
         const code =
           event.code === 4403
             ? "mobile_device_revoked"
-            : "连接中断，操作结果待核对";
-        // Revocation is terminal for this identity, even with no request in flight.
-        if (event.code === 4403) this.authorityError = Error(code);
+            : rejectedInvite ? "mobile_auth_required" : "连接中断，操作结果待核对";
+        // An invalid invitation or a revoked device must stop. A generic close
+        // on a paired device is a transport failure and can be retried.
+        if (rejectedInvite || event.code === 4403) this.authorityError = Error(code);
         if (ready) {
           this.disconnect(Error(code), event.code);
           return;
