@@ -31,7 +31,11 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     # A hung test process must not hold a runner for the 6h default.
-    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 80 || 55 }}
+    # Windows check itself can run past 50 minutes on a slow runner after the
+    # suite has already passed. The job limit must outlast setup, Arm64
+    # packaging, and that check so a late step is not cancelled before it can
+    # upload its coverage report.
+    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 120 || (matrix.os == 'windows-2022' && 95 || 55) }}
     # All platforms are blocking, including Windows.
     env:
       KTEAM_TEST_SHARD: ${{ matrix.shard }}
@@ -130,13 +134,14 @@ jobs:
         if: runner.os == 'Windows' && matrix.arch == 'arm64'
         run: npm run check
         shell: pwsh
-        timeout-minutes: 50
+        timeout-minutes: 75
         working-directory: kteam
       - run: npm run check
         if: runner.os != 'Windows' || matrix.arch != 'arm64'
         # macOS runs the full suite on one runner and can exceed ten minutes.
-        # Windows shards also need time for build and CLI cleanup.
-        timeout-minutes: ${{ runner.os == 'Windows' && 50 || 20 }}
+        # Windows shards also need time for build and CLI cleanup. A slow
+        # runner has passed the suite and then lost the last minutes of this step.
+        timeout-minutes: ${{ runner.os == 'Windows' && 75 || 20 }}
         working-directory: kteam
       - name: Preserve test coverage report
         if: always()

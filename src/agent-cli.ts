@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {localRequest} from './service/windows-transport.js';
 import {ensurePrivateRoot,privateRead} from './service/config.js';
-import http from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,createHash} from 'node:crypto';
 import {mkdirSync,lstatSync,readFileSync,writeFileSync,existsSync,realpathSync,openSync,fsyncSync,closeSync,renameSync,readdirSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
@@ -9,7 +9,7 @@ import {homedir} from 'node:os';
 import {installWaitTool} from './agent-wait-tool.js';
 import {KTeamError} from './errors.js';
 import {setTimeout as delay} from 'node:timers/promises';
-import {sessionAgentRenewAfter} from './session-agent-sources.js';
+import {sessionAgentRenewAfter,sessionAgentWaitInstruction} from './session-agent-sources.js';
 interface Connection{version:1;id:string;root:string;clientId:string;token:string;workspace:string;cursors:Record<string,number>}
 function flags(values:string[]){const result:Record<string,string>={};for(let i=0;i<values.length;i+=2){const key=values[i],value=values[i+1];if(!key?.startsWith('--')||value===undefined||Object.hasOwn(result,key.slice(2)))throw new KTeamError('invalid_arguments');result[key.slice(2)]=value;}return result;}
 function privateDirectory(path:string){ensurePrivateRoot(path);return realpathSync(path);}
@@ -46,7 +46,7 @@ async function waitForInboxApproval(connection: Connection, signal?: AbortSignal
 // The host uses command completion to wake its original session. Only routing
 // metadata belongs in that notification; listen still authorizes the body.
 async function inboxPage(connection: Connection, roomId: string, after: number, wait: number, signal?: AbortSignal) {
-  const query = new URLSearchParams({roomId, after: String(after), wait: String(wait)});
+  const query = new URLSearchParams({roomId, after: String(after), wait: String(wait), view:'readiness'});
   const page = await readWhileWaiting(connection, 'messages?' + query, signal);
   if (page.roomId !== roomId || page.connection?.id !== connection.id) throw new KTeamError('agent_connection_changed');
   return page;
@@ -112,7 +112,8 @@ function reportConnection(result:any,path:string){
  const renewAfter=sessionAgentRenewAfter(result.connection.driver);
  const waitLimit=renewAfter?` --renew-after ${renewAfter}`:'';
  const renewal=renewAfter?`给 reply-and-wait 加${waitLimit}；收到 renew_wait 后，重新启动 wait-next。`:'';
- const instruction=approval+'按 skillFile 在当前原会话启动 agent wait-next --connection CONNECTION_FILE --scope joined'+waitLimit+'。将 CONNECTION_FILE 换成 connectionFile。它会在确认后等待单聊或已加入群的消息。后台结果无法唤醒原会话时，在当前回合等待工具结果。收到 message_ready 后按事件的 roomId 读消息，再用 reply-and-wait --scope joined 回传并继续接收。'+renewal;
+ const waitTool=sessionAgentWaitInstruction(result.connection.driver);
+ const instruction=approval+'按 skillFile 在当前原会话启动 agent wait-next --connection CONNECTION_FILE --scope joined'+waitLimit+'。将 CONNECTION_FILE 换成 connectionFile。它会在确认后等待单聊或已加入群的消息。'+waitTool+'收到 message_ready 后按事件的 roomId 读消息，再用 reply-and-wait --scope joined 回传并继续接收。'+renewal;
  process.stdout.write(JSON.stringify({...result,connectionFile:path,skillFile:skill,instruction},null,2)+'\n');
 }
 function previousConnection(options:Record<string,string>){
@@ -138,6 +139,18 @@ async function submitReply(connection:Connection,options:Record<string,string>){
  if(!options.room||!options.origin||!!options.text===!!options['text-file'])throw new KTeamError('invalid_arguments');
  const body=options.text??readFileSync(resolve(options['text-file']!),'utf8');
  return request(connection,'reply',{roomId:options.room,originId:options.origin,text:body});
+}
+// One joined-inbox waiter per private connection, including across CLI processes.
+// The OS releases the SQLite lock if the host terminates its background tool.
+function lockJoinedWait(connection:Connection){
+ const directory=privateDirectory(stateDirectory());
+ const db=new DatabaseSync(join(directory,connection.id+'-wait.sqlite'));
+ try{db.exec('BEGIN IMMEDIATE');return db;}
+ catch(error){
+  db.close();
+  if((error as {errcode?:number}).errcode===5)return undefined;
+  throw error;
+ }
 }
 export async function agentMain(argv=process.argv.slice(2)){
  const args=argv[0]==='agent'?argv.slice(1):argv,[command='help',...rest]=args,options=flags(rest);if(command==='help'||command==='--help'){process.stdout.write('KTeam original-session connector\nagent connect --invite LOCATOR [--root DIRECTORY]\nagent resume --invite LOCATOR --client-id ID [--root DIRECTORY]\nagent await-approval | status | rooms | listen | reply | wait-next | reply-and-wait | disconnect --connection PRIVATE_FILE\nenable-wait-tool --connection PRIVATE_FILE --session BUILD_SESSION_ID\nwait-next: [--room ROOM_ID] [--after SEQUENCE] until a request or pause; omit --room to wait for approval and use the direct chat\nreply-and-wait: reply arguments plus optional --after SEQUENCE\nBoth wait commands accept --scope joined to wait in the direct chat and joined groups, and --renew-after SECONDS (1..3600) to return a renew_wait event before the host cuts off the tool.\nlisten: [--room ROOM_ID] [--after SEQUENCE] [--wait 0..10]\nreply: --room ROOM_ID --origin MESSAGE_ID (--text ANSWER | --text-file FILE)\n');return;}
@@ -185,6 +198,11 @@ export async function agentMain(argv=process.argv.slice(2)){
   const renewAfter=number(options['renew-after'],0,3600);
   if(options['renew-after']!==undefined&&renewAfter===0)throw new KTeamError('invalid_arguments');
   if(replying)await submitReply(connection,options);
+  const lock=joined?lockJoinedWait(connection):undefined;
+  if(joined&&!lock){
+   process.stdout.write(JSON.stringify({status:'waiting_elsewhere'})+'\n');
+   return;
+  }
   const signal=renewAfter?AbortSignal.timeout(renewAfter*1000):undefined;
   try {
    const roomId=joined||options.room===undefined?await waitForInboxApproval(connection,signal):options.room;
@@ -196,7 +214,7 @@ export async function agentMain(argv=process.argv.slice(2)){
   } catch(error) {
    if(!signal?.aborted||(error as NodeJS.ErrnoException).code!=='ABORT_ERR')throw error;
    process.stdout.write(JSON.stringify({status:'renew_wait'})+'\n');
-  }
+  } finally {lock?.close();}
   return;
  }
  if(command==='listen'){

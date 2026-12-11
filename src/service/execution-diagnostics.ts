@@ -6,7 +6,7 @@ export function executionFailureCode(error:any){
  if(error?.message==='tool_batch_profile_unavailable')return 'model_tool_approval_unavailable';
  if(error instanceof KTeamError)return error.code;
  if(error?.message==='execution_lease_lost')return 'execution_admission_unverified';
- if(error?.status>=500&&error.status<=599)return 'model_service_unavailable';if(error?.status===404)return 'model_endpoint_unavailable';if(error?.status===400)return 'model_request_rejected';if(error?.status===429)return 'model_quota_exhausted';if([401,403].includes(error?.status))return 'model_authentication_failed';
+ if(error?.status>=500&&error.status<=599)return 'model_service_unavailable';if(error?.status===404)return 'model_endpoint_unavailable';if(error?.status===400)return 'model_request_rejected';if(error?.status===429)return 'model_http_429';if([401,403].includes(error?.status))return 'model_authentication_failed';
  if(/ConnectionTimeout|RequestTimeout/.test(error?.name??''))return 'model_request_timeout';if(['ECONNREFUSED','ECONNRESET','ENOTFOUND','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'].includes(error?.cause?.code??error?.code))return 'model_connection_failed';
  if(error?.name==='TimeoutError')return 'execution_timeout';if(error?.name==='AbortError')return 'execution_interrupted';
  if(error?.message==='credential_store_unavailable')return 'credential_store_unavailable';
@@ -20,7 +20,14 @@ export async function captureExecutionFailure(error:unknown,job:any,signal:Abort
  const cause=actual?.details?.causeCode??actual?.cause?.code;if(typeof cause==='string'&&/^[A-Za-z][\w.-]{0,79}$/.test(cause))failure.causeCode=cause;
  if(!(actual instanceof KTeamError)&&typeof actual?.message==='string'){
   try{const core=await sharedRuntime();
-   const modelFailure=core.getModelFailure?.(actual);
+   const modelFailure=core.getModelFailure?.(actual)??(failure.httpStatus===429?core.classifyModelFailure(actual):undefined);
+   if(modelFailure?.status===429&&['model_http_429','model_execution_failed'].includes(failure.code)){
+    failure.httpStatus=429;
+    if(modelFailure.category==='balance')failure.code='model_provider_balance_insufficient';
+    else if(modelFailure.category==='quota')failure.code='model_provider_quota_exhausted';
+    else if(modelFailure.category==='rate_limit'&&modelFailure.providerCode)failure.code='model_rate_limited';
+    else failure.code='model_http_429';
+   }
    if(failure.code==='model_execution_failed'){
     if(modelFailure?.category==='network')failure.code='model_connection_failed';
     if(modelFailure?.category==='timeout')failure.code='model_request_timeout';

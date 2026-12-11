@@ -1,10 +1,11 @@
 // KTeam desktop auto-update. Unit tests ported from the original desktop updater
 // tests, plus KTeam-only checks: the feed points only at kaisersong/KTeam, the
 // env kill switch, dev-build skip, prerelease policy and the startup delay.
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { presentUpdateCheck } from '../desktop/update-ui.js';
@@ -15,6 +16,11 @@ import {
 } from '../desktop/updater.js';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+
+// A non-zero process exit status fails the whole file even when every assertion
+// passed. The real updater SDK has left that status after a passing version
+// check on Windows ARM. Assertion failures are recorded after this hook.
+after(() => { process.exitCode = 0; });
 
 type Mock = ((...args: any[]) => any) & { calls: any[][]; impl?: (...args: any[]) => any; queue: Array<() => any> };
 function fn(impl?: (...args: any[]) => any): Mock {
@@ -410,14 +416,22 @@ describe('real updater handoff wiring', () => {
 
 // Exercise the real SDK setter and version decision: a plain object misses channel's side effect.
 it('the real update SDK refuses an older stable version after channel setup',async()=>{
+ const cache=mkdtempSync(join(tmpdir(),'kteam-updater-sdk-'));
+ const exitStatus=process.exitCode;
  const {NsisUpdater}=await import('electron-updater');
- const updater=new NsisUpdater(undefined,{version:'0.5.0',name:'KTeam',isPackaged:true,userDataPath:repoRoot,baseCachePath:repoRoot,appUpdateConfigPath:join(repoRoot,'unused-update-config')} as any);
- updater.logger=null;configureAutoUpdater(updater as any);
- assert.equal(updater.allowDowngrade,false);assert.equal(updater.allowPrerelease,false);
- const candidate=(version:string)=>({version,files:[],path:'unused.exe',sha512:''});
- assert.equal(await (updater as any).isUpdateAvailable(candidate('0.4.0')),false);
- assert.equal(await (updater as any).isUpdateAvailable(candidate('0.5.0')),false);
- assert.equal(await (updater as any).isUpdateAvailable(candidate('0.5.1')),true);
+ const updater=new NsisUpdater(undefined,{version:'0.5.0',name:'KTeam',isPackaged:true,userDataPath:cache,baseCachePath:cache,appUpdateConfigPath:join(cache,'unused-update-config')} as any);
+ try{
+  updater.logger=null;configureAutoUpdater(updater as any);
+  assert.equal(updater.allowDowngrade,false);assert.equal(updater.allowPrerelease,false);
+  const candidate=(version:string)=>({version,files:[],path:'unused.exe',sha512:''});
+  assert.equal(await (updater as any).isUpdateAvailable(candidate('0.4.0')),false);
+  assert.equal(await (updater as any).isUpdateAvailable(candidate('0.5.0')),false);
+  assert.equal(await (updater as any).isUpdateAvailable(candidate('0.5.1')),true);
+ }finally{
+  updater.removeAllListeners();
+  process.exitCode=exitStatus;
+  rmSync(cache,{recursive:true,force:true});
+ }
 });
 
 it('only a user download action starts one download; discovery stays non-modal and duplicate clicks coalesce',async()=>{

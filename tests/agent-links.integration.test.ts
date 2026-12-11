@@ -79,7 +79,11 @@ test('the original session only shows a waiting notice for an outstanding direct
   f.store.completeSubmission('pending-indicator',originId,false);
   assert.equal(f.links.forRoom(roomId)?.pendingOriginId,originId);
   assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
-  await f.links.listen(c.credential,{roomId,after:0,wait:0});
+  const preview=await f.links.readiness(c.credential,{roomId,after:0,wait:0});
+  assert.deepEqual(Object.keys(preview.requests[0]!).sort(),['answered','messageId','roomSequence']);
+  assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,false);
+  const read=await f.links.listen(c.credential,{roomId,after:0,wait:0});
+  assert.equal(read.requests[0]?.redelivered,false);
   assert.equal(f.links.forRoom(roomId)?.pendingPickedUp,true);
   await f.links.reply(c.credential,{roomId,originId,text:'已处理'});
   assert.equal(f.links.forRoom(roomId)?.pendingOriginId,null);

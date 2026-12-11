@@ -448,6 +448,28 @@ test("original host mobile facade reads real rooms and receipts without main cre
     const savedView = await phone.call("conversations.updates", { roomId: member.roomId });
     assert.equal(savedView.reset, true);
     assert.ok(savedView.messages.messages.some((message: any) => message.messageId === first.messageId));
+
+    // A wrapped budget error on an older host job still has a counted HTTP receipt.
+    const jobStore = new TeamStore(root);
+    const blockedId = "mobile-model-429";
+    try {
+      jobStore.enqueue(blockedId, member.roomId, first.messageId);
+      const job = jobStore.job(blockedId);
+      jobStore.save({...job,state:"blocked",reason:"model_execution_failed",failure:{
+        code:"model_execution_failed",causeCode:"team_budget_exhausted",phase:"model",
+        at:new Date().toISOString(),model:"fixture-model",botId:member.bot.id,evidence:"captured",
+      }});
+      const witness = {version:1,attemptId:randomUUID(),logicalCallId:randomUUID(),adapter:"openai-legacy",attempt:1,kind:"chat",phase:"reserved"};
+      jobStore.reserveCall(job,jobStore.settings(member.roomId)!,false,witness);
+      jobStore.observeRequest(job,{...witness,phase:"responded",status:429});
+    } finally { jobStore.close(); }
+    const failureView = await phone.call("conversations.updates", { roomId: member.roomId, cursor: savedView.cursor });
+    const failure = failureView.work.jobs.find((job:any)=>job.id===blockedId)?.failure;
+    assert.equal(failure?.code,"model_http_429");
+    assert.equal(failure?.httpStatus,429);
+    assert.equal(failure?.model,"fixture-model");
+    const failureDetail = await phone.call("work.detail", {roomId:member.roomId,jobId:blockedId});
+    assert.equal(failureDetail.work.diagnostic.httpStatus,429);
     const uploadId = "upload_" + randomUUID().replace(/-/g, "");
     await phone.call("attachments.stage", {
       operationId: randomUUID(),
