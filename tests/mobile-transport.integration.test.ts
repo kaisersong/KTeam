@@ -256,11 +256,20 @@ test("the actual phone transport pairs and retains revocation across reconnects"
     halfOpen.pause();
     const beforeProbe = opened.length;
     try {
+      await phone.checkAlive(0);
+      assert.equal(phone.isReady, true, "one missed probe must leave a slow connection open");
+      halfOpen.resume();
+      assert.equal((await phone.call("hello")).ok, true);
+      assert.equal(opened.length, beforeProbe, "an authenticated response must keep the original socket");
+      halfOpen.pause();
+      await phone.checkAlive(0);
+      assert.equal(phone.isReady, true, "a successful response must reset the missed-probe count");
       await assert.rejects(phone.checkAlive(0), /请求超时/);
       assert.equal(phone.isReady, false);
       await phone.connect();
       assert.equal((await phone.call("hello")).ok, true);
-      assert.equal(opened.length, beforeProbe + 1);
+      assert.equal(opened.at(-1), url);
+      assert.ok(opened.length <= beforeProbe + 2, "the known route must remain a fallback after the first alternative");
     } finally {
       halfOpen.resume();
     }
@@ -271,7 +280,30 @@ test("the actual phone transport pairs and retains revocation across reconnects"
     assert.equal(phone.isReady, false);
     await phone.connect();
     assert.equal((await phone.call("hello")).ok, true);
-    const closed = once(sockets.at(-1)!, "close");
+    const activePhoneSocket = sockets.at(-1)!;
+    await t.test("a recently interrupted route yields to a reachable alternative", async () => {
+      const alternative = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(alternative, "listening");
+      alternative.on("connection", peer => gateway.accept(peer));
+      const address = `ws://127.0.0.1:${(alternative.address() as { port: number }).port}/mobile/connect`;
+      const routed = new MobileConnection({ ...saved, lastEndpoint: url, endpoints: [url], relay: address });
+      try {
+        await routed.connect();
+        assert.equal(opened.at(-1), url);
+        const lost = sockets.at(-1)!;
+        const ended = once(lost, "close");
+        lost.close(4401, "connection refused");
+        await ended;
+        await routed.connect();
+        assert.equal(opened.at(-1), address);
+        assert.equal((await routed.call("hello")).ok, true);
+      } finally {
+        routed.close();
+        for (const peer of alternative.clients) peer.terminate();
+        await new Promise<void>(resolve => alternative.close(() => resolve()));
+      }
+    });
+    const closed = once(activePhoneSocket, "close");
     devices.configure({ action: "revoke", id: credential.deviceId });
     gateway.reconcile();
     await closed;
