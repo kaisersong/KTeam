@@ -13,9 +13,12 @@ import { BotCapabilities } from "../service/bot-capabilities.js";
 import { mobileApprovalOperationId } from "../protocol/mobile-approval-operation.js";
 import { projectInbox } from "../service/inbox.js";
 import { routineExecutionMode } from "../protocol/routine-execution.js";
+import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
+import { publishedDailyReply, setAssistantDailyAttention } from "../service/assistant-daily-card-receipts.js";
 
-const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft"]);
-const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove"]);
+const dailyCardWrites = new Set(["dailyWork.cardReply", "dailyWork.cardAttention", "dailyWork.cardAddress"]);
+const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft", ...dailyCardWrites]);
+const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove","work.recover","rooms.organize"]);
 
 export class MobileFacade {
   private inboxSequence = 0;
@@ -83,6 +86,7 @@ export class MobileFacade {
           ? { roomId: payload.roomId, messageId: payload.id }
           : scopedWorkWrites.has(method)||dailyWorkWrites.has(method)?{roomId:payload.roomId}:{}),
         ...(method==="dailyWork.replyDraft"?{sourceItemId:payload.id}:{}),
+        ...(dailyCardWrites.has(method) ? { sourceItemId: payload.itemId, sourceMessageId: payload.messageId } : {}),
         ...(method === "approvals.decide"
           ? {
               approvalId: payload.id,
@@ -175,11 +179,22 @@ export class MobileFacade {
       this.assert(p);
       return op.result;
     }
+    if (dailyCardWrites.has(op.method)) {
+      if (op.method !== "dailyWork.cardAttention") {
+        publishedDailyReply(this.store, this.deps.automation.assistant.identity(), {
+          messageId: op.sourceMessageId, itemId: op.sourceItemId,
+        });
+      }
+      return op.result;
+    }
     const result=await daily.view();
     this.assert(p);
     return result;
   }
-  private async read(p: MobilePrincipal, method: string, i: any) {
+  private inboxSnapshot(snapshot: any) {
+    return { ...snapshot, attentionCursor: { epoch: this.deps.epoch, sequence: ++this.inboxSequence } };
+  }
+  private async read(p: MobilePrincipal, method: string, i: any): Promise<any> {
     const d = this.deps;
     switch (method) {
       case "hello":
@@ -207,11 +222,34 @@ export class MobileFacade {
             "single_chat_skills",
           ],
         };
+      case "overview.read": {
+        fields(i, ["versions", "sections"]);
+        const versions = record(i.versions ?? {});
+        fields(versions, [...mobileOverviewSections]);
+        if (Object.values(versions).some(version => typeof version !== "string" || !/^[a-f0-9]{64}$/.test(version)))
+          throw new KTeamError("mobile_overview_invalid");
+        const sections = i.sections ?? mobileOverviewSections;
+        if (!Array.isArray(sections) || !sections.length || sections.length > mobileOverviewSections.length ||
+            sections.some(section => !mobileOverviewSections.some(name => name === section)))
+          throw new KTeamError("mobile_overview_invalid");
+        const result: MobileOverview = {};
+        for (const section of mobileOverviewSections) {
+          if (!sections.includes(section)) continue;
+          const value = section === "rooms" ? (await this.read(p, "rooms.list", {})).rooms
+            : section === "bots" ? (await this.read(p, "bots.list", {})).bots
+            : projectInbox(d.inboxState, d.inboxSource());
+          const version = createHash("sha256").update(JSON.stringify([d.epoch, value])).digest("hex");
+          if (versions[section] === version) continue;
+          result[section] = { version, value: section === "inbox" ? this.inboxSnapshot(value) : value };
+        }
+        return { sections: result };
+      }
       case "rooms.list": {
         fields(i, []);
         const result = await d.collaboration.teams();
         const rooms = (result.rooms ?? []).filter(
           (r: any) =>
+            r.status === "active" &&
             this.store.settings(r.roomId) &&
             this.store.settings(r.roomId)?.kind !== "peer",
         );
@@ -244,6 +282,11 @@ export class MobileFacade {
         if(method==="dailyWork.watches")return daily.watches.view(()=>this.assert(p));
         return method==="dailyWork.plan"?daily.clientPlan():daily.view();
       }
+      case "dailyWork.cardOriginal": {
+        const { roomId, ...input } = i;
+        const daily = await this.dailyScope(p, roomId);
+        return daily.cardOriginal(input, d.automation.assistant.identity());
+      }
       case "bots.list": {
         fields(i, []);
         const result = await d.collaboration.bots();
@@ -263,13 +306,23 @@ export class MobileFacade {
         return d.conversationUpdates.history(i);
       case "conversations.updates":
         return d.conversationUpdates.read(i);
+      case "peerExchanges.list":
+      case "peerExchanges.messages": {
+        const roomId = text(i.roomId, "room_id");
+        await d.conversations.scope(roomId);
+        if (this.store.settings(roomId)?.kind === "peer") throw new KTeamError("peer_exchange_forbidden", 403);
+        if (method === "peerExchanges.list") {
+          fields(i, ["roomId", "originIds"]);
+          return d.peerExchanges.list(roomId, { originIds: i.originIds });
+        }
+        fields(i, ["roomId", "exchangeId"]);
+        const result = await d.peerExchanges.messages(roomId, text(i.exchangeId, "exchange_id"));
+        return { exchange: result.exchange, messages: result.messages.map(({ messageId, sender, text, createdAt }: any) =>
+          ({ messageId, sender, text, createdAt })) };
+      }
       case "inbox.read": {
         fields(i, []);
-        const snapshot = projectInbox(d.inboxState, d.inboxSource());
-        return {
-          ...snapshot,
-          attentionCursor: { epoch: d.epoch, sequence: ++this.inboxSequence },
-        };
+        return this.inboxSnapshot(projectInbox(d.inboxState, d.inboxSource()));
       }
       case "statusBoard.view":
         fields(i, []);
@@ -366,12 +419,13 @@ export class MobileFacade {
           this.store,
           i.roomId,
           text(i.toolCallId, "tool_call_id"),
+          true,
         );
         await d.conversations.scope(i.roomId);
         return r;
       }
       case "attachments.preview":
-        return d.composerAttachments.preview(i);
+        return d.composerAttachments.preview(i, true);
       case "connectors.mailStatus": {
         fields(i, ["roomId","botId"]);
         return new BotCapabilities(d.upstream,this.store).mail(
@@ -558,6 +612,18 @@ export class MobileFacade {
         guard();
         return result;
       }
+      case "dailyWork.cardReply":
+      case "dailyWork.cardAttention":
+      case "dailyWork.cardAddress": {
+        const { roomId, ...input } = i;
+        const daily = await this.dailyScope(p, roomId);
+        const identity = d.automation.assistant.identity();
+        const guard = () => this.assert(p);
+        if (method === "dailyWork.cardReply") return daily.sendCardReply(input, identity, guard);
+        if (method === "dailyWork.cardAddress") return daily.setReplyAddress(input, identity, guard);
+        guard();
+        return setAssistantDailyAttention(this.store, identity, input);
+      }
       case "routines.save":
       case "routines.trial":
       case "routines.pause":
@@ -580,6 +646,26 @@ export class MobileFacade {
         return d.coordinator.createMember({...i,requestId},{requestSource:"user",assertCurrent:()=>this.assert(p)});
       case "work.stageReview":
         return d.conversationUpdates.reviewStage(i,()=>this.assert(p));
+      case "rooms.organize": {
+        const { roomId, ...input } = i;
+        fields(input, input.action === "pin" ? ["action", "pinned", "expectedRevision"] : ["action", "expectedRevision"]);
+        if (!["pin", "unread"].includes(String(input.action)) ||
+            !Number.isSafeInteger(input.expectedRevision) || Number(input.expectedRevision) < 0)
+          throw new KTeamError("sidebar_input_invalid");
+        await d.conversations.owner(text(roomId, "room_id"));
+        this.assert(p);
+        return d.sidebar.control(roomId, input, () => this.assert(p));
+      }
+      case "work.recover": {
+        fields(i, ["roomId", "jobId"]);
+        const roomId = text(i.roomId, "room_id");
+        await d.conversations.owner(roomId);
+        const result = await d.workRecovery.continue(roomId, {
+          jobId: i.jobId, requestId,
+        }, undefined, () => this.assert(p));
+        void d.automation.tick();
+        return result;
+      }
       case "work.append": {
         await d.conversations.owner(text(i.roomId,"room_id"));this.assert(p);
         const result=await d.automation.inputs!.submit({...i,id:"msg_"+createHash("sha256").update(requestId).digest("hex").slice(0,32)});void d.automation.tick();return result;

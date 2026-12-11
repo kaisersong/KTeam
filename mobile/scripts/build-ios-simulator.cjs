@@ -1,9 +1,7 @@
 // Simulator build for the Expo iOS project.
 // Expo CLI 58.0.25 `prebuild --platform ios --no-install` was run on Linux.
 // It wrote ios/KTeam.xcodeproj and Podfile, and did not create ios/KTeam.xcworkspace.
-// The generated project sets CODE_SIGN_IDENTITY only for sdk=iphoneos*. There is no
-// DEVELOPMENT_TEAM. This script turns simulator signing off. It does not read a team id
-// and does not use a distribution certificate. Linux cannot run xcodebuild.
+// Local ad hoc signing gives the simulator its Keychain entitlement.
 const {execFileSync}=require('node:child_process');
 const {existsSync}=require('node:fs');
 const {resolve,join}=require('node:path');
@@ -47,9 +45,8 @@ function simulatorBuildPlan(options={}){
     'ARCHS=arm64',
     'ONLY_ACTIVE_ARCH=YES',
     'CURRENT_PROJECT_VERSION='+buildNumber,
-    'CODE_SIGNING_ALLOWED=NO',
-    'CODE_SIGNING_REQUIRED=NO',
-    'CODE_SIGN_IDENTITY=',
+    'CODE_SIGNING_ALLOWED=YES',
+    'CODE_SIGN_IDENTITY=-',
   ];
   return {
     args,

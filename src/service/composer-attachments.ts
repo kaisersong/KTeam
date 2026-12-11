@@ -6,6 +6,7 @@ import {mkdirSync,realpathSync,existsSync,openSync,closeSync,readFileSync,writeF
 import {KTeamError,fields,record,text} from '../errors.js';
 import {intentHash,validateL0} from '../protocol/aimp.js';
 import {encodeAttachmentMessage,parseAttachmentMessage,artifactReplyAttachment,attachmentImageType,type MessageAttachment} from '../protocol/message-attachments.js';
+import {mobileDownloadExtensions} from '../protocol/mobile-offline-asset.js';
 import type {TeamStore} from './team-store.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import {ConversationService,decodeLibraryUpload,libraryFileIdentity} from './conversation.js';
@@ -84,10 +85,12 @@ export class ComposerAttachments {
   }finally{sending.delete(key);}
  }
  async content(value:unknown){const input=record(value);fields(input,['roomId','id']);const roomId=text(input.roomId,'room_id'),id=uploadId(input.id);await this.conversations.scope(roomId);const op=this.entry(id,roomId);if(op.status!=='staged')throw new KTeamError('attachment_not_found',404);const bytes=this.bytes(op);return {ok:true,id:op.uploadId,name:op.file.name,extension:op.file.extension,bytes:bytes.length,data:bytes.toString('base64')};}
- async preview(value:unknown){
+ async preview(value:unknown,allowDownload=false){
   const actual=await this.publishedFile(value);
   const mediaType=attachmentImageType(actual.file.extension);
   if(mediaType)return {ok:true,file:actual.file,preview:null,image:{mediaType,base64:actual.body.toString('base64')}};
+  if(allowDownload&&actual.body.length<=1024*1024&&mobileDownloadExtensions.includes('.'+actual.file.extension))
+   return {ok:true,file:actual.file,preview:null,download:actual.body.toString('base64')};
   return this.conversations.previewFile(actual);
  }
  async publishedFile(value:unknown){
