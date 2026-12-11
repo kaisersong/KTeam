@@ -4,14 +4,34 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 import {LINGEE_SESSION_AGENT,SESSION_AGENT_SOURCES} from '../src/session-agent-sources.js';import{realUpstreams}from'./helpers/real-upstreams.js';import{initConfig}from'../src/service/config.js';import{startHost}from'../src/service/server.js';import{hostRequest}from'../src/service/client.js';
 function command(root:string,args:string[]){return new Promise<{code:number|null;stdout:string;stderr:string}>(resolvePromise=>{const child=spawn(process.execPath,[resolve('dist/src/agent-cli.js'),'agent',...args],{cwd:root,env:{...process.env,KTEAM_AGENT_STATE_DIR:join(root,'private-connections')},timeout:60000,stdio:['ignore','pipe','pipe']});let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.on('exit',code=>resolvePromise({code,stdout,stderr}));});}
+function agentPrompt(instruction:string,driver:string){
+ const prefix="lingee-cli run --runtime local --interactive -- '";
+ assert.equal(instruction.startsWith(prefix),driver===LINGEE_SESSION_AGENT);
+ if(driver!==LINGEE_SESSION_AGENT)return instruction;
+ assert.ok(instruction.endsWith("'"));
+ return instruction.slice(prefix.length,-1).replaceAll("'\\''", "'");
+}
+test('official CLI launch command preserves PowerShell quoting in its single prompt argument',async()=>{
+ const api=createDesktopAPI(async()=>({dataRoot:"C:\\Kai's files",connection:{id:'invite-test',driver:LINGEE_SESSION_AGENT,status:'issued'}}),
+  {agentLauncherShell:'powershell',agentLauncher:["C:\\Program Files\\KTeam's CLI.exe"]});
+ const invite=await api.agentInvitation('invite-test');
+ const prefix="lingee-cli run --runtime local --interactive -- '";
+ assert.ok(invite.instruction.startsWith(prefix)&&invite.instruction.endsWith("'"));
+ const prompt=invite.instruction.slice(prefix.length,-1).replaceAll("''", "'");
+ assert.ok(prompt.includes(invite.command));
+ assert.match(invite.command,/KTeam''s CLI\.exe/);
+ assert.match(prompt,/'--renew-after' '120'/);
+});
 for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for approval, listens and replies via private scoped credentials',async()=>{const f=await realUpstreams(),root=join(f.root,'client');let host:Awaited<ReturnType<typeof startHost>>|undefined;try{mkdirSync(root,{mode:0o700});const options=(f.upstream as any).options;initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});host=await startHost({root,upstream:options});const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
  const invite=await api.inviteAgent({name:'CLI原会话',driver,requestId:'cli-fixture'});
- assert.equal(invite.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
+ const initialPrompt=agentPrompt(invite.instruction,driver);
  assert.match(invite.command,/'agent' 'connect'/);
- assert.match(invite.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
- assert.match(invite.instruction,/'--scope' 'joined'/);
- assert.doesNotMatch(invite.instruction,/await-approval/);
- assert.equal(invite.instruction.includes("'--renew-after' '480'"),driver==='qwen-work');
+ assert.ok(initialPrompt.includes(invite.command));
+ assert.match(initialPrompt,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
+ assert.match(initialPrompt,/'--scope' 'joined'/);
+ assert.doesNotMatch(initialPrompt,/await-approval/);
+ assert.equal(initialPrompt.includes("'--renew-after' '480'"),driver==='qwen-work');
+ assert.equal(initialPrompt.includes("'--renew-after' '120'"),driver===LINGEE_SESSION_AGENT);
  const claim=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(claim.code,0,claim.stderr);const result=JSON.parse(claim.stdout),connection=result.connectionFile,secret=JSON.parse(readFileSync(connection,'utf8'));assertPrivateMode(connection,0o600);assert.equal(result.connection.driver,driver);assert.ok(statSync(result.skillFile).isFile());assert.doesNotMatch(claim.stdout,new RegExp(secret.token));const second=await command(root,['connect','--root',root,'--invite',invite.connection.id]);assert.equal(second.code,1);assert.match(second.stderr,/agent_invite_claimed/);const denied=await command(root,['rooms','--connection',connection]);assert.equal(denied.code,1);assert.match(denied.stderr,/agent_approval_required/);
  const resume=['resume','--root',root,'--invite',invite.connection.id,'--client-id',result.connection.candidate.clientId];
  const premature=await command(root,resume);
@@ -33,10 +53,12 @@ for(const {id:driver} of SESSION_AGENT_SOURCES)test(driver+' claims, waits for a
  assert.equal(online.code,0,online.stderr);
  assert.equal(JSON.parse(online.stdout).connection.status,'connected');
  const recovery=await api.agentInvitation(invite.connection.id);
- assert.equal(recovery.instruction.includes('开发（Build）'),driver===LINGEE_SESSION_AGENT);
+ const recoveryPrompt=agentPrompt(recovery.instruction,driver);
  assert.match(recovery.command,/'agent' 'resume'/);
- assert.match(recovery.instruction,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
- assert.equal(recovery.instruction.includes("'--renew-after' '480'"),driver==='qwen-work');
+ assert.ok(recoveryPrompt.includes(recovery.command));
+ assert.match(recoveryPrompt,/'agent' 'wait-next' '--connection' 'CONNECTION_FILE'/);
+ assert.equal(recoveryPrompt.includes("'--renew-after' '480'"),driver==='qwen-work');
+ assert.equal(recoveryPrompt.includes("'--renew-after' '120'"),driver===LINGEE_SESSION_AGENT);
  const resumed=await command(root,resume);
  assert.equal(resumed.code,0,resumed.stderr);
  assert.equal(JSON.parse(resumed.stdout).connectionFile,connection);
