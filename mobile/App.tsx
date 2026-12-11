@@ -359,29 +359,22 @@ const MessageRow = memo(function MessageRow({
     </View>
   );
 });
-function useLeftEdgeBack(enabled: boolean, onBack: () => void) {
-  const current = useRef({ enabled, onBack });
-  current.current = { enabled, onBack };
-  return useMemo(() => {
-    let startX = 0;
-    let startY = 0;
+function LeftEdgeBack({ onBack }: { onBack: () => void }) {
+  const back = useRef(onBack);
+  back.current = onBack;
+  const handlers = useMemo(() => {
+    let singleTouch = false;
     return PanResponder.create({
-      onStartShouldSetPanResponderCapture: ({ nativeEvent }) => {
-        startX = nativeEvent.pageX;
-        startY = nativeEvent.pageY;
-        return false;
-      },
-      onMoveShouldSetPanResponderCapture: ({ nativeEvent }) => {
-        const distance = nativeEvent.pageX - startX;
-        return current.current.enabled && nativeEvent.touches.length === 1 && startX >= 0 &&
-          startX <= 24 && distance >= 14 && distance > Math.abs(nativeEvent.pageY - startY) * 1.5;
-      },
-      onPanResponderRelease: (_, gesture) => {
-        if (current.current.enabled && gesture.dx >= 48 && gesture.dx > Math.abs(gesture.dy) * 1.5)
-          current.current.onBack();
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: (_, gesture) => { singleTouch = gesture.numberActiveTouches === 1; },
+      onPanResponderStart: (_, gesture) => { if (gesture.numberActiveTouches > 1) singleTouch = false; },
+      onPanResponderRelease: (_, { dx, dy }) => {
+        if (singleTouch && dx >= 48 && dx > Math.abs(dy) * 1.5) back.current();
       },
     }).panHandlers;
   }, []);
+  // Keep the gesture available over native scroll views and file previews.
+  return <View {...handlers} collapsable={false} style={s.leftEdgeBack} />;
 }
 
 function AppBody() {
@@ -1989,10 +1982,8 @@ function AppBody() {
     if (attentionRoom) returnToAttention();
     else setRoom(undefined);
   };
-  const roomBackGesture = useLeftEdgeBack(!!room && !preview && !toolPanel && !pairing && !scan, leaveRoom);
-  const previewBackGesture = useLeftEdgeBack(!!preview, diff ? closeDiff : closePreview);
   return (
-    <SafeAreaView {...roomBackGesture} style={[s.safe, { backgroundColor: colors.bg }]}>
+    <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
       <StatusBar style={dark ? "light" : "dark"} />
       <View
         pointerEvents="none"
@@ -2283,12 +2274,12 @@ function AppBody() {
                     <Text style={[s.title, { color: colors.text }]}>
                       {r.kind === "assistant" ? "小K助理" : r.title}
                     </Text>
-                    <Text
-                      numberOfLines={2}
-                      style={[s.caption, { color: colors.muted }]}
-                    >
-                      {r.lastMessage?.text ?? "开始对话"}
-                    </Text>
+                    {(r.kind !== "assistant" || (!!r.lastMessage &&
+                      !(r.lastMessage.roomSequence === 1 && r.lastMessage.sender?.kind === "agent"))) && (
+                      <Text numberOfLines={2} style={[s.caption, { color: colors.muted }]}>
+                        {r.lastMessage?.text ?? "开始对话"}
+                      </Text>
+                    )}
                   </View>
                   {r.unread && (
                     <View style={[s.dot, { backgroundColor: colors.green }]} />
@@ -3240,7 +3231,7 @@ function AppBody() {
         presentationStyle="fullScreen"
         onRequestClose={diff ? closeDiff : closePreview}
       >
-        <SafeAreaView {...previewBackGesture} style={[s.safe, { backgroundColor: colors.bg }]}>
+        <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
           <View style={[s.header, { borderBottomColor: colors.line }]}>
             <FileText size={19} color={colors.green} />
             <Text
@@ -3375,8 +3366,10 @@ function AppBody() {
                 await Sharing.shareAsync(f.uri);
               })().catch(tell);
             })}
+          {!!preview && <LeftEdgeBack onBack={diff ? closeDiff : closePreview} />}
         </SafeAreaView>
       </Modal>
+      {!!room && !preview && !toolPanel && !pairing && !scan && <LeftEdgeBack onBack={leaveRoom} />}
     </SafeAreaView>
   );
 }
@@ -3464,6 +3457,7 @@ export default function App() {
   );
 }
 const s = StyleSheet.create({
+  leftEdgeBack: { position: "absolute", top: 0, bottom: 0, left: 0, width: 20, zIndex: 2 },
   safe: { flex: 1 },
   pairingProgress: {
     flexGrow: 1,
