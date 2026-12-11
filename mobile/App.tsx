@@ -1309,7 +1309,7 @@ function AppBody() {
       const code = errorText(e);
       if (code === "暂时无法连接电脑") {
         setPairRetry(link);
-        setError("已读取配对信息，连接电脑超时。请保持电脑唤醒，确认两端网络后重试。");
+        setError("配对信息已读取。连接电脑失败，请确认电脑已唤醒、两端网络可用后重试。");
       } else if (code === "mobile_auth_required") {
         setError("配对邀请已失效，请在电脑上刷新二维码后重新扫描。");
       } else {
