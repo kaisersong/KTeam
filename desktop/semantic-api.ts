@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {LINGEE_SESSION_AGENT,WORKBUDDY_SESSION_AGENT,workBuddyWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
+import {LINGEE_SESSION_AGENT,sessionAgentWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
 type Call=(route:string,value?:unknown)=>Promise<any>;
 const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32768)throw Error('invalid_input');return value;};
@@ -18,8 +18,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  const invitation=(result:any)=>{
   const {connection,dataRoot}=result;
   const lingee=connection.driver===LINGEE_SESSION_AGENT;
-  const workBuddy=connection.driver===WORKBUDDY_SESSION_AGENT;
-  const waitTool=workBuddy?workBuddyWaitInstruction:'如果后台工具完成能唤醒原会话，用它运行等待命令；否则让当前回合保持等待工具结果。';
+  const waitTool=sessionAgentWaitInstruction(connection.driver);
   const common=['--root',dataRoot,'--invite',connection.id];
   const renewAfter=sessionAgentRenewAfter(connection.driver);
   const renewArgs=renewAfter?['--renew-after',String(renewAfter)]:[];

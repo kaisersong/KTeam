@@ -20,7 +20,7 @@ async function fixture(){
  const core=await sharedRuntime();
  const adapter={getModelName:()=> 'fixture',getModelPolicy:()=>({contextLimit:200000,compactThreshold:0.85}),async*stream(){yield {type:'text',delta:'done'};yield {type:'done'};}};
  const scope={root:join(root,'host-data'),botId:'bot-a',roomId:'room-a',bindingRevision:1,fingerprint:'fp-a',profileRevision:1};
- const open=async(extra={},options:{onCloseFailure?:()=>void;concisePrompt?:boolean}={})=>{const h=await createHarness({...options,scope:{...scope,...extra},workspace:cwd,signal:AbortSignal.timeout(20000),assertCurrent:async()=>{},onPrompt:async()=>true});return h.prepare!(adapter,'fixture','仅使用真实结果。',[]);};
+ const open=async(extra={},options:{onCloseFailure?:()=>void;concisePrompt?:boolean;signalMs?:number}={})=>{const {signalMs=20000,...harnessOptions}=options;const h=await createHarness({...harnessOptions,scope:{...scope,...extra},workspace:cwd,signal:AbortSignal.timeout(signalMs),assertCurrent:async()=>{},onPrompt:async()=>true});return h.prepare!(adapter,'fixture','仅使用真实结果。',[]);};
  return {root,config,cwd,core,scope,open,close(){for(const[k,v]of Object.entries({KTEAM_MODEL_CONFIG_DIR:before.config,KTEAM_DISABLE_GLOBAL_PLUGINS:before.plugins}))if(v===undefined)delete process.env[k];else process.env[k]=v;rmSync(root,{recursive:true,force:true});}};
 }
 test('production platform factory preserves complete tool history and project instructions across runs, with room/binding isolation',async()=>{
@@ -118,7 +118,7 @@ test('the original Desktop PDF extractor is available through the guarded read t
   const stream='BT /F1 18 Tf 30 100 Td (PDF_REAL_BODY_73) Tj ET';
   const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream'];
   let pdf='%PDF-1.4\n';const offsets=[0];for(const [i,body] of objects.entries()){offsets.push(Buffer.byteLength(pdf));pdf+=(i+1)+' 0 obj\n'+body+'\nendobj\n';}const xref=Buffer.byteLength(pdf);pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF';
-  writeFileSync(join(f.cwd,'proof.pdf'),pdf);owner=await f.open();assert.match(await owner.registry.executeTool('read',{file_path:'proof.pdf'}),/PDF_REAL_BODY_73/);
+  writeFileSync(join(f.cwd,'proof.pdf'),pdf);owner=await f.open({},{signalMs:process.platform==='win32'?60000:20000});assert.match(await owner.registry.executeTool('read',{file_path:'proof.pdf'}),/PDF_REAL_BODY_73/);
  }finally{await owner?.close();f.close();}
 });
 
