@@ -16,3 +16,19 @@ test('diagnostic export contains only approved fields, including when legacy err
  assert.deepEqual(result,{version:1,phase:'unknown',code:'unclassified',mode:'unknown',evidence:'captured',next:'先核对原工作的回执和执行状态'});
  assert.doesNotMatch(JSON.stringify(result),new RegExp(sentinel));
 });
+
+
+test('HTTP 429 remains ambiguous unless the provider gives a recognized reason',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const job={execution:{phase:'model',botId:'fixture',model:'fixture-model'}};
+ const signal=new AbortController().signal;
+ for(const [providerCode,expected] of [
+  [undefined,'model_http_429'],['unknown_code','model_http_429'],['rate_limit_exceeded','model_rate_limited'],
+  ['insufficient_quota','model_provider_quota_exhausted'],['credit_balance_exhausted','model_provider_balance_insufficient'],
+ ]){
+  const error=Object.assign(new Error('429 test response'),{status:429,error:{code:providerCode}});
+  const failure=await captureExecutionFailure(error,job,signal);
+  assert.equal(failure.code,expected);
+  assert.equal(failure.httpStatus,429);
+ }
+});

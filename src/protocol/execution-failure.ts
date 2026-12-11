@@ -3,7 +3,7 @@ export interface ExecutionFailure{code:string;phase:ExecutionPhase;at:string;bot
 const diagnosticCodes=new Set([
  'builtin_runtime_unavailable','native_probe_required','native_probe_response_invalid','native_probe_interrupted','native_installation_changed','native_installation_refresh_required',
  'model_binding_changed','model_tool_approval_unavailable','model_authentication_failed','model_endpoint_unavailable','model_connection_failed',
- 'model_request_timeout','model_quota_exhausted','model_service_unavailable','model_execution_failed','model_response_protocol_invalid',
+ 'model_request_timeout','model_quota_exhausted','model_http_429','model_rate_limited','model_provider_quota_exhausted','model_provider_balance_insufficient','model_service_unavailable','model_execution_failed','model_response_protocol_invalid',
  'credential_store_unavailable','tool_approval_changed','execution_admission_unverified','host_restarted_result_unknown',
  'routine_readonly_tool_refused','execution_interrupted','execution_timeout','execution_failed','tool_execution_failed','native_stop_unconfirmed','harness_runtime_close_failed',
 ]);
@@ -15,6 +15,7 @@ export function executionDiagnostic(job:any){
  const code=diagnosticCodes.has(failure.code)?failure.code:'unclassified';
  const mode=job.routine?.mode==='read-only'||job.harness?.permissionMode==='read-only'?'read-only':job.harness?.permissionMode==='default'?'host-policy':'unknown';
  const next=code==='model_authentication_failed'||code==='credential_store_unavailable'?'检查模型连接和安全凭据':
+  ['model_http_429','model_rate_limited','model_provider_quota_exhausted','model_provider_balance_insufficient','model_quota_exhausted'].includes(code)?'检查供应商额度或限流状态，也可更换模型':
   code==='native_probe_required'||code==='native_probe_response_invalid'||code==='native_installation_changed'||code==='native_installation_refresh_required'?'在 Agent 设置中重新验证当前安装':
    code==='tool_approval_changed'?'返回原工作查看当前审批':
     code==='routine_readonly_tool_refused'?'本次只读试运行已拒绝工具操作':

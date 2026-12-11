@@ -28,6 +28,8 @@ export class TeamStore {
    CREATE INDEX IF NOT EXISTS generated_file_scope ON product_operations(json_extract(value_json,'$.roomId'),json_extract(value_json,'$.createdAt'),id) WHERE id GLOB 'generated-file:*';
    CREATE INDEX IF NOT EXISTS work_input_scope ON product_operations(json_extract(value_json,'$.roomId'),json_extract(value_json,'$.createdAt')) WHERE id GLOB 'work-input:*';
    CREATE INDEX IF NOT EXISTS skill_learning_scope ON product_operations(json_extract(value_json,'$.botId'),json_extract(value_json,'$.roomId'),json_extract(value_json,'$.createdAt')) WHERE id GLOB 'skill-learning:*';
+   CREATE INDEX IF NOT EXISTS model_attempt_job ON product_operations(json_extract(value_json,'$.jobId'))
+    WHERE id GLOB 'request-attempt:*' AND json_extract(value_json,'$.counted')=1 AND json_extract(value_json,'$.witness.phase')='responded';
    CREATE INDEX IF NOT EXISTS notification_claim_time ON product_operations(json_extract(value_json,'$.claimedAt')) WHERE id GLOB 'desktop-notification:*';
    CREATE TABLE IF NOT EXISTS agent_deliveries(bot_id TEXT NOT NULL,room_id TEXT NOT NULL,origin_id TEXT NOT NULL,reads INTEGER NOT NULL,PRIMARY KEY(bot_id,room_id,origin_id));
    CREATE TABLE IF NOT EXISTS agent_reply_outbox(id TEXT PRIMARY KEY,link_id TEXT NOT NULL,room_id TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL,value_json TEXT NOT NULL);
@@ -265,6 +267,17 @@ export class TeamStore {
    this.db.prepare('INSERT INTO team_call_budgets VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1').run(day);
    job.calls++;if(persistJob)this.save(job);if(receiptId){const prior=this.operation(receiptId);this.saveOperation({...prior,id:receiptId,roomId:job.roomId,jobId:job.id,witness,counted:true,createdAt:prior?.createdAt??Date.now()},prior?.revision??0);}this.db.exec('COMMIT');
   }catch(e){this.db.exec('ROLLBACK');job.calls=previousCalls;throw e;}
+ }
+ withModelBudgetEvidence(job:any){
+  const failure=job.failure;
+  if(!['model','routing'].includes(failure?.phase)||failure.httpStatus!==undefined
+   ||!(failure.code==='team_budget_exhausted'||failure.code==='model_execution_failed'&&failure.causeCode==='team_budget_exhausted'))return job;
+  const latest=this.db.prepare(`SELECT json_extract(value_json,'$.witness.status') AS status FROM product_operations
+   WHERE id GLOB 'request-attempt:*' AND json_extract(value_json,'$.counted')=1 AND json_extract(value_json,'$.witness.phase')='responded'
+    AND json_extract(value_json,'$.jobId')=? AND json_extract(value_json,'$.witness.kind') IN ('chat','routing','retry','distill')
+    AND json_type(value_json,'$.witness.status')='integer' ORDER BY rowid DESC LIMIT 1`).get(job.id);
+  if(latest?.status!==429)return job;
+  return {...job,failure:{...failure,code:'model_http_429',httpStatus:429,causeCode:'team_budget_exhausted'}};
  }
  observeRequest(job:any,witness:any){
   if(!witness||witness.version!==1||typeof witness.attemptId!=='string'||!/^[a-z0-9-]{36}$/.test(witness.attemptId)||!['reserved','responded','unknown'].includes(witness.phase))throw new KTeamError('request_witness_invalid');
