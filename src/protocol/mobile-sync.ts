@@ -26,10 +26,27 @@ export type MobileRoomView = {
 export type MobileRoomUpdate = DailyCardUpdates & {
   cursor: string;
   reset: boolean;
-  messages: { messages: any[] };
+  messages: MobileMessagePage;
   work?: any;
   settings?: { members?: any[] };
 };
+
+export type MobileMessagePage = {
+  messages: any[];
+  fromSequence?: number | null;
+  hasMoreBefore?: boolean;
+};
+
+export function mobileRoomReadCursor(view: MobileRoomView, historyChecked: boolean) {
+  return view.messages.length || historyChecked ? view.cursor : undefined;
+}
+
+export function mobileHistoryBefore(page: MobileMessagePage, before?: number) {
+  if (!page.hasMoreBefore) return undefined;
+  const sequence = page.fromSequence ?? page.messages[0]?.roomSequence;
+  return Number.isSafeInteger(sequence) && sequence > 1 && (before === undefined || sequence < before)
+    ? Number(sequence) : undefined;
+}
 
 export function reconcileMobileRoom(previous: MobileRoomView, update: MobileRoomUpdate): MobileRoomView {
   const incoming = update.messages.messages;
