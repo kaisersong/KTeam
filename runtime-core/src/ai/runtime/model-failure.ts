@@ -27,7 +27,9 @@ const GLM_CODES: Readonly<Record<string, ModelFailureCategory>> = {
   '1316': 'quota', '1317': 'quota', '1318': 'quota', '1319': 'quota', '1320': 'quota', '1321': 'quota',
 };
 const COMMON_CODES: Readonly<Record<string, ModelFailureCategory>> = {
-  insufficient_quota: 'quota', exceeded_current_quota_error: 'quota', invalid_api_key: 'authentication',
+  insufficient_quota: 'quota', exceeded_current_quota_error: 'quota', credit_balance_exhausted: 'balance',
+  organization_usage_limit_exceeded: 'quota', project_spend_limit_exceeded: 'quota', api_key_spend_limit_exceeded: 'quota',
+  slow_down: 'rate_limit', invalid_api_key: 'authentication',
   authentication_error: 'authentication', permission_denied: 'permission', invalid_request_error: 'request',
   model_not_found: 'model_not_found', context_length_exceeded: 'context_length',
   content_filter: 'content_filter', rate_limit_exceeded: 'rate_limit', rate_limit_error: 'rate_limit', server_error: 'server',
