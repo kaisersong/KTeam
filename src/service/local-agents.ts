@@ -170,7 +170,7 @@ export class LocalAgents{
     if(!savedChanges)throw new KTeamError(granted?'codex_write_sandbox_denied':'codex_task_write_required',409);
    }
    return {...output,model:output.model??input.binding.model,fingerprint:installed.fingerprint};}
-  catch(e){if(e instanceof KTeamError&&['codex_task_write_required','codex_write_sandbox_denied'].includes(e.code))throw e;this.store.setState(key,{...this.store.state<any>(key),state:'unknown',runId,driver,cwd,nativeId:null,participantId,stopConfirmed:!groupAlive(this.store.state<any>(key)?.pid,this.store.state<any>(key)?.birth)});if(e instanceof KTeamError&&e.code==='native_stop_unconfirmed')throw e;
+  catch(e){if(e instanceof KTeamError&&['codex_task_write_required','codex_write_sandbox_denied'].includes(e.code))throw e;const session=this.store.state<any>(key);let stopConfirmed=false;try{stopConfirmed=!groupAlive(session?.pid,session?.birth);}catch(stop){if(!(stop instanceof KTeamError)||stop.code!=='native_stop_unconfirmed')throw stop;}this.store.setState(key,{...session,state:'unknown',runId,driver,cwd,nativeId:null,participantId,stopConfirmed});if(e instanceof KTeamError&&e.code==='native_stop_unconfirmed')throw e;
    if(!input.signal.aborted&&driver==='grok'&&e instanceof KTeamError&&e.code==='native_headless_approval_required'&&
       (!nativeId||nativeId===(e.details as {sessionId:string}).sessionId))throw e;
    if(input.signal.aborted&&input.signal.reason instanceof KTeamError)throw input.signal.reason;if(spawned&&!input.signal.aborted)throw new KTeamError('native_result_unknown',503,{cause:e instanceof KTeamError?e.code:'native_execution_failed'});throw e;}

@@ -29,7 +29,7 @@ export interface KTeamAPI {
  pasteAttachments(input:{roomId:string;allowFiles?:boolean}):Promise<{ok:boolean;count:number;directories?:string[];duplicates?:string[]}>;
  toolOutput(input:{roomId:string;jobId:string;eventId:string;offset?:number}):Promise<any>;
  conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];dailyCardIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
- memberWorkspace(input:{botId:string;roomId:string}):Promise<any>;memberLibrary(input:{botId:string;roomId:string}):Promise<any>;openMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;
+ memberWorkspace(input:{botId:string;roomId:string}):Promise<any>;memberLibrary(input:{botId:string;roomId:string}):Promise<any>;checkMemberWorkspace(input:{botId:string;roomId:string}):Promise<any>;recoverMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;openMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;
  botMemory(input:any):Promise<any>;botMemoryDetail(input:any):Promise<any>;previewBotMemory(input:any):Promise<any>;changeBotMemory(input:any):Promise<any>;undoBotMemory(input:any):Promise<any>;
  cancelAttachmentSend(input:any):Promise<any>;composerAttachments(roomId:string):Promise<any>;stageAttachment(input:any):Promise<any>;cancelAttachment(input:any):Promise<any>;sendAttachments(input:any):Promise<any>;previewMessageAttachment(input:{roomId:string;messageId:string;fileId:string;variant?:'thumbnail'|'full'}):Promise<any>;attachmentContent(input:{roomId:string;id:string}):Promise<any>;
  generatedFiles(input:{roomId:string;cursor?:string;botId?:string}):Promise<any>;
@@ -142,7 +142,7 @@ async function dev(method:string,args:unknown[]){
 export const api:KTeamAPI=window.kteam??new Proxy({} as KTeamAPI,{get:(_target,key:string)=>(...args:unknown[])=>dev(key,args)});
 const reasons:Record<string,string>={
  space_path_invalid:'请选择单独的工作资料目录。',
- space_unavailable:'KTeam Space 当前不可用，请检查目录或存储设备。',
+ space_unavailable:'KTeam Space 当前不可用，请检查目录或存储设备。',member_workspace_unavailable:'工作目录暂不可用。可以核对原因后再恢复。',workspace_changed:'工作目录已变成链接或不是普通文件夹，不会自动改写。',handoff_interrupted:'交接没有可核对的恢复标记，已标成中断，不会自动重派。',
  space_directory_changed:'工作目录已变化，请核对目录后再试。',
  space_settings_changed:'默认目录已在其他窗口更新，请重新读取后保存。',
  obsidian_denied:'当前没有这篇 Obsidian 笔记的授权。',
