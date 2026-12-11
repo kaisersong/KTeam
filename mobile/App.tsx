@@ -399,6 +399,7 @@ function AppBody() {
     [manualPair, setManualPair] = useState(false),
     [attachmentMenu, setAttachmentMenu] = useState(false),
     [pairLink, setPairLink] = useState(""),
+    [pairRetry, setPairRetry] = useState<string>(),
     [pairing, setPairing] = useState(false),
     [uploads, setUploads] = useState<any[]>([]),
     [uncertain, setUncertain] = useState<any[]>([]),
@@ -518,6 +519,7 @@ function AppBody() {
     pairingConnection.current?.close();
     pairingConnection.current = undefined;
     pairingActive.current = false;
+    setPairRetry(undefined);
     setPairing(false);
   };
   roomRef.current = room;
@@ -1208,6 +1210,7 @@ function AppBody() {
   const pair = async (link: string) => {
     if (pairingActive.current) return;
     pairingActive.current = true;
+    setPairRetry(undefined);
     pairConfirmed.current = false;
     heldPair.current = null;
     setRoom(undefined);
@@ -1302,7 +1305,16 @@ function AppBody() {
       }
       throw Error("配对已取消或二维码已过期");
     } catch (e) {
-      if (attempt === pairGeneration.current) tell(e);
+      if (attempt !== pairGeneration.current) return;
+      const code = errorText(e);
+      if (code === "暂时无法连接电脑") {
+        setPairRetry(link);
+        setError("配对信息已读取。连接电脑失败，请确认电脑已唤醒、两端网络可用后重试。");
+      } else if (code === "mobile_auth_required") {
+        setError("配对邀请已失效，请在电脑上刷新二维码后重新扫描。");
+      } else {
+        tell(e);
+      }
     } finally {
       transport?.close();
       if (pairingConnection.current === transport)
@@ -1799,6 +1811,7 @@ function AppBody() {
   };
   const startScan = async () => {
     if (pairing) return;
+    setPairRetry(undefined);
     setError("");
     setScanError("");
     setTorch(false);
@@ -1942,7 +1955,9 @@ function AppBody() {
           <Text style={[s.caption, { color: colors.text, flex: 1 }]} accessibilityLiveRegion="polite">
             {error || status}
           </Text>
-          {error ? button("关闭", () => setError("")) :
+          {error ? (tab === "我" && pairRetry
+            ? button("重试连接", () => void pair(pairRetry))
+            : button("关闭", () => setError(""))) :
             suspendedReconnect.current ? button("重新配对", () => void startScan()) :
               networkAvailable.current !== false && button("重试", reconnect)}
         </View>

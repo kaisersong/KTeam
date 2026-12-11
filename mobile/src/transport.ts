@@ -164,14 +164,30 @@ export class MobileConnection {
   }
   private async connectRoutes(generation: number) {
     let last: unknown;
-    const deadline = Date.now() + 15000;
-    const plan = mobileConnectPlan(this.computer, this.discovered);
-    for (const address of mobileDialOrder(plan, this.preferRelay)) {
+    const pairing = this.computer.credentialId.startsWith("invite-");
+    const started = Date.now();
+    const deadline = started + (pairing ? 25000 : 15000);
+    const attempted = new Set<string>();
+    let retrying = false;
+    while (Date.now() < deadline) {
       if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
+      const plan = mobileConnectPlan(this.computer, this.discovered);
+      const address = mobileDialOrder(plan, this.preferRelay).find(value => !attempted.has(value));
+      if (!address) {
+        if (!pairing || retrying) break;
+        // The first scan may prompt for local-network access while iOS is opening a socket.
+        const delay = started + 2200 - Date.now();
+        if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
+        retrying = true;
+        attempted.clear();
+        continue;
+      }
+      attempted.add(address);
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       try {
-        await this.open(address, Math.min(remaining, address.startsWith("wss:") ? 8000 : 1400), generation);
+        const dialTimeout = address.startsWith("wss:") ? 8000 : retrying ? 3200 : 1400;
+        await this.open(address, dialTimeout, deadline, generation);
         if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
         if (this.computer.lastEndpoint !== address) {
           this.computer.lastEndpoint = address;
@@ -194,12 +210,13 @@ export class MobileConnection {
       ? last
       : Error("暂时无法连接电脑");
   }
-  private async open(address: string, timeoutMs: number, generation: number) {
+  private async open(address: string, dialTimeout: number, deadline: number, generation: number) {
     const digest = await Crypto.digestStringAsync(
       Crypto.CryptoDigestAlgorithm.SHA256,
       this.computer.secret,
     );
     if (this.closed || generation !== this.routeGeneration) throw Error("连接已断开");
+    if (Date.now() >= deadline) throw Error("连接超时");
     const psk = Buffer.from(digest, "hex"),
       key = {
         publicKey: mobileBytes(this.computer.key.publicKey, 32),
@@ -218,22 +235,31 @@ export class MobileConnection {
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       let ready = false;
-      const timer = setTimeout(() => {
-        reject(Error("连接超时"));
-      }, timeoutMs);
+      const startTimeout = (duration: number) => setTimeout(
+        () => reject(Error("连接超时")), Math.max(0, Math.min(duration, deadline - Date.now())),
+      );
+      let timer = startTimeout(dialTimeout);
       this.cancelOpen = () => {
         clearTimeout(timer);
         reject(Error("连接已断开"));
       };
-      socket.onopen = () =>
-        socket.send(
-          JSON.stringify({
+      socket.onopen = () => {
+        if (this.socket !== socket || this.closed) return;
+        clearTimeout(timer);
+        // Once the socket is open, give the authenticated exchange its own time budget.
+        timer = startTimeout(6000);
+        try {
+          socket.send(JSON.stringify({
             type: "hello",
             v: 1,
             credentialId: this.computer.credentialId,
             packet: noise.send(),
-          }),
-        );
+          }));
+        } catch (error) {
+          clearTimeout(timer);
+          reject(error);
+        }
+      };
       socket.onerror = () => {
         if (this.socket !== socket || this.closed) return;
         if (ready) this.disconnect();

@@ -6,13 +6,13 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { build } from "esbuild";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import http from "node:http";
 import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
 import { MobileGateway } from "../src/mobile/gateway.js";
 
-test("the actual phone transport retains idle revocation across reconnects and never tries another route with rejected credentials", async () => {
+test("the actual phone transport pairs and retains revocation across reconnects", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "kt-phone-revoke-")),
     store = new TeamStore(root),
     devices = new MobileDevices(store);
@@ -116,6 +116,52 @@ test("the actual phone transport retains idle revocation across reconnects and n
     assert.equal(relayOpened.includes(url), true);
     assert.equal(relayFirst.computer.lastEndpoint, url);
     relayFirst.close();
+    await t.test("a scan retries a transient LAN failure and completes a slow authenticated handshake", async () => {
+      const server = http.createServer();
+      const webSockets = new WebSocketServer({ noServer: true });
+      let upgrades = 0;
+      let delayed: ReturnType<typeof setTimeout> | undefined;
+      server.on("upgrade", (request, socket, head) => {
+        if (++upgrades === 1) {
+          socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        webSockets.handleUpgrade(request, socket, head, peer => {
+          peer.pause();
+          delayed = setTimeout(() => {
+            gateway.accept(peer);
+            peer.resume();
+          }, 1750);
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      const address = `ws://127.0.0.1:${port}/mobile/connect`;
+      delete (globalThis as any).__mobileTestInstallation;
+      const scan = new MobileConnection({ ...candidate, endpoints: [address], relay: undefined });
+      (globalThis as any).__mobileTestInstallation = devices.installationId;
+      try {
+        await scan.connect();
+        assert.equal(upgrades, 2);
+        assert.equal(scan.computer.lastEndpoint, address);
+      } finally {
+        scan.close();
+        clearTimeout(delayed);
+        for (const peer of webSockets.clients) peer.terminate();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        webSockets.close();
+      }
+    });
+    await t.test("a rejected invitation does not retry or fall through to another route", async () => {
+      const invalid = new MobileConnection({ ...candidate, credentialId: `${payload.inviteId}-expired` });
+      const before = opened.length;
+      try {
+        await assert.rejects(invalid.connect(), /mobile_auth_required/);
+        assert.equal(opened.length, before + 1);
+      } finally {
+        invalid.close();
+      }
+    });
     const stalled = http.createServer();
     let stalledSocket: any;
     const stalledSockets = new Set<any>();
