@@ -1965,7 +1965,11 @@ function AppBody() {
     settingsOpen ? "设置" : inboxOpen ? "待办" : undefined;
   const runningJob = room && work?.jobs?.find((job: any) =>
     job.roomId === room.roomId && ["routing", "running", "stopping"].includes(job.state));
-  const replyingBot = runningJob && bots.find(bot => bot.id === (runningJob.activeBotId ?? room.botId));
+  const replyingBotId = runningJob?.activeBotId ?? runningJob?.execution?.botId ?? room?.botId;
+  const replyingName = bots.find(bot => bot.id === replyingBotId)?.name ??
+    (room?.kind === "assistant" ? "小K助理" : room?.kind === "direct"
+      ? bots.find(bot => bot.id === members[0]?.botId)?.name ?? room.title
+      : "成员");
   const feedbackInRoom = !!room && sendFeedback?.roomId === room.roomId &&
     sendFeedback?.credentialId === computer?.credentialId ? sendFeedback : undefined;
   const deliveredJob = feedbackInRoom?.phase === "sent" && work?.jobs?.find((job: any) =>
@@ -1976,7 +1980,7 @@ function AppBody() {
       runningJob?.state === "stopping" ? "正在停止…" :
         runningJob?.state === "routing" ? "正在分派成员…" :
           runningJob?.state === "running"
-            ? `${replyingBot?.name ?? (room.kind === "assistant" ? "小K助理" : "成员")} 正在回复…`
+            ? `${replyingName} 正在回复…`
             : awaitingJob ? "消息已发送，等待回复…" : undefined;
   const leaveRoom = () => {
     if (attentionRoom) returnToAttention();
