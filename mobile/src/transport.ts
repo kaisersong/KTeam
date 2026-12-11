@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import Zeroconf from "react-native-zeroconf";
 import * as Crypto from "expo-crypto";
+import { type mobilePairConfirmation } from "../../src/protocol/mobile-pairing";
 import {
   MobileHandshake,
   MobileFrames,
@@ -38,6 +39,7 @@ export type Invitation = {
   expiresAt: number;
   endpoints: string[];
   relay?: string;
+  confirmation?: typeof mobilePairConfirmation;
 };
 export function parseInvitation(value: string): Invitation {
   let p: any;

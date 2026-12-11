@@ -1,3 +1,13 @@
+export const mobilePairConfirmation = "compare-code-v1";
+
+export function mobilePairClaimMaterial(inviteId: string, peerKey: string) {
+  return JSON.stringify([mobilePairConfirmation, inviteId, peerKey]);
+}
+
+export function mobilePairConfirmationCode(claimDigest: string) {
+  return (Number.parseInt(claimDigest.slice(0, 12), 16) % 1_000_000).toString().padStart(6, "0");
+}
+
 /** Persist only after the person confirms and the host binds this exact claim. */
 export function acceptPairing(input: {
   confirmed: boolean;

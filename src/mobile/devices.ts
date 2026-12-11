@@ -13,10 +13,19 @@ import {
   newMobileKeypair,
   type MobileKeypair,
 } from "../protocol/mobile-wire.js";
+import {
+  mobilePairClaimMaterial,
+  mobilePairConfirmation,
+  mobilePairConfirmationCode,
+} from "../protocol/mobile-pairing.js";
 
-/** Human comparison only. The identity is the full Noise static key, not these 12 hex characters. */
+/** Legacy display and credential receipt. The identity is the full Noise static key. */
 export function mobilePairFingerprint(peerKey: string) {
   return createHash("sha256").update(peerKey).digest("hex").slice(0, 12);
+}
+
+function mobilePairClaimId(inviteId: string, peerKey: string) {
+  return createHash("sha256").update(mobilePairClaimMaterial(inviteId, peerKey)).digest("hex");
 }
 export type MobileRevocation = {
   v: 1;
@@ -104,16 +113,23 @@ export class MobileDevices {
           (i: any) =>
             i.expiresAt > Date.now() && i.claim && i.status === "pending",
         )
-        .map((i: any) => ({
-          id: i.id,
-          name: i.claim.name,
-          expiresAt: i.expiresAt,
-        })),
+        .map((i: any) => {
+          const claimId = mobilePairClaimId(i.id, i.claim.peerKey);
+          return {
+            id: i.id,
+            name: i.claim.name,
+            expiresAt: i.expiresAt,
+            claimId,
+            verificationCode: i.claim.confirmation === mobilePairConfirmation
+              ? mobilePairConfirmationCode(claimId)
+              : mobilePairFingerprint(i.claim.peerKey),
+          };
+        }),
     };
   }
   configure(value: unknown) {
     const i = record(value);
-    fields(i, ["action", "id", "port", "url", "token", "allowApprovals", "fingerprint"]);
+    fields(i, ["action", "id", "port", "url", "token", "allowApprovals", "fingerprint", "claimId"]);
     const action = text(i.action, "action");
     if (action === "enable") {
       if (
@@ -137,10 +153,12 @@ export class MobileDevices {
         invite.status !== "pending"
       )
         throw new KTeamError("mobile_invite_expired", 409);
-      const typed = text(i.fingerprint, "fingerprint").trim().toLowerCase();
       const bound = invite.claim.peerKey;
-      // The person types the 12 characters shown on the phone. The stored identity is the claim's full key.
-      if (!/^[0-9a-f]{12}$/.test(typed) || typed !== mobilePairFingerprint(bound))
+      const matches = i.claimId !== undefined
+        ? i.claimId === mobilePairClaimId(invite.id, bound)
+        : text(i.fingerprint, "fingerprint").trim().toLowerCase() === mobilePairFingerprint(bound);
+      // A click is bound to the exact claim shown in the authenticated desktop session.
+      if (!matches)
         throw new KTeamError("mobile_pair_mismatch", 409);
       const previous = this.state.devices.find((d: any) => d.peerKey === bound);
       const secret = randomBytes(32).toString("base64"),
@@ -204,7 +222,7 @@ export class MobileDevices {
     this.save();
     return this.view();
   }
-  invite(port: number) {
+  invite(port: number, requestedConfirmation?: unknown) {
     if (!this.enabled) throw new KTeamError("mobile_disabled", 409);
     this.state.invites = this.state.invites.filter(
       (v: any) => v.expiresAt > Date.now() && v.status !== "redeemed",
@@ -214,11 +232,15 @@ export class MobileDevices {
     const secret = randomBytes(32).toString("base64"),
       id = "invite-" + randomBytes(16).toString("hex"),
       expiresAt = Date.now() + 120000;
+    const confirmation = requestedConfirmation === mobilePairConfirmation
+      ? mobilePairConfirmation
+      : undefined;
     this.state.invites.push({
       id,
       psk: mobileB64(createHash("sha256").update(secret).digest()),
       expiresAt,
       status: "pending",
+      confirmation,
     });
     this.save();
     const endpoints = Object.values(networkInterfaces()).flatMap((rows) =>
@@ -236,6 +258,7 @@ export class MobileDevices {
       secret,
       expiresAt,
       endpoints,
+      confirmation,
       relay: this.relay
         ? this.relay.url +
           "/mobile/connect?installationId=" +
@@ -327,14 +350,16 @@ export class MobileDevices {
     this.assert(p);
     if (p.kind !== "invite") throw new KTeamError("mobile_pair_forbidden", 403);
     const input = record(value);
-    fields(input, ["name", "action"]);
+    fields(input, ["name", "action", "confirmation"]);
     const i = this.state.invites.find((v: any) => v.id === p.id);
     if (i.claim && i.claim.peerKey !== peerKey)
       throw new KTeamError("mobile_pair_conflict", 409);
     if (!i.claim) {
       const name = text(input.name, "name");
       if (name.length > 80) throw new KTeamError("mobile_name_invalid");
-      i.claim = { name, peerKey };
+      const confirmation = i.confirmation === mobilePairConfirmation &&
+        input.confirmation === mobilePairConfirmation ? mobilePairConfirmation : undefined;
+      i.claim = { name, peerKey, confirmation };
       this.save();
     }
     const fingerprint = mobilePairFingerprint(peerKey);
@@ -347,7 +372,7 @@ export class MobileDevices {
       return { ok: true };
     }
     return i.status === "approved"
-      ? { ok: true, paired: true, fingerprint, ...i.result }
-      : { ok: true, pending: true, fingerprint };
+      ? { ok: true, paired: true, fingerprint, confirmation: i.claim.confirmation, ...i.result }
+      : { ok: true, pending: true, fingerprint, confirmation: i.claim.confirmation };
   }
 }

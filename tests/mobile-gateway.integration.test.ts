@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
@@ -18,6 +18,11 @@ import { initConfig } from "../src/service/config.js";
 import { recordGeneratedFile } from "../src/runtime/generated-file-receipts.js";
 import { captureGeneratedFile } from "../src/runtime/generated-files.js";
 import { mobileApprovalOperationId } from "../src/protocol/mobile-approval-operation.js";
+import {
+  mobilePairClaimMaterial,
+  mobilePairConfirmation,
+  mobilePairConfirmationCode,
+} from "../src/protocol/mobile-pairing.js";
 test("actual encrypted gateway requires desktop confirmation, independent device identity, persisted restart and immediate connection revocation", async () => {
   const root = mkdtempSync(join(tmpdir(), "kt-mobile-")),
     store = new TeamStore(root),
@@ -170,8 +175,9 @@ test("original host mobile facade reads real rooms and receipts without main cre
       root,
       "kteam-main",
       "/v1/mobile/settings",
-      { action: "invite" },
+      { action: "invite", confirmation: mobilePairConfirmation },
     );
+    assert.equal(invite.payload.confirmation, mobilePairConfirmation);
     const url = "ws://127.0.0.1:" + settings.port + "/mobile/connect";
     pair = await mobileClient(url, {
       credentialId: invite.payload.inviteId,
@@ -181,14 +187,33 @@ test("original host mobile facade reads real rooms and receipts without main cre
     for (const method of ["statusBoard.view", "statusBoard.refresh", "overview.read", "peerExchanges.list", "dailyWork.cardReply"]) {
       await assert.rejects(pair.call(method), /mobile_pair_required/);
     }
-    await pair.call("pair", { name: "隔离验收手机" });
+    const pending = await pair.call("pair", { name: "隔离验收平板", confirmation: mobilePairConfirmation });
+    assert.equal(pending.confirmation, mobilePairConfirmation);
+    await assert.rejects(hostRequest(root, "kteam-companion", "/v1/mobile/settings"), /mobile_admin_forbidden/);
+    const pairingView: any = await hostRequest(root, "kteam-main", "/v1/mobile/settings");
+    const request = pairingView.requests[0];
+    const localClaim = createHash("sha256")
+      .update(mobilePairClaimMaterial(invite.payload.inviteId, mobileB64(pair.key.publicKey)))
+      .digest("hex");
+    assert.equal(request.id, invite.payload.inviteId);
+    assert.match(request.verificationCode, /^[0-9]{6}$/);
+    assert.equal(request.verificationCode, mobilePairConfirmationCode(localClaim));
+    for (const wrongClaim of [request.verificationCode, "0".repeat(64)]) {
+      await assert.rejects(hostRequest(root, "kteam-main", "/v1/mobile/settings", {
+        action: "approve", id: request.id, claimId: wrongClaim,
+      }), /mobile_pair_mismatch/);
+    }
     await hostRequest(root, "kteam-main", "/v1/mobile/settings", {
       action: "approve",
-      id: invite.payload.inviteId,
-      fingerprint: mobilePairFingerprint(mobileB64(pair.key.publicKey)),
+      id: request.id,
+      claimId: request.claimId,
       allowApprovals: true,
     });
-    const credential = await pair.call("pair", { name: "隔离验收手机" });
+    await assert.rejects(hostRequest(root, "kteam-main", "/v1/mobile/settings", {
+      action: "approve", id: request.id, claimId: request.claimId,
+    }), /mobile_invite_expired/);
+    const credential = await pair.call("pair", { name: "隔离验收平板", confirmation: mobilePairConfirmation });
+    assert.equal(credential.confirmation, mobilePairConfirmation);
     await pair.call("pair", { action: "finish" });
     pair.close();
     phone = await mobileClient(
