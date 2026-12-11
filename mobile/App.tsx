@@ -9,6 +9,9 @@ import { ArtifactDiff } from "./src/artifact-diff";
 import { MobileStatusBoard } from "./src/status-board";
 import { PublishedBrief } from "./src/published-brief";
 import { PeerExchangesPanel } from "./src/peer-exchanges";
+import { MobileAvatar } from "./src/avatar";
+import { MobileGroupActivity } from "./src/group-activity";
+import { attentionMessageExcerpt } from "../src/protocol/assistant-daily-card";
 import { readMobileAsset } from "./src/offline-asset";
 import { assetIndexKey, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions } from "../src/protocol/mobile-offline-asset";
 import { attentionDeadline } from "../src/protocol/attention-order";
@@ -23,6 +26,7 @@ import React, {
 } from "react";
 import {
   Alert,
+  AccessibilityInfo,
   ActivityIndicator,
   AppState,
   BackHandler,
@@ -211,175 +215,184 @@ const MessageRow = memo(function MessageRow({
       (f: any) => f.botId === m.sender.logicalAgentId,
     );
   const brief = m.assistantDailyCard?.brief;
+  const human = m.sender.kind === "user";
+  const author = bots.find((bot: any) => bot.id === m.sender.logicalAgentId);
+  const authorName = human ? "我" : (author?.name?.replace(/ · KTeam .+$/, "") ?? (assistant ? "小K助理" : "成员"));
+  const content = messageDisplayText(m);
+  const plain = /^[^\n`*_#\[\]<>]*$/.test(content) && !/https?:\/\//i.test(content);
   const briefLines = brief ? [
-    ...brief.attention.slice(0, 2).map((item: any) => item.title),
+    ...brief.attention.slice(0, 2).map((item: any) => [item.title, attentionMessageExcerpt(item)].filter(Boolean).join("：")),
     ...brief.agenda.slice(0, 2).map((item: any) => `${item.start} ${item.title}`),
     ...brief.notes.slice(0, 1).map((item: any) => item.title),
   ].filter(Boolean).slice(0, 3) : [];
   return (
-    <View
-      style={[
-        s.message,
-        assistant && m.sender.kind !== "user" && s.assistantReply,
-        {
-          alignSelf: m.sender.kind === "user" ? "flex-end" : "flex-start",
-          backgroundColor:
-            m.sender.kind === "user" ? colors.user : colors.panel,
-          borderColor: colors.line,
-        },
-      ]}
-    >
-      {m.sender.kind !== "user" && (
-        <Text style={[s.caption, { color: colors.muted, marginBottom: 5 }]}>
-          {m.sender.kind === "user"
-            ? "我"
-            : (bots.find((b: any) => b.id === m.sender.logicalAgentId)?.name ??
-              "成员")}
-        </Text>
-      )}
-      <Pressable
-        onLongPress={() =>
-          Alert.alert("消息", "", [
-            {
-              text: "复制",
-              onPress: () =>
-                void Clipboard.setStringAsync(messageDisplayText(m)),
-            },
-            { text: "回复", onPress: () => setReply(m) },
-            { text: "取消" },
-          ] as any)
-        }
-      >
-        {brief ? (
-          <View style={s.briefSummary}>
-            <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>{brief.title}</Text>
-            {briefLines.map((line, index) => (
-              <Text key={index} numberOfLines={2} style={{ color: colors.muted, lineHeight: 21 }}>{line}</Text>
-            ))}
-          </View>
-        ) : /^[^\n`*_#\[\]<>]*$/.test(messageDisplayText(m)) &&
-        !/https?:\/\//i.test(messageDisplayText(m)) ? (
-          <Text
-            selectable
-            style={{ color: colors.text, fontSize: 15, lineHeight: 23 }}
-          >
-            {messageDisplayText(m)}
-          </Text>
-        ) : (
-          <Markdown
-            style={{
-              body: {
-                color: colors.text,
-                fontSize: 15,
-                lineHeight: 23,
-              },
-              heading1: { fontSize: 22, lineHeight: 31, fontWeight: "600", marginBottom: 5 },
-              heading2: { fontSize: 19, lineHeight: 27, fontWeight: "600", marginBottom: 4 },
-              heading3: { fontSize: 17, lineHeight: 24, fontWeight: "600", marginBottom: 4 },
-              heading4: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
-              heading5: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
-              heading6: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
-              link: { color: colors.green },
-              code_inline: {
-                backgroundColor: colors.user,
-                color: colors.text,
-              },
-              fence: {
-                backgroundColor: colors.user,
-                color: colors.text,
-              },
-              table: { borderColor: colors.line },
-            }}
-            onLinkPress={(url) => {
-              let filename = "";
-              try {
-                filename = decodeURIComponent(url).split("/").pop() ?? "";
-              } catch {}
-              const found = receipts.filter(
-                (f: any) => (f.file?.name ?? f.name) === filename,
-              );
-              if (found.length === 1) void viewFile(found[0], receipts);
-              else if (/^https?:\/\//i.test(url)) void Linking.openURL(url);
-              return false;
-            }}
-          >
-            {messageDisplayText(m)}
-          </Markdown>
-        )}
-      </Pressable>
-      {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
-        {directReceipt}
-      </Text>}
-      {onStarter && m.introductionSuggestions?.map((starter: string) => (
-        <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
-          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-          <Text style={{ color: colors.green }}>{starter}</Text>
-        </Pressable>
-      ))}
-      {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
-        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-        <Text style={{ color: colors.green }}>查看简报与回复</Text>
-      </Pressable>}
-      {m.assistantDailyCard?.calendarCheckDraft && <Pressable accessibilityRole="button" onPress={() => onCalendarDraft(m)}
-        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-        <Text style={{ color: colors.green }}>核对日程</Text>
-      </Pressable>}
-      {m.sender.kind === "user" && work?.answerReceipts?.filter((item: any) => item.answerMessageId === m.messageId)
-        .map((item: any) => <Pressable key={item.jobId} accessibilityRole="button" onPress={() => onAnswerOrigin(item)}
-          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-          <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
-        </Pressable>)}
-      {attachmentMessageView(m)?.attachments.map((file) => (
-        <Attachment
-          key={file.fileId}
-          message={m}
-          file={file}
-          readAsset={readAsset}
-          onOpen={onAsset}
-          offline={offline}
-          colors={colors}
-        />
-      ))}
-      {m.sender.kind==="user"&&messageAnchors(messageDisplayText(m)).map((anchor,index)=><Pressable key={index} accessibilityRole="button" onPress={()=>onReference(m.roomId,anchor)} style={{paddingVertical:6}}>
-        <Text style={{color:colors.green}}>打开引用原消息</Text>
-      </Pressable>)}
-      {(job?.groupPlanAvailable||job?.workEvidenceAvailable||job?.peerReviewVersion||job?.dispatchEvidence)&&(
-        <Pressable accessibilityRole="button" style={[s.button,{borderColor:colors.line,alignSelf:"flex-start",marginTop:8}]}
-          onPress={()=>onWork(m.roomId,job.id)}>
-          <Text style={{color:colors.green}}>{job.groupPlanAvailable?"群计划":job.peerReviewVersion?"复核记录":job.workEvidenceAvailable?"本轮变更与检查":"触发依据"}</Text>
-        </Pressable>
-      )}
-      {receipts.map((f: any) => (
-        <Pressable
-          key={f.id}
-          onPress={() => void viewFile(f, receipts)}
+    <View style={[s.messageRow, human && s.userMessageRow]}>
+      <MobileAvatar {...author} id={m.sender.logicalAgentId} name={authorName} human={human}
+        isAssistant={author?.isAssistant ?? (assistant && !human)} size={34} background={colors.user} color={colors.green} />
+      <View style={[s.messageColumn, human && s.userMessageColumn]}>
+        <View
           style={[
-            s.artifactCard,
+            s.message,
+            (!plain || !!brief) && s.richMessage,
             {
+              backgroundColor:
+                human ? colors.user : colors.panel,
               borderColor: colors.line,
-              backgroundColor: colors.bg,
             },
           ]}
         >
-          <FileText size={25} strokeWidth={1.6} color={colors.green} />
-          <View style={{ flex: 1 }}>
-            <Text
-              numberOfLines={2}
-              style={{
-                color: colors.text,
-                fontWeight: "500",
-                fontSize: 14,
-              }}
+          {!human && (
+            <Text style={[s.caption, { color: colors.muted, marginBottom: 5 }]}>
+              {authorName}
+            </Text>
+          )}
+          <Pressable
+            onLongPress={() =>
+              Alert.alert("消息", "", [
+                {
+                  text: "复制",
+                  onPress: () =>
+                    void Clipboard.setStringAsync(messageDisplayText(m)),
+                },
+                { text: "回复", onPress: () => setReply(m) },
+                { text: "取消" },
+              ] as any)
+            }
+          >
+            {brief ? (
+              <View style={s.briefSummary}>
+                <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>{brief.title}</Text>
+                {briefLines.map((line, index) => (
+                  <Text key={index} numberOfLines={2} style={{ color: colors.muted, lineHeight: 21 }}>{line}</Text>
+                ))}
+              </View>
+            ) : plain ? (
+              <Text
+                selectable
+                style={{ color: colors.text, fontSize: 15, lineHeight: 23 }}
+              >
+                {content}
+              </Text>
+            ) : (
+              <Markdown
+                style={{
+                  body: {
+                    color: colors.text,
+                    fontSize: 15,
+                    lineHeight: 23,
+                  },
+                  heading1: { fontSize: 22, lineHeight: 31, fontWeight: "600", marginBottom: 5 },
+                  heading2: { fontSize: 19, lineHeight: 27, fontWeight: "600", marginBottom: 4 },
+                  heading3: { fontSize: 17, lineHeight: 24, fontWeight: "600", marginBottom: 4 },
+                  heading4: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  heading5: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  heading6: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  link: { color: colors.green },
+                  code_inline: {
+                    backgroundColor: colors.user,
+                    color: colors.text,
+                  },
+                  fence: {
+                    backgroundColor: colors.user,
+                    color: colors.text,
+                  },
+                  table: { borderColor: colors.line, width: "100%" },
+                  tr: { borderColor: colors.line, alignItems: "stretch" },
+                  th: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+                  td: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+                }}
+                onLinkPress={(url) => {
+                  let filename = "";
+                  try {
+                    filename = decodeURIComponent(url).split("/").pop() ?? "";
+                  } catch {}
+                  const found = receipts.filter(
+                    (f: any) => (f.file?.name ?? f.name) === filename,
+                  );
+                  if (found.length === 1) void viewFile(found[0], receipts);
+                  else if (/^https?:\/\//i.test(url)) void Linking.openURL(url);
+                  return false;
+                }}
+              >
+                {content}
+              </Markdown>
+            )}
+          </Pressable>
+          {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
+            {directReceipt}
+          </Text>}
+          {onStarter && m.introductionSuggestions?.map((starter: string) => (
+            <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
+              style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+              <Text style={{ color: colors.green }}>{starter}</Text>
+            </Pressable>
+          ))}
+          {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
+            style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+            <Text style={{ color: colors.green }}>查看简报与回复</Text>
+          </Pressable>}
+          {m.assistantDailyCard?.calendarCheckDraft && <Pressable accessibilityRole="button" onPress={() => onCalendarDraft(m)}
+            style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+            <Text style={{ color: colors.green }}>核对日程</Text>
+          </Pressable>}
+          {m.sender.kind === "user" && work?.answerReceipts?.filter((item: any) => item.answerMessageId === m.messageId)
+            .map((item: any) => <Pressable key={item.jobId} accessibilityRole="button" onPress={() => onAnswerOrigin(item)}
+              style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+              <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
+            </Pressable>)}
+          {attachmentMessageView(m)?.attachments.map((file) => (
+            <Attachment
+              key={file.fileId}
+              message={m}
+              file={file}
+              readAsset={readAsset}
+              onOpen={onAsset}
+              offline={offline}
+              colors={colors}
+            />
+          ))}
+          {m.sender.kind==="user"&&messageAnchors(messageDisplayText(m)).map((anchor,index)=><Pressable key={index} accessibilityRole="button" onPress={()=>onReference(m.roomId,anchor)} style={{paddingVertical:6}}>
+            <Text style={{color:colors.green}}>打开引用原消息</Text>
+          </Pressable>)}
+          {(job?.groupPlanAvailable||job?.workEvidenceAvailable||job?.peerReviewVersion||job?.dispatchEvidence)&&(
+            <Pressable accessibilityRole="button" style={[s.button,{borderColor:colors.line,alignSelf:"flex-start",marginTop:8}]}
+              onPress={()=>onWork(m.roomId,job.id)}>
+              <Text style={{color:colors.green}}>{job.groupPlanAvailable?"群计划":job.peerReviewVersion?"复核记录":job.workEvidenceAvailable?"本轮变更与检查":"触发依据"}</Text>
+            </Pressable>
+          )}
+          {receipts.map((f: any) => (
+            <Pressable
+              key={f.id}
+              onPress={() => void viewFile(f, receipts)}
+              style={[
+                s.artifactCard,
+                {
+                  borderColor: colors.line,
+                  backgroundColor: colors.bg,
+                },
+              ]}
             >
-              {f.file?.name ?? f.name}
-            </Text>
-            <Text style={[s.caption, { color: colors.muted, marginTop: 3 }]}>
-              轻点在应用内查看
-            </Text>
-          </View>
-          <ChevronRight size={15} color={colors.muted} />
-        </Pressable>
-      ))}
+              <FileText size={25} strokeWidth={1.6} color={colors.green} />
+              <View style={{ flex: 1 }}>
+                <Text
+                  numberOfLines={2}
+                  style={{
+                    color: colors.text,
+                    fontWeight: "500",
+                    fontSize: 14,
+                  }}
+                >
+                  {f.file?.name ?? f.name}
+                </Text>
+                <Text style={[s.caption, { color: colors.muted, marginTop: 3 }]}>
+                  轻点在应用内查看
+                </Text>
+              </View>
+              <ChevronRight size={15} color={colors.muted} />
+            </Pressable>
+          ))}
+        </View>
+      </View>
     </View>
   );
 });
@@ -404,6 +417,14 @@ function LeftEdgeBack({ onBack }: { onBack: () => void }) {
 function AppBody() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const [foreground, setForeground] = useState(AppState.currentState === "active" || AppState.currentState == null);
+  const [motionAllowed, setMotionAllowed] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(reduce => { if (mounted) setMotionAllowed(!reduce); });
+    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", reduce => setMotionAllowed(!reduce));
+    return () => { mounted = false; listener.remove(); };
+  }, []);
   const dark = useColorScheme() === "dark",
     colors = useMemo(
       () => ({
@@ -1057,6 +1078,7 @@ function AppBody() {
     const sub = AppState.addEventListener("change", (state) => {
       const wasActive = active.current;
       active.current = state === "active";
+      setForeground(active.current);
       if (!wasActive && active.current) {
         verifyConnection.current = true;
         void refresh();
@@ -2003,11 +2025,14 @@ function AppBody() {
     ]);
   };
   const roomAvatar = (target: any) => (
-    <View style={[s.avatar, { backgroundColor: colors.user }]}>
-      {target.kind === "assistant"
-        ? <Sparkles size={22} strokeWidth={1.6} color={colors.green} />
-        : <MessageCircle size={22} strokeWidth={1.6} color={colors.green} />}
-    </View>
+    target.kind === "group" && Array.isArray(target.memberAgentIds) && target.memberAgentIds.length > 1
+      ? <View style={s.groupRoomAvatar}>{target.memberAgentIds.slice(0, 4).map((id: string) => {
+          const member = bots.find(bot => bot.id === id);
+          return <MobileAvatar key={id} {...member} id={id} name={member?.name ?? "群成员"} size={20} />;
+        })}</View>
+      : <MobileAvatar {...bots.find(bot => bot.id === (target.botId ?? target.memberAgentIds?.[0]))}
+          id={target.botId ?? target.memberAgentIds?.[0] ?? target.roomId}
+          name={roomTitle(target)} isAssistant={target.kind === "assistant"} />
   );
   const roomOptions = (target: any, pinned = false) => (
     <Pressable accessibilityRole="button" accessibilityLabel={`${roomTitle(target)}的会话操作`}
@@ -2038,6 +2063,16 @@ function AppBody() {
   const headerTitle = room ? (room.kind === "assistant" ? "小K助理" : room.title) :
     settingsOpen ? "设置" : inboxOpen ? "待办" : undefined;
   const assistantOpen = room?.kind === "assistant";
+  const groupMembers = useMemo(() => {
+    if (room?.kind !== "group") return [];
+    const ids: string[] = members.length ? members.map(member => member.botId) : room.memberAgentIds ?? [];
+    return [...new Set(ids)].map(id => {
+      const bot = bots.find(candidate => candidate.id === id);
+      return { ...bot, id, name: bot?.name?.replace(/ · KTeam .+$/, "") ?? "群成员" };
+    });
+  }, [bots, members, room]);
+  const liveWork = !offline && !staleWork && historyState === "ready";
+  const liveMotion = foreground && motionAllowed && liveWork;
   const availableHistory = earlier !== undefined && !offline;
   const earlierButton = availableHistory ? button(
     loadingEarlier ? "正在加载历史…" : "加载更早消息",
@@ -2096,8 +2131,11 @@ function AppBody() {
           </Text>
         )}
         {headerTitle ? (
-          <View style={{ flex: 1 }}>
-            <Text numberOfLines={1} style={[s.title, { color: colors.text }]}>
+          <View style={s.headerTitle}>
+            {room && room.kind !== "group" && <MobileAvatar name={headerTitle}
+              id={room.botId ?? members[0]?.botId} isAssistant={assistantOpen} size={34}
+              cue={runningJob?.state === "running" && liveWork ? "busy" : undefined} motion={liveMotion} />}
+            <Text numberOfLines={1} style={[s.title, { color: colors.text, flexShrink: 1 }]}>
               {headerTitle}
             </Text>
           </View>
@@ -2153,6 +2191,10 @@ function AppBody() {
           </GlassSurface>
         )}
       </GlassGroup>
+      {tab === "会话" && room?.kind === "group" && (
+        <MobileGroupActivity key={room.roomId} roomId={room.roomId} members={groupMembers} messages={messages}
+          work={work} online={!offline} fresh={liveWork} motion={liveMotion} muted={colors.muted} accent={colors.green} />
+      )}
       {room && attentionRoom && (
         <View style={[s.attentionCard,{borderColor:colors.line,marginHorizontal:16}]}>
           <Text style={{color:colors.text,flex:1}} accessibilityRole="header">
@@ -2662,7 +2704,9 @@ function AppBody() {
           )}
           {replyProgress && (
             <View accessibilityLiveRegion="polite" style={s.replyProgress}>
-              <ActivityIndicator size="small" color={colors.green} />
+              {runningJob?.state === "running" && replyingBotId
+                ? <MobileAvatar id={replyingBotId} name={replyingName} size={22} cue="busy" motion={liveMotion} />
+                : <ActivityIndicator size="small" color={colors.green} />}
               <Text style={[s.caption, { color: colors.muted }]}>{replyProgress}</Text>
             </View>
           )}
@@ -3770,6 +3814,8 @@ const s = StyleSheet.create({
     paddingRight: 5,
   },
   roomDirectory: { flex: 1, width: "100%", maxWidth: 900, alignSelf: "center" },
+  groupRoomAvatar: { width: 40, flexDirection: "row", flexWrap: "wrap", flexShrink: 0 },
+  headerTitle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   roomTarget: { flex: 1, minHeight: 68, paddingVertical: 10, paddingLeft: 14, flexDirection: "row", gap: 12, alignItems: "center" },
   pinnedSection: { gap: 7, marginBottom: 9 },
   pinnedGrid: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -4 },
@@ -3936,15 +3982,18 @@ const s = StyleSheet.create({
     borderRadius: 30,
   },
   message: {
-    maxWidth: "94%",
-    minWidth: 100,
+    maxWidth: "100%",
     paddingHorizontal: 14,
     paddingVertical: 11,
-    marginVertical: 7,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
   },
-  assistantReply: { maxWidth: "100%" },
+  messageRow: { flexDirection: "row", alignItems: "flex-start", gap: 7, marginVertical: 7 },
+  userMessageRow: { flexDirection: "row-reverse" },
+  messageColumn: { flex: 1, minWidth: 0, alignItems: "flex-start" },
+  userMessageColumn: { alignItems: "flex-end" },
+  richMessage: { width: "100%" },
   briefSummary: { gap: 5 },
   fileImage: {
     alignSelf: "flex-start",

@@ -1,6 +1,9 @@
 const{getDefaultConfig}=require('expo/metro-config');
 const path=require('path');
 const config=getDefaultConfig(__dirname);
+config.resolver.assetExts=config.resolver.assetExts.filter(extension=>extension!=='svg');
+config.resolver.sourceExts.push('svg');
+config.transformer.babelTransformerPath=require.resolve('./metro-svg-transformer.cjs');
 const attachmentProtocol=path.resolve(__dirname,'../src/protocol/message-attachments.ts');
 config.watchFolders=[path.resolve(__dirname,'..')];
 config.resolver.nodeModulesPaths=[path.resolve(__dirname,'node_modules'),path.resolve(__dirname,'../node_modules')];
