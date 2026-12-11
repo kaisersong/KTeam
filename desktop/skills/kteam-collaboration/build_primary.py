@@ -45,7 +45,7 @@ class Primary:
         db.row_factory = sqlite3.Row
         return db
 
-    def route(self, item, now=None):
+    def route(self, item, now=None, desktop=True):
         now = time.time() if now is None else now
         origin = item["messageId"]
         body = item["text"]
@@ -58,7 +58,7 @@ class Primary:
             row = db.execute("SELECT * FROM delivery WHERE origin=? AND seq=?", (origin, item["roomSequence"])).fetchone()
             if row is None or (row["body"] != body and not row["receipt"]):
                 raise ValueError("different_message")
-            if row["owner"] is None and now >= row["deadline"]:
+            if row["owner"] is None and (not desktop or now >= row["deadline"]):
                 db.execute("UPDATE delivery SET owner='cli' WHERE origin=?", (origin,))
             row = db.execute("SELECT owner, answer, receipt FROM delivery WHERE origin=?", (origin,)).fetchone()
             db.commit()
@@ -187,10 +187,10 @@ def tool(directory, request):
         with routes.path.with_suffix(".wait").open("a") as waiter:
             fcntl.flock(waiter, fcntl.LOCK_EX | fcntl.LOCK_NB)
             while parent_alive():
-                for room, route in joined_routes(directory, cfg, routes_by_room):
-                    result = route.claim(invocation, lambda origin, seq: authorized(room, origin, seq))
-                    if result is not None:
-                        return {**result, "roomId": room}
+                room = cfg["room"]
+                result = routes.claim(invocation, lambda origin, seq: authorized(room, origin, seq))
+                if result is not None:
+                    return {**result, "roomId": room}
                 time.sleep(1)
             raise ValueError("desktop_parent_closed")
     if request["action"] == "reply":
