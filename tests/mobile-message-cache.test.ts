@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeMessages, visibleRooms } from "../src/protocol/mobile-message-cache.js";
-import { mobileHistoryBefore, mobileOverviewVersions, mobileRecentMessages, mobileRetryDelay, mobileRoomReadCursor, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
+import { mobileHistoryBefore, mobileOverviewVersions, mobileRecentMessages, mobileReconnectDue, mobileRetryDelay, mobileRoomReadCursor, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
 test("unchanged polling preserves message and array identity, older pages and updates merge without losing history", () => {
   const rows = Array.from({ length: 400 }, (_, i) => ({
     messageId: String(i),
@@ -84,4 +84,11 @@ test("history pages advance over hidden messages and stop at the beginning", () 
   assert.equal(mobileHistoryBefore({ messages: [{ roomSequence: 98 }], hasMoreBefore: true }, 100), 98);
   assert.equal(mobileHistoryBefore({ messages: [], fromSequence: 100, hasMoreBefore: true }, 100), undefined);
   assert.equal(mobileHistoryBefore({ messages: [{ roomSequence: 1 }], fromSequence: 1, hasMoreBefore: false }, 100), undefined);
+});
+
+test("automatic reconnect observes backoff and stops after four failed attempts", () => {
+  assert.equal(mobileReconnectDue(0, 0, 0), true);
+  assert.equal(mobileReconnectDue(3, 5000, 4999), false);
+  assert.equal(mobileReconnectDue(3, 5000, 5000), true);
+  assert.equal(mobileReconnectDue(4, 5000, 60000), false);
 });
