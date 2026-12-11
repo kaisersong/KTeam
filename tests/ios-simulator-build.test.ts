@@ -62,7 +62,7 @@ test('a missing workspace names the macOS prebuild command and ignores a team id
   assert.match(onlyProject.error??'',/did not create the workspace/);
 });
 
-test('a present workspace plans an unsigned simulator build and does not read a team id',()=>{
+test('a present workspace enables local simulator signing without an Apple team id',()=>{
   const previous=process.env.KTEAM_APPLE_TEAM_ID;
   process.env.KTEAM_APPLE_TEAM_ID='ABCDEFGHIJ';
   try{
@@ -75,9 +75,8 @@ test('a present workspace plans an unsigned simulator build and does not read a 
     assert.equal(args[args.indexOf('-sdk')+1],'iphonesimulator');
     assert.equal(args[args.indexOf('-destination')+1],'generic/platform=iOS Simulator');
     assert.ok(args.includes('ARCHS=arm64'));
-    assert.ok(args.includes('CODE_SIGNING_ALLOWED=NO'));
-    assert.ok(args.includes('CODE_SIGNING_REQUIRED=NO'));
-    assert.ok(args.includes('CODE_SIGN_IDENTITY='));
+    assert.ok(args.includes('CODE_SIGNING_ALLOWED=YES'));
+    assert.ok(args.includes('CODE_SIGN_IDENTITY=-'));
     const buildNumber=JSON.parse(readFileSync(join(root,'mobile/app.json'),'utf8')).expo.ios.buildNumber;
     assert.ok(args.includes('CURRENT_PROJECT_VERSION='+buildNumber));
     assert.equal(args.some(arg=>arg.startsWith('DEVELOPMENT_TEAM=')),false);
