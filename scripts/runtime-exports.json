@@ -24,7 +24,8 @@
     "createNativeReadonlyExecutionContext"
   ],
   "src/ai/runtime/model-failure.ts": [
-    "getModelFailure"
+    "getModelFailure",
+    "classifyModelFailure"
   ],
   "src/ai/runtime/agent-runtime.ts": [
     "AgentRuntime"

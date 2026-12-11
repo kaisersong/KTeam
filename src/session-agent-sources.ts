@@ -33,6 +33,7 @@ export function sessionAgentWaitInstruction(driver: unknown) {
 }
 
 export function sessionAgentRenewAfter(driver: unknown) {
+ if(driver===LINGEE_SESSION_AGENT)return 120;
  // Give the original task time to rearm before the host's 10-minute tool limit.
  return driver==='qwen-work'||driver==='doubao-work'?480:undefined;
 }

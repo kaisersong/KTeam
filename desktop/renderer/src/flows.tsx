@@ -51,12 +51,12 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
     {SESSION_AGENT_SOURCES.map(({id,label})=><option key={id} value={id}>{label}</option>)}
    </select></label>
    <p className="form-note">{driver===LINGEE_SESSION_AGENT
-    ?'请打开灵基的「开发（Build）」页签，将接入指令粘贴到任务对话中发送。「工作」和「管理」页签在云端运行。'
+    ?'安装灵基 CLI 后运行 lingee-cli login，再在要使用的本机工作目录运行接入命令。'
     :'请把接入指令发送到能在本机执行命令的 Agent 会话。接入后，原会话运行时可收发消息。'}</p>
    <button className="primary full" disabled={busy||!name.trim()}>生成接入指令<ArrowRight size={16}/></button>
   </form>):connection.status==='connected'?<div className="connection-ready">
    <h3>{connection.name} · {connection.receiving?'近期有收件请求':'等待原会话接收'}</h3>
-   <p>{connection.receiving?'接入端近期查询过收件箱。退出后，请在原对话中恢复接收。':lingee?'把继续接收指令发回灵基原来的「开发（Build）」任务。待回复的消息会保留在 KTeam。':'接入已确认。把继续接收指令发回原会话，待回复的消息会保留在 KTeam。'}</p>
+   <p>{connection.receiving?'接入端近期查询过收件箱。退出后，请在原对话中恢复接收。':lingee?'请在原工作目录运行下方命令。要沿用已有的灵基 CLI 会话，在 run 后加入 --session 和会话编号。':'接入已确认。把继续接收指令发回原会话，待回复的消息会保留在 KTeam。'}</p>
    {command('复制继续接收指令')}
    <button className="primary full" disabled={busy} onClick={()=>void run(()=>onDone(connection.roomId))}>进入对话<ArrowRight size={16}/></button>
   </div>:['expired','revoked'].includes(connection.status)?<>
@@ -64,11 +64,11 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    <button className="secondary" onClick={()=>{setInvite(undefined);setCopied(false);request.current=crypto.randomUUID();}}>重新生成</button>
   </>:<>
    <ol className="connect-steps">
-    <li><strong>{lingee?'把接入指令发到灵基的「开发（Build）」任务':`把这段话发给 ${sessionAgentLabel(connection.driver)}`}</strong>{command('复制接入指令')}</li>
+    <li><strong>{lingee?'在终端运行接入命令':`把这段话发给 ${sessionAgentLabel(connection.driver)}`}</strong>{command('复制接入指令')}</li>
     <li><strong>核对后允许接入</strong>{connection.candidate?<div className="connection-candidate">
      <span>确认码 <b>{connection.candidate.confirmationCode}</b></span>
      <p className="form-note">工作目录：{connection.candidate.workspace}</p>
-     <small>{lingee?'请与灵基开发任务中返回的确认码核对。':'请与原 Agent 返回的确认码核对。'}</small>
+     <small>{lingee?'请与灵基 CLI 返回的确认码核对。':'请与原 Agent 返回的确认码核对。'}</small>
      {['candidate','confirming'].includes(connection.status)&&<button className="primary full" disabled={busy} onClick={()=>void run(async()=>{
       await api.approveAgent({id:connection.id,expectedHash:connection.approvalHash});
       setInvite(await api.agentInvitation(connection.id));setCopied(false);

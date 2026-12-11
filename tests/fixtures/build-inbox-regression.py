@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import json
+import plistlib
+import subprocess
 import threading
 import tempfile
 import sys
@@ -54,6 +56,8 @@ class Recovery(unittest.TestCase):
         client.call.side_effect = inbox.InboxError('provider_closed')
         self.worker.open_session = Mock(return_value=client)
         self.worker.state['session'] = 'test'
+        self.worker.config['provider'] = '/usr/bin/true'
+        self.worker.agent = Mock(return_value=self.page)
         with self.assertRaises(inbox.InboxError):
             self.worker.handle(self.item)
         recovered = inbox.Inbox(self.directory)
@@ -144,6 +148,18 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
         self.assertEqual(self.worker.state['cursor'], 12)
         self.assertNotIn('pending', self.worker.state)
 
+    def test_busy_worker_distinguishes_revocation_from_temporary_transport_loss(self):
+        self.worker.config.update(kteam='kteam', connectionFile='fixture')
+        for code in ('agent_link_revoked', 'agent_room_forbidden', 'agent_authentication_required',
+                     'agent_candidate_changed', 'agent_invite_expired'):
+            with patch.object(inbox.subprocess, 'run',
+                              return_value=Mock(returncode=1, stderr=json.dumps({'code': code}).encode())):
+                with self.assertRaisesRegex(inbox.InboxError, 'waiting_for_binding'):
+                    self.worker.listen_while_busy()
+        with patch.object(inbox.subprocess, 'run',
+                          return_value=Mock(returncode=1, stderr=b'{"code":"host_unavailable"}')):
+            self.worker.listen_while_busy()
+
     def primary_worker(self):
         self.config.update(desktopSession='original', desktopKeyHash='unused-in-local-test')
         (self.directory / 'config.json').write_text(json.dumps(self.config))
@@ -201,45 +217,137 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
         routes.finish('new', 'only-receipt')
         self.assertEqual(routes.submit('new', request['answer']), 'only-receipt')
 
-    def test_joined_group_claims_in_the_desktop_and_replies_to_the_group_origin(self):
+    def test_desktop_wait_only_claims_direct_but_can_finish_a_legacy_group_answer(self):
         import build_primary
-        worker = self.primary_worker()
+        self.primary_worker()
         self.config.update(desktopKeyHash=hashlib.sha256(b'fixture').hexdigest(),
                            desktopExecutable='desktop', kteam='kteam', connectionFile='fixture')
         (self.directory / 'config.json').write_text(json.dumps(self.config))
-        worker.agent = Mock(return_value={'rooms': [
-            {'roomId': 'dm', 'kind': 'direct'},
-            {'roomId': 'room-group', 'kind': 'group'},
-            {'roomId': '../bad', 'kind': 'group'},
-        ]})
-        groups = worker.refresh_groups({})
-        self.assertEqual(list(groups), ['room-group'])
-        group = groups['room-group']
+        direct = inbox.Inbox(self.directory)
+        direct.state.update(session='ses_legacy')
+        direct.save()
+        group = inbox.Inbox(self.directory, group='room-group')
+        self.assertNotIn('session', group.state)
         item = dict(self.item, messageId='group-origin')
-        page = dict(self.page, roomId='room-group', requests=[item], messages=[item])
-        group.agent = Mock(return_value=page)
-        group.open_session = Mock(side_effect=AssertionError('CLI fallback ran'))
-        worker.primary.route(self.item)
-        with patch.object(inbox.time, 'sleep'):
-            group.poll("0")
-        request = dict(action='wait', key='fixture', session='original', link='approved', invocation='group')
+        group.primary.route(item)
+        group.primary.claim('old-desktop-invocation', lambda *_: True)
+        later = dict(item, messageId='group-next', roomSequence=14)
+        group.primary.route(later)
+        direct.primary.route(self.item)
+        seen = []
 
         def authorize(command, **_):
-            room = command[command.index('--room') + 1]
-            requests = [] if room == 'dm' else [item]
-            return Mock(returncode=0, stdout=json.dumps(dict(page, roomId=room, requests=requests)))
+            seen.append(command[command.index('--room') + 1])
+            return Mock(returncode=0, stdout=json.dumps(self.page))
+        request = dict(action='wait', key='fixture', session='original', link='approved', invocation='new-waiter')
         with patch.object(build_primary, 'desktop_parent', return_value=True), \
                 patch.object(build_primary.subprocess, 'run', side_effect=authorize):
             self.assertEqual(build_primary.tool(self.directory, request),
-                             dict(origin='group-origin', body=item['text'], roomId='room-group'))
-            reply = dict(request, action='reply', origin='group-origin', answer='群答复')
+                             dict(origin='new', body=self.item['text'], roomId='dm'))
+            reply = dict(request, action='reply', origin='group-origin', answer='旧群答复')
             self.assertTrue(build_primary.tool(self.directory, reply)['accepted'])
+            with self.assertRaisesRegex(ValueError, 'different_owner'):
+                build_primary.tool(self.directory, {**reply, 'origin': 'group-next'})
+        self.assertEqual(seen, ['dm'])
         group.agent = Mock(return_value={'ok': True, 'messageId': 'group-receipt'})
         group.route_item(item)
         self.assertEqual(group.agent.call_args.args[:5], ('reply', '--room', 'room-group', '--origin', 'group-origin'))
-        self.assertEqual(group.state['cursor'], 13)
-        self.assertEqual(worker.state['cursor'], 12)
-        self.assertIsNone(worker.primary.route(self.item)['receipt'])
+        group.handle = Mock()
+        group.route_item(later)
+        group.handle.assert_called_once_with(later)
+        self.assertEqual(group.primary.route(later)['owner'], 'cli')
+
+    def test_group_allocates_a_new_room_session_after_recovering_the_old_target(self):
+        direct = self.primary_worker()
+        direct.state.update(session='ses_Shared')
+        direct.save()
+        group = inbox.Inbox(self.directory, group='room-group')
+        group.config['provider'] = '/usr/bin/true'
+        group.state.update(session='ses_Shared', pending=dict(prompt='old request', dispatched=True))
+        group.export = Mock(return_value={'info': {'directory': str(self.directory.resolve()), 'id': 'ses_Shared'},
+                                         'messages': []})
+        self.assertEqual(group.read_reply(), '')
+        self.assertEqual(group.state['pending']['target']['session'], 'ses_Shared')
+        self.assertEqual(group.state['pending']['target']['room'], 'room-group')
+        group.state.pop('pending')
+        other = inbox.Inbox(self.directory, group='room-other')
+        other.state.update(session='ses_Other', sessionRoom='room-other')
+        other.save()
+        client = Mock()
+        capability = {'agentCapabilities': {'loadSession': True}}
+        client.call.side_effect = [capability, {'sessionId': 'ses_Other'}]
+        with patch.object(group, 'check_login'), patch.object(inbox, 'ACP', return_value=client):
+            with self.assertRaisesRegex(inbox.InboxError, 'session_room_conflict'):
+                group.open_session()
+            client.call.side_effect = [capability, {'sessionId': 'ses_Group'}, capability, {}]
+            self.assertIs(group.open_session(), client)
+            self.assertEqual(group.state['sessionRoom'], 'room-group')
+            self.assertEqual(group.state['session'], 'ses_Group')
+            self.assertIs(group.open_session(), client)
+        self.assertEqual(client.call.call_args.args[0], 'session/load')
+        self.assertEqual(client.call.call_args.args[1]['sessionId'], 'ses_Group')
+
+    def test_original_desktop_turn_is_journaled_before_launch_and_recovered_by_its_export(self):
+        worker = self.primary_worker()
+        bundled = self.directory / 'bundled-provider'
+        bundled.touch(mode=0o700)
+        worker.config['desktopProvider'] = str(bundled)
+        worker.config['provider'] = '/usr/bin/false'
+        worker.state['session'] = 'ses_Previous'
+        worker.agent = Mock(return_value=self.page)
+        worker.check_login = Mock()
+        workspace = str(self.directory.resolve())
+        target_info = {'id': 'original', 'directory': workspace}
+        worker.export = Mock(return_value={'info': target_info, 'messages': []})
+        proc = Mock()
+        proc.poll.return_value = 0
+        proc.stdout = iter((b'{"kind":"end_turn"}',))
+
+        def launch(args, **_):
+            self.assertEqual(args[:9], [str(bundled), 'run', '--session', 'original', '--dir', workspace,
+                                       '--no-interactive', '--format', 'jsonl'])
+            pending = json.loads(worker.state_path.read_text())['pending']
+            self.assertEqual(pending['target']['session'], 'original')
+            self.assertTrue(pending['dispatched'])
+            self.assertIn('来信编号：new', Path(args[-1]).read_text())
+            self.assertEqual(Path(args[-1]).stat().st_mode & 0o777, 0o600)
+            return proc
+
+        worker.primary.route(self.item, now=1)
+        with patch.object(inbox.subprocess, 'Popen', side_effect=launch) as execute:
+            with self.assertRaisesRegex(inbox.InboxError, 'waiting_for_confirmed_result'):
+                worker.route_item(self.item)
+            execute.assert_called_once()
+        pending = worker.state['pending']
+        worker.export.return_value = {'info': target_info, 'messages': [
+            {'info': {'role': 'user', 'id': 'expected'}, 'parts': [{'type': 'text', 'text': pending['prompt']}]},
+            {'info': {'role': 'assistant', 'parentID': 'different', 'finish': 'stop'},
+             'parts': [{'type': 'text', 'text': '其他回合'}]},
+            {'info': {'role': 'assistant', 'parentID': 'expected', 'finish': 'stop'},
+             'parts': [{'type': 'text', 'text': '唯一答复'}]},
+        ]}
+        bundled.unlink()
+        worker.agent = Mock(return_value={'ok': True, 'messageId': 'one-receipt'})
+        with patch.object(inbox.subprocess, 'Popen', side_effect=AssertionError('already dispatched')):
+            worker.route_item(self.item)
+        self.assertEqual(worker.state['cursor'], 13)
+        self.assertEqual(worker.state['lastDelivery']['receipt'], 'one-receipt')
+        self.assertEqual(worker.state['session'], 'ses_Previous')
+
+    def test_original_desktop_busy_or_paused_does_not_dispatch(self):
+        worker = self.primary_worker()
+        worker.config['desktopProvider'] = '/usr/bin/true'
+        worker.check_login = Mock()
+        info = {'id': 'original', 'directory': str(self.directory.resolve())}
+        worker.export = Mock(return_value={'info': info, 'messages': [{'info': {'role': 'user', 'id': 'manual'}}]})
+        with patch.object(inbox.subprocess, 'Popen', side_effect=AssertionError('cannot dispatch')):
+            with self.assertRaisesRegex(inbox.InboxError, 'desktop_session_busy'):
+                worker.handle(self.item)
+            worker.export.return_value = {'info': info, 'messages': []}
+            worker.agent = Mock(return_value={**self.page, 'paused': True})
+            with self.assertRaisesRegex(inbox.InboxError, 'paused'):
+                worker.handle(self.item)
+        self.assertFalse(worker.state['pending'].get('dispatched', False))
 
     def test_late_desktop_loses_atomic_race_but_wins_next_message(self):
         routes = self.primary_worker().primary
@@ -288,6 +396,68 @@ sys.stdout.write(payload if stat.S_ISREG(os.fstat(1).st_mode) else payload[:6553
             worker.route_item(self.item)
         self.assertIsNone(worker.primary.route(self.item)['owner'])
         self.assertEqual(worker.primary.claim('returned', lambda *_: True)['origin'], 'new')
+
+    def test_binding_keeps_legacy_provider_when_bundled_executable_or_profile_is_missing(self):
+        workspace = str(self.directory.resolve())
+        link = 'invite-' + 'a' * 32
+        binding = self.directory / 'config.json'
+        resources = self.directory / 'kteam' / 'Resources'
+        kteam = resources / 'bin' / 'kteam'
+        kteam.parent.mkdir(parents=True)
+        schema = resources / 'app.asar.unpacked' / 'node_modules' / 'zod' / 'index.js'
+        schema.parent.mkdir(parents=True)
+        schema.touch()
+        connection = dict(status='connected', id=link, roomId='dm', botId='worker', driver='lingee',
+                          candidate=dict(workspace=workspace))
+        kteam.write_text(f'#!/usr/bin/python3\nprint({json.dumps(dict(connection=connection))!r})\n')
+        kteam.chmod(0o700)
+        app = self.directory / 'Build.app'
+        host = app / 'Contents' / 'MacOS' / 'Build'
+        host.parent.mkdir(parents=True)
+        host.touch()
+        (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Build')))
+        bundled = app / 'Contents' / 'Resources' / 'bin' / 'lingeebuild'
+        legacy = '/usr/bin/true'
+        config = dict(self.config, link=link, kteam=str(kteam), connectionFile='fixture', desktopApp=str(app),
+                      provider=legacy, desktopProvider=str(bundled))
+        configure = ['/usr/bin/python3', '-B', str(source.with_name('configure-build-primary.py')),
+                     str(self.directory), 'ses_Original']
+
+        binding.write_text(json.dumps(config))
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertEqual(configured['desktopSession'], 'ses_Original')
+        self.assertEqual(configured['provider'], legacy)
+        self.assertEqual(configured['buildDir'], config['buildDir'])
+        self.assertNotIn('desktopProvider', configured)
+
+        bundled.parent.mkdir(parents=True)
+        bundled.touch(mode=0o700)
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertEqual(configured['desktopProvider'], str(bundled.resolve()))
+        configured.pop('buildDir')
+        binding.write_text(json.dumps(configured))
+        subprocess.run(configure, check=True, capture_output=True, timeout=20)
+        configured = json.loads(binding.read_text())
+        self.assertNotIn('desktopProvider', configured)
+        self.assertEqual(configured['provider'], legacy)
+
+    def test_disappeared_bundled_cli_routes_fresh_message_to_previous_session(self):
+        worker = self.primary_worker()
+        worker.config.update(provider='/usr/bin/true', desktopProvider=str(self.directory / 'removed'))
+        worker.state['session'] = 'ses_Previous'
+        worker.agent = Mock(side_effect=[self.page, {'ok': True, 'messageId': 'legacy-receipt'}])
+        worker.read_reply = Mock(return_value='旧会话的答复')
+        client = Mock()
+        client.call.side_effect = [{'agentCapabilities': {'loadSession': True}}, {}, {'stopReason': 'end_turn'}]
+        worker.primary.route(self.item, now=1)
+        with patch.object(inbox, 'ACP', return_value=client):
+            worker.route_item(self.item)
+        self.assertEqual([call.args[0] for call in client.call.call_args_list],
+                         ['initialize', 'session/load', 'session/prompt'])
+        self.assertEqual(client.call.call_args.args[1]['sessionId'], 'ses_Previous')
+        self.assertEqual(worker.state['lastDelivery']['receipt'], 'legacy-receipt')
 
     def test_wait_rejects_a_different_desktop_session_or_pairing(self):
         import build_primary

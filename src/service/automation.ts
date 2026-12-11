@@ -984,7 +984,10 @@ export class TeamAutomation {
    job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','native_stop_unconfirmed','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
-   if(job.failure.code==='team_budget_exhausted')job.stopCause='budget';
+   if(job.failure.code==='team_budget_exhausted'||job.failure.code==='model_execution_failed'&&job.failure.causeCode==='team_budget_exhausted'){
+    job.stopCause='budget';
+    job.failure=this.store.withModelBudgetEvidence(job).failure;
+   }
    this.store.save(job);
   }finally{heartbeat?.stop();}
  }

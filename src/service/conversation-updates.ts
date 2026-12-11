@@ -98,7 +98,8 @@ export class ConversationUpdates {
     // Concurrent old reads may be returned to their caller, but cannot regress the shared cache.
     if(now>=cache.tasksAt){cache.tasks=snapshot;cache.tasksAt=now;}
     const page=this.store.workPage(roomId),active=this.store.workPage(roomId,undefined,true);
-    const jobs=[...new Map([...active.jobs,...page.jobs].map(job=>[job.id,job])).values()].sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??'')));
+    const jobs=[...new Map([...active.jobs,...page.jobs].map(job=>[job.id,job])).values()]
+     .sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??''))).map(job=>this.store.withModelBudgetEvidence(job));
     const wanted=new Set(jobs.map(job=>job.task?.taskRef));
     const tasks=(snapshot.tasks??[]).filter((task:any)=>wanted.has(task.taskRef)||!['accepted','halted','cancelled'].includes(task.state)).slice(-50).map((task:any)=>({taskRef:task.taskRef,threadId:task.threadId,state:task.state,revision:task.revision,headId:task.headId,headHash:task.headHash,terms:{description:String(task.terms?.description??'').slice(0,1024)}}));
     work={ok:true,jobs,tasks,answerReceipts:this.automation.privateChats?.answerReceipts?.(roomId,ids)??[],stagedInputReceipts:this.store.stagedInputReceipts(roomId,[...ids]),recordCursor:page.nextBefore,activeLimited:active.nextBefore!==undefined,tasksLimited:(snapshot.tasks??[]).length>tasks.length,
@@ -201,8 +202,9 @@ export class ConversationUpdates {
  async detail(value:unknown){
   const input=record(value);fields(input,['roomId','jobId','messageId','eventId','part']);if(input.part!==undefined&&!['summary','draft','cards'].includes(String(input.part)))throw new KTeamError('conversation_cursor_invalid');
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
-  const job=input.jobId===undefined?this.store.jobForMessage(roomId,text(input.messageId,'message_id')):this.store.job(text(input.jobId,'job_id'));
-  if(!job||job.roomId!==roomId)throw new KTeamError('work_record_not_found',404);
+  const original=input.jobId===undefined?this.store.jobForMessage(roomId,text(input.messageId,'message_id')):this.store.job(text(input.jobId,'job_id'));
+  if(!original||original.roomId!==roomId)throw new KTeamError('work_record_not_found',404);
+  const job=this.store.withModelBudgetEvidence(original);
   const version=this.store.workRecordVersion(job.id);
   const core=await sharedRuntime(),event=input.eventId===undefined?undefined:(job.toolTrace??[]).find((event:any)=>event.id===text(input.eventId,'event_id'));
   if(input.eventId!==undefined&&!event)throw new KTeamError('work_event_not_recorded',404);

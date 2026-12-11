@@ -153,6 +153,7 @@ import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
 import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
+import { currentModelFailure, modelFailureMessage } from "../src/protocol/model-failure-notice";
 import {
   acceptPairing,
   mobilePairClaimMaterial,
@@ -2681,7 +2682,12 @@ function AppBody() {
           </View>
           {(() => {
             const recoveryJob = mobileRecoveryNotice(room.roomId, work);
-            if (!recoveryJob) return null;
+            const notice = currentModelFailure(room.roomId, work?.jobs ?? []);
+            const failure = notice?.failure;
+            const modelMessage = failure && modelFailureMessage(failure.code, failure.phase);
+            const job = notice?.job ?? recoveryJob;
+            if (!job) return null;
+            const member = bots.find(bot => bot.id === failure?.botId)?.name ?? "成员";
             return (
               <View
                 style={[
@@ -2693,16 +2699,24 @@ function AppBody() {
                   },
                 ]}
               >
-                <Text style={{ color: colors.text }}>本次工作未完成</Text>
+                <Text style={{ color: colors.text }}>{modelMessage?.title ?? "本次工作未完成"}</Text>
                 <Text
+                  accessibilityLiveRegion="polite"
                   style={[s.caption, { color: colors.muted, marginTop: 6 }]}
                 >
-                  {names[recoveryJob.reason ?? ""] ??
-                    "电脑上的执行已停止或结果待核对。"}
+                  {failure && modelMessage
+                    ? `${member}${failure.model ? " · " + failure.model : ""}：${modelMessage.reason}${failure.httpStatus ? "（HTTP " + failure.httpStatus + "）" : ""}。`
+                    : names[recoveryJob?.reason ?? ""] ?? "电脑上的执行已停止或结果待核对。"}
                 </Text>
+                {modelMessage && (
+                  <Text style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
+                    {modelMessage.guidance}
+                    {failure?.httpStatus === 429 && "也可在电脑上为该成员更换模型。"}
+                  </Text>
+                )}
                 <View style={s.actions}>
-                  {button("工作详情", () => openWork(room.roomId, recoveryJob.id), undefined, offline || writesLocked)}
-                  {work?.recovery?.canContinue && button("继续原工作", () => Alert.alert("继续原工作？", "", [
+                  {button("工作详情", () => openWork(room.roomId, job.id), undefined, offline || writesLocked)}
+                  {recoveryJob && work?.recovery?.canContinue && button("继续原工作", () => Alert.alert("继续原工作？", "", [
                     { text: "取消", style: "cancel" },
                     { text: "继续", onPress: () => void mutateTool("work.recover", {
                       roomId: room.roomId, jobId: recoveryJob.id,

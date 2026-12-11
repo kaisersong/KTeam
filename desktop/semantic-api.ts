@@ -8,10 +8,11 @@ const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const messageEnvelope=(input:any)=>({aimp:'1.0',id:input.id??'msg_'+randomBytes(16).toString('hex'),room_id:text(input.roomId),thread_id:'thread-'+text(input.roomId),from:'human://kteam.local/user.local',to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(input.replyToMessageId?{reply_to:text(input.replyToMessageId)}:{}),body:text(input.text)});
 export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agentLauncherShell?:'powershell'|'electron-posix';nativeActions?:Record<string,(input?:any)=>Promise<any>>}={}){
  const powershell=options.agentLauncherShell==='powershell';
+ const shellQuote=powershell?(value:string)=>"'"+value.replaceAll("'","''")+"'":quote;
  const commandLine=(args:string[])=>{
   const parts=[...(options.agentLauncher??['kteam']),'agent',...args];
   return powershell
-   ?"$env:ELECTRON_RUN_AS_NODE = '1'; & "+parts.map(value=>"'"+value.replaceAll("'","''")+"'").join(' ')
+   ?"$env:ELECTRON_RUN_AS_NODE = '1'; & "+parts.map(shellQuote).join(' ')
    :(options.agentLauncherShell==='electron-posix'?'ELECTRON_RUN_AS_NODE=1 ':'')+parts.map(quote).join(' ');
  };
  const invitation=(result:any)=>{
@@ -25,16 +26,16 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
   const renewal=renewAfter?`回传时给 reply-and-wait 加 --renew-after ${renewAfter}。收到 renew_wait 时只重新运行上面的等待命令，继续接收。`:'';
   const receive='将下方命令的 CONNECTION_FILE 换成返回的 connectionFile。它会等待 KTeam 确认，再接收单聊和已加入群的消息。\n\n'
    +wait+'\n\n读取 skillFile。'+waitTool+'收到 message_ready 后，按事件的 roomId 和 after 用 listen --room ROOM_ID --after AFTER --wait 0 读取消息。仅处理匹配 origin 的未回复请求，处理后用 reply-and-wait --room ROOM_ID --origin ORIGIN --scope joined 回传并继续收件。'+renewal+'如果两种等待方式均不可用，请说明持续收件尚未启动。令牌留在本机连接文件中。';
+  const instructionFor=(prompt:string)=>lingee?'lingee-cli run --runtime local --interactive -- '+shellQuote(prompt):prompt;
   if(connection.status==='connected'&&connection.candidate?.clientId){
    const command=commandLine(['resume',...common,'--client-id',connection.candidate.clientId]);
-   const instruction=(lingee?'KTeam 已确认接入。请在 Lingee（灵基）的原「开发（Build）」任务中运行以下命令，恢复已有连接。':'KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。')+'\n\n'
-    +command+'\n\n如果原会话保留了同一连接的 connectionFile，可直接复用。确认当前没有收件任务后，启动一个后台等待。'+receive;
+   const instruction=instructionFor('KTeam 已确认接入。请在原 Agent 会话的本机工作环境运行以下命令，恢复已有连接。\n\n'
+    +command+'\n\n如果原会话保留了同一连接的 connectionFile，可直接复用。确认当前没有收件任务后，启动一个后台等待。'+receive);
    return {...result,command,instruction};
   }
   const command=commandLine(['connect',...common]);
-  const location=lingee?'Lingee（灵基）的「开发（Build）」任务':'当前 Agent 的本机工作会话';
-  const instruction='请在'+location+'中执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
-   +command+'\n\n先告诉我返回的确认码。'+receive;
+  const instruction=instructionFor('请在当前 Agent 的本机工作会话中执行以下'+(powershell?' PowerShell':'')+'命令。\n\n'
+   +command+'\n\n先告诉我返回的确认码。'+receive);
   return {...result,command,instruction};
  };
  return {

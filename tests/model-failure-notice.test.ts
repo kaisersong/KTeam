@@ -30,6 +30,13 @@ test('real failure component exposes the member, model, cause and settings actio
  const element=ModelFailureNotice({notice:currentModelFailure('group',[failed]),bots:[{id:'cto',name:'CTO'}],onSettings(){opened=true;},onDetails(){}}),html=renderToStaticMarkup(createElement(()=>element));
  for(const content of ['role="alert"','CTO','model','HTTP 401','凭据无效','打开模型设置','查看失败详情'])assert(html.includes(content),content);
  const settings=element.props.children.find((child:any)=>child?.props?.children==='打开模型设置');settings.props.onClick();assert(opened);
+ const limited={...failed,failure:{...failed.failure,code:'model_http_429',httpStatus:429,phase:'model'}};
+ const limitElement=ModelFailureNotice({notice:currentModelFailure('group',[limited]),bots:[{id:'cto',name:'CTO'}],onSettings(){opened=true;},onDetails(){}});
+ const limitHtml=renderToStaticMarkup(createElement(()=>limitElement));
+ for(const content of ['CTO','model','HTTP 429','具体原因未确认','调整成员模型'])assert(limitHtml.includes(content),content);
+ opened=false;
+ limitElement.props.children.find((child:any)=>child?.props?.children==='调整成员模型').props.onClick();
+ assert(opened);
  }finally{rmSync(directory,{recursive:true,force:true});if(previous===undefined)delete (globalThis as any).window;else (globalThis as any).window=previous;}
 });
 test('one group member failure stays visible beside another member reply and clears after its own successful retry',()=>{
@@ -56,4 +63,15 @@ test('a routing timeout shows that the message arrived and execution was never d
  assert.equal(currentModelFailure('group',[timeout])?.job.id,timeout.id);
  assert.equal(modelFailureMessage('execution_timeout','routing').title,'成员分派超时');
  assert.match(modelFailureMessage('execution_timeout','routing').reason,/消息已送达.*暂未派发/);
+});
+
+
+test('the latest blocked group reply distinguishes confirmed provider causes from a bare HTTP 429',()=>{
+ const reply={...failed,id:'reply',trigger:'group-response',failure:{...failed.failure,code:'model_http_429',httpStatus:429,phase:'model'}};
+ const notice=currentModelFailure('group',[reply,failed]);
+ assert.equal(notice?.job.id,'reply');
+ assert.match(modelFailureMessage(notice!.failure.code,notice!.failure.phase).reason,/具体原因未确认/);
+ assert.match(modelFailureMessage('model_rate_limited','model').reason,/频率/);
+ assert.match(modelFailureMessage('model_provider_quota_exhausted','model').reason,/额度已用尽/);
+ assert.match(modelFailureMessage('model_provider_balance_insufficient','model').reason,/余额不足/);
 });
