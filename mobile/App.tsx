@@ -162,6 +162,7 @@ import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-aut
 import {
   MobileWriteGate,
   MobileWriteRefused,
+  isMobileWrite,
   mobileActionDisabled,
   performMobileCall,
 } from "../src/protocol/mobile-write-entry";
@@ -705,6 +706,10 @@ function AppBody() {
     async (method: string, input: any = {}, timeoutMs?: number) => {
       const transport = connection.current;
       if (!transport) throw Error("请先连接电脑");
+      if (!transport.isReady) {
+        if (isMobileWrite(method)) throw new MobileWriteRefused(false);
+        throw Error("电脑暂未连接");
+      }
       const requestedGeneration = generation.current;
       const requestedCycle = connectionCycle.current;
       let result: any;
@@ -1813,6 +1818,7 @@ function AppBody() {
     } catch (e) {
       setSendFeedback(current => current === feedback ? undefined : current);
       if (!currentComputer()) return;
+      if (e instanceof MobileWriteRefused && !e.sent) await clearPending(computer, operationId).catch(() => {});
       if (errorText(e) === "upstream_rejected") setError("发送操作未完成，草稿已保留。请先查看会话中是否已有这条消息。");
       else tell(e);
       await getPending(computer);
@@ -1988,18 +1994,16 @@ function AppBody() {
     }
   };
   const markSeen = useRef(({ viewableItems }: any) => {
-    if (!active.current || !roomRef.current || !connection.current) return;
+    if (!active.current || !roomRef.current || !connection.current?.isReady) return;
     const sequences = viewableItems
       .map((v: any) => v.item.roomSequence)
       .filter(Number.isSafeInteger);
     if (sequences.length)
-      void connection.current
-        .call("messages.seen", {
-          operationId: uid(),
-          roomId: roomRef.current.roomId,
-          sequences,
-        })
-        .catch(() => {});
+      void call("messages.seen", {
+        operationId: uid(),
+        roomId: roomRef.current.roomId,
+        sequences,
+      }).catch(() => {});
   }).current;
   const button = (
     label: string,
