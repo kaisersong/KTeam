@@ -47,6 +47,7 @@ import {
   View,
   useColorScheme,
   useWindowDimensions,
+  type NativeScrollEvent,
 } from "react-native";
 import {
   SafeAreaProvider,
@@ -575,12 +576,19 @@ function AppBody() {
     minimumViewTime: 1000,
   }).current;
   const olderLoading = useRef(false);
+  const olderError = useRef(false);
+  const historyDrag = useRef(false);
   const earlierBoundary = useRef<number | undefined>(undefined);
   const roomHistoryChecked = useRef(false);
   const [earlier, setEarlier] = useState<number>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierFailed, setEarlierFailed] = useState(false);
   const [historyState, setHistoryState] = useState<"loading" | "ready" | "failed">("loading");
   const updateEarlier = useCallback((before: number | undefined) => {
+    if (earlierBoundary.current !== before) {
+      olderError.current = false;
+      setEarlierFailed(false);
+    }
     earlierBoundary.current = before;
     setEarlier(before);
   }, []);
@@ -849,7 +857,7 @@ function AppBody() {
     pendingTools.current.set(key,work);
     try{return await work;}finally{if(pendingTools.current.get(key)===work)pendingTools.current.delete(key);}
   },[call]);
-  const tell = (e: unknown) => setError(names[errorText(e)] ?? errorText(e));
+  const tell = useCallback((e: unknown) => setError(names[errorText(e)] ?? errorText(e)), []);
   const getPending = async (c: Computer) => {
     try {
       const rows = await pending(c);
@@ -1212,9 +1220,12 @@ function AppBody() {
     nextSync.current = 0;
     roomLoaded.current = Promise.resolve();
     olderLoading.current = false;
+    olderError.current = false;
+    historyDrag.current = false;
     roomHistoryChecked.current = false;
     updateEarlier(undefined);
     setLoadingEarlier(false);
+    setEarlierFailed(false);
     setHistoryState("loading");
     setStaleWork(false);
     setCatchingUp(false);
@@ -1509,32 +1520,53 @@ function AppBody() {
     setRoom(target);
     setTab("会话");
   };
-  const loadOlder = async () => {
+  const loadOlder = useCallback(async (retry = false) => {
     const r = roomRef.current,
       transport = connection.current,
       before = earlierBoundary.current,
       g = generation.current;
-    if (olderLoading.current || !r || !transport?.isReady || before === undefined) return;
-    const current = () => generation.current === g && connection.current === transport && roomRef.current?.roomId === r.roomId;
+    if (olderLoading.current || olderError.current && !retry || !r || !transport?.isReady || before === undefined) return;
+    const current = () => active.current && generation.current === g && connection.current === transport && roomRef.current?.roomId === r.roomId;
     olderLoading.current = true;
+    olderError.current = false;
+    setEarlierFailed(false);
     setLoadingEarlier(true);
     try {
-      const page = await call("messages.page", { roomId: r.roomId, before, tail: true });
-      if (!current() || earlierBoundary.current !== before) return;
-      updateEarlier(mobileHistoryBefore(page, before));
-      const next = mergeMessages(messagesRef.current, page.messages);
-      messagesRef.current = next;
-      roomView.current = { ...roomView.current, messages: next };
-      setMessages(next);
-    } catch (e) {
-      if (current()) tell(e);
+      let cursor: number | undefined = before;
+      // Some pages contain only internal events. Walk past those without a tap.
+      while (cursor !== undefined) {
+        const page = await call("messages.page", { roomId: r.roomId, before: cursor, tail: true }, 8500);
+        if (!current() || earlierBoundary.current !== before) return;
+        cursor = mobileHistoryBefore(page, cursor);
+        if (!page.messages.length && cursor !== undefined) continue;
+        updateEarlier(cursor);
+        const next = mergeMessages(messagesRef.current, page.messages);
+        messagesRef.current = next;
+        roomView.current = { ...roomView.current, messages: next };
+        setMessages(next);
+        break;
+      }
+    } catch {
+      if (current()) {
+        olderError.current = true;
+        setEarlierFailed(true);
+      }
     } finally {
       if (generation.current === g) {
         olderLoading.current = false;
         setLoadingEarlier(false);
       }
     }
+  }, [call, updateEarlier]);
+  const loadNearHistoryEdge = (event: NativeScrollEvent) => {
+    const { contentSize, layoutMeasurement, contentOffset } = event;
+    if (historyDrag.current && contentSize.height - layoutMeasurement.height - contentOffset.y <= layoutMeasurement.height * 0.3) {
+      void loadOlder();
+    }
   };
+  useEffect(() => {
+    if (!offline && !messages.length && earlier !== undefined && historyState === "ready") void loadOlder();
+  }, [offline, messages.length, earlier, historyState, loadOlder]);
   const openAsset = useCallback(async (target: AssetTarget, siblings?: any[]) => {
     const request = ++previewRequest.current;
     closeDiff();
@@ -2074,10 +2106,12 @@ function AppBody() {
   const liveWork = !offline && !staleWork && historyState === "ready";
   const liveMotion = foreground && motionAllowed && liveWork;
   const availableHistory = earlier !== undefined && !offline;
-  const earlierButton = availableHistory ? button(
-    loadingEarlier ? "正在加载历史…" : "加载更早消息",
-    () => void loadOlder(), undefined, loadingEarlier,
-  ) : null;
+  const historyFooter = availableHistory ? (loadingEarlier ? (
+    <View accessibilityLiveRegion="polite" style={s.historyLoading}>
+      <ActivityIndicator color={colors.green} />
+      <Text style={[s.caption, { color: colors.muted }]}>正在加载历史…</Text>
+    </View>
+  ) : earlierFailed ? button("重试加载历史", () => void loadOlder(true)) : null) : null;
   const runningJob = room && work?.jobs?.find((job: any) =>
     job.roomId === room.roomId && ["routing", "running", "stopping"].includes(job.state));
   const replyingBotId = runningJob?.activeBotId ?? runningJob?.execution?.botId ?? room?.botId;
@@ -2464,7 +2498,7 @@ function AppBody() {
               scrollEventThrottle={100}
               inverted
               keyExtractor={(m) => m.messageId}
-              ListFooterComponent={messages.length ? earlierButton ?? undefined : undefined}
+              ListFooterComponent={messages.length ? historyFooter ?? undefined : undefined}
               ListEmptyComponent={
                 <View style={s.historyEmpty}>
                   {historyState === "loading" && !offline && <ActivityIndicator color={colors.green} />}
@@ -2472,16 +2506,21 @@ function AppBody() {
                     {offline ? "没有已缓存的消息" : historyState === "loading" ? "正在读取消息…" :
                       historyState === "failed" ? "暂时无法读取消息" : availableHistory ? "当前页没有可显示的消息" : "还没有消息"}
                   </Text>
-                  {earlierButton ?? (historyState === "failed" && !offline ? button("重试", () => {
+                  {historyFooter ?? (historyState === "failed" && !offline ? button("重试", () => {
                     setHistoryState("loading");
                     void refresh();
                   }) : null)}
                 </View>
               }
+              onScrollBeginDrag={(event) => {
+                historyDrag.current = true;
+                loadNearHistoryEdge(event.nativeEvent);
+              }}
               onScroll={(e) => {
                 const { contentOffset } = e.nativeEvent;
                 followLatest.current = contentOffset.y < 100;
                 setLatest(followLatest.current);
+                loadNearHistoryEdge(e.nativeEvent);
               }}
               onContentSizeChange={() => {
                 if (followAfterLayout.current) {
@@ -3767,6 +3806,7 @@ const s = StyleSheet.create({
   timeline: { padding: 16 },
   emptyTimeline: { flexGrow: 1, justifyContent: "center" },
   historyEmpty: { alignItems: "center", gap: 10, paddingVertical: 20 },
+  historyLoading: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 10 },
   replyProgress: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingVertical: 7 },
   attentionCard: {
     flexDirection: "row",
