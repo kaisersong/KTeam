@@ -67,7 +67,9 @@ This release focuses on **external/local agent attach UX** and **fewer confirms 
 
 Full notes: [0.11.0 release notes](release-notes/0.11.0.md).
 
-**Known limits (carried from 0.10.10, not lifted here):** staged-delivery pilot remains room-gated; structured in-group mentions and draft replies on a chosen email thread are not delivered; comprehensive handoff receipts and a general workspace recovery UI are not delivered; the status board has no scheduled refresh, unattended commands, separate mobile home, “ready for your review” queue, or chart library; outbound actions still need approval and cannot be bypassed by voice or any other channel; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; WhatsApp, iMessage, and full local Mail/Notes connectors remain undelivered; the Mac voice-interaction verification build is not part of this official release.
+**Known limits (carried from 0.10.10, not lifted here):** staged-delivery pilot remains room-gated; the status board has no scheduled refresh, unattended commands, separate mobile home, “ready for your review” queue, or chart library; outbound actions still need approval and cannot be bypassed by voice or any other channel; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; WhatsApp, iMessage, and full local Mail/Notes connectors remain undelivered; the Mac voice-interaction verification build is not part of this official release.
+
+Later mainline work adds handoff receipts, a workspace check and recovery entry, and draft replies on a selected email thread. Receipts distinguish delivery, execution, failure, and artifacts. After a restart, a recovery marker reconnects the handoff; otherwise it is marked interrupted and is not dispatched again. A draft is not sent. Structured in-group mentions shipped in 0.11.1. The other limits above remain.
 
 ---
 

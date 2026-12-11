@@ -359,12 +359,12 @@ export class WorkRecovery {
   const priorTask = tasks.find(task => task.taskRef === job.task?.taskRef);
   const needsStop = priorTask && ['proposed','committed','working','blocked'].includes(priorTask.state);
   return {jobId: job.id, state: job.state, hostInterrupted: failure?.code === 'host_restarted_result_unknown',
-   canContinue: !job.artifactPeerReview && !this.store.workPaused() && !this.store.settings(roomId)?.paused && !jobs.some(active) && !needsStop && !continuation,
+   canContinue: job.handoffRecovery!=='interrupted' && !job.artifactPeerReview && !this.store.workPaused() && !this.store.settings(roomId)?.paused && !jobs.some(active) && !needsStop && !continuation,
    reason: this.store.workPaused() || this.store.settings(roomId)?.paused ? 'team_paused' : needsStop ? 'recovery_waiting_stop' : undefined,
    hasGeneratedFiles:this.store.hasGeneratedFiles(roomId,job.id), hasDraft: !!(job.answerDraft || job.partialText), completedReplies: (job.results ?? []).length,
    native: !!job.activeBotId && this.store.binding(job.activeBotId)?.kind === 'local-native'};
  }
- async continue(roomId: string, value: unknown, autoId?:string) {
+ async continue(roomId: string, value: unknown, autoId?:string, assertCurrent=()=>{}) {
   const input = record(value); fields(input, ['jobId','requestId','unexecutedReplyId']);
   const jobId = text(input.jobId, 'job_id'), requestId = text(input.requestId, 'request_id', 128);
   await this.coordinator.guardConversation(roomId);
@@ -403,6 +403,7 @@ export class WorkRecovery {
   const routine=routineWork(prior)?await new Routines(this.upstream,this.store).recoverySource(prior):undefined;
   if(!routine)await this.upstream.conversationMessage(roomId, prior.originId);
   await this.coordinator.guardConversation(roomId);
+  assertCurrent();
   return this.store.transaction(() => {
    if(autoId&&(this.store.operation(autoId)||this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_in_progress',409);
    const old = this.store.operation(operationId);

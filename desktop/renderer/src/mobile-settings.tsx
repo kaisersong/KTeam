@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Smartphone, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
+import { mobilePairConfirmation } from "../../../src/protocol/mobile-pairing";
 import { api, explain } from "./api";
 export function MobileSettings() {
   const [data, setData] = useState<any>(),
@@ -67,7 +68,7 @@ export function MobileSettings() {
       setData(current);
       if (!current.enabled)
         setData(await api.changeMobileSettings({ action: "enable" }));
-      const next = await api.changeMobileSettings({ action: "invite" });
+      const next = await api.changeMobileSettings({ action: "invite", confirmation: mobilePairConfirmation });
       const image = await QRCode.toDataURL(next.link, {
         width: 256,
         margin: 2,
@@ -85,6 +86,7 @@ export function MobileSettings() {
   };
   const expiresAt = invite?.payload?.expiresAt ?? 0;
   const expired = !!invite && now >= expiresAt;
+  const currentClaim = data?.requests?.some((request: any) => request.id === invite?.payload?.inviteId);
   return (
     <section>
       <h2>
@@ -125,13 +127,15 @@ export function MobileSettings() {
           </div>
           {invite && (
             <div className="mobile-pairing">
-              {!expired && (
+              {!expired && !currentClaim && (
                 <img width={256} height={256} src={qr} alt="手机配对二维码" />
               )}
               <p role="status">
                 {expired
                   ? "二维码已过期，请刷新后再扫描。"
-                  : `扫码后，在此确认手机连接。二维码还剩 ${Math.max(0, Math.ceil((expiresAt - now) / 1000))} 秒。`}
+                  : currentClaim
+                    ? "已收到连接请求，请核对设备上的配对码。"
+                    : `扫码后，在此核对配对码。二维码还剩 ${Math.max(0, Math.ceil((expiresAt - now) / 1000))} 秒。`}
               </p>
               {!expired && (
                 <button
@@ -165,43 +169,51 @@ export function MobileSettings() {
               )}
             </div>
           )}
-          {data.requests?.map((r: any) => (
-            <div className="settings-field" key={r.id}>
-              <div>
-                <strong>{r.name} 请求连接</strong>
-                <small>输入这部手机屏幕上的 12 位指纹</small>
-              </div>
-              <input
-                aria-label={"手机指纹 " + r.name}
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={12}
-                value={typedFingerprint[r.id] ?? ""}
-                placeholder="手机上的 12 位指纹"
-                onChange={(e) =>
-                  setTypedFingerprint((current) => ({
-                    ...current,
-                    [r.id]: e.target.value,
-                  }))
-                }
-              />
-              <button
-                className="primary"
-                disabled={busy || (typedFingerprint[r.id] ?? "").trim().length !== 12}
-                onClick={() =>
-                  void change({
+          {data.requests?.map((r: any) => {
+            const canCompare = typeof r.claimId === "string" && typeof r.verificationCode === "string";
+            const fingerprint = (typedFingerprint[r.id] ?? "").trim().toLowerCase();
+            return (
+              <div className="settings-field" key={r.id}>
+                <div>
+                  <strong>{r.name} 请求连接</strong>
+                  {canCompare ? (
+                    <>
+                      <code className="mobile-pairing-code" aria-label={"配对码 " + r.verificationCode}>
+                        {r.verificationCode}
+                      </code>
+                      <small>请核对设备上显示的配对码</small>
+                    </>
+                  ) : <small>输入设备上显示的配对码</small>}
+                </div>
+                {!canCompare && (
+                  <input
+                    aria-label={"配对码 " + r.name}
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={12}
+                    value={typedFingerprint[r.id] ?? ""}
+                    placeholder="设备上的配对码"
+                    onChange={(e) =>
+                      setTypedFingerprint((current) => ({ ...current, [r.id]: e.target.value }))
+                    }
+                  />
+                )}
+                <button
+                  className="primary"
+                  disabled={busy || r.expiresAt <= now || (!canCompare && !/^[0-9a-f]{12}$/.test(fingerprint))}
+                  onClick={() => void change({
                     action: "approve",
                     id: r.id,
-                    fingerprint: (typedFingerprint[r.id] ?? "").trim().toLowerCase(),
+                    ...(canCompare ? { claimId: r.claimId } : { fingerprint }),
                     allowApprovals: true,
-                  })
-                }
-              >
-                <ShieldCheck size={16} />
-                确认连接
-              </button>
-            </div>
-          ))}
+                  })}
+                >
+                  <ShieldCheck size={16} />
+                  {canCompare ? "配对码一致，确认连接" : "确认连接"}
+                </button>
+              </div>
+            );
+          })}
           <h3>已连接手机</h3>
           {!data.devices?.filter((d: any) => !d.revokedAt).length && (
             <p className="muted">尚未连接手机</p>

@@ -1,7 +1,9 @@
 import {MailNotSubmitted} from './mail-send-errors.js';
 import { MailSubmissionRejected } from './mail-send-errors.js';
 import { createHash } from 'node:crypto';
-import { MAIL_SEND_SCHEMA,MAIL_SEND_RESULT_SCHEMA,MAIL_ACCESS_SCHEMA,MAIL_CONNECT_SCHEMA,MAIL_ACCOUNT_REQUEST_SCHEMA,MAIL_OAUTH_INPUT_SCHEMA,MAIL_SEARCH_SCHEMA,MAIL_READ_SCHEMA,MAIL_SEARCH_RESULT_SCHEMA,MAIL_READ_RESULT_SCHEMA,MAIL_ERROR_CODES,type MailAccountDto,type MailConnectInput,type MailOAuthInput,type MailRequestSource,type MailSearchInput,type MailReadInput,type MailSearchResult,type MailReadResult,type MailSendInput,type MailSendResult } from '../shared/mail-connectors-ipc-contract.js';
+import {randomUUID} from 'node:crypto';
+import {mailReplyDraft} from '../../protocol/mail-draft.js';
+import { MAIL_SEND_SCHEMA,MAIL_SEND_RESULT_SCHEMA,MAIL_ACCESS_SCHEMA,MAIL_CONNECT_SCHEMA,MAIL_ACCOUNT_REQUEST_SCHEMA,MAIL_OAUTH_INPUT_SCHEMA,MAIL_SEARCH_SCHEMA,MAIL_READ_SCHEMA,MAIL_DRAFT_SCHEMA,MAIL_SEARCH_RESULT_SCHEMA,MAIL_READ_RESULT_SCHEMA,MAIL_ERROR_CODES,type MailAccountDto,type MailConnectInput,type MailOAuthInput,type MailRequestSource,type MailSearchInput,type MailReadInput,type MailSearchResult,type MailReadResult,type MailSendInput,type MailSendResult } from '../shared/mail-connectors-ipc-contract.js';
 import { requireMailUser,type MailAccountRecord,type MailStore } from './mail-account-store.js';
 import { ImapMailReader,type MailReader } from './mail-imap-reader.js';
 import { OAuthMailReader } from './mail-oauth-reader.js';
@@ -70,6 +72,14 @@ export class MailConnectorService {
  async test(raw:{id:string;expectedRevision:number},source:MailRequestSource):Promise<MailAccountDto>{requireMailUser(source);const input=MAIL_ACCOUNT_REQUEST_SCHEMA.parse(raw);if(this.account(input.id,'user').revision!==input.expectedRevision)throw Error('mail_stale_account');await this.use(input.id,'user',a=>this.reader.test(a));return this.list().find(a=>a.id===input.id)!;}
  search(raw:MailSearchInput,source:MailRequestSource):Promise<MailSearchResult>{const input=MAIL_SEARCH_SCHEMA.parse(raw);return this.use(input.accountId,source,async a=>MAIL_SEARCH_RESULT_SCHEMA.parse(await this.reader.search(a,input)));}
  read(raw:MailReadInput,source:MailRequestSource):Promise<MailReadResult>{const input=MAIL_READ_SCHEMA.parse(raw);return this.use(input.accountId,source,async a=>MAIL_READ_RESULT_SCHEMA.parse(await this.reader.read(a,input)));}
+ async draftReply(raw:unknown,source:MailRequestSource){
+  if(source!=='user'&&source!=='agent')throw Error('mail_assistant_access_denied');
+  let input;try{input=MAIL_DRAFT_SCHEMA.parse(raw);}catch{throw Error('mail_invalid_input');}
+  const message=await this.read({accountId:input.accountId,messageId:input.messageId},source),draft=mailReplyDraft(message,input.text),save=this.deps.store.saveDraft;
+  if(!save)throw Error('mail_store_unavailable');
+  const saved=save.call(this.deps.store,{id:randomUUID(),accountId:input.accountId,threadId:draft.threadId,messageId:draft.messageId,to:draft.to,subject:draft.subject,text:draft.text,createdAt:Date.now()},source);
+  return {id:saved.id,accountId:saved.accountId,threadId:saved.threadId,messageId:saved.messageId,to:saved.to,subject:saved.subject,text:saved.text,sent:false as const,outbound:'approval_required' as const};
+ }
  async setAccess(raw:{id:string;expectedRevision:number;allowSend:boolean;smtpHost?:string;smtpPort?:number},source:MailRequestSource):Promise<MailAccountDto>{requireMailUser(source);const input=MAIL_ACCESS_SCHEMA.parse(raw),a=this.account(input.id,'user');if(a.revision!==input.expectedRevision)throw Error('mail_stale_account');if(input.allowSend&&a.auth.kind==='oauth'&&!a.auth.sendAuthorized)throw Error('mail_send_reauthorize');if(input.allowSend&&a.provider==='imap'&&!(input.smtpHost??a.smtpHost))throw Error('mail_invalid_input');this.deps.store.put({...a,allowSend:input.allowSend,...(input.smtpHost?{smtpHost:input.smtpHost,smtpPort:input.smtpPort??465}:{}),revision:a.revision+1},a.revision,'user');this.invalidate(a.id);return this.list().find(row=>row.id===a.id)!;}
  async send(raw:MailSendInput,source:MailRequestSource):Promise<MailSendResult>{
   if(source!=='user')throw new MailNotSubmitted('mail_send_denied');

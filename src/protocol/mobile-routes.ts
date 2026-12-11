@@ -42,6 +42,17 @@ export function mobileAttemptCounts(
   };
 }
 
+export function mobileDialOrder<T extends { addresses: string[]; relay?: string }>(
+  plan: T, preferRelay: boolean,
+) {
+  const { addresses, relay } = plan;
+  if (!relay || addresses[0] === relay) return addresses;
+  const direct = addresses.filter(address => address !== relay);
+  // Leave a short chance for LAN on Wi-Fi, while reserving time for TLS/Noise.
+  if (preferRelay) return [relay, ...direct];
+  return [...direct.slice(0, 2), relay, ...direct.slice(2)];
+}
+
 export function mobileRouteLabel(address: string, relay?: string) {
   const host = new URL(address).host;
   return address === relay ? "远程中继 " + host : "直接连接 " + host;

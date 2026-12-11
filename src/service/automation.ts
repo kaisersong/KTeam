@@ -127,7 +127,7 @@ export class TeamAutomation {
  }
  start(){
   if(this.recovering)return;this.starting=true;
-  this.recovering=(async()=>{await recoverHarnessProcesses(this.store);await this.automatic?.recover();await this.reconcileSubmissions();await this.inputs?.recover();await this.retirePriorClaims();await this.approvals?.reconcileRuntimeVersion();await this.approvals?.reconcilePendingPolicy();})();
+  this.recovering=(async()=>{await recoverHarnessProcesses(this.store);await this.handoffs?.recoverRestart();await this.automatic?.recover();await this.reconcileSubmissions();await this.inputs?.recover();await this.retirePriorClaims();await this.approvals?.reconcileRuntimeVersion();await this.approvals?.reconcilePendingPolicy();})();
   void this.recovering.then(()=>{this.starting=false;if(!this.accepting)return;this.assistant.start();this.timer=setInterval(()=>void this.dispatch(),750);this.timer.unref();void this.tick();},()=>{this.starting=false;this.accepting=false;});
  }
  async retirePriorClaims(roomId?:string){
@@ -981,7 +981,7 @@ export class TeamAutomation {
    this.invalidateHandoffChildren(job.id);
    job.failure=await captureExecutionFailure(error,job,executionSignal);if(signal.aborted&&!['harness_runtime_close_failed','native_stop_unconfirmed'].includes(job.failure.code))job.failure.code='team_stopped';
    if(job.task){try{await this.stopTask(job.roomId,job.task,'本次工作已停止，等待核对或重新分派');}catch{job.stopResultUnknown=true;}}
-   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
+   job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','native_stop_unconfirmed','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
    if(job.failure.code==='team_budget_exhausted')job.stopCause='budget';

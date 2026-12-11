@@ -6,13 +6,13 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { build } from "esbuild";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import http from "node:http";
 import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
 import { MobileGateway } from "../src/mobile/gateway.js";
 
-test("the actual phone transport retains idle revocation across reconnects and never tries another route with rejected credentials", async () => {
+test("the actual phone transport pairs and retains revocation across reconnects", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "kt-phone-revoke-")),
     store = new TeamStore(root),
     devices = new MobileDevices(store);
@@ -101,7 +101,7 @@ test("the actual phone transport retains idle revocation across reconnects and n
       "an undeclared relay must not be dialed",
     );
     assert.equal(directOpened.at(-1), url);
-    assert.match(direct.route, /^直接连接 /);
+    assert.equal(direct.computer.lastEndpoint, url);
     direct.close();
     const relayFirst = new MobileConnection({
       ...candidate,
@@ -114,8 +114,54 @@ test("the actual phone transport retains idle revocation across reconnects and n
     const relayOpened = opened.slice(beforeRelay);
     assert.equal(relayOpened[0], "ws://127.0.0.1:1/mobile/connect");
     assert.equal(relayOpened.includes(url), true);
-    assert.match(relayFirst.route, /^直接连接 /);
+    assert.equal(relayFirst.computer.lastEndpoint, url);
     relayFirst.close();
+    await t.test("a scan retries a transient LAN failure and completes a slow authenticated handshake", async () => {
+      const server = http.createServer();
+      const webSockets = new WebSocketServer({ noServer: true });
+      let upgrades = 0;
+      let delayed: ReturnType<typeof setTimeout> | undefined;
+      server.on("upgrade", (request, socket, head) => {
+        if (++upgrades === 1) {
+          socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        webSockets.handleUpgrade(request, socket, head, peer => {
+          peer.pause();
+          delayed = setTimeout(() => {
+            gateway.accept(peer);
+            peer.resume();
+          }, 1750);
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      const address = `ws://127.0.0.1:${port}/mobile/connect`;
+      delete (globalThis as any).__mobileTestInstallation;
+      const scan = new MobileConnection({ ...candidate, endpoints: [address], relay: undefined });
+      (globalThis as any).__mobileTestInstallation = devices.installationId;
+      try {
+        await scan.connect();
+        assert.equal(upgrades, 2);
+        assert.equal(scan.computer.lastEndpoint, address);
+      } finally {
+        scan.close();
+        clearTimeout(delayed);
+        for (const peer of webSockets.clients) peer.terminate();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        webSockets.close();
+      }
+    });
+    await t.test("a rejected invitation does not retry or fall through to another route", async () => {
+      const invalid = new MobileConnection({ ...candidate, credentialId: `${payload.inviteId}-expired` });
+      const before = opened.length;
+      try {
+        await assert.rejects(invalid.connect(), /mobile_auth_required/);
+        assert.equal(opened.length, before + 1);
+      } finally {
+        invalid.close();
+      }
+    });
     const stalled = http.createServer();
     let stalledSocket: any;
     const stalledSockets = new Set<any>();
@@ -196,6 +242,8 @@ test("the actual phone transport retains idle revocation across reconnects and n
     const blocked = phone.call("blocked.read");
     const stopped = assert.rejects(blocked, /连接已断开/);
     await readStarted;
+    await phone.checkAlive(0);
+    assert.equal(sockets.length, connectedCount, "a heartbeat bypasses a queued request and reuses the authenticated socket");
     const closeStart = Date.now();
     phone.close();
     await stopped;
@@ -204,7 +252,58 @@ test("the actual phone transport retains idle revocation across reconnects and n
     phone = new MobileConnection({ ...saved, relay: url });
     await phone.connect();
     assert.equal((await phone.call("hello")).ok, true);
-    const closed = once(sockets.at(-1)!, "close");
+    const halfOpen = sockets.at(-1)!;
+    halfOpen.pause();
+    const beforeProbe = opened.length;
+    try {
+      await phone.checkAlive(0);
+      assert.equal(phone.isReady, true, "one missed probe must leave a slow connection open");
+      halfOpen.resume();
+      assert.equal((await phone.call("hello")).ok, true);
+      assert.equal(opened.length, beforeProbe, "an authenticated response must keep the original socket");
+      halfOpen.pause();
+      await phone.checkAlive(0);
+      assert.equal(phone.isReady, true, "a successful response must reset the missed-probe count");
+      await assert.rejects(phone.checkAlive(0), /请求超时/);
+      assert.equal(phone.isReady, false);
+      await phone.connect();
+      assert.equal((await phone.call("hello")).ok, true);
+      assert.equal(opened.at(-1), url);
+      assert.ok(opened.length <= beforeProbe + 2, "the known route must remain a fallback after the first alternative");
+    } finally {
+      halfOpen.resume();
+    }
+    const interrupted = sockets.at(-1)!;
+    const interruptedClose = once(interrupted, "close");
+    interrupted.close(4401, "connection refused");
+    await interruptedClose;
+    assert.equal(phone.isReady, false);
+    await phone.connect();
+    assert.equal((await phone.call("hello")).ok, true);
+    const activePhoneSocket = sockets.at(-1)!;
+    await t.test("a recently interrupted route yields to a reachable alternative", async () => {
+      const alternative = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(alternative, "listening");
+      alternative.on("connection", peer => gateway.accept(peer));
+      const address = `ws://127.0.0.1:${(alternative.address() as { port: number }).port}/mobile/connect`;
+      const routed = new MobileConnection({ ...saved, lastEndpoint: url, endpoints: [url, address], relay: undefined });
+      try {
+        await routed.connect();
+        assert.equal(opened.at(-1), url);
+        const lost = sockets.at(-1)!;
+        const ended = once(lost, "close");
+        lost.close(4401, "connection refused");
+        await ended;
+        await routed.connect();
+        assert.equal(opened.at(-1), address);
+        assert.equal((await routed.call("hello")).ok, true);
+      } finally {
+        routed.close();
+        for (const peer of alternative.clients) peer.terminate();
+        await new Promise<void>(resolve => alternative.close(() => resolve()));
+      }
+    });
+    const closed = once(activePhoneSocket, "close");
     devices.configure({ action: "revoke", id: credential.deviceId });
     gateway.reconcile();
     await closed;

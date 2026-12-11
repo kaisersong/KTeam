@@ -11,6 +11,7 @@ import type {TeamCoordinator} from './coordination.js';
 import type {PrivateConversations,BotContactScope} from './private-conversations.js';
 import {profile} from './bot-profile.js';
 import {appPreferences} from './app-preferences.js';
+import {handoffMemberPhase,handoffRecoveryMarker,handoffRestartDecision,type HandoffMemberReceipt} from '../protocol/handoff-receipt.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const eventId=(value:string)=>'msg_'+hash(value).slice(0,32);
 const terminal=new Set(['delivered','blocked','unknown','stopped','noop','cancelled']);
@@ -25,6 +26,33 @@ export function handoffChildJob(store:Pick<TeamStore,'job'>,job:any,child:any){
 
 export function handoffChildReceipt(record:any,botId:string){
  return record?.state==='delivered'?record.results?.find((result:any)=>result.botId===botId&&result.messageId&&result.taskRef):undefined;
+}
+
+function memberReceipt(store:Pick<TeamStore,'job'|'generatedFilesForJob'>,child:{botId:string;jobId?:string;requestMessageId?:string},failure?:{reason?:string}):HandoffMemberReceipt{
+ if(failure)return {botId:child.botId,phase:'failed',state:'blocked',reason:failure.reason};
+ const record=child.jobId?store.job(child.jobId):undefined;
+ const artifactCount=record?store.generatedFilesForJob(record.roomId,record.id).filter((file:any)=>file.botId===child.botId).length:0;
+ return {botId:child.botId,jobId:child.jobId,requestMessageId:child.requestMessageId,artifactCount,state:record?.state??'unknown',phase:handoffMemberPhase({dispatched:!!child.requestMessageId||!!record,state:record?.state,calls:record?.calls,hasTask:!!record?.task,hasReceipt:!!handoffChildReceipt(record,child.botId),artifactCount}),...(record?.reason?{reason:record.reason}:{})};
+}
+
+function snapshotReceipt(store:TeamStore,job:any,op:any,recovery:'resume'|'interrupted'){
+ const members=[...(op.children??[]).map((child:any)=>memberReceipt(store,child)),...(op.dispatchFailures??[]).map((failure:any)=>memberReceipt(store,{botId:failure.botId},failure))];
+ job.handoffReceipt={operationId:op.id,recovery,members};
+ job.handoffWait={...(job.handoffWait??{}),operationId:op.id,recovery,children:members};
+}
+
+/** Local restart bookkeeping. A valid marker is resumed; anything else is an explicit interruption and is not redispatched. */
+export function applyLocalHandoffRestart(store:TeamStore){
+ const park:string[]=[];
+ for(const op of store.operationsWithPrefix('work-handoff:')){
+  const job=op?.jobId?store.job(op.jobId):undefined,decision=handoffRestartDecision(job,op);
+  if(decision==='leave'||!job)continue;
+  if(decision==='park'){park.push(op.id);continue;}
+  if(decision==='resume'){job.state='waiting';job.handoffRecovery='resume';delete job.reason;snapshotReceipt(store,job,op,'resume');store.save(job);continue;}
+  store.saveOperation({...op,status:'interrupted',reason:'handoff_interrupted'},op.revision);
+  job.state='blocked';job.reason='handoff_interrupted';job.handoffRecovery='interrupted';job.failure={code:'handoff_interrupted',phase:'unknown',at:new Date().toISOString(),evidence:'captured'};snapshotReceipt(store,job,{...op,status:'interrupted'},'interrupted');store.save(job);
+ }
+ return park;
 }
 
 /** Durable references to the existing peer jobs and AIMP task, never a second task owner. */
@@ -74,7 +102,7 @@ export class WorkHandoffs {
   if(previous&&!['returned','cancelled','failed'].includes(previous.status))throw new KTeamError('handoff_result_unknown',409);
   const captured=await this.capture(job,scope.botId,[]),id='work-handoff:'+hash([job.id,approval.id]),version=(job.handoffVersion??0)+1;
   await scope.assertCurrent();
-  this.store.transaction(()=>{this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],approvalId:approval.id,doneWhen:'等待本人审核工具操作',deadline:approval.expiresAt,captured,version,status:'waiting'},0);const current=this.store.operation(approval.id);this.store.saveOperation({...current,handoffId:id},current.revision);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen:'等待本人审核工具操作',deadline:approval.expiresAt,approvalId:approval.id,children:[]};this.store.save(job);});
+  this.store.transaction(()=>{this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],approvalId:approval.id,doneWhen:'等待本人审核工具操作',deadline:approval.expiresAt,captured,version,status:'waiting',recoveryMarker:handoffRecoveryMarker({id,children:[]})},0);const current=this.store.operation(approval.id);this.store.saveOperation({...current,handoffId:id},current.revision);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen:'等待本人审核工具操作',deadline:approval.expiresAt,approvalId:approval.id,children:[]};this.store.save(job);});
  }
  wantsPause(job:any){const op=job.currentHandoffId?this.store.operation(job.currentHandoffId):null;return !!op&&['waiting','parking'].includes(op.status);}
  questionTool(scope:BotContactScope,job:any){const original=this.chats.tools(scope).find(tool=>tool.definition.name==='ask_user')!;return {...original,definition:{...original.definition,description:'遇到必须由本人回答的问题时，转到你与用户的私聊。原工作保存并挂起、释放执行槽；本人回答后重新核验来源并接续同一工作，重启不重新询问。答案不是工具批准，不索取密码或验证码。'},execute:async(input:unknown)=>{
@@ -82,7 +110,7 @@ export class WorkHandoffs {
   const receipt=await this.chats.requestDurableQuestion(scope,input,deadline,()=>{if(this.store.waitingJobs().length>=100)throw new KTeamError('handoff_capacity_exceeded',409);});if(!receipt.asked)return JSON.stringify(receipt);const answer=await this.chats.answeredQuestion(receipt.id!);if(answer)return JSON.stringify({answered:true,...answer});
   await scope.assertCurrent();const id='work-handoff:'+hash([job.id,scope.botId,receipt.id]),prior=this.store.operation(id);if(prior)throw new KTeamError('handoff_result_unknown',409);
   if(this.store.waitingJobs().length>=100){this.chats.cancelQuestion(receipt.id!,'handoff_capacity_exceeded');throw new KTeamError('handoff_capacity_exceeded',409);}
-  const version=(job.handoffVersion??0)+1;this.store.transaction(()=>{this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],questionId:receipt.id,doneWhen:'本人回答后接续原工作',deadline,captured,version,status:'waiting'},0);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen:'等待本人回答',deadline,questionId:receipt.id,questionRoomId:this.store.operation(receipt.id!).roomId,children:[]};this.store.save(job);});
+  const version=(job.handoffVersion??0)+1;this.store.transaction(()=>{this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],questionId:receipt.id,doneWhen:'本人回答后接续原工作',deadline,captured,version,status:'waiting',recoveryMarker:handoffRecoveryMarker({id,children:[]})},0);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen:'等待本人回答',deadline,questionId:receipt.id,questionRoomId:this.store.operation(receipt.id!).roomId,children:[]};this.store.save(job);});
   return JSON.stringify({waiting:true,answered:false,questionId:receipt.id,next:'问题已发送到本人私聊。原工作将保存并挂起，回答后接续，不重新提问。'});
  }};}
  tools(scope:BotContactScope,job:any){return [this.conditionTool(scope,job),{permission:'safe',definition:{name:'delegate_work',description:'把独立子工作交给当前群内至多三位成员，可并行完成。当前工作会保存并挂起，释放执行槽；全部结果或失败返回后，重新校验原范围并自动接续原工作。不把送达当完成，不授予新权限。不使用本工具重复结果未知的旧操作。未指定 timeoutMinutes 时等待至原任务期限；指定较短期限时，已发起的人工审批可等到该审批截止，但不超过原任务期限。',inputSchema:{type:'object',additionalProperties:false,required:['requests','doneWhen'],properties:{requests:{type:'array',minItems:1,maxItems:3,items:{type:'object',additionalProperties:false,required:['botId','message'],properties:{botId:{type:'string'},message:{type:'string',minLength:1,maxLength:6000}}}},doneWhen:{type:'string',minLength:1,maxLength:512},timeoutMinutes:{type:'integer',minimum:1,maximum:60}}}},execute:(input:unknown)=>this.delegate(scope,job,input)}];}
@@ -92,7 +120,7 @@ export class WorkHandoffs {
   await scope.assertCurrent();const condition=await this.conditions.capture(job,scope.botId,input.condition),captured=await this.capture(job,scope.botId,[]);await scope.assertCurrent();
   const id='work-handoff:'+hash([job.id,scope.botId,input]),existing=this.store.operation(id);if(existing)throw new KTeamError('condition_already_recorded',409);
   const version=(job.handoffVersion??0)+1,deadline=Math.min(this.now()+Number(minutes)*60000,Date.parse(job.task?.terms?.deadline)||this.now()+3600000);
-  this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],condition,doneWhen:reason,deadline,captured,version,status:'waiting'},0);
+  this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests:[],children:[],condition,doneWhen:reason,deadline,captured,version,status:'waiting',recoveryMarker:handoffRecoveryMarker({id,children:[]})},0);
   job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen:reason,deadline,condition:{kind:condition.kind,label:condition.kind==='work_result'?'已有工作返回结果':condition.kind==='file_exists'?'文件到位':'文件内容变化'},children:[]};this.store.save(job);
   return JSON.stringify({waiting:true,completed:false,operationId:id,condition:job.handoffWait.condition,next:'原工作将保存，条件满足后接续，不进行模型轮询。'});
  }};}
@@ -121,7 +149,7 @@ export class WorkHandoffs {
      op=this.store.saveOperation({...op,children:[...op.children,{botId:request.botId,jobId:receipt.jobId,roomId:receipt.roomId,requestMessageId:receipt.messageId}]},op.revision);
     }
    }
-   await scope.assertCurrent();op=this.store.saveOperation({...op,status:'waiting'},op.revision);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen,deadline,children:this.memberProgress(job,op)};this.store.save(job);
+   await scope.assertCurrent();op=this.store.saveOperation({...op,status:'waiting',recoveryMarker:handoffRecoveryMarker(op)},op.revision);job.currentHandoffId=id;job.handoffVersion=version;job.handoffWait={operationId:id,doneWhen,deadline,children:this.memberProgress(job,op)};this.store.save(job);
    return JSON.stringify({waiting:true,completed:false,operationId:id,children:op.children.map((child:any)=>({botId:child.botId,jobId:child.jobId})),next:'当前工作将挂起，实际结果回来后接续。'});
   }catch(error){const current=this.store.operation(id);this.store.saveOperation({...current,status:'unknown',reason:'handoff_result_unknown'},current.revision);this.invalidateChildren(job.id);throw error;}
  }
@@ -130,18 +158,20 @@ export class WorkHandoffs {
   const members=(op.children??[]).map((child:any)=>{
    const record=handoffChildJob(this.store,job,child);
    const rootJobId=job.peer?.rootJobId??job.id;
-   if(!record)return {botId:child.botId,jobId:child.jobId,state:'unknown',reason:'handoff_result_invalid'};
+   if(!record)return {botId:child.botId,jobId:child.jobId,requestMessageId:child.requestMessageId,state:'unknown',reason:'handoff_result_invalid',phase:child.requestMessageId?'delivered':'failed'};
    const question=questions.find(question=>question.jobId===record.id);
    const approval=record.handoffWait?.approvalId?this.store.operation(record.handoffWait.approvalId):undefined;
    const pending=approval?.status==='pending'&&approval.jobId===record.id&&approval.botId===child.botId&&approval.expiresAt>this.now();
    const result=handoffChildReceipt(record,child.botId);
    const failure=executionFailure(record);
-   return {botId:child.botId,jobId:child.jobId,state:question||pending?'waiting_user':record.state==='delivered'&&!result?'unknown':record.state,
+   const artifactCount=this.store.generatedFilesForJob(record.roomId,record.id).filter((file:any)=>file.botId===child.botId).length;
+   const phase=handoffMemberPhase({dispatched:true,state:question||pending?'waiting':record.state==='delivered'&&!result?'unknown':record.state,calls:record.calls,hasTask:!!record.task,hasReceipt:!!result,artifactCount});
+   return {botId:child.botId,jobId:child.jobId,phase,artifactCount,state:question||pending?'waiting_user':record.state==='delivered'&&!result?'unknown':record.state,
     exchangeId:peerExchangeId(rootJobId,child.roomId),requestMessageId:child.requestMessageId,resultMessageId:result?.messageId,
     questionRoomId:question?.roomId,questionId:question?.id,approvalRoomId:pending?approval.displayRoomId??approval.roomId:undefined,approvalId:pending?approval.id:undefined,
     reason:failure?.code??record.reason,model:failure?.model};
   });
-  const failures=(op.dispatchFailures??[]).map((failure:any)=>({botId:failure.botId,state:'blocked',reason:failure.reason}));
+  const failures=(op.dispatchFailures??[]).map((failure:any)=>({botId:failure.botId,state:'blocked',phase:'failed' as const,reason:failure.reason}));
   return [...members,...failures];
  }
  async park(job:any){
@@ -167,12 +197,13 @@ export class WorkHandoffs {
   this.store.transaction(()=>{const latest=this.store.job(job.id),operation=this.store.operation(op.id);if(latest?.state!=='waiting'||latest.currentHandoffId!==op.id||operation.status!=='resuming')throw new KTeamError('handoff_scope_changed',409);this.store.saveOperation({...operation,status:'returned'},operation.revision);latest.task=task;latest.handoffResume={operationId:op.id,botId:op.botId,version:op.version,approvalId:operation.approvalId,question:operation.questionId?{questionId:operation.questionId}:undefined,condition:operation.condition?{kind:operation.condition.kind,label:latest.handoffWait?.condition?.label}:undefined,readonly:operation.results.some((result:any)=>result.state!=='delivered'),results:operation.results,doneWhen:op.doneWhen};latest.state='queued';latest.handoffWait=undefined;this.store.save(latest);});
  }
  async wake(){
-  const candidates=this.store.waitingJobs().map(job=>({job,op:this.store.operation(job.currentHandoffId)})).filter(entry=>entry.op&&['parked','parking','resuming'].includes(entry.op.status)&&(!entry.op.retryAt||entry.op.retryAt<=this.now())).sort((a,b)=>(a.op.lastCheckedAt??0)-(b.op.lastCheckedAt??0)).slice(0,20);
+  const candidates=this.store.waitingJobs().map(job=>({job,op:this.store.operation(job.currentHandoffId)})).filter(entry=>entry.op&&(['parked','parking','resuming'].includes(entry.op.status)||entry.op.status==='waiting'&&entry.job.handoffRecovery==='resume')&&(!entry.op.retryAt||entry.op.retryAt<=this.now())).sort((a,b)=>(a.op.lastCheckedAt??0)-(b.op.lastCheckedAt??0)).slice(0,20);
   for(const {job:snapshot} of candidates){
-   let op=this.store.operation(snapshot.currentHandoffId);if(!op||!['parked','parking','resuming'].includes(op.status))continue;
+   let op=this.store.operation(snapshot.currentHandoffId);if(!op||!(['parked','parking','resuming'].includes(op.status)||op.status==='waiting'&&snapshot.handoffRecovery==='resume'))continue;
    if(op.retryAt&&op.retryAt>this.now())continue;
    try{
     const job=this.store.job(snapshot.id);if(job?.state!=='waiting'||job.currentHandoffId!==op.id)continue;
+    if(op.status==='waiting'&&job.handoffRecovery==='resume'){if(op.recoveryMarker===handoffRecoveryMarker(op))await this.reconnectPark(job,op);else{this.store.saveOperation({...op,status:'interrupted',reason:'handoff_interrupted'},op.revision);job.state='blocked';job.reason='handoff_interrupted';job.handoffRecovery='interrupted';job.failure={code:'handoff_interrupted',phase:'unknown',at:new Date().toISOString(),evidence:'captured'};snapshotReceipt(this.store,job,{...op,status:'interrupted'},'interrupted');this.store.save(job);}continue;}
     if(op.status==='parking'||op.status==='resuming'){
      await this.guard(job);const task=((await this.upstream.aimp(job.roomId,'tasks')).tasks as any[]).find(task=>task.taskRef===op.taskRef);
      if(op.status==='resuming'&&task?.state==='committed'&&task.headId===op.resumeId){this.queueResume(job,op,task);continue;}
@@ -219,6 +250,24 @@ export class WorkHandoffs {
     if(error instanceof KTeamError&&([403,404].includes(error.status)||['tool_approval_expired','tool_approval_result_unknown','bot_question_changed','bot_question_source_changed','condition_wait_expired','handoff_wait_expired','condition_scope_changed','condition_file_invalid','condition_file_too_large','condition_result_invalid','handoff_scope_changed','handoff_result_invalid','handoff_resume_blocked','conversation_identity_changed','conversation_contract_changed'].includes(error.code))){try{await this.fail(current,error.code);}catch{current.stopResultUnknown=true;this.store.save(current);}}
     else {const operation=this.store.operation(op.id);if(operation?.status==='resuming'){current.state='unknown';current.reason='handoff_result_unknown';this.store.save(current);this.store.saveOperation({...operation,status:'unknown'},operation.revision);}else if(operation){this.store.saveOperation({...operation,retryAt:this.now()+Math.min(300000,5000*2**Math.min(operation.readFailures??0,6)),readFailures:(operation.readFailures??0)+1,lastCheckedAt:this.now(),lastError:'handoff_source_unavailable'},operation.revision);current.handoffWait={...current.handoffWait,lastError:'handoff_source_unavailable'};this.store.save(current);}}
    }
+  }
+ }
+ /** After a process restart, reconnect a handoff that still has its recovery marker. Do not send the requests again. */
+ async recoverRestart(){
+  for(const id of applyLocalHandoffRestart(this.store)){
+   const op=this.store.operation(id),job=op?this.store.job(op.jobId):undefined;
+   if(!job||job.currentHandoffId!==id||op.recoveryMarker!==handoffRecoveryMarker(op))continue;
+   job.state='waiting';job.handoffRecovery='resume';delete job.reason;snapshotReceipt(this.store,job,op,'resume');this.store.save(job);
+  }
+ }
+ private async reconnectPark(job:any,op:any){
+  job.state='running';this.store.save(job);
+  try{await this.park(this.store.job(job.id));const latest=this.store.job(job.id);latest.handoffRecovery='resume';snapshotReceipt(this.store,latest,this.store.operation(op.id),'resume');this.store.save(latest);}
+  catch(error){
+   const current=this.store.job(job.id),operation=this.store.operation(op.id);
+   if(!current||!operation||operation.status==='parked'||operation.status==='parking')return;
+   if(error instanceof KTeamError&&['handoff_scope_changed','handoff_result_unknown','team_paused'].includes(error.code)){this.store.saveOperation({...operation,status:'interrupted',reason:'handoff_interrupted'},operation.revision);current.state='blocked';current.reason='handoff_interrupted';current.handoffRecovery='interrupted';current.failure={code:'handoff_interrupted',phase:'unknown',at:new Date().toISOString(),evidence:'captured'};snapshotReceipt(this.store,current,{...operation,status:'interrupted'},'interrupted');this.store.save(current);return;}
+   current.state='waiting';current.handoffRecovery='resume';this.store.save(current);this.store.saveOperation({...operation,retryAt:this.now()+5000,lastError:'handoff_source_unavailable'},operation.revision);
   }
  }
 }
