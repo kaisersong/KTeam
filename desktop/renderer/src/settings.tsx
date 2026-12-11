@@ -108,10 +108,10 @@ function SpaceSettingsPanel(){
  return <Section title="KTeam Space" description="群组和 Bot 的默认工作目录集中在这里。更换根目录后，新分配的工作区使用新位置。">
   {resource.loading?<Loading/>:resource.error?<Failure error={resource.error} retry={resource.reload}/>:space&&<>
    <label className="settings-field"><span>默认根目录</span><input type="text" aria-label="KTeam Space 默认根目录" value={value} placeholder={space.defaultPath} disabled={busy} onChange={event=>setDraft(event.target.value)}/></label>
-   {!space.available&&<p className="settings-description" role="status">已配置的目录当前不可用。</p>}
+   {!space.available&&<p className="settings-description" role="status">已配置的目录当前不可用。可以核对后在原位置恢复；自定义路径缺失时不会自动新建。</p>}
    <div className="workspace-inline">
     <button type="button" className="secondary" disabled={busy} onClick={()=>void choose()}><FolderOpen size={15}/>选择目录</button>
-    <button type="button" className="primary" disabled={busy||(space.available&&value.trim()===space.path)} onClick={()=>void save(value)}>{busy?'保存中…':'保存目录'}</button>
+    <button type="button" className="primary" disabled={busy||(space.available&&value.trim()===space.path)} onClick={()=>void save(value)}>{busy?'保存中…':!space.available?'核对并恢复目录':'保存目录'}</button>
     {space.path!==space.defaultPath&&<button type="button" className="secondary" disabled={busy} onClick={()=>void save('')}>恢复默认</button>}
    </div>
   </>}

@@ -168,3 +168,48 @@ export function resumeWorkspace(store:TeamStore,botId:string,roomId:string,expli
 export function visibleWorkspace(store:TeamStore,botId:string,roomId?:string,explicit?:string){
  try{return effectiveWorkspace(store,botId,roomId,explicit);}catch{return undefined;}
 }
+
+export type WorkspaceReport={
+ available:boolean;
+ configured:boolean;
+ managed:boolean;
+ label:string;
+ path?:string;
+ reason:'ready'|'external'|'missing'|'space_unavailable'|'changed'|'invalid';
+ recoverable:'none'|'recreate'|'space_settings'|'choose_directory';
+};
+
+function look(path:string):'ready'|'missing'|'changed'|'invalid'{
+ try{
+  const entry=lstatSync(path);
+  if(entry.isSymbolicLink()||!entry.isDirectory())return 'changed';
+  if(realpathSync(path)!==resolve(path))return 'changed';
+  accessSync(path,constants.X_OK);
+  return 'ready';
+ }catch(error){
+  return (error as NodeJS.ErrnoException).code==='ENOENT'?'missing':'invalid';
+ }
+}
+
+/** Read-only check. It does not create directories, follow links, or rebind an assignment. */
+export function describeAssignedWorkspace(store:TeamStore,botId:string,roomId?:string,explicit?:string):WorkspaceReport{
+ const configuredPath=configuredWorkspace(store,roomId,explicit);
+ if(configuredPath){
+  const looked=look(configuredPath),label=explicit?'成员指定目录':'群组指定目录';
+  if(looked==='ready')return {available:true,configured:true,managed:false,label,path:realpathSync(configuredPath),reason:'ready',recoverable:'none'};
+  if(looked==='missing')return {available:false,configured:true,managed:false,label,reason:'missing',recoverable:'choose_directory'};
+  if(looked==='changed')return {available:false,configured:true,managed:false,label,reason:'changed',recoverable:'none'};
+  return {available:false,configured:true,managed:false,label,reason:'invalid',recoverable:'none'};
+ }
+ const group=roomId&&store.settings(roomId)?.kind==='group'?roomId:undefined;
+ const parts=group?['groups',component(group),component(botId)]:['bots',component(botId)];
+ const assigned=store.state<SavedSpace>('kteam-space-workspace:'+JSON.stringify([group??null,botId]));
+ const root=(assigned??settings(store)).path,rootLook=look(root),label='KTeam Space';
+ if(rootLook==='missing')return {available:false,configured:false,managed:true,label,reason:'space_unavailable',recoverable:'space_settings'};
+ if(rootLook!=='ready')return {available:false,configured:false,managed:true,label,reason:rootLook==='changed'?'changed':'space_unavailable',recoverable:'none'};
+ const path=join(root,...parts),member=look(path);
+ if(member==='ready')return {available:true,configured:false,managed:true,label,path:realpathSync(path),reason:'ready',recoverable:'none'};
+ if(member==='missing')return {available:false,configured:false,managed:true,label,path,reason:'missing',recoverable:'recreate'};
+ if(member==='changed')return {available:false,configured:false,managed:true,label,reason:'changed',recoverable:'none'};
+ return {available:false,configured:false,managed:true,label,reason:'invalid',recoverable:'none'};
+}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
@@ -18,6 +18,11 @@ import { initConfig } from "../src/service/config.js";
 import { recordGeneratedFile } from "../src/runtime/generated-file-receipts.js";
 import { captureGeneratedFile } from "../src/runtime/generated-files.js";
 import { mobileApprovalOperationId } from "../src/protocol/mobile-approval-operation.js";
+import {
+  mobilePairClaimMaterial,
+  mobilePairConfirmation,
+  mobilePairConfirmationCode,
+} from "../src/protocol/mobile-pairing.js";
 test("actual encrypted gateway requires desktop confirmation, independent device identity, persisted restart and immediate connection revocation", async () => {
   const root = mkdtempSync(join(tmpdir(), "kt-mobile-")),
     store = new TeamStore(root),
@@ -111,6 +116,9 @@ test("original host mobile facade reads real rooms and receipts without main cre
     store.setState("assistant-proactivity", { enabled: false });
     const path = join(f.root, "mobile-report.md");
     writeFileSync(path, "# 合成手机产物\n");
+    const offlinePdfPath = join(f.root, "mobile-offline.pdf");
+    const offlinePdf = Buffer.from("%PDF-1.4\n% synthetic offline preview\n");
+    writeFileSync(offlinePdfPath, offlinePdf);
     for (const actor of [member, deliveryMember]) {
       const jobId = "mobile-file-job:" + actor.roomId;
       store.enqueue(jobId, actor.roomId, "synthetic-origin");
@@ -126,6 +134,10 @@ test("original host mobile facade reads real rooms and receipts without main cre
         state: "completed",
         botId: actor.bot.id,
         file: captureGeneratedFile(path, root, actor.roomId),
+      });
+      recordGeneratedFile(store, job, {
+        id: "offline-pdf", name: "write", state: "completed", botId: actor.bot.id,
+        file: captureGeneratedFile(offlinePdfPath, root, actor.roomId),
       });
     }
     store.switchSource(member.bot.id, null, "synthetic");
@@ -163,25 +175,45 @@ test("original host mobile facade reads real rooms and receipts without main cre
       root,
       "kteam-main",
       "/v1/mobile/settings",
-      { action: "invite" },
+      { action: "invite", confirmation: mobilePairConfirmation },
     );
+    assert.equal(invite.payload.confirmation, mobilePairConfirmation);
     const url = "ws://127.0.0.1:" + settings.port + "/mobile/connect";
     pair = await mobileClient(url, {
       credentialId: invite.payload.inviteId,
       secret: invite.payload.secret,
       publicKey: invite.payload.publicKey,
     });
-    for (const method of ["statusBoard.view", "statusBoard.refresh"]) {
+    for (const method of ["statusBoard.view", "statusBoard.refresh", "overview.read", "peerExchanges.list", "dailyWork.cardReply"]) {
       await assert.rejects(pair.call(method), /mobile_pair_required/);
     }
-    await pair.call("pair", { name: "隔离验收手机" });
+    const pending = await pair.call("pair", { name: "隔离验收平板", confirmation: mobilePairConfirmation });
+    assert.equal(pending.confirmation, mobilePairConfirmation);
+    await assert.rejects(hostRequest(root, "kteam-companion", "/v1/mobile/settings"), /mobile_admin_forbidden/);
+    const pairingView: any = await hostRequest(root, "kteam-main", "/v1/mobile/settings");
+    const request = pairingView.requests[0];
+    const localClaim = createHash("sha256")
+      .update(mobilePairClaimMaterial(invite.payload.inviteId, mobileB64(pair.key.publicKey)))
+      .digest("hex");
+    assert.equal(request.id, invite.payload.inviteId);
+    assert.match(request.verificationCode, /^[0-9]{6}$/);
+    assert.equal(request.verificationCode, mobilePairConfirmationCode(localClaim));
+    for (const wrongClaim of [request.verificationCode, "0".repeat(64)]) {
+      await assert.rejects(hostRequest(root, "kteam-main", "/v1/mobile/settings", {
+        action: "approve", id: request.id, claimId: wrongClaim,
+      }), /mobile_pair_mismatch/);
+    }
     await hostRequest(root, "kteam-main", "/v1/mobile/settings", {
       action: "approve",
-      id: invite.payload.inviteId,
-      fingerprint: mobilePairFingerprint(mobileB64(pair.key.publicKey)),
+      id: request.id,
+      claimId: request.claimId,
       allowApprovals: true,
     });
-    const credential = await pair.call("pair", { name: "隔离验收手机" });
+    await assert.rejects(hostRequest(root, "kteam-main", "/v1/mobile/settings", {
+      action: "approve", id: request.id, claimId: request.claimId,
+    }), /mobile_invite_expired/);
+    const credential = await pair.call("pair", { name: "隔离验收平板", confirmation: mobilePairConfirmation });
+    assert.equal(credential.confirmation, mobilePairConfirmation);
     await pair.call("pair", { action: "finish" });
     pair.close();
     phone = await mobileClient(
@@ -242,6 +274,26 @@ test("original host mobile facade reads real rooms and receipts without main cre
     }
     const rooms = await phone.call("rooms.list");
     assert.ok(rooms.rooms.some((r: any) => r.roomId === member.roomId));
+    const overview = await phone.call("overview.read");
+    assert.deepEqual(overview.sections.rooms.value, rooms.rooms);
+    assert.ok(overview.sections.bots.value.some((bot: any) => bot.id === member.bot.id));
+    const versions = Object.fromEntries(Object.entries(overview.sections).map(([key, section]: [string, any]) => [key, section.version]));
+    assert.deepEqual((await phone.call("overview.read", { versions })).sections, {});
+    await assert.rejects(phone.call("overview.read", { versions: { rooms: "wrong" } }), /mobile_overview_invalid/);
+    await assert.rejects(phone.call("dailyWork.cardReply", {
+      roomId: member.roomId, messageId: "other", itemId: "other", choice: 0, operationId: "fixture-wrong-assistant",
+    }), /assistant_scope_required/);
+    assert.deepEqual(await phone.call("peerExchanges.list", { roomId: member.roomId, originIds: [] }), { ok: true, exchanges: [] });
+    await assert.rejects(phone.call("peerExchanges.messages", { roomId: member.roomId, exchangeId: "unknown" }), /peer_exchange_not_found/);
+    const mobileRoom = rooms.rooms.find((row: any) => row.roomId === member.roomId);
+    const pin = { roomId: member.roomId, action: "pin", pinned: true,
+      expectedRevision: mobileRoom.sidebarRevision, operationId: "fixture-pin-room" };
+    await phone.call("rooms.organize", pin);
+    assert.ok((await phone.call("overview.read", { sections: ["rooms"], versions })).sections.rooms.value
+      .find((row: any) => row.roomId === member.roomId)?.pinnedAt);
+    await assert.rejects(phone.call("rooms.organize", { ...pin, pinned: false, operationId: "fixture-stale-pin" }), /sidebar_changed/);
+    await assert.rejects(phone.call("rooms.organize", { roomId: member.roomId, action: "delete", operationId: "fixture-delete" }), /sidebar_input_invalid/);
+    await assert.rejects(phone.call("work.recover", { roomId: member.roomId, jobId: "unknown", operationId: "fixture-wrong-recovery" }), /recovery_unavailable/);
     const approvalId = "tool-approval:" + randomUUID();
     const approvalOperation = mobileApprovalOperationId(approvalId);
     const approvalStore = new TeamStore(root);
@@ -262,7 +314,8 @@ test("original host mobile facade reads real rooms and receipts without main cre
       "移动验收员",
     );
     const files = await phone.call("artifacts.list", { roomId: member.roomId });
-    assert.equal(files.items[0].name, "mobile-report.md");
+    const report = files.items.find((file: any) => file.toolCallId === "mobile-file-call");
+    assert.equal(report.name, "mobile-report.md");
     assert.doesNotMatch(JSON.stringify(files), new RegExp(f.root));
     assert.equal(
       (
@@ -273,10 +326,17 @@ test("original host mobile facade reads real rooms and receipts without main cre
       ).kind,
       "markdown",
     );
+    const pdf = await phone.call("artifacts.preview", { roomId: member.roomId, toolCallId: "offline-pdf" });
+    assert.equal(pdf.kind, "download");
+    assert.equal(pdf.sha256, files.items.find((file: any) => file.toolCallId === "offline-pdf").sha256);
+    assert.deepEqual(Buffer.from(pdf.content, "base64"), offlinePdf);
+    writeFileSync(offlinePdfPath, "# Changed after the receipt");
+    await assert.rejects(phone.call("artifacts.preview", { roomId: member.roomId, toolCallId: "offline-pdf" }),
+      /generated_file_changed/);
     const reviewTarget = {roomId:deliveryMember.roomId,toolCallId:"mobile-file-call"};
     assert.ok((await phone.call("hello")).capabilities.includes("artifact_review_read"));
     const diff = await phone.call("artifacts.review",reviewTarget);
-    assert.equal(diff.sha256,files.items[0].sha256);
+    assert.equal(diff.sha256,report.sha256);
     assert.deepEqual(diff.lines[0],{kind:"context",after:1,text:"# 合成手机产物"});
     assert.equal(diff.decision,undefined);
     const evidenceId="mobile-file-job:"+deliveryMember.roomId;
@@ -385,6 +445,9 @@ test("original host mobile facade reads real rooms and receipts without main cre
       history.messages.filter((m: any) => m.text === "合成手机发送验收").length,
       1,
     );
+    const savedView = await phone.call("conversations.updates", { roomId: member.roomId });
+    assert.equal(savedView.reset, true);
+    assert.ok(savedView.messages.messages.some((message: any) => message.messageId === first.messageId));
     const uploadId = "upload_" + randomUUID().replace(/-/g, "");
     await phone.call("attachments.stage", {
       operationId: randomUUID(),
@@ -394,13 +457,33 @@ test("original host mobile facade reads real rooms and receipts without main cre
       data: Buffer.from("# 合成附件").toString("base64"),
     });
     const attachmentId = "msg_" + randomUUID().replace(/-/g, "");
-    await phone.call("attachments.send", {
+    const attachment = await phone.call("attachments.send", {
       operationId: randomUUID(),
       roomId: member.roomId,
       id: attachmentId,
       text: "附件验收",
       uploadIds: [uploadId],
     });
+    phone.close();
+    phone = await mobileClient(url, {
+      credentialId: credential.deviceId,
+      secret: credential.secret,
+      publicKey: credential.publicKey,
+    }, pair.key);
+    const resumed = await phone.call("conversations.updates", {
+      roomId: member.roomId, cursor: savedView.cursor,
+    });
+    assert.equal(resumed.reset, false);
+    assert.ok(resumed.messages.messages.some((message: any) => message.messageId === attachment.messageId));
+    assert.ok(!resumed.messages.messages.some((message: any) => message.messageId === first.messageId));
+    await assert.rejects(phone.call("conversations.updates", {
+      roomId: deliveryMember.roomId, cursor: savedView.cursor,
+    }), /conversation_cursor_scope/);
+    const replaced = await phone.call("conversations.updates", {
+      roomId: member.roomId, cursor: "expired-cursor",
+    });
+    assert.equal(replaced.reset, true);
+    assert.ok(replaced.messages.messages.some((message: any) => message.messageId === attachment.messageId));
     const room = (await f.upstream.membership(member.roomId)).room;
     f.broker.room.archiveRoom(
       { roomId: member.roomId, expectedRoomRevision: room.revision },
@@ -419,6 +502,10 @@ test("original host mobile facade reads real rooms and receipts without main cre
       /team_scope_changed/,
     );
     await assert.rejects(phone.call("operations.get",{operationId:approvalOperation}),/team_scope_changed/);
+    const updated = (await phone.call("overview.read", { sections: ["rooms"], versions })).sections;
+    assert.ok(updated.rooms);
+    assert.ok(!updated.rooms.value.some((row: any) => row.roomId === member.roomId));
+    await assert.rejects(phone.call("peerExchanges.list", { roomId: member.roomId, originIds: [] }), /team_scope_changed/);
     const deliveryRoom = (await f.upstream.membership(deliveryMember.roomId)).room;
     f.broker.room.archiveRoom(
       { roomId:deliveryMember.roomId, expectedRoomRevision:deliveryRoom.revision },

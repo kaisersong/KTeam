@@ -6,7 +6,7 @@ import {ToolButton,type ToolProps} from "./conversation-tools";
 import {dailyBriefDeliveryLabels,dailyCoverageDescription,type DailyBriefDelivery,type AssistantConnectorSetup,dailySlots,dailySlotLabels as labels,dailyPresetIds,dailyPresets,type DailyPreset,type DailySlot as Slot,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailyMessageAttention,type DailySource} from "../../src/protocol/assistant-daily-types";
 
 type Draft={id:string;previousRevision:number;config:DailyConfiguration;change:DailyChange;preset?:DailyPreset};
-type Plan={config:DailyConfiguration|null;draft?:Draft;revision:number;next?:{slot:Slot;next:number}};
+type Plan={config:DailyConfiguration|null;draft?:Draft;revision:number;next?:{slot:Slot;next:number};connectorSetup?:AssistantConnectorSetup};
 type Today=Plan&{items:DailyItem[];coverage:DailyCoverage[];briefs:{id:string;slot:Slot;day:string;items:DailyItem[];coverage:DailyCoverage[];missed?:boolean;delivery?:DailyBriefDelivery}[]};
 type RoomTarget={roomId:string;title:string;kind?:string};
 const sourceLabel:Record<DailySource["kind"],string>={mail:"邮件","yzj-message":"云之家消息","yzj-calendar":"云之家日程","yzj-doc":"云之家知识库",news:"公开资讯","enterprise-message":"企业消息","enterprise-calendar":"企业日程"};
@@ -99,28 +99,6 @@ function PlanCard({draft,previous,roomId,colors,call,mutate,disabled,onSaved,onC
  </View>;
 }
 
-export function AssistantConnectorGuide({roomId,call,colors}:Pick<ToolProps,'call'|'colors'>&{roomId:string}){
- const [setup,setSetup]=useState<AssistantConnectorSetup>();
- useEffect(()=>{
-  let active=true,loading=false;
-  const load=async()=>{
-   if(loading)return;
-   loading=true;
-   try{
-    const plan=await call("dailyWork.plan",{roomId});
-    if(active)setSetup(plan.connectorSetup);
-   }catch{if(active)setSetup(undefined);}
-   finally{loading=false;}
-  };
-  void load();
-  const timer=setInterval(()=>void load(),15000);
-  return ()=>{active=false;clearInterval(timer);};
- },[call,roomId]);
- if(!setup?.enterprise&&!setup?.mail)return null;
- const missing=setup.enterprise&&setup.mail?"企业通讯和邮箱":setup.enterprise?"企业通讯":"邮箱";
- return <Text style={{color:colors.muted,marginHorizontal:12,marginVertical:6}}>在桌面 KTeam「设置 → 连接器」连接{missing}后，就可以把相关内容加进简报。</Text>;
-}
-
 export function AssistantDailyPanel({roomId,rooms,onDraft,onAttention,...props}:ToolProps&{
  roomId:string;rooms:RoomTarget[];onDraft:(roomId:string,text:string)=>void;onAttention:()=>void;
 }){
@@ -189,8 +167,11 @@ export function AssistantDailyPanel({roomId,rooms,onDraft,onAttention,...props}:
  const coverage=(rows:DailyCoverage[])=>rows.map(row=><Text key={sourceKey(row.source)} style={{color:colors.muted}}>
   {row.source.label} · {dailyCoverageDescription(row)}{row.checkedAt?" · "+clock(row.checkedAt,tz):""}{row.from?" · 起点 "+clock(row.from,tz):""}
  </Text>);
+ const setup=plan?.connectorSetup;
+ const missingConnectors=[setup?.enterprise&&"企业通讯",setup?.mail&&"邮箱"].filter(Boolean).join("和");
  return <ScrollView style={{flex:1}} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
   {error&&<Text accessibilityRole="alert" style={{color:colors.text}}>{error}</Text>}
+  {!!missingConnectors&&<Text style={{color:colors.muted}}>在电脑端「设置 → 连接器」连接{missingConnectors}，即可在简报中查看相关内容。</Text>}
   <AssistantWatches {...props} roomId={roomId} reference={watchReference} onClearReference={()=>setWatchReference(undefined)}/>
   {!plan&&!error&&<Text style={{color:colors.muted}}>正在读取每日工作…</Text>}
   {plan&&(showChoices||!plan.config&&!plan.draft)&&<View style={[styles.card,{borderColor:colors.line,backgroundColor:colors.panel}]}>

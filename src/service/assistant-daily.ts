@@ -423,19 +423,21 @@ export class AssistantDaily {
   if(!stored)rememberMessageOrigin(this.store,messageId,itemId,origin);
   return {ok:true,...original};
  }
- async setReplyAddress(raw:unknown,identity:{roomId:string;botId:string}){
+ async setReplyAddress(raw:unknown,identity:{roomId:string;botId:string},assertCurrent=()=>{}){
   const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),
    nickname:z.string().max(64),expectedRevision:z.number().int().nonnegative()}).strict(),raw);
   await this.verifyScope?.();
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
   const {reply}=publishedDailyReply(this.store,identity,input);
   if(!reply.address)throw new KTeamError('daily_address_unavailable',409);
+  assertCurrent();
   if(input.nickname==='')return changeContactAddress(this.store,identity.roomId,reply,'',input.expectedRevision);
   const plan=this.plan();
   const source=plan?.config.sources.find(row=>(row.kind==='yzj-message'||row.kind==='yzj-calendar')&&row.account===reply.address!.account);
   if(!source||!await this.current(source,new Map()))throw new KTeamError('daily_source_unavailable',409);
   await this.verifyScope?.();
   if(this.plan()?.revision!==plan?.revision||identity.roomId!==this.assistantRoom())throw new KTeamError('daily_address_unavailable',409);
+  assertCurrent();
   return changeContactAddress(this.store,identity.roomId,reply,input.nickname,input.expectedRevision);
  }
  private async directDelivery(reply:PublishedDailyReply,plan:Plan,signal:AbortSignal){
@@ -453,7 +455,7 @@ export class AssistantDaily {
   const openId=await this.sources.legacyDirectPeer(address,signal);
   return {sourceKey:dailySourceKey(source),revision:source.revision,recipient:{openId}};
  }
- async sendCardReply(raw:unknown,identity:{roomId:string;botId:string}){
+ async sendCardReply(raw:unknown,identity:{roomId:string;botId:string},assertCurrent=()=>{}){
   const input=this.parse(z.object({messageId:z.string().min(1).max(128),itemId:z.string().min(1).max(128),choice:z.number().int().min(0).max(2),
    editedSalutation:z.string().min(1).max(32).optional(),editedText:z.string().min(1).max(dailyReplyTextLimit).refine(value=>!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).optional(),addressRevision:z.number().int().nonnegative().optional()}).strict(),raw);
   await this.verifyScope?.();
@@ -479,6 +481,7 @@ export class AssistantDaily {
    if(!this.sources.sendReply||!attentionId||attentionState(this.store,attentionId).handled)
     throw new KTeamError('daily_reply_changed',409);
    signal.throwIfAborted();
+   assertCurrent();
    return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(route.recipient,text,this.controller.signal));
   }
   const {item,verify}=await this.accessibleItem(input.itemId);
@@ -490,6 +493,7 @@ export class AssistantDaily {
   check();
   if(dailyAttentionHandled(this.store,item,this.assistantRoom()))throw new KTeamError('daily_reply_changed',409);
   signal.throwIfAborted();
+  assertCurrent();
   const target=item.replyTarget!;
   const destination=target.kind==='organizer'?{openId:target.id}:{groupId:target.id,replyTo:item.originalId!};
   return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(destination,text,this.controller.signal));

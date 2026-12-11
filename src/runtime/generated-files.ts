@@ -6,6 +6,7 @@ import {generatedFileHost,localGeneratedFileHost} from './generated-file-host.js
 import {basename,sep,resolve,extname} from 'node:path';
 import {openSync,closeSync,readFileSync,fstatSync,realpathSync,constants} from 'node:fs';
 import {KTeamError} from '../errors.js';
+import {mobileDownloadExtensions} from '../protocol/mobile-offline-asset.js';
 import type {TeamStore} from '../service/team-store.js';
 
 function inspect(path:string,privateRoot:string){
@@ -32,12 +33,12 @@ export function generatedFileBytes(store:TeamStore,roomId:string,toolCallId:stri
 }
 
 /** Preview uses the same verified descriptor bytes, never a second renderer-directed read. */
-export function generatedFilePreview(store:TeamStore,roomId:string,toolCallId:string){
+export function generatedFilePreview(store:TeamStore,roomId:string,toolCallId:string,mobile=false){
  const {file,actual}=validatedFile(store,roomId,toolCallId);
  const extension=extname(file.path).toLowerCase();
- const kind=extension==='.html'?'html':extension==='.md'?'markdown':artifactReviewExtension(file.path)?'text':['.png','.jpg','.jpeg','.gif','.webp'].includes(extension)?'image':'unsupported';
+ const kind=extension==='.html'?'html':extension==='.md'?'markdown':artifactReviewExtension(file.path)?'text':['.png','.jpg','.jpeg','.gif','.webp'].includes(extension)?'image':mobile&&mobileDownloadExtensions.includes(extension)?'download':'unsupported';
  const mime:Record<string,string>={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp'};
- const result={ok:true,name:String(file.name),bytes:actual.bytes,kind,mediaType:mime[extension],content:kind==='unsupported'?'':kind==='image'?actual.content.toString('base64'):actual.content.toString('utf8')};
+ const result={ok:true,name:String(file.name),bytes:actual.bytes,...(mobile?{sha256:actual.sha256}:{}),kind,mediaType:mime[extension],content:kind==='unsupported'?'':kind==='image'||kind==='download'?actual.content.toString('base64'):actual.content.toString('utf8')};
  // Leave room for the authenticated host response envelope (2 MiB limit).
  if(Buffer.byteLength(JSON.stringify(result))>1536*1024)return {...result,kind:'unsupported',content:'',reason:'preview_too_large'};
  return result;

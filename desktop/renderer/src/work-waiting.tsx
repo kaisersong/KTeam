@@ -1,5 +1,6 @@
 import type {MouseEvent} from 'react';
 import {Clock3,UsersRound,AlertCircle,ArrowRight,ChevronDown} from 'lucide-react';
+import {handoffPhaseLabel,type HandoffPhase} from '../../../src/protocol/handoff-receipt';
 import {explain,type Bot} from './api';
 const labels:Record<string,string>={queued:'排队中',held:'已暂停',routing:'准备中',running:'进行中',stopping:'正在停止',waiting:'等待下一步',waiting_user:'等待本人确认',delivered:'已完成',blocked:'执行受阻',unknown:'结果待核对',stopped:'已停止',noop:'未执行',cancelled:'已取消'};
 export function WorkWaitingNotice({job,bots,busy,onDetails,onPause,onOpenConfirmation,onSource,onMember,onResult,resultIds}:{job:any;bots:Bot[];busy:boolean;onDetails:()=>void;onPause:()=>void;onOpenConfirmation:(roomId:string,id:string)=>void;onSource:()=>void;onMember?:(id:string)=>void;onResult?:(id:string,botId:string,messageId:string)=>void;resultIds?:ReadonlySet<string>}){
@@ -21,11 +22,12 @@ export function WorkWaitingNotice({job,bots,busy,onDetails,onPause,onOpenConfirm
  return <section className="conversation-work-status" aria-label={title}>
  <details key={waiting.operationId} className="conversation-work-status-disclosure"><summary><Icon size={13}/><strong role="status">{title}</strong>{progress&&<span title={progress}>{progress}</span>}<ChevronDown className="work-status-chevron" size={13}/></summary><div className="conversation-work-status-content">
   <p>{description}</p>
+  {job.handoffRecovery==='resume'&&<p className="muted">进程重启后已按恢复标记接上，不会重新派发。</p>}
   {!waiting.condition&&waiting.doneWhen&&children.length>0&&<p className="work-stage-goal">{waiting.doneWhen}</p>}
   {needsApproval&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,job.roomId,waiting.approvalId)}>查看授权卡</button>}
   {waiting.questionRoomId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,waiting.questionRoomId,waiting.questionId)}>去私聊回答</button>}
   {children.length>0&&<ul>{children.map(child=><li key={child.jobId??child.botId}>
-   <span>{name(child.botId)}</span><small>{labels[child.state]??'状态待核对'}{child.reason?' · '+explain(child.reason):''}{child.model?'（'+child.model+'）':''}</small>
+   <span>{name(child.botId)}</span><small>{labels[child.state]??'状态待核对'}{child.phase?` · ${handoffPhaseLabel(child.phase as HandoffPhase,child.state)}`:''}{child.phase==='failed'&&child.artifactCount?` · 未确认产物 ${child.artifactCount}`:''}{child.reason?' · '+explain(child.reason):''}{child.model?'（'+child.model+'）':''}</small>
    {child.reason==='model_tool_approval_unavailable'&&onMember&&<button className="text-link" onClick={()=>onMember(child.botId)}>调整成员模型</button>}
    {child.questionRoomId&&child.questionId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,child.questionRoomId,child.questionId)}>去私聊回答</button>}
    {child.approvalRoomId&&child.approvalId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,child.approvalRoomId,child.approvalId)}>{child.approvalRoomId===job.roomId?'查看授权卡':'去私聊确认'}</button>}

@@ -2,6 +2,7 @@ import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import * as SQLite from "expo-sqlite";
 import type { Computer } from "./transport";
+import { assetRoomPrefix } from "../../src/protocol/mobile-offline-asset";
 import { mobileB64, mobileBytes, newMobileKeypair, type MobileKeypair } from "../../src/protocol/mobile-wire";
 let identityTask: Promise<MobileKeypair> | undefined;
 export function deviceIdentity(): Promise<MobileKeypair> {
@@ -85,7 +86,7 @@ export async function cache(c: Computer) {
         throw Error("加密缓存不可用");
       }
       await d.execAsync(
-        "CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY,v TEXT NOT NULL,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS messages(room TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,value TEXT NOT NULL,PRIMARY KEY(room,id)); CREATE INDEX IF NOT EXISTS messages_room_sequence ON messages(room,seq)",
+        "CREATE TABLE IF NOT EXISTS cache(k TEXT PRIMARY KEY,v TEXT NOT NULL,at INTEGER NOT NULL); DROP TABLE IF EXISTS messages",
       );
       return d;
     })();
@@ -102,8 +103,9 @@ export async function readCache(c: Computer, k: string) {
     );
   return row && Date.now() - row.at < 86400000 ? JSON.parse(row.v) : undefined;
 }
-export async function writeCache(c: Computer, k: string, v: any) {
+export async function writeCache(c: Computer, k: string, v: any, current = () => true) {
   const d = await cache(c);
+  if (!current()) return;
   await d.runAsync(
     "INSERT INTO cache(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,at=excluded.at",
     k,
@@ -111,8 +113,39 @@ export async function writeCache(c: Computer, k: string, v: any) {
     Date.now(),
   );
 }
-export async function clearCacheEntry(c:Computer,key:string){
-  await (await cache(c)).runAsync("DELETE FROM cache WHERE k=?",key);
+export async function pruneRoomViews(c: Computer, current: () => boolean) {
+  const d = await cache(c);
+  if (!current()) return;
+  await d.runAsync(
+    "DELETE FROM cache WHERE k LIKE 'room-view:%' AND (at<? OR k NOT IN (SELECT k FROM cache WHERE k LIKE 'room-view:%' ORDER BY at DESC LIMIT 32))",
+    Date.now() - 86400000,
+  );
+}
+export async function clearCacheEntry(c: Computer, key: string, current = () => true) {
+  const db = await cache(c);
+  if (current()) await db.runAsync("DELETE FROM cache WHERE k=?", key);
+}
+export async function clearRoomContent(c: Computer, roomId: string) {
+  const prefix = assetRoomPrefix(roomId);
+  await (await cache(c)).runAsync(
+    "DELETE FROM cache WHERE k IN (?, ?) OR substr(k,1,?) = ?",
+    "room-view:" + roomId, "draft:" + roomId, prefix.length, prefix,
+  );
+}
+
+export async function pruneAssetCache(c: Computer, current: () => boolean) {
+  const db = await cache(c);
+  if (!current()) return;
+  await db.runAsync(`
+    DELETE FROM cache WHERE k IN (
+      SELECT k FROM (
+        SELECT k,at,
+          row_number() OVER (ORDER BY at DESC,k) AS entry_count,
+          sum(length(CAST(v AS BLOB))) OVER (ORDER BY at DESC,k) AS total_bytes
+        FROM cache WHERE k LIKE 'asset:%'
+      ) WHERE at < ? OR entry_count > 240 OR total_bytes > ?
+    )
+  `, Date.now() - 86400000, 24 * 1024 * 1024);
 }
 export async function savePending(c: Computer, id: string, value: any) {
   const d = await cache(c);
@@ -141,7 +174,7 @@ export async function clearReadCache(c: Computer) {
   await (
     await cache(c)
   ).execAsync(
-    "DELETE FROM cache WHERE k NOT LIKE 'pending:%'; DELETE FROM messages;",
+    "DELETE FROM cache WHERE k NOT LIKE 'pending:%' AND k NOT LIKE 'tool-intent:%';",
   );
 }
 
@@ -156,43 +189,4 @@ export async function selectComputer(c: Computer) {
         .map((v) => v.installationId),
     ]),
   );
-}
-
-export async function cachedMessages(
-  c: Computer,
-  room: string,
-  before = Number.MAX_SAFE_INTEGER,
-) {
-  const rows = await (
-    await cache(c)
-  ).getAllAsync<{ value: string }>(
-    "SELECT value FROM messages WHERE room=? AND seq<? ORDER BY seq DESC LIMIT 100",
-    room,
-    before,
-  );
-  return rows.map((row) => JSON.parse(row.value)).reverse();
-}
-export async function cacheMessages(
-  c: Computer,
-  room: string,
-  messages: any[],
-) {
-  if (!messages.length) return;
-  const db = await cache(c);
-  // SQLCipher keys belong to this configured connection. An exclusive transaction
-  // opens another connection without its key; keep atomic row upserts on this one.
-  const statement = await db.prepareAsync(
-    "INSERT INTO messages(room,id,seq,value) VALUES(?,?,?,?) ON CONFLICT(room,id) DO UPDATE SET seq=excluded.seq,value=excluded.value WHERE value<>excluded.value",
-  );
-  try {
-    for (const message of messages)
-      await statement.executeAsync(
-        room,
-        message.messageId,
-        message.roomSequence,
-        JSON.stringify(message),
-      );
-  } finally {
-    await statement.finalizeAsync();
-  }
 }

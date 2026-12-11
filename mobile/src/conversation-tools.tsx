@@ -5,7 +5,7 @@ import {useEffect,useRef,useState,type ReactNode} from "react";
 import {Alert,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from "react-native";
 import {activityStateLabels} from "../../src/protocol/activity-records";
 import {MAX_REVIEW_LINES,type ArtifactReviewNote,type ArtifactReviewView} from "../../src/protocol/artifact-review";
-import {planReviewPreset} from "../../src/protocol/member-presets";
+import {memberPresets,planReviewPreset,type MemberPresetId} from "../../src/protocol/member-presets";
 import {nextRoutineAt,routineScheduleLabel,type RoutineSchedule} from "../../src/protocol/routine-calendar";
 import type {DailyRoutineSummary} from "../../src/protocol/assistant-daily-types";
 import type {PluginCommandChoice,PluginPreview,PluginRegistryView} from "../../src/protocol/plugins";
@@ -384,26 +384,33 @@ export function PluginCommandsPanel({colors,call,disabled,onDraft}:ToolProps&{on
 export function MemberPanel({colors,call,mutate,disabled,onCreated}:ToolProps&{onCreated:(result:{roomId:string;bot:Person;presetId?:string})=>void}){
  const read=useRead<{models:{id:string;label:string}[];defaultModelId:string}>(call,"members.models");
  const write=useMutation();
- const [name,setName]=useState(""),[description,setDescription]=useState(planReviewPreset.description as string);
- const [instructions,setInstructions]=useState(planReviewPreset.instructions),[preset,setPreset]=useState(true);
+ const [name,setName]=useState("");
+ const [selected,setSelected]=useState<MemberPresetId|"custom">(planReviewPreset.id);
+ const [edits,setEdits]=useState<Partial<Record<MemberPresetId,{description?:string;instructions?:string}>>>({});
  const [chosenModel,setModel]=useState("");
  const modelId=chosenModel||read.data?.defaultModelId||read.data?.models[0]?.id;
+ const preset=memberPresets.find(item=>item.id===selected);
+ const description=preset?(edits[preset.id]?.description??preset.description):"";
+ const instructions=preset?(edits[preset.id]?.instructions??preset.instructions):"";
  return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
   <Feedback colors={colors} state={{message:read.error||write.error}}/>
   <View style={styles.actions}>
-   <ToolButton colors={colors} disabled={write.busy||!preset} onPress={()=>setPreset(false)}>自定义成员</ToolButton>
-   <ToolButton colors={colors} disabled={write.busy||preset} onPress={()=>setPreset(true)}>方案评审</ToolButton>
+   <ToolButton colors={colors} disabled={write.busy||selected==="custom"} onPress={()=>setSelected("custom")}>自定义成员</ToolButton>
+   {memberPresets.map(item=><ToolButton key={item.id} colors={colors} disabled={write.busy||item.id===preset?.id}
+    onPress={()=>setSelected(item.id)}>{item.name}</ToolButton>)}
   </View>
   <Field colors={colors} title="名字" value={name} onChange={setName}/>
   {preset&&<>
-   <Field colors={colors} title="职责简介" value={description} onChange={setDescription} maxLength={512}/>
-   <Field colors={colors} title="评审要求" value={instructions} onChange={setInstructions} maxLength={8192} multiline/>
+   <Field colors={colors} title="职责简介" value={description} maxLength={512}
+    onChange={description=>setEdits(current=>({...current,[preset.id]:{...current[preset.id],description}}))}/>
+   <Field colors={colors} title="工作要求" value={instructions} maxLength={8192} multiline
+    onChange={instructions=>setEdits(current=>({...current,[preset.id]:{...current[preset.id],instructions}}))}/>
   </>}
   <Body colors={colors}>模型 · {read.data?.models.find(model=>model.id===modelId)?.label??"请先在电脑配置模型"}</Body>
   <View style={styles.actions}>{read.data?.models.map(model=><ToolButton key={model.id} colors={colors} disabled={write.busy||model.id===modelId} onPress={()=>setModel(model.id)}>{model.label}</ToolButton>)}</View>
   <ToolButton colors={colors} disabled={disabled||write.busy||!modelId||!name.trim()||(preset&&(!description.trim()||!instructions.trim()))}
    onPress={()=>void write.run(async()=>onCreated(await mutate("members.create",{name,modelId,
-    ...(preset?{setup:{presetId:planReviewPreset.id,description,instructions}}:{})})))}>
+    ...(preset?{setup:{presetId:preset.id,description,instructions}}:{})})))}>
    创建并开聊
   </ToolButton>
  </ScrollView>;
