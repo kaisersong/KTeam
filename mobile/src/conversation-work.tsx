@@ -1,6 +1,7 @@
 import {messageDisplayText} from '../../src/protocol/message-attachments';
 import {useEffect,useState} from 'react';
-import {Pressable,ScrollView,Text,TextInput,View} from 'react-native';
+import {ActivityIndicator,Pressable,ScrollView,Text,TextInput,View} from 'react-native';
+import {ChevronDown,ChevronRight} from 'lucide-react-native';
 import {activeWorkLabels,conversationWork} from '../../src/protocol/conversation-work';
 import type {MessageReference} from '../../src/protocol/message-reference';
 
@@ -36,11 +37,16 @@ export function MobileReferencePicker({room,rooms,call,button,colors,onInsert}:{
 }){
  const [source,setSource]=useState(''),[messages,setMessages]=useState<{messageId:string;text:string}[]>([]);
  const [preview,setPreview]=useState<MessageReference>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [selecting,setSelecting]=useState(false),[loading,setLoading]=useState(false);
+ const selected=rooms.find(value=>value.roomId===source);
+ const options=rooms.filter(value=>value.roomId!==room.roomId);
  useEffect(()=>{
   if(!source)return;let current=true;
+  setLoading(true);
   void call('messages.page',{roomId:source,tail:true}).then(value=>{
    if(current)setMessages(value.messages.map((message:any)=>({messageId:message.messageId,text:messageDisplayText(message)})).filter((message:{text:string})=>message.text.trim()).reverse());
-  }).catch(error=>{if(current)setError(String(error.message??error));});
+  }).catch(error=>{if(current)setError(String(error.message??error));})
+   .finally(()=>{if(current)setLoading(false);});
   return()=>{current=false;};
  },[source,call]);
  async function open(messageId:string){
@@ -48,16 +54,35 @@ export function MobileReferencePicker({room,rooms,call,button,colors,onInsert}:{
   try{setPreview((await call('messages.reference',{roomId:room.roomId,sourceRoomId:source,messageId})).reference);}
   catch(error){setError(String(error instanceof Error?error.message:error));}finally{setBusy(false);}
  }
- return <ScrollView contentContainerStyle={{padding:16,gap:12}}>
-  {!!error&&<Text accessibilityRole="alert" style={{color:colors.text}}>{error}</Text>}
-  {!source&&rooms.filter(value=>value.roomId!==room.roomId).map(value=><Pressable accessibilityRole="button" key={value.roomId} onPress={()=>{setError('');setSource(value.roomId);}}><Text style={{color:colors.green,paddingVertical:8}}>{value.title}</Text></Pressable>)}
-  {source&&!preview&&<>
-   {button('重选来源会话',()=>{setSource('');setMessages([]);setError('');},undefined,busy)}
-   {messages.map(value=><Pressable accessibilityRole="button" key={value.messageId} disabled={busy} onPress={()=>void open(value.messageId)}>
-    <Text numberOfLines={3} style={{color:colors.text,paddingVertical:8}}>{value.text}</Text>
+ return <ScrollView contentContainerStyle={{padding:16,gap:12}} keyboardShouldPersistTaps="handled">
+  <Text style={{color:colors.muted}}>来源会话</Text>
+  <Pressable accessibilityRole="button" accessibilityLabel={`来源会话，${selected?.title ?? "选择会话"}`}
+   accessibilityState={{expanded:selecting}} disabled={busy} onPress={()=>setSelecting(value=>!value)}
+   style={{minHeight:48,paddingHorizontal:14,borderRadius:12,backgroundColor:colors.panel,
+    flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12}}>
+   <Text numberOfLines={1} style={{color:colors.text,flex:1}}>{selected?.title ?? "选择会话"}</Text>
+   <ChevronDown size={18} color={colors.muted}/>
+  </Pressable>
+  {selecting&&<View style={{paddingHorizontal:12,borderRadius:12,backgroundColor:colors.panel}}>
+   {!options.length&&<Text style={{color:colors.muted,paddingVertical:12}}>暂无可引用的会话</Text>}
+   {options.map(value=><Pressable accessibilityRole="button" accessibilityState={{selected:source===value.roomId}}
+    key={value.roomId} onPress={()=>{
+     setSelecting(false);
+     if(source!==value.roomId){setSource(value.roomId);setMessages([]);setPreview(undefined);setError('');}
+    }} style={{minHeight:44,justifyContent:'center',paddingVertical:6}}>
+    <Text style={{color:source===value.roomId?colors.green:colors.text}}>{value.title}</Text>
    </Pressable>)}
-  </>}
-  {preview&&<>
+  </View>}
+  {!!error&&<Text accessibilityRole="alert" style={{color:colors.text}}>{error}</Text>}
+  {!selecting&&!!source&&!preview&&(loading
+   ? <ActivityIndicator size="small" color={colors.green}/>
+   : messages.length ? messages.map(value=><Pressable accessibilityRole="button" key={value.messageId} disabled={busy}
+    onPress={()=>void open(value.messageId)}
+    style={{minHeight:48,padding:12,borderRadius:12,backgroundColor:colors.panel,flexDirection:'row',alignItems:'center',gap:10}}>
+    <Text numberOfLines={3} style={{color:colors.text,flex:1}}>{value.text}</Text>
+    <ChevronRight size={16} color={colors.muted}/>
+   </Pressable>) : !error&&<Text style={{color:colors.muted}}>这段会话暂无可引用的消息</Text>)}
+  {!selecting&&preview&&<>
    <Text style={{color:colors.muted}}>将随消息发到「{room.title}」</Text>
    <Text selectable style={{color:colors.text}}>{preview.text}</Text>
    {button('插入引用',()=>onInsert(preview))}
