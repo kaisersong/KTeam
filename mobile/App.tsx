@@ -9,6 +9,9 @@ import { ArtifactDiff } from "./src/artifact-diff";
 import { MobileStatusBoard } from "./src/status-board";
 import { PublishedBrief } from "./src/published-brief";
 import { PeerExchangesPanel } from "./src/peer-exchanges";
+import { MobileAvatar } from "./src/avatar";
+import { MobileGroupActivity } from "./src/group-activity";
+import { attentionMessageExcerpt } from "../src/protocol/assistant-daily-card";
 import { readMobileAsset } from "./src/offline-asset";
 import { assetIndexKey, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions } from "../src/protocol/mobile-offline-asset";
 import { attentionDeadline } from "../src/protocol/attention-order";
@@ -23,6 +26,7 @@ import React, {
 } from "react";
 import {
   Alert,
+  AccessibilityInfo,
   ActivityIndicator,
   AppState,
   BackHandler,
@@ -42,6 +46,8 @@ import {
   TextInput,
   View,
   useColorScheme,
+  useWindowDimensions,
+  type NativeScrollEvent,
 } from "react-native";
 import {
   SafeAreaProvider,
@@ -69,13 +75,13 @@ import {
   FolderOpen,
   ImagePlus,
   Monitor,
+  MoreHorizontal,
   Search,
   Settings,
   Sparkles,
   Inbox,
   MessageCircle,
   Paperclip,
-  Pin,
   Plus,
   QrCode,
   Quote,
@@ -136,6 +142,8 @@ import {
   reconcileMobileRoom,
   type MobileOverview,
   type MobileOverviewSection,
+  mobileHistoryBefore,
+  mobileRoomReadCursor,
   type MobileRoomView,
 } from "../src/protocol/mobile-sync";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
@@ -195,6 +203,7 @@ const MessageRow = memo(function MessageRow({
   onAnswerOrigin,
   directReceipt,
   onStarter,
+  assistant,
   readAsset,
   onAsset,
   offline,
@@ -206,156 +215,185 @@ const MessageRow = memo(function MessageRow({
     receipts = (job?.generatedFiles ?? []).filter(
       (f: any) => f.botId === m.sender.logicalAgentId,
     );
+  const brief = m.assistantDailyCard?.brief;
+  const human = m.sender.kind === "user";
+  const author = bots.find((bot: any) => bot.id === m.sender.logicalAgentId);
+  const authorName = human ? "我" : (author?.name?.replace(/ · KTeam .+$/, "") ?? (assistant ? "小K助理" : "成员"));
+  const content = messageDisplayText(m);
+  const plain = /^[^\n`*_#\[\]<>]*$/.test(content) && !/https?:\/\//i.test(content);
+  const briefLines = brief ? [
+    ...brief.attention.slice(0, 2).map((item: any) => [item.title, attentionMessageExcerpt(item)].filter(Boolean).join("：")),
+    ...brief.agenda.slice(0, 2).map((item: any) => `${item.start} ${item.title}`),
+    ...brief.notes.slice(0, 1).map((item: any) => item.title),
+  ].filter(Boolean).slice(0, 3) : [];
   return (
-    <View
-      style={[
-        s.message,
-        {
-          alignSelf: m.sender.kind === "user" ? "flex-end" : "flex-start",
-          backgroundColor:
-            m.sender.kind === "user" ? colors.user : colors.panel,
-          borderColor: colors.line,
-        },
-      ]}
-    >
-      {m.sender.kind !== "user" && (
-        <Text style={[s.caption, { color: colors.muted, marginBottom: 5 }]}>
-          {m.sender.kind === "user"
-            ? "我"
-            : (bots.find((b: any) => b.id === m.sender.logicalAgentId)?.name ??
-              "成员")}
-        </Text>
-      )}
-      <Pressable
-        onLongPress={() =>
-          Alert.alert("消息", "", [
-            {
-              text: "复制",
-              onPress: () =>
-                void Clipboard.setStringAsync(messageDisplayText(m)),
-            },
-            { text: "回复", onPress: () => setReply(m) },
-            { text: "取消" },
-          ] as any)
-        }
-      >
-        {/^[^\n`*_#\[\]<>]*$/.test(messageDisplayText(m)) &&
-        !/https?:\/\//i.test(messageDisplayText(m)) ? (
-          <Text
-            selectable
-            style={{ color: colors.text, fontSize: 15, lineHeight: 23 }}
-          >
-            {messageDisplayText(m)}
-          </Text>
-        ) : (
-          <Markdown
-            style={{
-              body: {
-                color: colors.text,
-                fontSize: 15,
-                lineHeight: 23,
-              },
-              link: { color: colors.green },
-              code_inline: {
-                backgroundColor: colors.user,
-                color: colors.text,
-              },
-              fence: {
-                backgroundColor: colors.user,
-                color: colors.text,
-              },
-              table: { borderColor: colors.line },
-            }}
-            onLinkPress={(url) => {
-              let filename = "";
-              try {
-                filename = decodeURIComponent(url).split("/").pop() ?? "";
-              } catch {}
-              const found = receipts.filter(
-                (f: any) => (f.file?.name ?? f.name) === filename,
-              );
-              if (found.length === 1) void viewFile(found[0], receipts);
-              else if (/^https?:\/\//i.test(url)) void Linking.openURL(url);
-              return false;
-            }}
-          >
-            {messageDisplayText(m)}
-          </Markdown>
-        )}
-      </Pressable>
-      {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
-        {directReceipt}
-      </Text>}
-      {onStarter && m.introductionSuggestions?.map((starter: string) => (
-        <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
-          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-          <Text style={{ color: colors.green }}>{starter}</Text>
-        </Pressable>
-      ))}
-      {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
-        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-        <Text style={{ color: colors.green }}>查看简报与回复</Text>
-      </Pressable>}
-      {m.assistantDailyCard?.calendarCheckDraft && <Pressable accessibilityRole="button" onPress={() => onCalendarDraft(m)}
-        style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-        <Text style={{ color: colors.green }}>核对日程</Text>
-      </Pressable>}
-      {m.sender.kind === "user" && work?.answerReceipts?.filter((item: any) => item.answerMessageId === m.messageId)
-        .map((item: any) => <Pressable key={item.jobId} accessibilityRole="button" onPress={() => onAnswerOrigin(item)}
-          style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
-          <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
-        </Pressable>)}
-      {attachmentMessageView(m)?.attachments.map((file) => (
-        <Attachment
-          key={file.fileId}
-          message={m}
-          file={file}
-          readAsset={readAsset}
-          onOpen={onAsset}
-          offline={offline}
-          colors={colors}
-        />
-      ))}
-      {m.sender.kind==="user"&&messageAnchors(messageDisplayText(m)).map((anchor,index)=><Pressable key={index} accessibilityRole="button" onPress={()=>onReference(m.roomId,anchor)} style={{paddingVertical:6}}>
-        <Text style={{color:colors.green}}>打开引用原消息</Text>
-      </Pressable>)}
-      {(job?.groupPlanAvailable||job?.workEvidenceAvailable||job?.peerReviewVersion||job?.dispatchEvidence)&&(
-        <Pressable accessibilityRole="button" style={[s.button,{borderColor:colors.line,alignSelf:"flex-start",marginTop:8}]}
-          onPress={()=>onWork(m.roomId,job.id)}>
-          <Text style={{color:colors.green}}>{job.groupPlanAvailable?"群计划":job.peerReviewVersion?"复核记录":job.workEvidenceAvailable?"本轮变更与检查":"触发依据"}</Text>
-        </Pressable>
-      )}
-      {receipts.map((f: any) => (
-        <Pressable
-          key={f.id}
-          onPress={() => void viewFile(f, receipts)}
+    <View style={[s.messageRow, human && s.userMessageRow]}>
+      <MobileAvatar {...author} id={m.sender.logicalAgentId} name={authorName} human={human}
+        isAssistant={author?.isAssistant ?? (assistant && !human)} size={34} background={colors.user} color={colors.green} />
+      <View style={[s.messageColumn, human && s.userMessageColumn]}>
+        <View
           style={[
-            s.artifactCard,
+            s.message,
+            (!plain || !!brief) && s.richMessage,
             {
+              backgroundColor:
+                human ? colors.user : colors.panel,
               borderColor: colors.line,
-              backgroundColor: colors.bg,
             },
           ]}
         >
-          <FileText size={25} strokeWidth={1.6} color={colors.green} />
-          <View style={{ flex: 1 }}>
-            <Text
-              numberOfLines={2}
-              style={{
-                color: colors.text,
-                fontWeight: "500",
-                fontSize: 14,
-              }}
+          {!human && (
+            <Text style={[s.caption, { color: colors.muted, marginBottom: 5 }]}>
+              {authorName}
+            </Text>
+          )}
+          <Pressable
+            onLongPress={() =>
+              Alert.alert("消息", "", [
+                {
+                  text: "复制",
+                  onPress: () =>
+                    void Clipboard.setStringAsync(messageDisplayText(m)),
+                },
+                { text: "回复", onPress: () => setReply(m) },
+                { text: "取消" },
+              ] as any)
+            }
+          >
+            {brief ? (
+              <View style={s.briefSummary}>
+                <Text accessibilityRole="header" style={[s.title, { color: colors.text }]}>{brief.title}</Text>
+                {briefLines.map((line, index) => (
+                  <Text key={index} numberOfLines={2} style={{ color: colors.muted, lineHeight: 21 }}>{line}</Text>
+                ))}
+              </View>
+            ) : plain ? (
+              <Text
+                selectable
+                style={{ color: colors.text, fontSize: 15, lineHeight: 23 }}
+              >
+                {content}
+              </Text>
+            ) : (
+              <Markdown
+                style={{
+                  body: {
+                    color: colors.text,
+                    fontSize: 15,
+                    lineHeight: 23,
+                  },
+                  heading1: { fontSize: 22, lineHeight: 31, fontWeight: "600", marginBottom: 5 },
+                  heading2: { fontSize: 19, lineHeight: 27, fontWeight: "600", marginBottom: 4 },
+                  heading3: { fontSize: 17, lineHeight: 24, fontWeight: "600", marginBottom: 4 },
+                  heading4: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  heading5: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  heading6: { fontSize: 15, lineHeight: 23, fontWeight: "600" },
+                  link: { color: colors.green },
+                  code_inline: {
+                    backgroundColor: colors.user,
+                    color: colors.text,
+                  },
+                  fence: {
+                    backgroundColor: colors.user,
+                    color: colors.text,
+                  },
+                  table: { borderColor: colors.line, width: "100%" },
+                  tr: { borderColor: colors.line, alignItems: "stretch" },
+                  th: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+                  td: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+                }}
+                onLinkPress={(url) => {
+                  let filename = "";
+                  try {
+                    filename = decodeURIComponent(url).split("/").pop() ?? "";
+                  } catch {}
+                  const found = receipts.filter(
+                    (f: any) => (f.file?.name ?? f.name) === filename,
+                  );
+                  if (found.length === 1) void viewFile(found[0], receipts);
+                  else if (/^https?:\/\//i.test(url)) void Linking.openURL(url);
+                  return false;
+                }}
+              >
+                {content}
+              </Markdown>
+            )}
+          </Pressable>
+          {directReceipt && <Text accessibilityLiveRegion="polite" style={[s.caption, { color: colors.muted, marginTop: 6 }]}>
+            {directReceipt}
+          </Text>}
+          {onStarter && m.introductionSuggestions?.map((starter: string) => (
+            <Pressable key={starter} accessibilityRole="button" onPress={() => onStarter(starter)}
+              style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+              <Text style={{ color: colors.green }}>{starter}</Text>
+            </Pressable>
+          ))}
+          {m.assistantDailyCard?.brief && <Pressable accessibilityRole="button" onPress={() => onBrief(m)}
+            style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+            <Text style={{ color: colors.green }}>查看简报与回复</Text>
+          </Pressable>}
+          {m.assistantDailyCard?.calendarCheckDraft && <Pressable accessibilityRole="button" onPress={() => onCalendarDraft(m)}
+            style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+            <Text style={{ color: colors.green }}>核对日程</Text>
+          </Pressable>}
+          {m.sender.kind === "user" && work?.answerReceipts?.filter((item: any) => item.answerMessageId === m.messageId)
+            .map((item: any) => <Pressable key={item.jobId} accessibilityRole="button" onPress={() => onAnswerOrigin(item)}
+              style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
+              <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
+            </Pressable>)}
+          {attachmentMessageView(m)?.attachments.map((file) => (
+            <Attachment
+              key={file.fileId}
+              message={m}
+              file={file}
+              readAsset={readAsset}
+              onOpen={onAsset}
+              offline={offline}
+              colors={colors}
+            />
+          ))}
+          {m.sender.kind==="user"&&messageAnchors(messageDisplayText(m)).map((anchor,index)=><Pressable key={index} accessibilityRole="button" onPress={()=>onReference(m.roomId,anchor)} style={{paddingVertical:6}}>
+            <Text style={{color:colors.green}}>打开引用原消息</Text>
+          </Pressable>)}
+          {(job?.groupPlanAvailable||job?.workEvidenceAvailable||job?.peerReviewVersion||job?.dispatchEvidence)&&(
+            <Pressable accessibilityRole="button" style={[s.button,{borderColor:colors.line,alignSelf:"flex-start",marginTop:8}]}
+              onPress={()=>onWork(m.roomId,job.id)}>
+              <Text style={{color:colors.green}}>{job.groupPlanAvailable?"群计划":job.peerReviewVersion?"复核记录":job.workEvidenceAvailable?"本轮变更与检查":"触发依据"}</Text>
+            </Pressable>
+          )}
+          {receipts.map((f: any) => (
+            <Pressable
+              key={f.id}
+              onPress={() => void viewFile(f, receipts)}
+              style={[
+                s.artifactCard,
+                {
+                  borderColor: colors.line,
+                  backgroundColor: colors.bg,
+                },
+              ]}
             >
-              {f.file?.name ?? f.name}
-            </Text>
-            <Text style={[s.caption, { color: colors.muted, marginTop: 3 }]}>
-              轻点在应用内查看
-            </Text>
-          </View>
-          <ChevronRight size={15} color={colors.muted} />
-        </Pressable>
-      ))}
+              <FileText size={25} strokeWidth={1.6} color={colors.green} />
+              <View style={{ flex: 1 }}>
+                <Text
+                  numberOfLines={2}
+                  style={{
+                    color: colors.text,
+                    fontWeight: "500",
+                    fontSize: 14,
+                  }}
+                >
+                  {f.file?.name ?? f.name}
+                </Text>
+                <Text style={[s.caption, { color: colors.muted, marginTop: 3 }]}>
+                  轻点在应用内查看
+                </Text>
+              </View>
+              <ChevronRight size={15} color={colors.muted} />
+            </Pressable>
+          ))}
+        </View>
+      </View>
     </View>
   );
 });
@@ -379,6 +417,15 @@ function LeftEdgeBack({ onBack }: { onBack: () => void }) {
 
 function AppBody() {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const [foreground, setForeground] = useState(AppState.currentState === "active" || AppState.currentState == null);
+  const [motionAllowed, setMotionAllowed] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(reduce => { if (mounted) setMotionAllowed(!reduce); });
+    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", reduce => setMotionAllowed(!reduce));
+    return () => { mounted = false; listener.remove(); };
+  }, []);
   const dark = useColorScheme() === "dark",
     colors = useMemo(
       () => ({
@@ -529,7 +576,22 @@ function AppBody() {
     minimumViewTime: 1000,
   }).current;
   const olderLoading = useRef(false);
-  const olderComplete = useRef(new Set<string>());
+  const olderError = useRef(false);
+  const historyDrag = useRef(false);
+  const earlierBoundary = useRef<number | undefined>(undefined);
+  const roomHistoryChecked = useRef(false);
+  const [earlier, setEarlier] = useState<number>();
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierFailed, setEarlierFailed] = useState(false);
+  const [historyState, setHistoryState] = useState<"loading" | "ready" | "failed">("loading");
+  const updateEarlier = useCallback((before: number | undefined) => {
+    if (earlierBoundary.current !== before) {
+      olderError.current = false;
+      setEarlierFailed(false);
+    }
+    earlierBoundary.current = before;
+    setEarlier(before);
+  }, []);
   const connection = useRef<MobileConnection | undefined>(undefined),
     generation = useRef(0),
     roomRef = useRef<any>(undefined),
@@ -795,7 +857,7 @@ function AppBody() {
     pendingTools.current.set(key,work);
     try{return await work;}finally{if(pendingTools.current.get(key)===work)pendingTools.current.delete(key);}
   },[call]);
-  const tell = (e: unknown) => setError(names[errorText(e)] ?? errorText(e));
+  const tell = useCallback((e: unknown) => setError(names[errorText(e)] ?? errorText(e)), []);
   const getPending = async (c: Computer) => {
     try {
       const rows = await pending(c);
@@ -892,18 +954,39 @@ function AppBody() {
       if (!current()) return;
       const previous = roomView.current;
       const recent = previous.messages.slice(-100);
+      const cursor = mobileRoomReadCursor(previous, roomHistoryChecked.current);
       const dailyCardIds = recent.filter(message => message.assistantDailyCard).map(message => message.messageId);
-      const v = await call("conversations.updates", {
-        roomId: r.roomId,
-        ...(previous.cursor ? { cursor: previous.cursor } : {}),
-        messageIds: recent.map(m => m.messageId),
-        ...(dailyCardIds.length ? { dailyCardIds } : {}),
-      }, 12000);
+      let v;
+      try {
+        v = await call("conversations.updates", {
+          roomId: r.roomId,
+          ...(cursor ? { cursor } : {}),
+          messageIds: recent.map(m => m.messageId),
+          ...(dailyCardIds.length ? { dailyCardIds } : {}),
+        }, 12000);
+      } catch (error) {
+        if (!current() || !transport.isReady || messagesRef.current.length || roomHistoryChecked.current) throw error;
+        // An unavailable work projection must not block access to the chat transcript.
+        const page = await call("messages.page", { roomId: r.roomId, tail: true }, 8500);
+        if (!current()) return;
+        roomHistoryChecked.current = true;
+        updateEarlier(mobileHistoryBefore(page));
+        const next = { ...previous, cursor: undefined, messages: page.messages };
+        roomView.current = next;
+        messagesRef.current = next.messages;
+        setMessages(next.messages);
+        setHistoryState("ready");
+        setStaleWork(true);
+        await writeCache(c, "room-view:" + r.roomId, { ...next, messages: mobileRecentMessages(next.messages) }, current).catch(() => {});
+        return;
+      }
       if (!current()) return;
+      if (v.reset || !roomHistoryChecked.current && !previous.messages.length) updateEarlier(mobileHistoryBefore(v.messages));
+      roomHistoryChecked.current = true;
+      setHistoryState("ready");
       setStaleWork(v.errors?.some((section: { section: string }) => section.section === "work") === true);
       setCatchingUp(v.messages?.hasMoreAfter === true);
       if (v.messages?.hasMoreAfter) nextSync.current = 0;
-      if (v.reset) olderComplete.current.delete(c.credentialId + ":" + r.roomId);
       const next = reconcileMobileRoom({ ...previous, messages: messagesRef.current }, v);
       roomView.current = next;
       if (next.messages !== messagesRef.current) {
@@ -969,7 +1052,10 @@ function AppBody() {
             if (current()) nextSync.current = Date.now() + 3000;
           }
           if (!transport.isReady) throw error;
-          if (current()) setStaleWork(true);
+          if (current()) {
+            if (!messagesRef.current.length && !roomHistoryChecked.current) setHistoryState("failed");
+            else setStaleWork(true);
+          }
         }
       } catch (error) {
         if (!current()) return;
@@ -985,7 +1071,7 @@ function AppBody() {
     });
     refreshing.current = { transport, task };
     return task;
-  }, [call, updateInbox]);
+  }, [call, updateInbox, updateEarlier]);
   const reconnect = () => {
     if (networkAvailable.current === false) return;
     setError("");
@@ -1000,6 +1086,7 @@ function AppBody() {
     const sub = AppState.addEventListener("change", (state) => {
       const wasActive = active.current;
       active.current = state === "active";
+      setForeground(active.current);
       if (!wasActive && active.current) {
         verifyConnection.current = true;
         void refresh();
@@ -1028,7 +1115,6 @@ function AppBody() {
     legacyOverview.current = false;
     verifyConnection.current = false;
     nextSync.current = 0;
-    olderComplete.current.clear();
     messagesRef.current = [];
     setMessages([]);
     setRooms([]);
@@ -1133,6 +1219,14 @@ function AppBody() {
     lastRoomCached.current = 0;
     nextSync.current = 0;
     roomLoaded.current = Promise.resolve();
+    olderLoading.current = false;
+    olderError.current = false;
+    historyDrag.current = false;
+    roomHistoryChecked.current = false;
+    updateEarlier(undefined);
+    setLoadingEarlier(false);
+    setEarlierFailed(false);
+    setHistoryState("loading");
     setStaleWork(false);
     setCatchingUp(false);
     setDraftReady(false);
@@ -1157,6 +1251,8 @@ function AppBody() {
       roomView.current = cached;
       messagesRef.current = cached.messages;
       setMessages(cached.messages);
+      const first = cached.messages[0]?.roomSequence;
+      if (first > 1) updateEarlier(first);
       setWork(cached.work);
       setRoomMembers(cached.members ?? []);
     }).catch(() => {});
@@ -1173,7 +1269,7 @@ function AppBody() {
       .catch(() => {})
       .finally(() => { if (current()) setDraftReady(true); });
     void refresh();
-  }, [room?.roomId, computer?.credentialId, refresh]);
+  }, [room?.roomId, computer?.credentialId, refresh, updateEarlier]);
   useEffect(() => {
     if (!computer || !room || !draftReady) return;
     const c = computer,
@@ -1424,36 +1520,53 @@ function AppBody() {
     setRoom(target);
     setTab("会话");
   };
-  const loadOlder = async () => {
+  const loadOlder = useCallback(async (retry = false) => {
     const r = roomRef.current,
-      c = computer;
-    if (
-      olderLoading.current ||
-      !r ||
-      !c ||
-      !messagesRef.current.length ||
-      olderComplete.current.has(c.credentialId + ":" + r.roomId)
-    )
-      return;
+      transport = connection.current,
+      before = earlierBoundary.current,
+      g = generation.current;
+    if (olderLoading.current || olderError.current && !retry || !r || !transport?.isReady || before === undefined) return;
+    const current = () => active.current && generation.current === g && connection.current === transport && roomRef.current?.roomId === r.roomId;
     olderLoading.current = true;
-    const g = generation.current,
-      before = messagesRef.current[0].roomSequence;
+    olderError.current = false;
+    setEarlierFailed(false);
+    setLoadingEarlier(true);
     try {
-      if (!connection.current?.isReady) return;
-      const page = await call("messages.page", { roomId: r.roomId, before, tail: true });
-      if (g !== generation.current || roomRef.current?.roomId !== r.roomId || messagesRef.current[0]?.roomSequence !== before)
-        return;
-      const rows = page.messages;
-      if (!page.hasMoreBefore) olderComplete.current.add(c.credentialId + ":" + r.roomId);
-      const next = mergeMessages(messagesRef.current, rows);
-      messagesRef.current = next;
-      setMessages(next);
-    } catch (e) {
-      tell(e);
+      let cursor: number | undefined = before;
+      // Some pages contain only internal events. Walk past those without a tap.
+      while (cursor !== undefined) {
+        const page = await call("messages.page", { roomId: r.roomId, before: cursor, tail: true }, 8500);
+        if (!current() || earlierBoundary.current !== before) return;
+        cursor = mobileHistoryBefore(page, cursor);
+        if (!page.messages.length && cursor !== undefined) continue;
+        updateEarlier(cursor);
+        const next = mergeMessages(messagesRef.current, page.messages);
+        messagesRef.current = next;
+        roomView.current = { ...roomView.current, messages: next };
+        setMessages(next);
+        break;
+      }
+    } catch {
+      if (current()) {
+        olderError.current = true;
+        setEarlierFailed(true);
+      }
     } finally {
-      olderLoading.current = false;
+      if (generation.current === g) {
+        olderLoading.current = false;
+        setLoadingEarlier(false);
+      }
+    }
+  }, [call, updateEarlier]);
+  const loadNearHistoryEdge = (event: NativeScrollEvent) => {
+    const { contentSize, layoutMeasurement, contentOffset } = event;
+    if (historyDrag.current && contentSize.height - layoutMeasurement.height - contentOffset.y <= layoutMeasurement.height * 0.3) {
+      void loadOlder();
     }
   };
+  useEffect(() => {
+    if (!offline && !messages.length && earlier !== undefined && historyState === "ready") void loadOlder();
+  }, [offline, messages.length, earlier, historyState, loadOlder]);
   const openAsset = useCallback(async (target: AssetTarget, siblings?: any[]) => {
     const request = ++previewRequest.current;
     closeDiff();
@@ -1882,12 +1995,13 @@ function AppBody() {
   const previewIndex = previewFiles.findIndex((file) => (file.toolCallId ?? file.id) === preview?.toolCallId);
   const diffKey = diff?.view && preview?.roomId && JSON.stringify([computer?.credentialId,preview.roomId,preview.toolCallId,diff.view.sha256]);
   const reversedMessages = useMemo(() => [...messages].reverse(), [messages]);
-  const filtered = visibleRooms(rooms).filter((r) =>
-      (r.title ?? "").toLowerCase().includes(queryText.toLowerCase()),
-    ).sort((a,b) => Number(b.kind === "assistant") - Number(a.kind === "assistant")
-      || Number(!!b.pinnedAt) - Number(!!a.pinnedAt)
-      || String(b.pinnedAt ?? "").localeCompare(String(a.pinnedAt ?? ""))),
-    query = mentionQuery(text, text.length),
+  const roomTitle = (target: any) => target.kind === "assistant" ? "小K助理" : target.title;
+  const search = queryText.trim().toLowerCase();
+  const filtered = visibleRooms(rooms).filter(r =>
+    `${roomTitle(r)} ${r.title ?? ""}`.toLowerCase().includes(search));
+  const pinnedRooms = filtered.filter(r => r.pinnedAt).sort((a, b) => a.pinnedAt.localeCompare(b.pinnedAt));
+  const regularRooms = filtered.filter(r => !r.pinnedAt).sort((a, b) => Number(b.kind === "assistant") - Number(a.kind === "assistant"));
+  const query = mentionQuery(text, text.length),
     choices = query
       ? mentionOptions.filter((m) =>
           m.name.toLowerCase().includes(query.query.toLowerCase()),
@@ -1936,12 +2050,29 @@ function AppBody() {
       roomId: target.roomId, action, expectedRevision: target.sidebarRevision ?? 0,
       ...(action === "pin" ? { pinned: !target.pinnedAt } : {}),
     }).catch(tell).finally(() => void refresh());
-    Alert.alert(target.title, "", [
+    Alert.alert(roomTitle(target), "", [
       { text: target.pinnedAt ? "取消置顶" : "置顶", onPress: () => organize("pin") },
       { text: "标记未读", onPress: () => organize("unread") },
       { text: "取消", style: "cancel" },
     ]);
   };
+  const roomAvatar = (target: any) => (
+    target.kind === "group" && Array.isArray(target.memberAgentIds) && target.memberAgentIds.length > 1
+      ? <View style={s.groupRoomAvatar}>{target.memberAgentIds.slice(0, 4).map((id: string) => {
+          const member = bots.find(bot => bot.id === id);
+          return <MobileAvatar key={id} {...member} id={id} name={member?.name ?? "群成员"} size={20} />;
+        })}</View>
+      : <MobileAvatar {...bots.find(bot => bot.id === (target.botId ?? target.memberAgentIds?.[0]))}
+          id={target.botId ?? target.memberAgentIds?.[0] ?? target.roomId}
+          name={roomTitle(target)} isAssistant={target.kind === "assistant"} />
+  );
+  const roomOptions = (target: any, pinned = false) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${roomTitle(target)}的会话操作`}
+      disabled={offline || writesLocked} onPress={() => organizeRoom(target)}
+      style={[s.iconControl, pinned && s.pinnedOptions, { opacity: offline || writesLocked ? 0.45 : 1 }]}>
+      <MoreHorizontal size={21} color={colors.muted} />
+    </Pressable>
+  );
   const pendingRoom = uncertain.filter((v) => v.input?.roomId === room?.roomId);
   const publishedCard = toolPanel?.kind === "published"
     ? messages.find(message => message.messageId === toolPanel.messageId)?.assistantDailyCard : undefined;
@@ -1963,6 +2094,24 @@ function AppBody() {
   const inboxOpen = tab === "收件箱";
   const headerTitle = room ? (room.kind === "assistant" ? "小K助理" : room.title) :
     settingsOpen ? "设置" : inboxOpen ? "待办" : undefined;
+  const assistantOpen = room?.kind === "assistant";
+  const groupMembers = useMemo(() => {
+    if (room?.kind !== "group") return [];
+    const ids: string[] = members.length ? members.map(member => member.botId) : room.memberAgentIds ?? [];
+    return [...new Set(ids)].map(id => {
+      const bot = bots.find(candidate => candidate.id === id);
+      return { ...bot, id, name: bot?.name?.replace(/ · KTeam .+$/, "") ?? "群成员" };
+    });
+  }, [bots, members, room]);
+  const liveWork = !offline && !staleWork && historyState === "ready";
+  const liveMotion = foreground && motionAllowed && liveWork;
+  const availableHistory = earlier !== undefined && !offline;
+  const historyFooter = availableHistory ? (loadingEarlier ? (
+    <View accessibilityLiveRegion="polite" style={s.historyLoading}>
+      <ActivityIndicator color={colors.green} />
+      <Text style={[s.caption, { color: colors.muted }]}>正在加载历史…</Text>
+    </View>
+  ) : earlierFailed ? button("重试加载历史", () => void loadOlder(true)) : null) : null;
   const runningJob = room && work?.jobs?.find((job: any) =>
     job.roomId === room.roomId && ["routing", "running", "stopping"].includes(job.state));
   const replyingBotId = runningJob?.activeBotId ?? runningJob?.execution?.botId ?? room?.botId;
@@ -1993,7 +2142,7 @@ function AppBody() {
         pointerEvents="none"
         style={[s.ambient, { backgroundColor: dark ? "#284338" : "#dceada" }]}
       />
-      <GlassGroup style={s.header}>
+      <GlassGroup style={[s.header, assistantOpen && s.conversationColumn]}>
         {headerTitle ? (
           <GlassSurface interactive style={s.circleControl}>
             <Pressable
@@ -2016,8 +2165,11 @@ function AppBody() {
           </Text>
         )}
         {headerTitle ? (
-          <View style={{ flex: 1 }}>
-            <Text numberOfLines={1} style={[s.title, { color: colors.text }]}>
+          <View style={s.headerTitle}>
+            {room && room.kind !== "group" && <MobileAvatar name={headerTitle}
+              id={room.botId ?? members[0]?.botId} isAssistant={assistantOpen} size={34}
+              cue={runningJob?.state === "running" && liveWork ? "busy" : undefined} motion={liveMotion} />}
+            <Text numberOfLines={1} style={[s.title, { color: colors.text, flexShrink: 1 }]}>
               {headerTitle}
             </Text>
           </View>
@@ -2073,6 +2225,10 @@ function AppBody() {
           </GlassSurface>
         )}
       </GlassGroup>
+      {tab === "会话" && room?.kind === "group" && (
+        <MobileGroupActivity key={room.roomId} roomId={room.roomId} members={groupMembers} messages={messages}
+          work={work} online={!offline} fresh={liveWork} motion={liveMotion} muted={colors.muted} accent={colors.green} />
+      )}
       {room && attentionRoom && (
         <View style={[s.attentionCard,{borderColor:colors.line,marginHorizontal:16}]}>
           <Text style={{color:colors.text,flex:1}} accessibilityRole="header">
@@ -2104,7 +2260,7 @@ function AppBody() {
         </View>
       )}
       {tab === "会话" && !room && (
-        <View style={{ flex: 1 }}>
+        <View style={s.roomDirectory}>
           {computer && (
             <View style={s.homeHeading}>
               <View style={[s.searchBar, { backgroundColor: colors.panel, flex: 1 }]}>
@@ -2251,8 +2407,29 @@ function AppBody() {
                 paddingHorizontal: 18,
                 paddingBottom: 110,
               }}
-              data={filtered}
+              data={regularRooms}
               keyExtractor={(r) => r.roomId}
+              ListHeaderComponent={pinnedRooms.length ? (
+                <View style={s.pinnedSection}>
+                  <Text accessibilityRole="header" style={[s.caption, { color: colors.muted }]}>置顶</Text>
+                  <View style={s.pinnedGrid}>
+                    {pinnedRooms.map(r => (
+                      <View key={r.roomId} style={[s.pinnedCell, { width: width >= 700 ? "20%" : "33.333%" }]}>
+                        <View style={[s.pinnedCard, { backgroundColor: colors.panel }]}>
+                          <Pressable accessibilityRole="button" accessibilityLabel={roomTitle(r)}
+                            accessibilityHint={r.unread ? "置顶，未读" : "置顶"}
+                            onPress={() => openRoom(r)} onLongPress={() => organizeRoom(r)} style={s.pinnedTarget}>
+                            {roomAvatar(r)}
+                            <Text numberOfLines={2} style={[s.caption, { color: colors.text, textAlign: "center" }]}>{roomTitle(r)}</Text>
+                          </Pressable>
+                          {r.unread && <View style={[s.dot, s.pinnedUnread, { backgroundColor: colors.green }]} />}
+                          {roomOptions(r, true)}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : undefined}
               refreshControl={
                 <RefreshControl
                   refreshing={busy}
@@ -2261,22 +2438,19 @@ function AppBody() {
                 />
               }
               renderItem={({ item: r }) => (
-                <Pressable
+                <View style={[s.roomCard, r.kind === "assistant" && s.assistantRow, { backgroundColor: colors.panel }]}>
+                 <Pressable
                   accessibilityRole="button"
                   onPress={() => openRoom(r)}
                   onLongPress={() => organizeRoom(r)}
                   accessibilityActions={[{ name: "organize", label: "会话选项" }]}
                   onAccessibilityAction={event => { if (event.nativeEvent.actionName === "organize") organizeRoom(r); }}
-                  style={[s.roomCard, r.kind === "assistant" && s.assistantRow, { backgroundColor: colors.panel }]}
+                  style={s.roomTarget}
                 >
-                  <View style={[s.avatar, { backgroundColor: colors.user }]}>
-                    {r.kind === "assistant"
-                      ? <Sparkles size={22} strokeWidth={1.6} color={colors.green} />
-                      : <MessageCircle size={22} strokeWidth={1.6} color={colors.green} />}
-                  </View>
+                  {roomAvatar(r)}
                   <View style={{ flex: 1 }}>
                     <Text style={[s.title, { color: colors.text }]}>
-                      {r.kind === "assistant" ? "小K助理" : r.title}
+                      {roomTitle(r)}
                     </Text>
                     {(r.kind !== "assistant" || (!!r.lastMessage &&
                       !(r.lastMessage.roomSequence === 1 && r.lastMessage.sender?.kind === "agent"))) && (
@@ -2288,33 +2462,34 @@ function AppBody() {
                   {r.unread && (
                     <View style={[s.dot, { backgroundColor: colors.green }]} />
                   )}
-                  {!!r.pinnedAt && <Pin size={15} color={colors.muted} accessibilityLabel="已置顶" />}
-                  <ChevronRight size={17} color={colors.muted} />
-                </Pressable>
+                 </Pressable>
+                 {roomOptions(r)}
+                </View>
               )}
             />
           )}
         </View>
       )}
       {tab === "会话" && room && (staleWork || catchingUp) && (
-        <View accessibilityRole="alert" style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
+        <View accessibilityRole="alert" style={[s.conversationNotice, assistantOpen && s.conversationColumn]}>
           {staleWork && <Text style={{ color: colors.muted }}>工作状态暂时无法更新，当前显示上次读取的状态。</Text>}
           {catchingUp && <Text style={{ color: colors.muted }}>正在补齐离线期间的消息。</Text>}
         </View>
       )}
-      {tab === "会话" && room && <ActiveConversationWork key={room.roomId} roomId={room.roomId}
+      {tab === "会话" && room && <View style={assistantOpen && s.conversationColumn}><ActiveConversationWork key={room.roomId} roomId={room.roomId}
         jobs={work?.jobs??[]} attention={[...(work?.approvals??[]),...(work?.questions??[]),...(inbox?.approvals??[]),...(inbox?.questions??[])]} bots={bots} button={button} colors={colors}
         disabled={offline||writesLocked||busy} onOpen={id=>openWork(room.roomId,id)}
         onAttention={item => item.roomId !== room.roomId ? openInboxRoom(item.roomId) : showInbox()}
         onAppend={(jobId,independent)=>setToolPanel({kind:"append",roomId:room.roomId,jobId,independent})}
-        onStop={jobId=>void mutateTool("work.stopJob",{roomId:room.roomId,jobId}).then(()=>refresh()).catch(tell)}/>}
+        onStop={jobId=>void mutateTool("work.stopJob",{roomId:room.roomId,jobId}).then(()=>refresh()).catch(tell)}/></View>}
       {tab === "会话" && room && (
         <KeyboardAvoidingView
-          style={[s.conversationBody, room.kind === "assistant" && s.assistantConversation]}
+          style={[s.conversationBody, assistantOpen && s.conversationColumn]}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           <View style={{ flex: 1 }}>
             <FlatList
+              key={room.roomId}
               ref={list}
               data={reversedMessages}
               initialNumToRender={12}
@@ -2323,24 +2498,29 @@ function AppBody() {
               scrollEventThrottle={100}
               inverted
               keyExtractor={(m) => m.messageId}
-              onEndReached={() => void loadOlder()}
-              onEndReachedThreshold={0.3}
-              ListFooterComponent={button(
-                "加载更早消息",
-                () => void loadOlder(),
-              )}
+              ListFooterComponent={messages.length ? historyFooter ?? undefined : undefined}
+              ListEmptyComponent={
+                <View style={s.historyEmpty}>
+                  {historyState === "loading" && !offline && <ActivityIndicator color={colors.green} />}
+                  <Text style={{ color: colors.muted, textAlign: "center" }}>
+                    {offline ? "没有已缓存的消息" : historyState === "loading" ? "正在读取消息…" :
+                      historyState === "failed" ? "暂时无法读取消息" : availableHistory ? "当前页没有可显示的消息" : "还没有消息"}
+                  </Text>
+                  {historyFooter ?? (historyState === "failed" && !offline ? button("重试", () => {
+                    setHistoryState("loading");
+                    void refresh();
+                  }) : null)}
+                </View>
+              }
+              onScrollBeginDrag={(event) => {
+                historyDrag.current = true;
+                loadNearHistoryEdge(event.nativeEvent);
+              }}
               onScroll={(e) => {
-                const { contentOffset, contentSize, layoutMeasurement } =
-                  e.nativeEvent;
+                const { contentOffset } = e.nativeEvent;
                 followLatest.current = contentOffset.y < 100;
                 setLatest(followLatest.current);
-                if (
-                  contentSize.height -
-                    layoutMeasurement.height -
-                    contentOffset.y <
-                  500
-                )
-                  void loadOlder();
+                loadNearHistoryEdge(e.nativeEvent);
               }}
               onContentSizeChange={() => {
                 if (followAfterLayout.current) {
@@ -2354,10 +2534,11 @@ function AppBody() {
                 minIndexForVisible: 0,
                 autoscrollToTopThreshold: 100,
               }}
-              contentContainerStyle={{ padding: 16 }}
+              contentContainerStyle={[s.timeline, !messages.length && s.emptyTimeline]}
               renderItem={({ item: m }) => (
                 <MessageRow
                   message={m}
+                  assistant={assistantOpen}
                   work={work}
                   bots={bots}
                   colors={colors}
@@ -2562,7 +2743,9 @@ function AppBody() {
           )}
           {replyProgress && (
             <View accessibilityLiveRegion="polite" style={s.replyProgress}>
-              <ActivityIndicator size="small" color={colors.green} />
+              {runningJob?.state === "running" && replyingBotId
+                ? <MobileAvatar id={replyingBotId} name={replyingName} size={22} cue="busy" motion={liveMotion} />
+                : <ActivityIndicator size="small" color={colors.green} />}
               <Text style={[s.caption, { color: colors.muted }]}>{replyProgress}</Text>
             </View>
           )}
@@ -3618,7 +3801,12 @@ const s = StyleSheet.create({
   createMember: { borderRadius: 16 },
   assistantRow: { minHeight: 62, paddingHorizontal: 14, paddingVertical: 10 },
   conversationBody: { flex: 1 },
-  assistantConversation: { width: "100%", maxWidth: 760, alignSelf: "center" },
+  conversationColumn: { width: "100%", maxWidth: 680, alignSelf: "center" },
+  conversationNotice: { paddingHorizontal: 16, paddingVertical: 6 },
+  timeline: { padding: 16 },
+  emptyTimeline: { flexGrow: 1, justifyContent: "center" },
+  historyEmpty: { alignItems: "center", gap: 10, paddingVertical: 20 },
+  historyLoading: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 10 },
   replyProgress: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingVertical: 7 },
   attentionCard: {
     flexDirection: "row",
@@ -3659,14 +3847,23 @@ const s = StyleSheet.create({
     borderRadius: 20,
   },
   roomCard: {
-    padding: 18,
-    minHeight: 90,
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
     borderRadius: 24,
     marginBottom: 10,
+    paddingRight: 5,
   },
+  roomDirectory: { flex: 1, width: "100%", maxWidth: 900, alignSelf: "center" },
+  groupRoomAvatar: { width: 40, flexDirection: "row", flexWrap: "wrap", flexShrink: 0 },
+  headerTitle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
+  roomTarget: { flex: 1, minHeight: 68, paddingVertical: 10, paddingLeft: 14, flexDirection: "row", gap: 12, alignItems: "center" },
+  pinnedSection: { gap: 7, marginBottom: 9 },
+  pinnedGrid: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -4 },
+  pinnedCell: { paddingHorizontal: 4, paddingBottom: 8 },
+  pinnedCard: { borderRadius: 16, flex: 1 },
+  pinnedTarget: { alignItems: "center", justifyContent: "center", gap: 6, padding: 8, minHeight: 84 },
+  pinnedOptions: { position: "absolute", top: 0, right: 0 },
+  pinnedUnread: { position: "absolute", left: 8, top: 8 },
   welcome: {
     flexGrow: 1,
     paddingHorizontal: 30,
@@ -3825,14 +4022,19 @@ const s = StyleSheet.create({
     borderRadius: 30,
   },
   message: {
-    maxWidth: "94%",
-    minWidth: 100,
+    maxWidth: "100%",
     paddingHorizontal: 14,
     paddingVertical: 11,
-    marginVertical: 7,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
   },
+  messageRow: { flexDirection: "row", alignItems: "flex-start", gap: 7, marginVertical: 7 },
+  userMessageRow: { flexDirection: "row-reverse" },
+  messageColumn: { flex: 1, minWidth: 0, alignItems: "flex-start" },
+  userMessageColumn: { alignItems: "flex-end" },
+  richMessage: { width: "100%" },
+  briefSummary: { gap: 5 },
   fileImage: {
     alignSelf: "flex-start",
     marginTop: 10,

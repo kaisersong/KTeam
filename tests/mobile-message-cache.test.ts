@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeMessages, visibleRooms } from "../src/protocol/mobile-message-cache.js";
-import { mobileOverviewVersions, mobileRecentMessages, mobileRetryDelay, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
+import { mobileHistoryBefore, mobileOverviewVersions, mobileRecentMessages, mobileRetryDelay, mobileRoomReadCursor, reconcileMobileRoom } from "../src/protocol/mobile-sync.js";
 test("unchanged polling preserves message and array identity, older pages and updates merge without losing history", () => {
   const rows = Array.from({ length: 400 }, (_, i) => ({
     messageId: String(i),
@@ -69,4 +69,19 @@ test("incremental room reads replace remote versions while cursor resets remove 
   assert.equal(mobileRecentMessages(Array.from({ length: 10 }, () => ({ text: "x".repeat(200000) }))).length, 3);
   assert.deepEqual(mobileOverviewVersions({ rooms: { value: [], version: "room-version" }, bots: { value: [] } }), { rooms: "room-version" });
   assert.deepEqual([1, 2, 3, 10].map(mobileRetryDelay), [1000, 2000, 4000, 20000]);
+});
+
+test("an empty restored transcript starts from the remote tail before resuming a cursor", () => {
+  const cached = { cursor: "saved", messages: [] };
+  assert.equal(mobileRoomReadCursor(cached, false), undefined);
+  assert.equal(mobileRoomReadCursor(cached, true), "saved");
+  assert.equal(mobileRoomReadCursor({ ...cached, messages: [{ roomSequence: 80 }] }, false), "saved");
+});
+
+test("history pages advance over hidden messages and stop at the beginning", () => {
+  assert.equal(mobileHistoryBefore({ messages: [], fromSequence: 95, hasMoreBefore: true }, 100), 95);
+  assert.equal(mobileHistoryBefore({ messages: [{ roomSequence: 98 }], fromSequence: 95, hasMoreBefore: true }, 100), 95);
+  assert.equal(mobileHistoryBefore({ messages: [{ roomSequence: 98 }], hasMoreBefore: true }, 100), 98);
+  assert.equal(mobileHistoryBefore({ messages: [], fromSequence: 100, hasMoreBefore: true }, 100), undefined);
+  assert.equal(mobileHistoryBefore({ messages: [{ roomSequence: 1 }], fromSequence: 1, hasMoreBefore: false }, 100), undefined);
 });
