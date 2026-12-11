@@ -1,6 +1,6 @@
 import {ActiveConversationWork,MobileReferencePicker,MobileWorkInput} from "./src/conversation-work";
 import {messageAnchors,type MessageAnchor} from "../src/protocol/message-reference";
-import {AssistantConnectorGuide,AssistantDailyPanel} from "./src/assistant-daily";
+import {AssistantDailyPanel} from "./src/assistant-daily";
 import {ArtifactReviewActions,MemberPanel,PluginCommandsPanel,PluginsPanel,RoutinesPanel,WorkDetailPanel,MailCapabilityPanel,WorkListPanel} from "./src/conversation-tools";
 import {memberPresets} from "../src/protocol/member-presets";
 import {isSessionAgentSource} from "../src/session-agent-sources";
@@ -32,6 +32,7 @@ import {
   KeyboardAvoidingView,
   Linking,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
@@ -69,14 +70,15 @@ import {
   ImagePlus,
   Monitor,
   Search,
+  Settings,
   Sparkles,
-  ChevronDown,
   Inbox,
   MessageCircle,
   Paperclip,
   Pin,
   Plus,
   QrCode,
+  Quote,
   RefreshCw,
   Smartphone,
   X,
@@ -357,6 +359,31 @@ const MessageRow = memo(function MessageRow({
     </View>
   );
 });
+function useLeftEdgeBack(enabled: boolean, onBack: () => void) {
+  const current = useRef({ enabled, onBack });
+  current.current = { enabled, onBack };
+  return useMemo(() => {
+    let startX = 0;
+    let startY = 0;
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: ({ nativeEvent }) => {
+        startX = nativeEvent.pageX;
+        startY = nativeEvent.pageY;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: ({ nativeEvent }) => {
+        const distance = nativeEvent.pageX - startX;
+        return current.current.enabled && nativeEvent.touches.length === 1 && startX >= 0 &&
+          startX <= 24 && distance >= 14 && distance > Math.abs(nativeEvent.pageY - startY) * 1.5;
+      },
+      onPanResponderRelease: (_, gesture) => {
+        if (current.current.enabled && gesture.dx >= 48 && gesture.dx > Math.abs(gesture.dy) * 1.5)
+          current.current.onBack();
+      },
+    }).panHandlers;
+  }, []);
+}
+
 function AppBody() {
   const insets = useSafeAreaInsets();
   const dark = useColorScheme() === "dark",
@@ -391,6 +418,12 @@ function AppBody() {
     [error, setError] = useState(""),
     [status, setStatus] = useState("未连接"),
     [busy, setBusy] = useState(false),
+    [sendFeedback, setSendFeedback] = useState<{
+      credentialId: string;
+      roomId: string;
+      messageId: string;
+      phase: "sending" | "sent";
+    }>(),
     [offline, setOffline] = useState(false),
     [connecting, setConnecting] = useState(false),
     [scan, setScan] = useState(false),
@@ -422,6 +455,7 @@ function AppBody() {
   const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
   const [attentionRoom, setAttentionRoom] = useState(false);
   const composer = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const focusQuotedDraft = useRef<{ roomId: string; credentialId: string | undefined } | undefined>(undefined);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inboxOffset = useRef(0);
   const restoreInbox = useRef(false);
@@ -429,6 +463,18 @@ function AppBody() {
     | { kind: "published"; roomId: string; messageId: string }
     | { kind: "peers"; roomId: string; originIds: string[] };
   const [toolPanel,setToolPanel]=useState<ToolPanel>();
+  const focusComposerAfterQuote = () => {
+    const target = focusQuotedDraft.current;
+    focusQuotedDraft.current = undefined;
+    if (target && roomRef.current?.roomId === target.roomId && computerRef.current?.credentialId === target.credentialId) {
+      composer.current?.focus();
+    }
+  };
+  useEffect(() => {
+    if (Platform.OS === "ios" || toolPanel || !focusQuotedDraft.current) return;
+    const timer = setTimeout(focusComposerAfterQuote, 350);
+    return () => clearTimeout(timer);
+  }, [toolPanel]);
   const initialDraft=useRef<{roomId:string;text:string;append?:boolean}|undefined>(undefined);
   const pendingTools=useRef(new Map<string,Promise<any>>());
   useEffect(()=>{setToolPanel(undefined);pendingTools.current.clear();initialDraft.current=undefined;},[computer?.credentialId]);
@@ -468,6 +514,17 @@ function AppBody() {
   const followLatest = useRef(true);
   const followAfterLayout = useRef(true);
   const returnView = useRef<any>(undefined);
+  const inboxReturnTab = useRef<"会话" | "产物">("会话");
+  const leaveSettings = () => {
+    const back = returnView.current;
+    returnView.current = undefined;
+    setTab(back?.tab ?? "会话");
+    setRoom(back?.room);
+  };
+  const leaveInbox = () => {
+    if (attentionSelection) closeAttention();
+    else setTab(inboxReturnTab.current);
+  };
   const previewRequest = useRef(0);
   const filesRequest = useRef(0);
   const previewRef = useRef<any>(undefined);
@@ -1197,12 +1254,16 @@ function AppBody() {
         else setRoom(undefined);
         return true;
       }
-      if (tab === "收件箱" && attentionSelection) {
-        closeAttention();
+      if (tab === "收件箱") {
+        leaveInbox();
+        return true;
+      }
+      if (tab === "我") {
+        cancelPair();
+        leaveSettings();
         return true;
       }
       if (tab !== "会话") {
-        cancelPair();
         setTab("会话");
         return true;
       }
@@ -1528,9 +1589,16 @@ function AppBody() {
   const mentionOptions = room?.kind === "direct" || room?.kind === "assistant"
     ? botMentionMembers(bots.filter(bot => bot.canContact && !members.some(member => member.botId === bot.id)))
     : members;
+  useEffect(() => {
+    if (sendFeedback?.phase !== "sent") return;
+    const timer = setTimeout(() => setSendFeedback(current => current === sendFeedback ? undefined : current), 10000);
+    return () => clearTimeout(timer);
+  }, [sendFeedback]);
   const send = async () => {
     if (!room || !computer || (!text.trim() && !uploads.length)) return;
     if(isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
+    const currentComputer = () => computerRef.current?.credentialId === computer.credentialId;
+    const currentRoom = () => currentComputer() && roomRef.current?.roomId === room.roomId;
     setBusy(true);
     const operationId = uid(),
       id = "msg_" + uid(),
@@ -1546,21 +1614,37 @@ function AppBody() {
     if (uploads.length) input.uploadIds = uploads.map((v) => v.id);
     else input.createdAt = new Date().toISOString();
     const item = { operationId, method, input };
+    const feedback = { credentialId: computer.credentialId, roomId: room.roomId, messageId: id, phase: "sending" as const };
+    setSendFeedback(feedback);
     try {
       await savePending(computer, operationId, item);
-      await call(method, { ...input, operationId });
+      if (!currentComputer()) {
+        await clearPending(computer, operationId);
+        setSendFeedback(current => current === feedback ? undefined : current);
+        return;
+      }
+      const delivered = await call(method, { ...input, operationId });
+      setSendFeedback(current => current === feedback
+        ? { ...feedback, messageId: delivered?.message?.messageId ?? delivered?.messageId ?? id, phase: "sent" }
+        : current);
       await clearPending(computer, operationId);
-      setText("");
-      setTokens([]);
-      setUploads([]);
-      setReply(undefined);
+      if (currentRoom()) {
+        setText("");
+        setTokens([]);
+        setUploads([]);
+        setReply(undefined);
+      }
+      if (!currentComputer()) return;
       await getPending(computer);
       await refresh();
+      if (!currentRoom()) return;
       followLatest.current = true;
       followAfterLayout.current = true;
       setLatest(true);
       list.current?.scrollToOffset({ offset: 0 });
     } catch (e) {
+      setSendFeedback(current => current === feedback ? undefined : current);
+      if (!currentComputer()) return;
       if (errorText(e) === "upstream_rejected") setError("发送操作未完成，草稿已保留。请先查看会话中是否已有这条消息。");
       else tell(e);
       await getPending(computer);
@@ -1771,9 +1855,6 @@ function AppBody() {
       <Text style={{ color: colors.text, fontSize: 14 }}>{label}</Text>
     </Pressable>
   );
-  const assistantRoom = rooms.find((r) => r.kind === "assistant"),
-    needsYou =
-      (inbox?.approvals?.length ?? 0) + (inbox?.questions?.length ?? 0);
   const attentionItems = useMemo(() => [
     ...(inbox?.approvals ?? []).map((item:any) => ({ item, kind:"approval" as const })),
     ...(inbox?.questions ?? []).map((item:any) => ({ item, kind:"question" as const })),
@@ -1810,7 +1891,8 @@ function AppBody() {
   const reversedMessages = useMemo(() => [...messages].reverse(), [messages]);
   const filtered = visibleRooms(rooms).filter((r) =>
       (r.title ?? "").toLowerCase().includes(queryText.toLowerCase()),
-    ).sort((a,b) => Number(!!b.pinnedAt) - Number(!!a.pinnedAt)
+    ).sort((a,b) => Number(b.kind === "assistant") - Number(a.kind === "assistant")
+      || Number(!!b.pinnedAt) - Number(!!a.pinnedAt)
       || String(b.pinnedAt ?? "").localeCompare(String(a.pinnedAt ?? ""))),
     query = mentionQuery(text, text.length),
     choices = query
@@ -1870,20 +1952,64 @@ function AppBody() {
   const pendingRoom = uncertain.filter((v) => v.input?.roomId === room?.roomId);
   const publishedCard = toolPanel?.kind === "published"
     ? messages.find(message => message.messageId === toolPanel.messageId)?.assistantDailyCard : undefined;
+  const showInbox = () => {
+    inboxReturnTab.current = tab === "产物" ? "产物" : "会话";
+    closeAttention();
+    setRoom(undefined);
+    setTab("收件箱");
+    const transport = connection.current;
+    if (!offline && transport?.isReady) {
+      void call("inbox.read").then(snapshot => {
+        if (connection.current === transport) updateInbox(snapshot);
+      }).catch(error => {
+        if (connection.current === transport) tell(error);
+      });
+    }
+  };
+  const settingsOpen = tab === "我" && !pairing;
+  const inboxOpen = tab === "收件箱";
+  const headerTitle = room ? (room.kind === "assistant" ? "小K助理" : room.title) :
+    settingsOpen ? "设置" : inboxOpen ? "待办" : undefined;
+  const runningJob = room && work?.jobs?.find((job: any) =>
+    job.roomId === room.roomId && ["routing", "running", "stopping"].includes(job.state));
+  const replyingBot = runningJob && bots.find(bot => bot.id === (runningJob.activeBotId ?? room.botId));
+  const feedbackInRoom = !!room && sendFeedback?.roomId === room.roomId &&
+    sendFeedback?.credentialId === computer?.credentialId ? sendFeedback : undefined;
+  const deliveredJob = feedbackInRoom?.phase === "sent" && work?.jobs?.find((job: any) =>
+    job.roomId === feedbackInRoom.roomId && job.originId === feedbackInRoom.messageId);
+  const awaitingJob = feedbackInRoom?.phase === "sent" && (!deliveredJob || deliveredJob.state === "queued");
+  const replyProgress = offline ? undefined :
+    feedbackInRoom?.phase === "sending" ? "正在发送…" :
+      runningJob?.state === "stopping" ? "正在停止…" :
+        runningJob?.state === "routing" ? "正在分派成员…" :
+          runningJob?.state === "running"
+            ? `${replyingBot?.name ?? (room.kind === "assistant" ? "小K助理" : "成员")} 正在回复…`
+            : awaitingJob ? "消息已发送，等待回复…" : undefined;
+  const leaveRoom = () => {
+    if (attentionRoom) returnToAttention();
+    else setRoom(undefined);
+  };
+  const roomBackGesture = useLeftEdgeBack(!!room && !preview && !toolPanel && !pairing && !scan, leaveRoom);
+  const previewBackGesture = useLeftEdgeBack(!!preview, diff ? closeDiff : closePreview);
   return (
-    <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
+    <SafeAreaView {...roomBackGesture} style={[s.safe, { backgroundColor: colors.bg }]}>
       <StatusBar style={dark ? "light" : "dark"} />
       <View
         pointerEvents="none"
         style={[s.ambient, { backgroundColor: dark ? "#284338" : "#dceada" }]}
       />
       <GlassGroup style={s.header}>
-        {room ? (
+        {headerTitle ? (
           <GlassSurface interactive style={s.circleControl}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={attentionRoom ? "返回待办详情" : "返回会话"}
-              onPress={() => attentionRoom ? returnToAttention() : setRoom(undefined)}
+              accessibilityLabel={room ? (attentionRoom ? "返回待办详情" : "返回会话") :
+                inboxOpen && attentionSelection ? "返回待办列表" : "返回"}
+              onPress={() => {
+                if (room) leaveRoom();
+                else if (settingsOpen) leaveSettings();
+                else leaveInbox();
+              }}
               style={s.iconControl}
             >
               <ArrowLeft color={colors.text} size={21} />
@@ -1894,10 +2020,10 @@ function AppBody() {
             KTeam<Text style={{ color: colors.green }}>·</Text>
           </Text>
         )}
-        {room ? (
+        {headerTitle ? (
           <View style={{ flex: 1 }}>
             <Text numberOfLines={1} style={[s.title, { color: colors.text }]}>
-              {room.title}
+              {headerTitle}
             </Text>
           </View>
         ) : (
@@ -1913,34 +2039,44 @@ function AppBody() {
           {text:"例行任务",onPress:()=>setToolPanel({kind:"routines",roomId:room.roomId})},
           {text:"取消",style:"cancel"},
         ]),undefined,offline||writesLocked)}
-        <GlassSurface interactive style={s.computerPill}>
-          <Pressable
-            accessibilityLabel={computer ? "电脑与连接，" + status : "连接电脑"}
-            onPress={() => {
-              if (tab === "我") {
-                const back = returnView.current;
-                setTab(back?.tab ?? "会话");
-                setRoom(back?.room);
-              } else {
+        {!room && computer && !pairing && !inboxOpen && !settingsOpen && (
+          <GlassSurface interactive style={s.circleControl}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={newAttention ? `待办，${newAttention} 项未读` : "待办"}
+              onPress={showInbox}
+              style={s.iconControl}
+            >
+              <Inbox size={22} color={colors.text} />
+              {newAttention > 0 && (
+                <View style={[s.headerDot, { backgroundColor: colors.green, borderColor: colors.bg }]} />
+              )}
+            </Pressable>
+          </GlassSurface>
+        )}
+        {!pairing && !settingsOpen && (
+          <GlassSurface interactive style={s.circleControl}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="设置"
+              accessibilityHint={computer ? status : "连接电脑和管理应用"}
+              onPress={() => {
                 returnView.current = { tab, room };
                 setRoom(undefined);
                 setTab("我");
-              }
-            }}
-            style={s.computerButton}
-          >
-            {connecting ? <ActivityIndicator size="small" color={colors.muted} /> :
-              computer ? (offline || writesLocked ? <ZapOff size={16} color={colors.muted} /> : <Zap size={16} color={colors.green} />) :
-                <Monitor size={16} color={colors.green} />}
-            <Text
-              numberOfLines={1}
-              style={{ color: colors.text, fontSize: 12, maxWidth: room ? 70 : 140 }}
+              }}
+              style={s.iconControl}
             >
-              {computer?.computerName ?? "连接电脑"}
-            </Text>
-            <ChevronDown size={13} color={colors.muted} />
-          </Pressable>
-        </GlassSurface>
+              <Settings size={22} color={colors.text} />
+              {computer && (
+                <View style={[s.headerDot, {
+                  backgroundColor: connecting || offline || writesLocked ? colors.muted : colors.green,
+                  borderColor: colors.bg,
+                }]} />
+              )}
+            </Pressable>
+          </GlassSurface>
+        )}
       </GlassGroup>
       {room && attentionRoom && (
         <View style={[s.attentionCard,{borderColor:colors.line,marginHorizontal:16}]}>
@@ -1949,15 +2085,6 @@ function AppBody() {
           </Text>
           {button("返回待办",returnToAttention)}
         </View>
-      )}
-      {room && !attentionRoom && !preview && !offline && newAttention > 0 && (
-        <Pressable accessibilityRole="button"
-          style={[s.attentionCard, { borderColor: colors.line, marginHorizontal: 16 }]}
-          onPress={() => { closeAttention(); setRoom(undefined); setTab("收件箱"); }}>
-          <Inbox size={18} color={colors.green} />
-          <Text style={{ color: colors.text, flex: 1 }}>有 {newAttention} 件事需要你处理</Text>
-          <ChevronRight size={16} color={colors.muted} />
-        </Pressable>
       )}
       {(error || (computer && offline && !connecting)) && !pairing && (
         <View
@@ -2001,7 +2128,18 @@ function AppBody() {
                   }}
                 />
               </View>
-              {button("创建成员",()=>setToolPanel({kind:"member"}),<Plus size={16} color={colors.green}/>,offline||writesLocked)}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="创建成员"
+                disabled={offline || writesLocked}
+                onPress={() => setToolPanel({ kind: "member" })}
+                style={[s.iconControl, s.createMember, {
+                  backgroundColor: colors.green,
+                  opacity: offline || writesLocked ? 0.45 : 1,
+                }]}
+              >
+                <Plus size={25} strokeWidth={2.4} color={colors.bg} />
+              </Pressable>
             </View>
           )}
           {!computer ? (
@@ -2118,71 +2256,6 @@ function AppBody() {
                 paddingHorizontal: 18,
                 paddingBottom: 110,
               }}
-              ListHeaderComponent={
-                <>
-                  {assistantRoom && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="与小K助理对话"
-                      onPress={() => openRoom(assistantRoom)}
-                      style={[
-                        s.assistantCard,
-                        { backgroundColor: colors.user },
-                      ]}
-                    >
-                      <View
-                        style={[
-                          s.assistantMark,
-                          { backgroundColor: colors.panel },
-                        ]}
-                      >
-                        <Sparkles
-                          size={26}
-                          strokeWidth={1.3}
-                          color={colors.green}
-                        />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={{
-                            color: colors.text,
-                            fontSize: 19,
-                            fontWeight: "600",
-                          }}
-                        >
-                          交给小K
-                        </Text>
-                      </View>
-                      <ArrowUp
-                        size={21}
-                        color={colors.green}
-                        style={{ transform: [{ rotate: "45deg" }] }}
-                      />
-                    </Pressable>
-                  )}
-                  {needsYou > 0 && (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => { closeAttention(); setTab("收件箱"); }}
-                      style={[s.attentionCard, { borderColor: colors.line }]}
-                    >
-                      <Inbox size={18} color={colors.green} />
-                      <Text style={{ color: colors.text, flex: 1 }}>
-                        有 {needsYou} 件事需要你决定
-                      </Text>
-                      <ChevronRight size={16} color={colors.muted} />
-                    </Pressable>
-                  )}
-                  <Text
-                    style={[
-                      s.eyebrow,
-                      { color: colors.muted, marginTop: 16, marginBottom: 14 },
-                    ]}
-                  >
-                    继续对话
-                  </Text>
-                </>
-              }
               data={filtered}
               keyExtractor={(r) => r.roomId}
               refreshControl={
@@ -2194,22 +2267,21 @@ function AppBody() {
               }
               renderItem={({ item: r }) => (
                 <Pressable
+                  accessibilityRole="button"
                   onPress={() => openRoom(r)}
                   onLongPress={() => organizeRoom(r)}
                   accessibilityActions={[{ name: "organize", label: "会话选项" }]}
                   onAccessibilityAction={event => { if (event.nativeEvent.actionName === "organize") organizeRoom(r); }}
-                  style={[s.roomCard, { backgroundColor: colors.panel }]}
+                  style={[s.roomCard, r.kind === "assistant" && s.assistantRow, { backgroundColor: colors.panel }]}
                 >
                   <View style={[s.avatar, { backgroundColor: colors.user }]}>
-                    <MessageCircle
-                      size={22}
-                      strokeWidth={1.6}
-                      color={colors.green}
-                    />
+                    {r.kind === "assistant"
+                      ? <Sparkles size={22} strokeWidth={1.6} color={colors.green} />
+                      : <MessageCircle size={22} strokeWidth={1.6} color={colors.green} />}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[s.title, { color: colors.text }]}>
-                      {r.title}
+                      {r.kind === "assistant" ? "小K助理" : r.title}
                     </Text>
                     <Text
                       numberOfLines={2}
@@ -2238,12 +2310,12 @@ function AppBody() {
       {tab === "会话" && room && <ActiveConversationWork key={room.roomId} roomId={room.roomId}
         jobs={work?.jobs??[]} attention={[...(work?.approvals??[]),...(work?.questions??[]),...(inbox?.approvals??[]),...(inbox?.questions??[])]} bots={bots} button={button} colors={colors}
         disabled={offline||writesLocked||busy} onOpen={id=>openWork(room.roomId,id)}
-        onAttention={item=>{if(item.roomId!==room.roomId)openInboxRoom(item.roomId);else {setRoom(undefined);setTab("收件箱");}}}
+        onAttention={item => item.roomId !== room.roomId ? openInboxRoom(item.roomId) : showInbox()}
         onAppend={(jobId,independent)=>setToolPanel({kind:"append",roomId:room.roomId,jobId,independent})}
         onStop={jobId=>void mutateTool("work.stopJob",{roomId:room.roomId,jobId}).then(()=>refresh()).catch(tell)}/>}
       {tab === "会话" && room && (
         <KeyboardAvoidingView
-          style={{ flex: 1 }}
+          style={[s.conversationBody, room.kind === "assistant" && s.assistantConversation]}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           <View style={{ flex: 1 }}>
@@ -2371,9 +2443,6 @@ function AppBody() {
               </View>
             );
           })()}
-          <View style={{alignItems:"flex-start",paddingHorizontal:16}}>
-            {button("引用其他会话",()=>setToolPanel({kind:"reference",roomId:room.roomId}),undefined,offline||writesLocked)}
-          </View>
           {pendingRoom.map((p) => (
             <View
               key={p.operationId}
@@ -2496,7 +2565,12 @@ function AppBody() {
               )}
             </View>
           )}
-          {room.kind==="assistant"&&!offline&&!writesLocked&&<AssistantConnectorGuide key={room.roomId} roomId={room.roomId} call={call} colors={colors}/>}
+          {replyProgress && (
+            <View accessibilityLiveRegion="polite" style={s.replyProgress}>
+              <ActivityIndicator size="small" color={colors.green} />
+              <Text style={[s.caption, { color: colors.muted }]}>{replyProgress}</Text>
+            </View>
+          )}
           <GlassSurface style={s.composer}>
             <Pressable
               accessibilityRole="button"
@@ -2506,6 +2580,15 @@ function AppBody() {
               style={s.iconControl}
             >
               <Plus size={22} color={colors.text} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="引用其他会话"
+              disabled={offline || writesLocked}
+              onPress={() => { Keyboard.dismiss(); setToolPanel({ kind: "reference", roomId: room.roomId }); }}
+              style={[s.iconControl, { opacity: offline || writesLocked ? 0.45 : 1 }]}
+            >
+              <Quote size={20} color={colors.text} />
             </Pressable>
             <TextInput
               ref={composer}
@@ -2596,7 +2679,6 @@ function AppBody() {
       {tab === "收件箱" && attentionSelection && (
         <ScrollView key={attentionSelection.kind+":"+attentionSelection.id} contentContainerStyle={s.page}
           keyboardShouldPersistTaps="handled">
-          {button("返回待办列表",closeAttention,<ArrowLeft size={18} color={colors.green}/>)}
           {!attentionItem && !receipt && <Text accessibilityRole="header" style={{color:colors.text}}>此事项已处理或已失效。</Text>}
           {receipt && <View style={[s.card,{backgroundColor:colors.panel,borderColor:colors.line}]}>
             <Text accessibilityRole="header" style={[s.title,{color:colors.text}]}>{receipt.title}</Text>
@@ -2737,87 +2819,57 @@ function AppBody() {
         </ScrollView>
       )}
       {tab === "我" && pairing && (
-        <View style={s.pairingProgress} accessibilityLiveRegion="polite">
-          <View style={[s.pairingSymbol, { backgroundColor: colors.user }]}>
-            <Monitor size={40} strokeWidth={1.3} color={colors.green} />
-          </View>
-          <ActivityIndicator size="small" color={colors.green} />
-          <Text
-            style={[
-              s.sectionTitle,
-              {
-                color: colors.text,
-                textAlign: "center",
-                marginTop: 18,
-                marginBottom: 12,
-              },
-            ]}
-          >
-            {pairingPhase === "connecting" ? "正在连接电脑" :
-              pairingPhase === "waiting" ? "等待电脑确认" : "核对配对码"}
-          </Text>
-          <Text
-            style={{ color: colors.text, fontSize: 17, textAlign: "center" }}
-          >
-            {pairingName}
-          </Text>
-          <Text
-            style={[
-              s.caption,
-              {
-                color: colors.muted,
-                textAlign: "center",
-                marginTop: 14,
-                marginBottom: 28,
-              },
-            ]}
-          >
-            {pairingPhase === "connecting"
-              ? "请保持电脑唤醒，稍候即可。"
-              : "请在电脑上核对这里显示的配对码，两边都确认后即可连接。"}
-          </Text>
-          {pairCode ? (
-            <Text
-              selectable
-              style={{ color: colors.text, fontSize: 32, fontVariant: ["tabular-nums"], letterSpacing: 3, marginBottom: 18, textAlign: "center" }}
-            >
-              {pairCode}
+        <ScrollView contentContainerStyle={s.pairingProgress}>
+          <View style={s.pairingDetails} accessibilityLiveRegion="polite">
+            <View style={[s.pairingSymbol, { backgroundColor: colors.user }]}>
+              <Monitor size={36} strokeWidth={1.5} color={colors.green} />
+            </View>
+            <Text accessibilityRole="header" style={[s.sectionTitle, { color: colors.text, textAlign: "center" }]}>
+              {pairingPhase === "connecting" ? "正在连接电脑" :
+                pairingPhase === "waiting" ? "等待电脑确认" : "核对配对码"}
             </Text>
-          ) : null}
-          {pairingPhase === "confirming" &&
-            button("配对码一致，确认连接", () => {
-              pairConfirmed.current = true;
-              const held = heldPair.current;
-              if (held) void commitPair.current(held).catch((e) => tell(e));
-              else setPairingPhase("waiting");
-            })}
-          {button("取消连接", () => {
-            cancelPair();
-          })}
-        </View>
+            <Text style={[s.caption, { color: colors.muted, textAlign: "center" }]} numberOfLines={2}>
+              {pairingName}
+            </Text>
+            {pairingPhase === "connecting" ? <ActivityIndicator size="small" color={colors.green} /> : (
+              <>
+                <Text selectable style={[s.pairingCode, { color: colors.text }]}>{pairCode}</Text>
+                <Text style={[s.caption, { color: colors.muted, textAlign: "center" }]}>
+                  两边显示的配对码一致时，请确认连接。
+                </Text>
+              </>
+            )}
+          </View>
+          <View style={s.pairingActions}>
+            {pairingPhase === "confirming" && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  pairConfirmed.current = true;
+                  const held = heldPair.current;
+                  if (held) void commitPair.current(held).catch((e) => tell(e));
+                  else setPairingPhase("waiting");
+                }}
+                style={({ pressed }) => [
+                  s.pairingConfirm, { backgroundColor: colors.green, opacity: pressed ? 0.8 : 1 },
+                ]}
+              >
+                <Text style={[s.pairingActionText, { color: colors.bg }]}>确认连接</Text>
+              </Pressable>
+            )}
+            <Pressable accessibilityRole="button" onPress={cancelPair} style={s.pairingCancel}>
+              <Text style={{ color: colors.muted, fontSize: 15 }}>取消连接</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
       )}
       {tab === "我" && !pairing && (
         <ScrollView
           contentContainerStyle={s.page}
           keyboardShouldPersistTaps="handled"
         >
-          {button(
-            "返回",
-            () => {
-              const back = returnView.current;
-              setTab(back?.tab ?? "会话");
-              setRoom(back?.room);
-            },
-            <ArrowLeft size={18} color={colors.green} />,
-          )}
-          <Text style={[s.homeTitle, { color: colors.text, marginBottom: 12 }]}>
-            电脑与连接
-          </Text>
-          <Text style={[s.caption, { color: colors.muted, marginBottom: 24 }]}>
-            团队在电脑运行，手机让你随时参与。
-          </Text>
           <Text style={[s.sectionTitle, { color: colors.text }]}>
-            已连接电脑
+            电脑连接
           </Text>
           {saved.map((c) => (
             <View
@@ -2830,6 +2882,9 @@ function AppBody() {
               <Text style={[s.title, { color: colors.text }]}>
                 {c.computerName}
               </Text>
+              {c.credentialId === computer?.credentialId && (
+                <Text style={[s.caption, { color: colors.muted, marginTop: 4 }]}>{status}</Text>
+              )}
               <View style={s.actions}>
                 {button(
                   c.credentialId === computer?.credentialId
@@ -2936,12 +2991,11 @@ function AppBody() {
           </View>
         </ScrollView>
       )}
-      {!room && computer && tab !== "我" && (
+      {!room && computer && (tab === "会话" || tab === "产物") && (
         <GlassSurface style={[s.tabs, { bottom: Math.max(insets.bottom, 14) }]}>
           {(
             [
               ["会话", "团队", MessageCircle],
-              ["收件箱", "待办", Inbox],
               ["产物", "产物", FolderOpen],
             ] as const
           ).map(([value, label, Icon]) => (
@@ -2950,13 +3004,7 @@ function AppBody() {
               accessibilityRole="tab"
               accessibilityLabel={label}
               accessibilityState={{ selected: tab === value }}
-              onPress={() => {
-                setTab(value);
-                if (value === "收件箱") {
-                  closeAttention();
-                  if (!offline) void call("inbox.read").then(updateInbox).catch(tell);
-                }
-              }}
+              onPress={() => setTab(value)}
               style={[s.tab, tab === value && { backgroundColor: colors.user }]}
             >
               <Icon
@@ -2973,10 +3021,6 @@ function AppBody() {
               >
                 {label}
               </Text>
-              {value === "收件箱" &&
-                newAttention > 0 && (
-                  <View style={[s.dot, { backgroundColor: colors.green }]} />
-                )}
             </Pressable>
           ))}
         </GlassSurface>
@@ -3114,7 +3158,8 @@ function AppBody() {
           </SafeAreaView>
         </View>
       </Modal>
-      <Modal visible={!!toolPanel&&!writesLocked} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>setToolPanel(undefined)}>
+      <Modal visible={!!toolPanel&&!writesLocked} animationType="slide" presentationStyle="pageSheet"
+        onRequestClose={()=>setToolPanel(undefined)} onDismiss={focusComposerAfterQuote}>
         <SafeAreaView style={[s.safe,{backgroundColor:colors.bg}]}>
           <View style={[s.header,{borderBottomColor:colors.line}]}>
             <Text accessibilityRole="header" style={[s.title,{color:colors.text,flex:1}]}>
@@ -3130,7 +3175,11 @@ function AppBody() {
               if (!offline) void call("inbox.read").then(updateInbox).catch(tell);
             }}/>}
           {toolPanel?.kind==="reference"&&room?.roomId===toolPanel.roomId&&<MobileReferencePicker room={room} rooms={rooms} call={call} button={button} colors={colors}
-            onInsert={reference=>{setText(value=>[value,reference.quote].filter(Boolean).join("\n\n"));setToolPanel(undefined);}}/>}
+            onInsert={reference=>{
+              setText(value=>[value,reference.quote].filter(Boolean).join("\n\n"));
+              focusQuotedDraft.current = { roomId: room.roomId, credentialId: computer?.credentialId };
+              setToolPanel(undefined);
+            }}/>}
           {toolPanel?.kind==="append"&&room?.roomId===toolPanel.roomId&&<MobileWorkInput key={toolPanel.jobId} independent={toolPanel.independent}
             cap={work?.inputCapabilities?.find((item:any)=>item?.jobId===toolPanel.jobId)} button={button} colors={colors}
             onSubmit={async text=>{
@@ -3156,7 +3205,7 @@ function AppBody() {
           })().catch(tell)}/>}
           {toolPanel?.kind==="daily"&&<AssistantDailyPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...toolProps}
             rooms={rooms.filter(value=>value.kind==="group"||value.kind==="direct")}
-            onAttention={()=>{setToolPanel(undefined);setRoom(undefined);setTab("收件箱");}}
+            onAttention={() => { setToolPanel(undefined); showInbox(); }}
             onDraft={(target,draft)=>{
               if(roomRef.current?.roomId!==toolPanel.roomId)return;
               if(target===toolPanel.roomId){
@@ -3188,10 +3237,10 @@ function AppBody() {
       <Modal
         visible={!!preview}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle="fullScreen"
         onRequestClose={diff ? closeDiff : closePreview}
       >
-        <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
+        <SafeAreaView {...previewBackGesture} style={[s.safe, { backgroundColor: colors.bg }]}>
           <View style={[s.header, { borderBottomColor: colors.line }]}>
             <FileText size={19} color={colors.green} />
             <Text
@@ -3417,19 +3466,48 @@ export default function App() {
 const s = StyleSheet.create({
   safe: { flex: 1 },
   pairingProgress: {
+    flexGrow: 1,
+    alignItems: "center",
+    paddingHorizontal: 24,
+    paddingTop: 16,
+    paddingBottom: 12,
+  },
+  pairingDetails: {
     flex: 1,
+    width: "100%",
+    maxWidth: 432,
     alignItems: "center",
     justifyContent: "center",
-    padding: 32,
+    gap: 10,
+    paddingBottom: 24,
   },
   pairingSymbol: {
-    width: 104,
-    height: 104,
-    borderRadius: 34,
+    width: 76,
+    height: 76,
+    borderRadius: 24,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 30,
+    marginBottom: 6,
   },
+  pairingCode: {
+    fontSize: 34,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    letterSpacing: 3,
+    textAlign: "center",
+    marginVertical: 8,
+  },
+  pairingActions: { width: "100%", maxWidth: 432, gap: 4 },
+  pairingConfirm: {
+    minHeight: 56,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  pairingActionText: { fontSize: 17, fontWeight: "600" },
+  pairingCancel: { minHeight: 44, alignItems: "center", justifyContent: "center" },
   scanShade: {
     zIndex: 1,
     elevation: 1,
@@ -3531,14 +3609,6 @@ const s = StyleSheet.create({
     right: -100,
     opacity: 0.4,
   },
-  computerPill: { borderRadius: 24 },
-  computerButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-    paddingHorizontal: 13,
-    minHeight: 42,
-  },
   circleControl: { borderRadius: 24 },
   iconControl: {
     width: 44,
@@ -3546,21 +3616,12 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  assistantCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    padding: 14,
-    borderRadius: 20,
-    marginBottom: 12,
-  },
-  assistantMark: {
-    height: 54,
-    width: 54,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  headerDot: { position: "absolute", top: 5, right: 5, width: 10, height: 10, borderRadius: 5, borderWidth: 1 },
+  createMember: { borderRadius: 16 },
+  assistantRow: { minHeight: 62, paddingHorizontal: 14, paddingVertical: 10 },
+  conversationBody: { flex: 1 },
+  assistantConversation: { width: "100%", maxWidth: 760, alignSelf: "center" },
+  replyProgress: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingVertical: 7 },
   attentionCard: {
     flexDirection: "row",
     alignItems: "center",
