@@ -140,7 +140,12 @@ import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
 import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
 import { mobileRecoveryNotice } from "../src/protocol/work-recovery-view";
-import { acceptPairing } from "../src/protocol/mobile-pairing";
+import {
+  acceptPairing,
+  mobilePairClaimMaterial,
+  mobilePairConfirmation,
+  mobilePairConfirmationCode,
+} from "../src/protocol/mobile-pairing";
 import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-authority";
 import {
   MobileWriteGate,
@@ -148,7 +153,6 @@ import {
   mobileActionDisabled,
   performMobileCall,
 } from "../src/protocol/mobile-write-entry";
-import { mobileB64 } from "../src/protocol/mobile-wire";
 const uid = () => Crypto.randomUUID().replace(/-/g, "");
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const names: Record<string, string> = {
@@ -394,7 +398,7 @@ function AppBody() {
     [torch, setTorch] = useState(false),
     [pairingName, setPairingName] = useState("电脑"),
     [pairingPhase, setPairingPhase] = useState("connecting"),
-    [pairFingerprint, setPairFingerprint] = useState(""),
+    [pairCode, setPairCode] = useState(""),
     [authorityLock, setAuthorityLock] = useState(false),
     [manualPair, setManualPair] = useState(false),
     [attachmentMenu, setAttachmentMenu] = useState(false),
@@ -505,7 +509,6 @@ function AppBody() {
     pairingActive = useRef(false),
     pairConfirmed = useRef(false),
     heldPair = useRef<any>(null),
-    localFingerprint = useRef(""),
     computerRef = useRef<any>(undefined),
     writeBarrier = useRef(new ResponseBarrier()),
     writeGate = useRef(new MobileWriteGate()),
@@ -1217,7 +1220,7 @@ function AppBody() {
     setTab("我");
     setManualPair(false);
     setPairingPhase("connecting");
-    setPairFingerprint("");
+    setPairCode("");
     const attempt = ++pairGeneration.current;
     setPairing(true);
     setScan(false);
@@ -1234,37 +1237,42 @@ function AppBody() {
           : pairingComputer(invite, await deviceIdentity());
       if (attempt !== pairGeneration.current) return;
       pairingCandidate.current = candidate;
-      const identity = await deviceIdentity();
-      localFingerprint.current = (
+      const fingerprint = (
         await Crypto.digestStringAsync(
           Crypto.CryptoDigestAlgorithm.SHA256,
-          mobileB64(identity.publicKey),
+          candidate.key.publicKey,
         )
       ).slice(0, 12);
-      setPairFingerprint(localFingerprint.current);
+      const shortCode = invite.confirmation === mobilePairConfirmation
+        ? mobilePairConfirmationCode(await Crypto.digestStringAsync(
+          Crypto.CryptoDigestAlgorithm.SHA256,
+          mobilePairClaimMaterial(invite.inviteId, candidate.key.publicKey),
+        ))
+        : undefined;
+      if (attempt !== pairGeneration.current) return;
       setPairingName(invite.computerName);
       transport = new MobileConnection(candidate);
       pairingConnection.current = transport;
       await transport.connect();
-      setPairingPhase("confirming");
-      setStatus("请核对指纹并在两端确认");
       let finished = false;
+      let commitTask: Promise<boolean> | undefined;
       const commit = async (v: any) => {
         if (finished) return true;
+        if (commitTask) return commitTask;
         const connection = transport;
         if (!connection) throw Error("配对连接已断开");
         const decision = acceptPairing({
           confirmed: pairConfirmed.current,
           paired: v.paired,
-          localFingerprint: localFingerprint.current,
+          localFingerprint: fingerprint,
           remoteFingerprint: v.fingerprint,
           deviceId: v.deviceId,
           secret: v.secret,
           epoch: v.epoch,
         });
         if (!decision.persist) {
-          if (v.paired && v.fingerprint && v.fingerprint !== localFingerprint.current)
-            throw Error("指纹与这部手机不一致");
+          if (v.paired && v.fingerprint && v.fingerprint !== fingerprint)
+            throw Error("配对请求与这部设备不一致");
           return false;
         }
         const saved = {
@@ -1275,28 +1283,39 @@ function AppBody() {
           appliedRevokeSeq: 0,
           authorityLocked: false,
         };
-        await connection.call("pair", { action: "finish" });
-        await saveComputer(saved);
-        finished = true;
-        if (attempt !== pairGeneration.current) return true;
-        pairingCandidate.current = undefined;
-        heldPair.current = null;
-        setSaved(await computers());
-        setComputer(saved);
-        setPairLink("");
-        setTab("会话");
-        return true;
+        commitTask = (async () => {
+          await connection.call("pair", { action: "finish" });
+          await saveComputer(saved);
+          finished = true;
+          if (attempt !== pairGeneration.current) return true;
+          pairingCandidate.current = undefined;
+          heldPair.current = null;
+          setSaved(await computers());
+          setComputer(saved);
+          setPairLink("");
+          setTab("会话");
+          return true;
+        })().finally(() => { commitTask = undefined; });
+        return commitTask;
       };
       commitPair.current = commit;
+      let claimReceived = false;
       while (
         attempt === pairGeneration.current &&
         Date.now() < invite.expiresAt
       ) {
         if (finished) return;
         const v = await transport.call("pair", {
-          name: Platform.OS === "ios" ? "我的 iPhone" : "我的 Android",
+          name: Platform.OS === "ios" ? (Platform.isPad ? "我的 iPad" : "我的 iPhone") : "我的 Android",
+          ...(shortCode ? { confirmation: mobilePairConfirmation } : {}),
         });
         if (attempt !== pairGeneration.current) return;
+        if (!claimReceived) {
+          claimReceived = true;
+          setPairCode(v.confirmation === mobilePairConfirmation && shortCode ? shortCode : fingerprint);
+          setPairingPhase("confirming");
+          setStatus("请核对配对码");
+        }
         if (v.paired) {
           heldPair.current = v;
           if (pairConfirmed.current && (await commit(v))) return;
@@ -2734,7 +2753,8 @@ function AppBody() {
               },
             ]}
           >
-            {pairingPhase === "confirming" ? "请在两端确认同一指纹" : "正在连接电脑"}
+            {pairingPhase === "connecting" ? "正在连接电脑" :
+              pairingPhase === "waiting" ? "等待电脑确认" : "核对配对码"}
           </Text>
           <Text
             style={{ color: colors.text, fontSize: 17, textAlign: "center" }}
@@ -2752,23 +2772,24 @@ function AppBody() {
               },
             ]}
           >
-            {pairingPhase === "confirming"
-              ? "电脑上的指纹必须与这里一致。确认后才会保存连接。"
-              : "请保持电脑唤醒，稍候即可。"}
+            {pairingPhase === "connecting"
+              ? "请保持电脑唤醒，稍候即可。"
+              : "请在电脑上核对这里显示的配对码，两边都确认后即可连接。"}
           </Text>
-          {pairFingerprint ? (
+          {pairCode ? (
             <Text
               selectable
-              style={{ color: colors.text, fontSize: 20, letterSpacing: 1, textAlign: "center" }}
+              style={{ color: colors.text, fontSize: 32, fontVariant: ["tabular-nums"], letterSpacing: 3, marginBottom: 18, textAlign: "center" }}
             >
-              {pairFingerprint}
+              {pairCode}
             </Text>
           ) : null}
           {pairingPhase === "confirming" &&
-            button("确认这部手机", () => {
+            button("配对码一致，确认连接", () => {
               pairConfirmed.current = true;
               const held = heldPair.current;
               if (held) void commitPair.current(held).catch((e) => tell(e));
+              else setPairingPhase("waiting");
             })}
           {button("取消连接", () => {
             cancelPair();

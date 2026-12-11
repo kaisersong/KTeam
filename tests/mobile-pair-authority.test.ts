@@ -7,7 +7,7 @@ import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
 import { MobileGateway } from "../src/mobile/gateway.js";
 import { mobileB64, newMobileKeypair } from "../src/protocol/mobile-wire.js";
-import { acceptPairing } from "../src/protocol/mobile-pairing.js";
+import { acceptPairing, mobilePairConfirmation } from "../src/protocol/mobile-pairing.js";
 import { applyPhoneAuthority, ResponseBarrier } from "../src/protocol/mobile-authority.js";
 import { mobileClient } from "./helpers/mobile-client.js";
 
@@ -128,7 +128,7 @@ test("desktop confirmation, expiry, replay, race scan and host identity do not p
   try {
     await gateway.start();
     const url = "ws://127.0.0.1:" + gateway.port + "/mobile/connect";
-    const invite = devices.invite(gateway.port);
+    const invite = devices.invite(gateway.port, mobilePairConfirmation);
     const changed = await assert.rejects(
       mobileClient(url, { ...invite.payload, credentialId: invite.payload.inviteId, publicKey: mobileB64(newMobileKeypair().publicKey) }),
       /mobile_host_key_changed|mobile_connection_closed/,
@@ -150,7 +150,9 @@ test("desktop confirmation, expiry, replay, race scan and host identity do not p
     clients.push(second);
     const pending = await first.call("pair", { name: "第一部手机" });
     assert.equal(pending.pending, true);
+    assert.equal(pending.confirmation, undefined);
     assert.equal(pending.fingerprint, mobilePairFingerprint(mobileB64(first.key.publicKey)));
+    assert.equal(devices.view().requests[0]?.verificationCode, pending.fingerprint);
     assert.equal(Object.hasOwn(devices.view().requests[0], "fingerprint"), false);
     assert.equal(Object.hasOwn(devices.view().requests[0], "peerKey"), false);
     assert.equal(devices.view().devices.length, 0, "an unconfirmed claim must not create a device");
@@ -187,7 +189,7 @@ test("desktop confirmation, expiry, replay, race scan and host identity do not p
     devices.configure({
       action: "approve",
       id: invite.payload.inviteId,
-      fingerprint: mobilePairFingerprint(mobileB64(first.key.publicKey)),
+      claimId: devices.view().requests[0].claimId,
     });
     const paired = await first.call("pair", { name: "第一部手机" });
     assert.equal(paired.fingerprint, pending.fingerprint);
