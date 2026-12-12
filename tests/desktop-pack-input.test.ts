@@ -78,10 +78,12 @@ test('staging preserves the macOS packaging hook and its Swift source',()=>{
   try{
     mkdirSync(join(dir,'scripts'));
     mkdirSync(join(dir,'desktop','mac-personal'),{recursive:true});
-    for(const rel of ['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift','scripts/another-script.mjs'])
+    mkdirSync(join(dir,'desktop','point-ask'),{recursive:true});
+    const files=['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift','desktop/point-ask/main.swift','desktop/point-ask/Selection.swift','desktop/point-ask/Chat.swift'];
+    for(const rel of [...files,'scripts/another-script.mjs'])
       writeFileSync(join(dir,rel),rel);
     pack.stagePackTree(dir,stage);
-    for(const rel of ['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift'])
+    for(const rel of files)
       assert.equal(readFileSync(join(stage,rel),'utf8'),rel);
     assert.equal(existsSync(join(stage,'scripts','another-script.mjs')),false);
   }finally{remove(dir);remove(stage);}
