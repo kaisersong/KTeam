@@ -14,7 +14,7 @@ import {EnterpriseConnectorSettings} from './enterprise-connectors';
 import {NotificationSettings} from './notification-settings';
 import {settingsAutosave} from './autosave-api';
 import React,{useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Check,ChevronDown,Cpu,FolderOpen,Info,LoaderCircle,Palette,RefreshCw,Search,Server,Settings,Shield,SlidersHorizontal,Smartphone,Users} from 'lucide-react';
+import {ArrowLeft,ArrowRight,Check,ChevronDown,Cpu,FolderOpen,Info,Link,LoaderCircle,Palette,RefreshCw,Search,Server,Settings,Shield,SlidersHorizontal,Smartphone,Users} from 'lucide-react';
 import {api,explain,type Bot} from './api';
 import type {AppPreferences} from '../../../src/service/app-preferences';
 import {ensureBuiltinAgent,ensureLocalAgent} from './local-agents';
@@ -24,8 +24,10 @@ import {MemorySettings,MailSettings} from './integration-settings';
 import {ProfileSettings} from './profile-settings';
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import {UpdateCheckSettings} from './update-check';
+import {AgentConnect} from './flows';
+import {LINGEE_SESSION_AGENT} from '../../../src/session-agent-sources';
 
-function useResource<T=any>(method:'spaceSettings'|'appPreferences'|'status'|'modelSettings'|'appResources'|'localAgents'|'assistantState'){
+function useResource<T=any>(method:'spaceSettings'|'appPreferences'|'status'|'modelSettings'|'appResources'|'localAgents'|'assistantState'|'agentConnections'){
  const [data,setData]=useState<T>(),[error,setError]=useState(''),[loading,setLoading]=useState(true),[generation,setGeneration]=useState(0);
  useEffect(()=>{let current=true;setLoading(true);setError('');void api[method]().then(value=>{if(current)setData(value);}).catch(e=>{if(current)setError(explain(e));}).finally(()=>{if(current)setLoading(false);});return()=>{current=false;};},[method,generation]);
  return {data,setData,error,loading,reload:()=>setGeneration(n=>n+1)};
@@ -36,7 +38,7 @@ function Section({title,description,children}:{title:string;description?:string;
 const sections=[['general','通用设置',SlidersHorizontal],['permissions','授权管理',Shield],['mobile','手机连接',Smartphone],['shared-groups','跨机器共享群',Users],['models','模型设置',Cpu],['decision','决策与主动性',Settings],['connectors','连接器',Users],['tools','工具管理',Search],['memory','记忆',Info],['voice','语音',SlidersHorizontal],['appearance','外观设置',Palette],['data','数据与关于',Info]] as const;
 type Page=typeof sections[number][0];
 
-export function SettingsWorkspace({initialPage='general',initialConnector,needsAssistant,preferences,onPreferences,onModelsSaved,onClose,onCreate,onBot,bots}:{initialPage?:Page;initialConnector?:'enterprise'|'mail';needsAssistant?:boolean;onModelsSaved?:()=>Promise<void>;preferences?:AppPreferences;onPreferences:(value:AppPreferences)=>void;onClose:()=>void;onCreate:()=>void;onBot:(bot:Bot)=>void;bots:Bot[]}){
+export function SettingsWorkspace({initialPage='general',initialConnector,needsAssistant,preferences,onPreferences,onModelsSaved,onClose,onCreate,onBot,onOpenConversation,bots}:{initialPage?:Page;initialConnector?:'enterprise'|'mail';needsAssistant?:boolean;onModelsSaved?:()=>Promise<void>;preferences?:AppPreferences;onPreferences:(value:AppPreferences)=>void;onClose:()=>void;onCreate:()=>void;onBot:(bot:Bot)=>void;onOpenConversation:(roomId:string)=>Promise<void>;bots:Bot[]}){
  const [page,setPage]=useState<Page>(initialPage);
  const [toolsTab,setToolsTab]=useState<ToolsTab>('web');
  useEffect(()=>setPage(initialPage),[initialPage]);
@@ -47,7 +49,7 @@ export function SettingsWorkspace({initialPage='general',initialConnector,needsA
  {page==='shared-groups'&&<SharedGroupsSettings/>}
  {page==='models'&&<ModelsPanel needsAssistant={needsAssistant} onSaved={onModelsSaved} onFinished={onClose}/>}
  {page==='decision'&&<DecisionPanel/>}
- {page==='connectors'&&<ConnectorSettings initialConnector={initialConnector} bots={bots.filter(bot=>bot.directoryMember)} onBot={onBot} onCreate={onCreate}/>}
+ {page==='connectors'&&<ConnectorSettings initialConnector={initialConnector} bots={bots.filter(bot=>bot.directoryMember)} onBot={onBot} onCreate={onCreate} onOpenConversation={onOpenConversation}/>}
  {page==='tools'&&<ToolsSettings tab={toolsTab} onTabChange={setToolsTab} skills={<SkillSettings preferences={preferences} onSaved={onPreferences}/>}/>}
  {page==='memory'&&<MemorySettings/>}{page==='voice'&&<VoiceSettings/>}
  {page==='appearance'&&<PreferencesPanel kind="appearance" preferences={preferences} onSaved={onPreferences}/>}
@@ -56,7 +58,7 @@ export function SettingsWorkspace({initialPage='general',initialConnector,needsA
  </div></div>;
 }
 
-function ConnectorSettings({initialConnector,bots,onBot,onCreate}:{initialConnector?:'enterprise'|'mail';bots:Bot[];onBot:(bot:Bot)=>void;onCreate:()=>void}){
+function ConnectorSettings({initialConnector,bots,onBot,onCreate,onOpenConversation}:{initialConnector?:'enterprise'|'mail';bots:Bot[];onBot:(bot:Bot)=>void;onCreate:()=>void;onOpenConversation:(roomId:string)=>Promise<void>}){
  const [tab,setTab]=useState<'apps'|'agents'>('apps');
  const enterprise=useRef<HTMLDivElement>(null),mail=useRef<HTMLDivElement>(null);
  useEffect(()=>{
@@ -68,8 +70,27 @@ function ConnectorSettings({initialConnector,bots,onBot,onCreate}:{initialConnec
   ]}/></Section>
   {tab==='agents'
    ?<div role="tabpanel" aria-label="本机 Agent"><AgentsPanel bots={bots} onBot={onBot} onCreate={onCreate}/></div>
-   :<div role="tabpanel" aria-label="应用连接器"><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><GitHubConnectorSettings bots={bots}/><ObsidianConnectorSettings bots={bots}/><MacPersonalSettings/><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
+   :<div role="tabpanel" aria-label="应用连接器"><LingeeConnectorSettings onOpenConversation={onOpenConversation}/><div ref={mail} tabIndex={-1}><MailConnectorSettings/><TelegramConnectorSettings/><MailSettings/></div><GitHubConnectorSettings bots={bots}/><ObsidianConnectorSettings bots={bots}/><MacPersonalSettings/><div ref={enterprise} tabIndex={-1}><EnterpriseConnectorSettings/></div></div>}
  </>;
+}
+
+function LingeeConnectorSettings({onOpenConversation}:{onOpenConversation:(roomId:string)=>Promise<void>}){
+ const resource=useResource<Awaited<ReturnType<typeof api.agentConnections>>>('agentConnections');
+ const [dialog,setDialog]=useState<{id?:string}>();
+ const connections=resource.data?.connections.filter(connection=>connection.driver===LINGEE_SESSION_AGENT&&
+  ['issued','candidate','confirming','connected'].includes(connection.status))??[];
+ return <Section title="Lingee CLI（灵基）" description="在本机终端运行 KTeam 生成的接入命令，核对确认码后连接灵基会话。">
+  {resource.loading?<Loading/>:resource.error?<Failure error={resource.error} retry={resource.reload}/>:connections.map(connection=>{
+   const connected=connection.status==='connected';
+   const action=connected?'查看接收方式':'继续接入';
+   return <div className="settings-row" key={connection.id}>
+    <div><strong>{connection.name}</strong><small className="settings-description">{connected?'已接入':connection.status==='issued'?'等待在终端运行命令':'等待确认接入'}</small></div>
+    <button className="secondary" aria-label={action+' '+connection.name} onClick={()=>setDialog({id:connection.id})}>{action}</button>
+   </div>;
+  })}
+  <button className="secondary" onClick={()=>setDialog({})}><Link size={15}/>连接 Lingee CLI</button>
+  {dialog&&<AgentConnect fixedDriver={LINGEE_SESSION_AGENT} initial={dialog.id} onClose={()=>{setDialog(undefined);resource.reload();}} onDone={onOpenConversation}/>}
+ </Section>;
 }
 
 function PreferencesPanel({kind,preferences,onSaved}:{kind:'general'|'appearance';preferences?:AppPreferences;onSaved:(value:AppPreferences)=>void}){

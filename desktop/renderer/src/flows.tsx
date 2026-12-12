@@ -13,9 +13,9 @@ import{LocalAgentSelect,BUILTIN,localDriver,ensureLocalAgent,ensureBuiltinAgent}
 import type {LocalDiscoveryCatalog} from '../../../src/service/local-discovery.js';
 import {LINGEE_SESSION_AGENT,SESSION_AGENT_SOURCES,isSessionAgentSource,sessionAgentLabel} from '../../../src/session-agent-sources';
 
-export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:string;bot?:Bot;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onSave?:(id:string)=>Promise<void>}){
- const [name,setName]=useState(bot?.name.replace(/ · KTeam .+$/,'')??''),[invite,setInvite]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
- const [driver,setDriver]=useState(bot?.connection?.driver&&isSessionAgentSource(bot.connection.driver)?bot.connection.driver:'workbuddy');
+export function AgentConnect({initial,initialName='',bot,fixedDriver,onClose,onDone,onSave}:{initial?:string;initialName?:string;bot?:Bot;fixedDriver?:typeof LINGEE_SESSION_AGENT;onClose:()=>void;onDone:(roomId:string)=>Promise<void>;onSave?:(id:string)=>Promise<void>}){
+ const [name,setName]=useState(bot?.name.replace(/ · KTeam .+$/,'')??initialName),[invite,setInvite]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+ const [driver,setDriver]=useState(fixedDriver??(bot?.connection?.driver&&isSessionAgentSource(bot.connection.driver)?bot.connection.driver:'workbuddy'));
  const [loadingInitial,setLoadingInitial]=useState(!!initial);
  const request=useRef(crypto.randomUUID());
  useEffect(()=>{
@@ -23,11 +23,11 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
   let live=true;
   void api.agentInvitation(initial).then(v=>{
    if(!live)return;
-   if(!isSessionAgentSource(v.connection?.driver))throw Error('native_known_requires_direct');
+   if(!isSessionAgentSource(v.connection?.driver)||fixedDriver&&v.connection.driver!==fixedDriver)throw Error('native_known_requires_direct');
    setDriver(v.connection.driver);setName(v.connection.name);setInvite(v);
   }).catch(e=>{if(live)setError(explain(e));}).finally(()=>{if(live)setLoadingInitial(false);});
   return()=>{live=false;};
- },[initial]);
+ },[fixedDriver,initial]);
  useEffect(()=>{const id=invite?.connection?.id;if(!id)return;let live=true;const poll=()=>{if(document.visibilityState==='visible')void api.agentInvitation(id).then(v=>{if(live)setInvite((current:any)=>current?.connection?.id===v.connection.id&&current.connection.revision<=v.connection.revision?v:current);}).catch(e=>{if(live)setError(explain(e));});};const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[invite?.connection?.id]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();}catch(e){setError(explain(e));}finally{setBusy(false);}};
  const connection=invite?.connection;
@@ -38,7 +38,7 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    await navigator.clipboard.writeText(invite.instruction);setCopied(true);
   })}>{copied?<Check size={16}/>:<Copy size={16}/>} {copied?'已复制':label}</button>
  </>;
- return <Modal title={initial?'外部 Agent 连接':bot?'更换外部 Agent 会话':'接入外部 Agent'} onClose={onClose}>
+ return <Modal title={fixedDriver?'连接 Lingee CLI':initial?'外部 Agent 连接':bot?'更换外部 Agent 会话':'接入外部 Agent'} onClose={onClose}>
   {error&&<p className="flow-error" role="alert">{error}</p>}
   {!invite?(loadingInitial?<p role="status">正在读取连接…</p>:<form onSubmit={e=>{
    e.preventDefault();void run(async()=>{
@@ -47,9 +47,9 @@ export function AgentConnect({initial,bot,onClose,onDone,onSave}:{initial?:strin
    });
   }}>
    <label>Bot 名字<input autoFocus value={name} disabled={!!bot} maxLength={60} placeholder="例如 产品经理" onChange={e=>setName(e.target.value)}/></label>
-   <label>使用哪个 Agent<select value={driver} disabled={busy} onChange={e=>setDriver(e.target.value)}>
+   {!fixedDriver&&<label>使用哪个 Agent<select value={driver} disabled={busy} onChange={e=>setDriver(e.target.value)}>
     {SESSION_AGENT_SOURCES.map(({id,label})=><option key={id} value={id}>{label}</option>)}
-   </select></label>
+   </select></label>}
    <p className="form-note">{driver===LINGEE_SESSION_AGENT
     ?'安装灵基 CLI 后运行 lingee-cli login，再在要使用的本机工作目录运行接入命令。'
     :'请把接入指令发送到能在本机执行命令的 Agent 会话。接入后，原会话运行时可收发消息。'}</p>
