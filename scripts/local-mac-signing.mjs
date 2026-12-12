@@ -2,6 +2,10 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 
+// Bundle resource seals protect these files. Signing each separately requests
+// hundreds of additional timestamps and can restart the entire signing job.
+export const sealedResources = '[.](pak|bcmap|png|webp|gif|ttf|pfb|icc|ico|icns)$';
+
 export function signingTeam(app) {
   const result = spawnSync('/usr/bin/codesign', ['-dvv', app], {encoding:'utf8'});
   if (result.status !== 0) throw Error('local_mac_signature_unreadable');

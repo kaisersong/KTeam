@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-const {selectLocalIdentity, verifyLocalTeam} = await import(new URL('../../scripts/local-mac-signing.mjs', import.meta.url).href);
+const {sealedResources, selectLocalIdentity, verifyLocalTeam} = await import(new URL('../../scripts/local-mac-signing.mjs', import.meta.url).href);
 const first = 'A'.repeat(40), second = 'B'.repeat(40);
 const team = 'EXAMPLE123', other = 'EXAMPLE456';
 const primary = '  1) ' + first + ' "Developer ID Application: Example (' + team + ')"';
@@ -28,3 +28,10 @@ test('macOS parses the inline requirement and rejects a signed executable with a
     // codesign returns 3 specifically for a failed requirement, 1 for invalid syntax.
     assert.throws(() => verifyLocalTeam('/usr/bin/true', team), {status:3});
   });
+
+test('only static resources can rely on the bundle seal instead of an individual signature', () => {
+  const resource = new RegExp(sealedResources);
+  for (const file of ['en.lproj/locale.pak', 'map.bcmap', 'cover.webp', 'icon.png']) assert.match(file, resource);
+  for (const file of ['KTeamPoint', 'KTeam Mac Connector.app', 'addon.node', 'Python', 'lib.dylib',
+    'native.so', 'app.asar', 'image.png/worker', 'test.pak.exe']) assert.doesNotMatch(file, resource);
+});
