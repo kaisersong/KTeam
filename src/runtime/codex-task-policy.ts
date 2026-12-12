@@ -27,13 +27,17 @@ export function codexPolicy(cwd: string, writeRoot?: string) {
  ];
 }
 
-export function codexConnection(env: NodeJS.ProcessEnv) {
+interface CodexOverrides {model:string|null;effort:string|null}
+
+export function codexConnection(env: NodeJS.ProcessEnv, settings?: CodexOverrides) {
  const file = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
  let config: any = {};
  try { config = parse(readFileSync(file, 'utf8')); }
  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new KTeamError('native_codex_config_unavailable', 409); }
  const args: string[] = [];
- for (const key of ['model','cli_auth_credentials_store']) {
+ config.model = settings?.model ?? config.model;
+ config.model_reasoning_effort = settings?.effort ?? config.model_reasoning_effort;
+ for (const key of ['model','model_reasoning_effort','cli_auth_credentials_store']) {
   if (typeof config[key] === 'string') args.push(...override(key, literal(config[key])));
  }
  const provider = config.model_provider;
@@ -58,9 +62,9 @@ export function codexConnection(env: NodeJS.ProcessEnv) {
  return args;
 }
 
-export function codexTaskArgs(cwd: string, prompt: string, env: NodeJS.ProcessEnv, writeRoot?: string) {
+export function codexTaskArgs(cwd: string, prompt: string, env: NodeJS.ProcessEnv, writeRoot?: string, settings?: CodexOverrides) {
  if (writeRoot && process.platform !== 'darwin') throw new KTeamError('native_codex_write_sandbox_unavailable',409);
- return ['exec','--strict-config','--ignore-user-config','--ignore-rules','--ephemeral','--json','--skip-git-repo-check',...codexConnection(env),...codexPolicy(cwd,writeRoot),'--',prompt];
+ return ['exec','--strict-config','--ignore-user-config','--ignore-rules','--ephemeral','--json','--skip-git-repo-check',...codexConnection(env,settings),...codexPolicy(cwd,writeRoot),'--',prompt];
 }
 
 const filesystemDenial = /\b(?:operation not permitted|permission denied|read-only file system)\b/i;
