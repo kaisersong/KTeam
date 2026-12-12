@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {extractFile} from '@electron/asar';
 import {sourceGitIdentity} from './build-identity.mjs';
+import {signingTeam} from './local-mac-signing.mjs';
 import {verifiedPlatform} from './release-platform.mjs';
 import {verifyWindowsRelease} from './windows-release.mjs';
 
@@ -27,7 +28,7 @@ if(key==='darwin-arm64'){
  const stem=`KTeam-${pkg.version}-mac-arm64`;
  const archive=`${stem}.zip`,metadata=`${stem}-build.json`;
  execFileSync('/usr/bin/ditto',['-c','-k','--sequesterRsrc','--keepParent',app,`release/${archive}`]);
- writeFileSync(`release/${metadata}`,JSON.stringify({...info,tag,platform:'darwin',arch:'arm64',signing:'ad-hoc',notarized:false},null,2)+'\n');
+ writeFileSync(`release/${metadata}`,JSON.stringify({...info,tag,platform:'darwin',arch:'arm64',signing:signingTeam(app)?'developer-id':'ad-hoc',notarized:false},null,2)+'\n');
  artifacts=[archive,metadata];
 }else{
  const output=verifyWindowsRelease('release',arch,pkg.version);
