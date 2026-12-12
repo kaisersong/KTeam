@@ -1,3 +1,4 @@
+import {installPointAsk} from './point-ask.js';
 import {TelegramConnector,TelegramStore} from '../src/service/telegram/telegram-connector.js';
 import {confirmTelegramSend} from './telegram-approval.js';
 import {desktopGitHubConnector,startGitHubMemberBridge} from './github-connector.js';
@@ -154,7 +155,11 @@ if(locked){
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
    try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}
   });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'KTeam',submenu:[{label:'关于 KTeam',role:'about'},{label:'检查更新…',click:()=>void checkForUpdatesFromMenu()},{type:'separator'},{label:'隐藏 KTeam',role:'hide'},{type:'separator'},{label:'退出 KTeam（后台继续工作）',accelerator:'Command+Q',click:()=>app.quit()}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'}]}]));
+  const pointMenu=installPointAsk(api,roomId=>{
+   if(roomId)pendingNotificationNavigation={roomId};
+   void show().then(()=>{if(roomId)window?.webContents.send('kteam:notification-open');});
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'KTeam',submenu:[...pointMenu,{label:'关于 KTeam',role:'about'},{label:'检查更新…',click:()=>void checkForUpdatesFromMenu()},{type:'separator'},{label:'隐藏 KTeam',role:'hide'},{type:'separator'},{label:'退出 KTeam（后台继续工作）',accelerator:'Command+Q',click:()=>app.quit()}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'}]}]));
   await show();
   telegram.start();
   await notificationActivations.connect(id=>notificationDelivery!.activate(id));
