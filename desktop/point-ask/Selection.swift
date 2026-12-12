@@ -62,7 +62,7 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
     var origin = CGPoint.zero, size = CGSize.zero
     guard AXValueGetValue(p as! AXValue,.cgPoint,&origin), AXValueGetValue(s as! AXValue,.cgSize,&size),
           size.width >= 3, size.height >= 3 else { return nil }
-    let frame = CGRect(origin: origin, size: size)
+    var frame = CGRect(origin: origin, size: size)
     guard frame.contains(point) else { return nil }
     if attribute(element,kAXSubroleAttribute) as? String == "AXSecureTextField" {
         return Target(frame: frame, app: app, quote: "", secure: true)
@@ -71,6 +71,18 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
     if ["AXTextField","AXTextArea","AXComboBox"].contains(role) {
         // Do not take an entire editor, including text outside the viewport.
         text = attribute(element,kAXSelectedTextAttribute) as? String ?? ""
+        if !text.isEmpty, let range = attribute(element,kAXSelectedTextRangeAttribute) {
+            var raw: CFTypeRef?
+            var selected = CGRect.zero
+            if AXUIElementCopyParameterizedAttributeValue(element,kAXBoundsForRangeParameterizedAttribute as CFString,range,&raw) == .success,
+               let raw, CFGetTypeID(raw) == AXValueGetTypeID(), AXValueGetValue(raw as! AXValue,.cgRect,&selected),
+               selected.width > 0, selected.height > 0 {
+                // Anchor to the selection, not the entire document. Pointing
+                // elsewhere in the editor must not silently quote old text.
+                guard selected.contains(point) else { return nil }
+                frame = selected.intersection(frame)
+            }
+        }
     } else if ["AXStaticText","AXLink","AXButton","AXCell","AXHeading","AXMenuItem"].contains(role) {
         text = (attribute(element,kAXValueAttribute) as? String) ?? (attribute(element,kAXTitleAttribute) as? String) ?? ""
     }
@@ -86,6 +98,7 @@ final class Picker: NSView {
     private var last: CGPoint?
     private var timer: Timer?
     private var probing = false
+    private var showDragHint = false
     private let trusted = AXIsProcessTrusted()
     private let windows: [(CGRect,pid_t,String)] = {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
@@ -109,6 +122,7 @@ final class Picker: NSView {
         let mouse = NSEvent.mouseLocation
         guard mouse != last else { return }
         last = mouse
+        if showDragHint { showDragHint = false; needsDisplay = true }
         let point = flipped(CGRect(origin: mouse, size: .zero)).origin
         if target?.frame.contains(point) != true { target = nil; needsDisplay = true }
         guard let (_,pid,app) = windows.first(where: { $0.0.contains(point) }) else { return }
@@ -151,6 +165,7 @@ final class Picker: NSView {
         }
         let hint: String
         if let drag { hint = "\(Int(drag.width)) × \(Int(drag.height))    松开选取    ·    Esc 取消" }
+        else if showDragHint { hint = "拖动鼠标框选需要的内容    ·    空格直接问    ·    Esc 退出" }
         else if let target {
             hint = target.secure ? "密码输入框不可选取    ·    Esc 退出" :
                 target.app + (target.quote.isEmpty ? "    点击截取此区域" : "    点击引用文字") + "    ·    拖动框选    ·    Esc 退出"
@@ -176,8 +191,8 @@ final class Picker: NSView {
     override func mouseUp(with event:NSEvent) {
         defer { origin = nil; drag = nil; needsDisplay = true }
         guard let window, let rect = outline, rect.width >= 3, rect.height >= 3,
-              drag != nil || rect.contains(event.locationInWindow) else { NSSound.beep(); return }
-        if target?.secure == true { NSSound.beep(); return }
+              drag != nil || rect.contains(event.locationInWindow) else { showDragHint = true; return }
+        if target?.secure == true { return }
         let area = window.convertToScreen(rect)
         if drag == nil,let target,!target.quote.isEmpty {
             finish(Selection(app:target.app,quote:target.quote),area);return
