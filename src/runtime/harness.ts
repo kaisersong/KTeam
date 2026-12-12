@@ -1,3 +1,4 @@
+import {workspaceJsonQuery} from '../service/workspace-json-query.js';
 import {computerInventoryQuery,computerWindowApplication,computerScreenshotDestination,computerUseInputSchema,computerUseTool,computerWindowTarget} from '../service/tool-approval-policy.js';
 import {matchApprovalRule,mightAskForTool} from '../service/approval-settings.js';
 import {saveComputerScreenshot} from './computer-screenshot-export.js';
@@ -86,6 +87,10 @@ export async function createHarness(input:HarnessContext){
  };
  const creationAdmissions=new Map<string,{target:ManagedFileCreation;content:string}>();
  const diagnosticAdmissions=new Map<string,{plan:NonNullable<TerminalAnalysis['diagnostic']>;command:string}>();
+ const jsonAdmissions=new Set<string>();
+ const jsonQueryFor=(command:string,base:string)=>workspaceJsonQuery(command,base,workspaceAccess,input.scope?.root,path=>
+  !integrations.tools.disabled.includes('read')&&toolPolicy.permits('read',{file_path:path},base)&&toolPolicy.sandbox.checkPath(path).allowed&&
+  !sensitiveFileInvocation(core,'read',{file_path:path},base)&&!asks('read',{file_path:path},base));
  const observationAdmissions=new Set<string>();
  const cleanupAdmissions=new Map<string,{paths:string[];force:boolean;versions:string}>();
  const publicReads=new Map<string,{expires:number;result:Promise<{code:number|null;stdout:string;stderr:string}>}>();
@@ -254,6 +259,12 @@ export async function createHarness(input:HarnessContext){
      return input.enterpriseAccountReads&&!input.unattended&&enterpriseApprovalTargets(command)
       ?'prompt':defer(name,normalized,this.base);
     if(terminalEnterpriseReadRequest(command))return defer(name,normalized,this.base);
+    const jsonQuery=!query&&terminal.kind==='other'&&inspectableTerminalRisk(core,command)&&jsonQueryFor(command,effective);
+    if(jsonQuery){
+     if(await super.check('read',{file_path:jsonQuery.path})==='deny')return 'deny';
+     jsonAdmissions.add(diagnosticKey(command,effective));
+     return 'allow';
+    }
     const observationQuery=!query?localTerminalObservation(command):undefined;
     const observation=observationQuery&&inspectableTerminalRisk(core,command)&&!rawTerminalRequiresConfirmation(core,command,terminal)?observationFor(command,effective,observationQuery):undefined;
     if(observation&&observationQuery){
@@ -426,13 +437,16 @@ export async function createHarness(input:HarnessContext){
     context?.runtimeFactSink?.emit(fact);}}};if((toolPolicy.restricted||input.transientReadOnly)&&['glob','grep'].includes(name))bound=core.withSandboxSearchScope(bound,core.createSandboxEnforcer(toolPolicy.sandbox));if(name==='bash')bound={...bound,compoundPhase:{...context?.compoundPhase,executeIsolatedCommand:async(command:any,assertPermission:()=>void)=>{await guard();assertPermission();let owned:any,result;try{const find=datedFindQuery(command.command),effective=harnessWorkspace(command.workdir),key=diagnosticKey(command.command,effective);
     const automatic=diagnosticAdmissions.get(key),observed=observationAdmissions.has(key),cleanup=cleanupAdmissions.get(key);
     if(automatic&&(await diagnosticsFor(automatic.plan,effective))?.command!==automatic.command)throw new KTeamError('tool_directory_changed',409);
-    const observation=observed?observationFor(command.command,effective):undefined;
-    const shell=automatic?automatic.command:observed?undefined:(find?prepareFind(find,effective)?.command:await prepareReadOnlyShellExecution(command.command,input.approvedProbeUrls??[]));
+    const jsonAdmitted=jsonAdmissions.has(key);
+    const jsonRead=jsonAdmitted?jsonQueryFor(command.command,effective):undefined;
+    if(jsonAdmitted&&!jsonRead)throw new KTeamError('tool_directory_changed',409);
+    const observation=jsonRead??(observed?observationFor(command.command,effective):undefined);
+    const shell=automatic?automatic.command:observation||observed?undefined:(find?prepareFind(find,effective)?.command:await prepareReadOnlyShellExecution(command.command,input.approvedProbeUrls??[]));
     await guard();assertPermission();
     if(!observation&&(!shell||!automatic&&!listingsAllowed(command.command,effective)))throw new KTeamError('tool_directory_changed',409);
     const invocation=cleanup?{command:'/bin/rm',args:['-r',process.platform==='darwin'?'-x':'--one-file-system',...(cleanup.force?['-f']:[]),'--',...cleanup.paths]}:
      observation??shellInvocation(shell!);
-    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,env:{...(observation?.env??nativeEnvironment()),TMPDIR:cwd,TMP:cwd,TEMP:cwd},signal,timeoutMs:Math.min(180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(cleanup&&(harnessWorkspace(command.workdir)!==effective||JSON.stringify(removalBatchVersions(cleanup.paths,true))!==cleanup.versions))throw new KTeamError('tool_file_changed',409);if(automatic&&(harnessWorkspace(command.workdir)!==effective||(await diagnosticsFor(automatic.plan,effective))?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||observationFor(command.command,effective)?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
+    result=await runLocal(invocation.command,invocation.args,{cwd:command.workdir,stdin:jsonRead?.stdin,env:{...(observation?.env??nativeEnvironment()),TMPDIR:cwd,TMP:cwd,TEMP:cwd},signal,timeoutMs:Math.min(jsonRead?10000:180000,command.timeoutMs),onSpawn:async pid=>{owned={pid,pgid:pid,uid:process.getuid?.(),invocationId:eventId,state:'preparing'};await input.onProcess?.(owned);await guard();assertPermission();if(cleanup&&(harnessWorkspace(command.workdir)!==effective||JSON.stringify(removalBatchVersions(cleanup.paths,true))!==cleanup.versions))throw new KTeamError('tool_file_changed',409);if(automatic&&(harnessWorkspace(command.workdir)!==effective||(await diagnosticsFor(automatic.plan,effective))?.command!==shell)||observation&&(harnessWorkspace(command.workdir)!==effective||(jsonRead?jsonQueryFor(command.command,effective):observationFor(command.command,effective))?.profile!==observation.profile)||find&&(harnessWorkspace(command.workdir)!==effective||prepareFind(find,effective)?.command!==shell))throw new KTeamError('tool_directory_changed',409);const birth=processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);owned={...owned,birth,state:'running'};await input.onProcess?.(owned);}});}catch(error){let stopConfirmed=!owned;try{if(owned)stopConfirmed=harnessGroup(owned.pgid).length===0;}catch{stopConfirmed=false;}await input.onProcess?.({...owned,invocationId:eventId,state:stopConfirmed?'stopped':'unknown',stopConfirmed});throw error;}await input.onProcess?.({invocationId:eventId,state:'stopped',stopConfirmed:true});shellSucceeded=result.code===0;input.onWorkEvidence?.({id:eventId,kind:'command',exitCode:Number.isSafeInteger(result.code)?result.code:null});await guard();return (result.code===0?'':'Error (exit '+result.code+'): ')+(result.stdout+'\n'+result.stderr).trim().slice(0,command.maxChars);}}};
    if(overwrite||admitted){
     const assertPermission=bound.assertPermissionApproval;
     bound={...bound,assertPermissionApproval:()=>{
