@@ -111,6 +111,75 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
     return Target(frame: frame, app: app, quote: text.utf16.count <= 12000 ? text : "", secure: false)
 }
 
+// A native cursor stays locked to the pointer even while another app is
+// responding to accessibility queries. The hotspot is always the arrow tip.
+enum PointCursor {
+    static let pick = arrow(label:"KTeam")
+    static let quote = arrow(label:"引用文字")
+    static let pressed = arrow(label:nil)
+    private static func arrow(label:String?) -> NSCursor {
+        let size = label == nil ? NSSize(width:30,height:30) : NSSize(width:88,height:48)
+        let image = NSImage(size:size,flipped:true) { _ in
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.24)
+            shadow.shadowBlurRadius = 2
+            shadow.shadowOffset = NSSize(width:0,height:-1)
+            let tip = NSBezierPath()
+            tip.move(to:NSPoint(x:4,y:4))
+            tip.line(to:NSPoint(x:25,y:11))
+            tip.curve(to:NSPoint(x:25,y:13),controlPoint1:NSPoint(x:26.5,y:11.5),controlPoint2:NSPoint(x:26.5,y:12.5))
+            tip.line(to:NSPoint(x:15,y:15))
+            tip.line(to:NSPoint(x:12.5,y:25))
+            tip.curve(to:NSPoint(x:10.5,y:25),controlPoint1:NSPoint(x:12,y:26.5),controlPoint2:NSPoint(x:11,y:26.5))
+            tip.close()
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            tip.lineJoinStyle = .round
+            tip.lineWidth = 3.5
+            NSColor.white.setStroke()
+            tip.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+            jade.setFill()
+            tip.fill()
+            if let label {
+                let badge = NSBezierPath(roundedRect:NSRect(x:20,y:21,width:64,height:22),xRadius:11,yRadius:11)
+                NSGraphicsContext.saveGraphicsState()
+                shadow.set()
+                badge.fill()
+                NSGraphicsContext.restoreGraphicsState()
+                NSColor.white.withAlphaComponent(0.78).setStroke()
+                badge.lineWidth = 1
+                badge.stroke()
+                let title = NSAttributedString(string:label,attributes:[.font:NSFont.systemFont(ofSize:12,weight:.semibold),.foregroundColor:NSColor.white])
+                let text = title.size()
+                title.draw(at:NSPoint(x:round(52-text.width/2),y:round(32-text.height/2)))
+            }
+            return true
+        }
+        return NSCursor(image:image,hotSpot:NSPoint(x:4,y:4))
+    }
+    static let crop: NSCursor = {
+        let image = NSImage(size:NSSize(width:30,height:30),flipped:true) { _ in
+            let cross = NSBezierPath()
+            for delta:CGFloat in [-1,1] {
+                cross.move(to:NSPoint(x:15+delta*4,y:15))
+                cross.line(to:NSPoint(x:15+delta*12,y:15))
+                cross.move(to:NSPoint(x:15,y:15+delta*4))
+                cross.line(to:NSPoint(x:15,y:15+delta*12))
+            }
+            cross.lineCapStyle = .round
+            NSColor.white.setStroke()
+            cross.lineWidth = 4
+            cross.stroke()
+            jade.setStroke()
+            cross.lineWidth = 2
+            cross.stroke()
+            return true
+        }
+        return NSCursor(image:image,hotSpot:NSPoint(x:15,y:15))
+    }()
+}
+
 final class Picker: NSView {
     var choose: ((Selection, CGRect) -> Void)?
     private var origin: CGPoint?
@@ -134,9 +203,23 @@ final class Picker: NSView {
     }()
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    private var activeCursor: NSCursor = PointCursor.pick
+    override func resetCursorRects() { addCursorRect(bounds,cursor:activeCursor) }
+    private func updateCursor() {
+        let next: NSCursor
+        if target?.secure == true { next = .operationNotAllowed }
+        else if drag != nil { next = PointCursor.crop }
+        else if origin != nil || choosing { next = PointCursor.pressed }
+        else if target?.quote.isEmpty == false { next = PointCursor.quote }
+        else { next = PointCursor.pick }
+        guard next !== activeCursor, let window, window.isVisible else { return }
+        activeCursor = next
+        window.invalidateCursorRects(for:self)
+        next.set()
+    }
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in self?.probe() }
+        activeCursor.set()
         probe()
     }
     private func locate(_ p: CGPoint, then: @escaping (Target?) -> Void) {
@@ -159,7 +242,7 @@ final class Picker: NSView {
         let p = window.mouseLocationOutsideOfEventStream
         if pointer != p {
             pointer = p
-            if targetRect?.contains(p) != true { target = nil }
+            if targetRect?.contains(p) != true { target = nil; updateCursor() }
             needsDisplay = true
         }
         guard trusted, !probing, p != last else { return }
@@ -170,6 +253,7 @@ final class Picker: NSView {
             self.probing = false
             guard !self.choosing, self.origin == nil, self.window?.isVisible == true, self.pointer == p else { return }
             self.target = found
+            self.updateCursor()
             self.needsDisplay = true
         }
     }
@@ -240,16 +324,19 @@ final class Picker: NSView {
         guard !choosing else { return }
         origin = event.locationInWindow
         pointer = origin
+        updateCursor()
     }
     override func mouseDragged(with event:NSEvent) {
         guard let origin else { return }
         let p = event.locationInWindow
         let rect = CGRect(x:min(origin.x,p.x), y:min(origin.y,p.y),width:abs(p.x-origin.x),height:abs(p.y-origin.y)).intersection(bounds)
         if max(rect.width,rect.height) >= 5 { drag = rect } else { drag = nil }
+        updateCursor()
         needsDisplay = true
     }
     override func mouseUp(with event:NSEvent) {
         guard !choosing, let start = origin else { return }
+        defer { updateCursor() }
         origin = nil
         let box = drag
         drag = nil
@@ -267,7 +354,7 @@ final class Picker: NSView {
             self.target = found
             self.choosing = false
             self.needsDisplay = true
-            if found?.secure == true { return }
+            if found?.secure == true { self.updateCursor(); return }
             if let found, !found.quote.isEmpty, let rect = self.targetRect {
                 self.finish(Selection(app:found.app,quote:found.quote),window.convertToScreen(rect))
             } else {
@@ -292,6 +379,7 @@ final class Picker: NSView {
     private func finish(_ selection:Selection,_ area:CGRect) {
         choosing = false
         timer?.invalidate()
+        NSCursor.arrow.set()
         choose?(selection,area)
     }
     override func rightMouseDown(with event:NSEvent) { NSApp.terminate(nil) }
