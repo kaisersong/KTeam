@@ -137,6 +137,24 @@ private struct Composer: NSViewRepresentable {
     }
 }
 
+// SwiftUI hosts the entire borderless panel in one view. Only the passive
+// parts of its title bar should start a native window drag.
+private struct PanelDragArea: NSViewRepresentable {
+    final class Surface: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        view.toolTip = "拖动以移动浮窗"
+        return view
+    }
+    func updateNSView(_ view: Surface, context: Context) {}
+}
+
 private struct SizeKey: PreferenceKey {
     static var defaultValue = CGSize.zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
@@ -151,15 +169,17 @@ struct Chat: View {
     }
     private var header: some View {
         HStack(spacing:5) {
-            Image(systemName:"viewfinder").font(.system(size:16,weight:.semibold)).foregroundColor(accent)
-            Text("KTeam 随处问").font(.system(size:13,weight:.semibold))
-            Divider().frame(height:12).padding(.horizontal,4)
+            HStack(spacing:5) {
+                Image(systemName:"viewfinder").font(.system(size:16,weight:.semibold)).foregroundColor(accent)
+                Text("KTeam 随处问").font(.system(size:13,weight:.semibold))
+                Divider().frame(height:12).padding(.horizontal,4)
+            }.frame(height:26).overlay(PanelDragArea())
             if model.loading { Text("连接中…").foregroundColor(.secondary) }
             else if model.members.isEmpty {
                 Button("重试") { model.loading = true; emit(["type":"list"]) }.buttonStyle(.plain).foregroundColor(accent)
             } else if model.bound || model.busy {
                 Text(model.members.first(where:{$0.id == model.bot})?.name ?? "成员")
-                    .foregroundColor(.secondary).lineLimit(1)
+                    .foregroundColor(.secondary).lineLimit(1).frame(height:26).overlay(PanelDragArea())
             } else {
                 Menu {
                     ForEach(model.members) { member in
@@ -172,7 +192,7 @@ struct Chat: View {
                 .menuStyle(.borderlessButton).frame(maxWidth:165,alignment:.leading)
                 .help("首次发送会创建独立私聊")
             }
-            Spacer(minLength:0)
+            PanelDragArea().frame(maxWidth:.infinity).frame(height:26)
             icon("arrow.up.right.square","在 KTeam 中打开") { emit(["type":"open"]) }
             icon("xmark","关闭浮窗 (Esc)，已发任务继续执行") { NSApp.terminate(nil) }
         }.font(.system(size:12))
@@ -285,6 +305,11 @@ struct Chat: View {
         .padding(14).frame(width:428).fixedSize(horizontal:true,vertical:true)
         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:21,style:.continuous))
         .overlay(RoundedRectangle(cornerRadius:21,style:.continuous).strokeBorder(Color.primary.opacity(0.12)))
+        .overlay(alignment:.top) {
+            Capsule().fill(Color.secondary.opacity(0.38)).frame(width:34,height:4)
+                .frame(maxWidth:.infinity).frame(height:14)
+                .overlay(PanelDragArea()).padding(.horizontal,14)
+        }
         .background(GeometryReader { geo in Color.clear.preference(key:SizeKey.self,value:geo.size) })
         .onPreferenceChange(SizeKey.self) { size in DispatchQueue.main.async { model.resize?(size) } }
     }
