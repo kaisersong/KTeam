@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import http from 'node:http';
 import {IntegrationSettings,integrationDefaults,readIntegrations} from '../src/service/integration-settings.js';
 import {transcribeAudio} from '../src/service/voice.js';
-import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
+import {encodeMonoWav,PauseDetector} from '../desktop/renderer/src/voice-audio.js';
 
 const clean=(voice:any)=>{const copy=structuredClone(voice);delete copy.hasApiKey;for(const row of Object.values(copy.profiles) as any[])for(const key of ['hasApiKey','hasAppKey','hasAccessKey'])delete row[key];return copy;};
 const wav=Buffer.from(encodeMonoWav(new Float32Array(1600))).toString('base64');
@@ -76,4 +76,82 @@ test('豆包 native WebSocket sends PCM packets and accepts only final bounded r
 test('native ASR adapter is self-contained in a packaged CommonJS bundle outside node_modules',async()=>{
  const {build}=await import('esbuild'),{rmSync}=await import('node:fs');const root=privateTempDir(join(tmpdir(),'kteam-asr-cjs-')),file=join(root,'adapter.cjs');
  try{await build({entryPoints:['src/service/voice-volcengine.ts'],outfile:file,bundle:true,platform:'node',format:'cjs'});const adapter=createRequire(import.meta.url)(file);assert.equal(typeof adapter.transcribeVolcengineSocket,'function');}finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('streaming uses one authenticated socket per utterance, enforces order and cancels on revision change',async()=>{
+ const {VoiceStream}=await import('../src/service/voice-stream.js');
+ const {WebSocketServer}=createRequire(import.meta.url)('ws');
+ const f=await fixture(),wss=new WebSocketServer({server:f.server}),stream=new VoiceStream();
+ let connections=0;
+
+ wss.on('connection',(socket:any,req:any)=>{
+  connections++;
+  assert.equal(req.headers['x-api-key'],'TEST_SPEECH');
+  socket.on('message',(data:Buffer)=>{
+   if((data[1]!>>4)!==2)return;
+   const final=!!(data[1]!&2),payload=gzipSync(Buffer.from(JSON.stringify({result:{text:final?'测试完成':'测试'}})));
+   const prefix=Buffer.alloc(12);prefix.set([0x11,final?0x93:0x91,0x11,0]);prefix.writeInt32BE(final?-1:1,4);prefix.writeUInt32BE(payload.length,8);
+   socket.send(Buffer.concat([prefix,payload]));
+  });
+ });
+ try{
+  const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:{name:'语音',baseUrl:f.baseUrl.replace('http:','ws:'),provider:'volcengine',apiKey:'TEST_SPEECH',model:'bigmodel',resourceId:'volc.bigasr.sauc.duration'}}};
+  const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
+  const start={action:'start',expectedRevision:state.revision};
+  await assert.rejects(stream.handle({...start,baseUrl:f.baseUrl}),/unknown_field/);
+  const {id}=await stream.handle(start) as {id:string};
+  await assert.rejects(stream.handle(start),/voice_stream_busy/);
+  const chunk={action:'audio',sequence:0,id,pcm:Buffer.alloc(3200).toString('base64')};
+  await assert.rejects(stream.handle({...chunk,id:'unrelated'}),/voice_stream_closed/);
+  await stream.handle(chunk);
+  await assert.rejects(stream.handle(chunk),/voice_stream_closed/);
+
+  let found=false;
+  for(let i=1;i<24;i++){
+   await new Promise(r=>setTimeout(r,10));
+   const result=await stream.handle({...chunk,sequence:i});
+   if('text' in result&&result.text==='测试'){
+    const finish={...chunk,sequence:i+1,action:'finish'};
+    assert.deepEqual(await stream.handle(finish),{ok:true,text:'测试完成'});
+    await assert.rejects(stream.handle(finish),/voice_stream_closed/);found=true;break;
+   }
+  }
+  assert.equal(found,true);assert.equal(connections,1);
+  const next=await stream.handle(start) as {id:string};
+  const updated=await f.settings.save({section:'realtime',expectedRevision:state.revision,value:{apiKey:'TEST_DUPLEX'}});
+  assert.equal(updated.settings.voice.hasRealtimeApiKey,true);
+  assert.equal((await readIntegrations('realtime')).voice.realtimeApiKey,'TEST_DUPLEX');
+  assert.equal((await readIntegrations('voice')).voice.realtimeApiKey,undefined);
+  assert.doesNotMatch(JSON.stringify(updated)+readFileSync(join(f.root,'config/integrations.json'),'utf8'),/TEST_DUPLEX/);
+  await assert.rejects(stream.handle({...chunk,id:next.id}),/integration_changed/);
+  const {id:last}=await stream.handle({...start,expectedRevision:updated.revision}) as {id:string};
+  await stream.handle({action:'cancel',id:last});
+  await assert.rejects(stream.handle({...chunk,id:last}),/voice_stream_closed/);
+ }finally{stream.close();for(const socket of wss.clients)socket.terminate();wss.close();await f.close();}
+});
+
+test('dictation waits for speech, ignores short pauses and ends after 1.6 seconds of silence',()=>{
+ const detector=new PauseDetector();
+ const quiet=new Int16Array(320).fill(45),speech=new Int16Array(320).fill(1200);
+ for(let i=0;i<200;i++)assert.equal(detector.push(i===20?speech:quiet),false);
+ assert.equal(detector.started,false);
+ for(let i=0;i<9;i++)assert.equal(detector.push(speech),false);
+ assert.equal(detector.started,true);
+ for(let i=0;i<48;i++)assert.equal(detector.push(quiet),false);
+ detector.push(speech);
+ for(let i=0;i<79;i++)assert.equal(detector.push(quiet),false);
+ assert.equal(detector.push(quiet),true);
+});
+
+test('duplex calls reject missing keys, caller-selected endpoints, stale settings and unknown sessions',async()=>{
+ const {VoiceDuplex}=await import('../src/service/voice-duplex.js');
+ const f=await fixture(),duplex=new VoiceDuplex();
+ try{
+  const start={action:'start',expectedRevision:(await f.settings.view()).revision};
+  await assert.rejects(duplex.handle({...start,endpoint:f.baseUrl}),/unknown_field/);
+  await assert.rejects(duplex.handle({...start,expectedRevision:'old'}),/integration_changed/);
+  await assert.rejects(duplex.handle(start),/voice_call_key_required/);
+  await assert.rejects(duplex.handle({action:'audio',sequence:0,id:'stale',pcm:''}),/voice_stream_closed/);
+  assert.deepEqual(await duplex.handle({action:'end',id:'stale'}),{ok:true});
+ }finally{duplex.close();await f.close();}
 });
