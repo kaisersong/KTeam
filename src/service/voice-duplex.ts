@@ -144,7 +144,9 @@ export class VoiceDuplex {
    fields(v,['action','expectedRevision','roomId','botId']);
    const revision=await integrationRevision();
    if(revision!==v.expectedRevision)throw new KTeamError('integration_changed',409);
-   const key=(await readIntegrations('realtime')).voice.realtimeApiKey;
+   const {voice}=await readIntegrations('realtime');
+   if(voice.realtimeEnabled===false)throw new KTeamError('integration_changed',409);
+   const key=voice.realtimeApiKey;
    if(!key)throw new KTeamError('voice_call_key_required',409);
    if(this.call||this.stopped)throw new KTeamError('voice_stream_busy',409);
    const instructions=await this.context(text(v.roomId,'room_id'),text(v.botId,'bot_id'));

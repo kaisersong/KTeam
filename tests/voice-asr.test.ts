@@ -127,6 +127,13 @@ test('streaming uses one authenticated socket per utterance, enforces order and 
   const {id:last}=await stream.handle({...start,expectedRevision:updated.revision}) as {id:string};
   await stream.handle({action:'cancel',id:last});
   await assert.rejects(stream.handle({...chunk,id:last}),/voice_stream_closed/);
+  const off=await f.settings.save({section:'realtime',expectedRevision:updated.revision,value:{enabled:false}});
+  assert.equal(off.settings.voice.realtimeEnabled,false);
+  assert.equal(off.settings.voice.hasRealtimeApiKey,true);
+  const on=await f.settings.save({section:'realtime',expectedRevision:off.revision,value:{enabled:true}});
+  assert.equal(on.settings.voice.realtimeEnabled,true);
+  assert.equal((await readIntegrations('realtime')).voice.realtimeApiKey,'TEST_DUPLEX');
+  assert.doesNotMatch(JSON.stringify(on)+JSON.stringify(off),/TEST_DUPLEX/);
  }finally{stream.close();for(const socket of wss.clients)socket.terminate();wss.close();await f.close();}
 });
 

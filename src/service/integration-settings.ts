@@ -143,10 +143,13 @@ export class IntegrationSettings{
     config.tools={disabled,descriptions:clean};
    }
    if(section==='realtime'){
-    fields(v,['apiKey']);
-    const key=required(v.apiKey,1024).trim();
-    if(!key||!/^[!-~]+$/.test(key))fail();
-    config.voice.realtimeApiKey=key;
+    fields(v,['apiKey','enabled']);
+    if(v.apiKey!==undefined){
+     const key=required(v.apiKey,1024).trim();
+     if(!key||!/^[!-~]+$/.test(key))fail();
+     config.voice.realtimeApiKey=key;
+    }else if(v.enabled===undefined||!snap.credentialPaths.some((p:string[])=>p[0]==='voice'&&p[1]==='realtimeApiKey'))fail();
+    if(v.enabled!==undefined)config.voice.realtimeEnabled=bool(v.enabled);
    }
    if(section==='voice'){
     fields(v,['voice','rate','asrEnabled','baseUrl','model','language','apiKey','profiles','defaultProfileId']);
