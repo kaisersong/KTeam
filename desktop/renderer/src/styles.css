@@ -156,6 +156,31 @@
 
 .work-recovery{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0;line-height:1.5}.work-recovery p{margin:0}.work-recovery small{color:var(--text-secondary);max-width:60ch}.conversation-note:has(.work-recovery){align-items:flex-start;flex-wrap:wrap}.work-recovery .secondary{flex-shrink:0;white-space:normal}
 
+.model-failure-notice {
+ display:flex;
+ align-items:flex-start;
+ gap:4px;
+ margin-bottom:6px;
+ padding-left:10px;
+ border-radius:9px;
+ background:var(--rail);
+ font-size:12px;
+}
+.model-failure-notice details {flex:1;min-width:0}
+.model-failure-notice summary {height:31px;gap:8px;color:inherit}
+.model-failure-notice summary svg {flex-shrink:0}
+.model-failure-notice summary svg:first-child {color:var(--danger,#c83232)}
+.model-failure-notice summary [role=alert] {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.model-failure-notice summary span:not([role]) {white-space:nowrap}
+.model-failure-notice details[open] summary {height:auto;min-height:31px;padding:6px 0}
+.model-failure-notice details[open] [role=alert] {white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+.model-failure-notice details[open] summary svg:last-child {transform:rotate(180deg)}
+.model-failure-body {padding:0 0 8px 23px;line-height:1.6;overflow-wrap:anywhere}
+.model-failure-body p {margin:0;color:var(--text-secondary)}
+.model-failure-actions {display:flex;flex-wrap:wrap;gap:0 16px;margin-top:4px}
+.model-failure-actions button {padding:4px 0;color:var(--green);font-weight:500}
+.model-failure-actions button:hover {text-decoration:underline}
+
 .composer-column>.conversation-note{margin:0 0 12px}.composer-column>.conversation-note>.work-recovery{flex:1}
 
 .team-roles dl{display:flex;flex-direction:column;gap:10px}.team-roles dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px}.team-roles dd{margin:0;overflow-wrap:anywhere}

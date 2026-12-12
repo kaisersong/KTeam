@@ -1,5 +1,6 @@
 import {useState} from 'react';
-import {modelFailureMessage} from '../../../src/protocol/model-failure-notice';
+import {ChevronDown,CircleAlert,X} from 'lucide-react';
+import {currentModelFailure,modelFailureMessage} from '../../../src/protocol/model-failure-notice';
 import {executionDiagnostic,executionFailure} from '../../../src/protocol/execution-failure';
 import {explain,type Bot} from './api';
 const phases={routing:'选择处理成员',preparing:'准备执行环境',model:'请求模型',tool:'执行工具',delivery:'提交回复与交付',unknown:'未记录'};
@@ -20,7 +21,65 @@ export function ExecutionFailureDetails({job,bots}:{job:any;bots:Bot[]}){
  <p>核对工具记录和未交付草稿后，再决定是否重新发起。</p></section>;
 }
 
-export function ModelFailureNotice({notice,bots,onSettings,onDetails}:{notice:{job:any;failure:any};bots:Bot[];onSettings:()=>void;onDetails:()=>void}){
- const {failure}=notice,canChangeMember=!!failure.botId&&(failure.httpStatus===429||failure.code==='model_tool_approval_unavailable'),routingProblem=failure.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(failure.code)||['group_plan_invalid','group_dependency_cycle','routing_invalid','iteration_budget_exhausted','group_research_evidence_missing'].includes(failure.code),name=bots.find(bot=>bot.id===failure.botId)?.name.replace(/ · KTeam .+$/,'')??'成员',message=modelFailureMessage(failure.code,failure.phase);
- return <section className="work-recovery" role="alert" aria-label="处理请求失败"><strong>{message.title}</strong><p>{name}{failure.model?' · '+failure.model:''}：{message.reason}{failure.httpStatus?'（HTTP '+failure.httpStatus+'）':''}。</p><p>{message.guidance}{routingProblem?'请查看失败详情和已有执行记录。':'请在模型设置中检查配置，或为成员选择可用模型。'}</p>{!routingProblem&&<button className="secondary" onClick={onSettings}>{canChangeMember?'调整成员模型':'打开模型设置'}</button>}<button className="secondary" onClick={onDetails}>查看失败详情</button></section>;
+type FailureNotice=NonNullable<ReturnType<typeof currentModelFailure>>;
+const dismissalKey='kteam.ui.dismissedModelFailures.v1';
+
+function failureNoticeId({job,failure}:FailureNotice){
+ return JSON.stringify([job.roomId,job.id,failure.botId,failure.code,failure.at]);
+}
+
+function readDismissals():string[]{
+ try{
+  const saved=JSON.parse(localStorage.getItem(dismissalKey)??'[]');
+  return Array.isArray(saved)?saved.filter(id=>typeof id==='string').slice(-100):[];
+ }catch{return [];}
+}
+
+export function useModelFailureNotice(roomId:string|undefined,jobs:any[]){
+ const [dismissed,setDismissed]=useState(readDismissals);
+ const notice=currentModelFailure(roomId,jobs);
+ if(!notice)return;
+ const id=failureNoticeId(notice);
+ if(dismissed.includes(id))return;
+ function dismiss(){
+  const next=[...dismissed,id].slice(-100);
+  setDismissed(next);
+  try{localStorage.setItem(dismissalKey,JSON.stringify(next));}
+  catch{/* Keep the dismissal in memory when storage is unavailable. */}
+ }
+ return {...notice,id,dismiss};
+}
+
+export function ModelFailureNotice({notice,bots,onSettings,onDetails,onDismiss}:{
+ notice:FailureNotice;
+ bots:Bot[];
+ onSettings:()=>void;
+ onDetails:()=>void;
+ onDismiss:()=>void;
+}){
+ const {failure}=notice;
+ const canChangeMember=!!failure.botId&&(failure.httpStatus===429||failure.code==='model_tool_approval_unavailable');
+ const routingProblem=failure.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(failure.code)
+  ||['group_plan_invalid','group_dependency_cycle','routing_invalid','iteration_budget_exhausted','group_research_evidence_missing'].includes(failure.code);
+ const name=bots.find(bot=>bot.id===failure.botId)?.name.replace(/ · KTeam .+$/,'')??'成员';
+ const message=modelFailureMessage(failure.code,failure.phase);
+ const source=failure.model?name+' · '+failure.model:name;
+ return <section className="model-failure-notice" aria-label={message.title}>
+  <details>
+   <summary>
+    <CircleAlert size={15} aria-hidden="true"/>
+    <span role="alert">{source} · {message.reason}</span>
+    {failure.httpStatus&&<span>HTTP {failure.httpStatus}</span>}
+    <ChevronDown size={15} aria-hidden="true"/>
+   </summary>
+   <div className="model-failure-body">
+    <p>{message.guidance}</p>
+    <div className="model-failure-actions">
+     {!routingProblem&&<button type="button" onClick={onSettings}>{canChangeMember?'调整成员模型':'打开模型设置'}</button>}
+     <button type="button" onClick={onDetails}>查看失败详情</button>
+    </div>
+   </div>
+  </details>
+  <button type="button" className="icon-button" aria-label="关闭本次失败提示" title="关闭本次失败提示" onClick={onDismiss}><X size={15}/></button>
+ </section>;
 }
