@@ -10,7 +10,30 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version: 0.11.0.** Installers: [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Supports macOS Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installers support auto-update; portable builds update manually. See [What's in 0.11.0](#whats-in-0110) below; earlier releases are summarized under [Earlier versions (brief)](#earlier-versions-brief).
+**Current version: 0.11.3.** Installers: [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest). Supports macOS Apple silicon (arm64), Windows x64, and Windows ARM64. Mac and Windows installers support auto-update; portable builds update manually. See [What's new in 0.11.3](#whats-new-in-0113) below. Earlier releases are summarized under [Earlier versions (brief)](#earlier-versions-brief).
+
+---
+
+## What's new in 0.11.3
+
+### Ask about anything on your Mac
+
+Checking a deadline in a plan or a number on a chart? Press **⌘ Shift Space** and click what you want to ask about. In the floating panel, preview the selection, choose a team member, and send your question. Drag the panel by its top edge to keep the original in view as you ask follow-ups.
+
+[![Watch the demo. The KTeam pointer highlights a launch date in a project plan.](media/kteam-point-ask.png)](media/kteam-point-ask.mp4)
+
+[Watch the 36-second demo](media/kteam-point-ask.mp4) · [Download the MP4](media/kteam-point-ask.mp4?raw=1)
+
+- **Click** to quote recognized text or capture the surrounding area with a green ring around the point you clicked. **Drag** to select a custom area. Press Space for a question without a selection or Esc to exit.
+- In the macOS menu bar, open **KTeam → 随处问快捷键** to switch to **⌥ Space** or disable the global shortcut. Quoting text requires Accessibility access. Capturing an area requires Screen Recording permission.
+
+### Voice and member settings
+
+- **Dictation and calls.** Configure a speech service, then use the microphone to dictate a draft for review. The phone button starts a one-on-one call. In real-time mode the speech provider receives the member instructions and up to 12 recent direct messages. Calls in this mode do not use tools or write to the chat.
+- **Member setup.** Connect Lingee CLI from Connectors or when creating a member. Set the model and reasoning effort separately for each local Codex member.
+- **Fewer interruptions.** Expand or dismiss model errors. On macOS with isolation available, supported read-only queries on a single workspace JSON file can run without confirmation. Access to internal session records outside the workspace still needs approval. The card shows the target file when identifiable.
+
+[Full 0.11.3 release notes](release-notes/0.11.3.md)
 
 ---
 
@@ -37,7 +60,7 @@ Boundaries in three buckets: **shipped / limited / explicitly out**. Undelivered
 | Category | Contents |
 |---|---|
 | Collaboration | Multi-bot group chat / DMs, AIMP discussion and approval cards, dispatch and delivery, desktop drafts, status board (manual refresh), phone pairing for shared session/approval flows |
-| Local agents | Built-in, xiaok CLI, Codex, Kimi, ZCode, Antigravity, Grok Build, CodeBuddy (discover → bind only after login and a real call succeed) |
+| Local agents | Built-in, xiaok CLI, Codex, Kimi, ZCode, Antigravity, Grok Build, CodeBuddy, Lingee CLI (discover → bind only after login and a real call succeed) |
 | Connectors | Mail: Gmail, Outlook, QQ, NetEase 163, other IMAP/SMTP; enterprise IM: Yunzhijia, WeCom, DingTalk, Feishu; Telegram Bot; Obsidian vault; Mac calendar / reminders / places (Apple silicon) |
 | Tools | Web search and read, skills, plugins, MCP |
 | CUA (computer use) | After the computer-use driver is installed, operate the local UI inside authorized windows; tools page shows driver version and updates; task-scoped grants or long-lived member grants after signature checks (revocable) |
@@ -53,23 +76,6 @@ Boundaries in three buckets: **shipped / limited / explicitly out**. Undelivered
 ### Explicitly out (this release and near term)
 
 Cloud desktops, a public skill marketplace, scheduled shell jobs, unofficial WhatsApp / iMessage, full local Mail / Notes connectors, and a chart library.
-
----
-
-## What's in 0.11.0
-
-This release focuses on **external/local agent attach UX** and **fewer confirms in the default workspace**:
-
-- **Clearer external-agent attach entry ([#332](https://github.com/kaisersong/KTeam/pull/332), [#333](https://github.com/kaisersong/KTeam/pull/333), [#334](https://github.com/kaisersong/KTeam/pull/334)).** Clarifies the attach entry and task tabs, restores multi-source attach selection, and reorders source display.
-- **Receive recovery after external-agent attach ([#328](https://github.com/kaisersong/KTeam/pull/328)).** Guides sessions to resume receiving after attach, clarifies CLI login state, and keeps user endpoint config needed for CLI login.
-- **Local-agent verification recovery when install fingerprints change ([#329](https://github.com/kaisersong/KTeam/pull/329)).** Re-verifies instead of treating a fingerprint change as “not installed.”
-- **Fewer confirms for ordinary files in the default KTeamSpace ([#330](https://github.com/kaisersong/KTeam/pull/330)).** Ordinary file operations inside the default workspace no longer re-prompt; out-of-scope and dangerous paths still require approval.
-
-Full notes: [0.11.0 release notes](release-notes/0.11.0.md).
-
-**Known limits (carried from 0.10.10, not lifted here):** staged-delivery pilot remains room-gated; the status board has no scheduled refresh, unattended commands, separate mobile home, “ready for your review” queue, or chart library; outbound actions still need approval and cannot be bypassed by voice or any other channel; GitHub Connect stays unavailable until the official Client ID is configured; if Outlook has no preconfigured official Client ID, enter your own app Client ID; WhatsApp, iMessage, and full local Mail/Notes connectors remain undelivered; the Mac voice-interaction verification build is not part of this official release.
-
-Later mainline work adds handoff receipts, a workspace check and recovery entry, and draft replies on a selected email thread. Receipts distinguish delivery, execution, failure, and artifacts. After a restart, a recovery marker reconnects the handoff; otherwise it is marked interrupted and is not dispatched again. A draft is not sent. Structured in-group mentions shipped in 0.11.1. The other limits above remain.
 
 ---
 
@@ -148,6 +154,9 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 Details live under [release-notes](release-notes/). One-line summaries only:
 
+- **0.11.2** — [Desktop handoff receipts, mobile sync and mail drafts](release-notes/0.11.2.md)
+- **0.11.1** — [Continuous inbox delivery, group mentions and collaboration reviews](release-notes/0.11.1.md)
+- **0.11.0** — [Member setup and default workspace permissions](release-notes/0.11.0.md)
 - **0.10.10** — Group dispatch/verification progress, staged-delivery pilot, tools/auth consolidation, approval modes, local agents & desktop drafts, CUA driver version. [Notes](release-notes/0.10.10.md)
 - **0.10.9** — Fewer confirms for public queries and read-only diagnostics; approval context in notifications. [Notes](release-notes/0.10.9.md)
 - **0.10.8** — Team status board (manual refresh), preview sidebar, first-run discovery. [Notes](release-notes/0.10.8.md)

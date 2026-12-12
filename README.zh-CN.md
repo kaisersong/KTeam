@@ -10,7 +10,30 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本：0.11.0。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）、Windows x64 和 Windows ARM64；Mac 与 Windows 安装版支持自动更新，便携版手动更新。本版改动见下方 [0.11.0 有什么](#0110-有什么)；更早版本见文末 [历史版本（简略）](#历史版本简略)。
+**当前版本：0.11.3。** 安装包见 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest)。支持 macOS Apple 芯片（arm64）、Windows x64 和 Windows ARM64；Mac 与 Windows 安装版支持自动更新，便携版手动更新。本版改动见 [0.11.3 有什么新功能](#0113-有什么新功能)；更早版本见文末 [历史版本（简略）](#历史版本简略)。
+
+---
+
+## 0.11.3 有什么新功能
+
+### 在 Mac 上随处问
+
+看计划时想核对日期，或看图表时想追问某个数字，按 **⌘ Shift 空格**，直接点一下要问的内容。KTeam 会在旁边打开一个可拖动的小窗，你可以先预览引用，再选择成员、发送问题并继续追问。
+
+[![点击观看随处问演示。光标选中了计划中的上线日期](media/kteam-point-ask.png)](media/kteam-point-ask.mp4)
+
+[观看 36 秒演示](media/kteam-point-ask.mp4) · [下载 MP4](media/kteam-point-ask.mp4?raw=1)
+
+- **单击**可引用识别到的文字，或截取附近画面并用绿圈标明点击位置。**拖动**可自己框选范围。按空格直接提问，按 Esc 退出。
+- 在屏幕顶部菜单栏的 **KTeam → 随处问快捷键** 中，可改用 **⌥ 空格** 或关闭全局快捷键。点选文字需要 macOS「辅助功能」权限，截取画面需要「屏幕录制」权限。
+
+### 语音和成员设置
+
+- **听写与通话**　配置语音服务后，点麦克风把语音转为草稿，确认后再发。单聊右上角的电话可以发起通话。开启实时对话后，语音服务会收到成员设定和最近最多 12 条单聊文字，通话不调用工具，也不写回聊天。
+- **成员接入**　可以在连接器和创建成员时选择 Lingee CLI，并为本机 Codex 成员分别设置模型和推理强度。
+- **减少打断**　模型错误提示可展开或关闭。macOS 在具备隔离环境时，可免确认执行受支持的工作区单文件 JSON 只读查询。读取工作区外的内部会话记录仍需确认，审批卡会显示可识别的目标文件。
+
+[查看 0.11.3 完整发布说明](release-notes/0.11.3.md)
 
 ---
 
@@ -37,7 +60,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 | 类别 | 内容 |
 |---|---|
 | 协作 | 多 Bot 群聊 / 私聊、AIMP 讨论与审批卡、分派与交付、桌面草稿、状态板（手动刷新）、手机配对共用部分会话与审批 |
-| 本机 Agent | 内置、xiaok CLI、Codex、Kimi、ZCode、Antigravity、Grok Build、CodeBuddy（发现 → 验证登录与真实调用后绑定） |
+| 本机 Agent | 内置、xiaok CLI、Codex、Kimi、ZCode、Antigravity、Grok Build、CodeBuddy、Lingee CLI（发现 → 验证登录与真实调用后绑定） |
 | 连接 | 邮箱：Gmail、Outlook、QQ、网易 163、其他 IMAP/SMTP；企业 IM：云之家、企微、钉钉、飞书；Telegram Bot；Obsidian vault；Mac 日历 / 提醒事项 / 地点（Apple 芯片） |
 | 工具 | 网页搜索与读取、技能、插件、MCP |
 | CUA（电脑操作） | 安装电脑操作驱动后，在授权窗口内操作本机界面；工具管理显示驱动版本与可用更新；可按任务临时授权，或验签后给成员长期授权（可撤销） |
@@ -53,23 +76,6 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 ### 明确不做（本版及近期）
 
 云电脑、公共 skill 市场、定时 shell、非官方 WhatsApp / iMessage、本机「邮件 / 备忘录」完整连接器、图表库。
-
----
-
-## 0.11.0 有什么
-
-本版聚焦**外部 / 本机 Agent 接入体验**与**默认工作区少确认**：
-
-- **外部 Agent 接入入口更清楚（[#332](https://github.com/kaisersong/KTeam/pull/332)、[#333](https://github.com/kaisersong/KTeam/pull/333)、[#334](https://github.com/kaisersong/KTeam/pull/334)）。** 明确接入入口与任务页签，恢复多来源接入选择，并调整来源显示顺序。
-- **外部 Agent 接入后的接收恢复（[#328](https://github.com/kaisersong/KTeam/pull/328)）。** 接入后引导会话恢复接收，并明确 CLI 登录状态；保留 CLI 登录所需的用户端点配置。
-- **本机 Agent 指纹变化后的验证恢复（[#329](https://github.com/kaisersong/KTeam/pull/329)）。** 安装指纹变化时仍可恢复验证，避免误判为未安装。
-- **默认 KTeamSpace 常规文件操作少确认（[#330](https://github.com/kaisersong/KTeam/pull/330)）。** 在默认工作区内的常规文件操作不再重复弹确认；越权与危险路径仍须审批。
-
-完整说明见 [0.11.0 发布说明](release-notes/0.11.0.md)。
-
-**已知限制（承接 0.10.10，未在本版解除）：** 阶段结果试点仍仅限登记房间；状态板无定时刷新 / 无人值守命令 / 独立手机首页 /「待你验收」队列 / 图表库；外发仍须审批且不能被语音或其他通道绕过；GitHub Connect 在官方 Client ID 配置前不可用；Outlook 若无预置官方 Client ID 需自填应用 Client ID；WhatsApp、iMessage、本机邮件/备忘录完整连接器仍未交付；Mac 语音交互验证包不在本正式版内。
-
-后续主干已补上全面交接回执、工作区不可用时的核对与恢复，以及选定邮件线程的回复草稿。交接回执区分送达、执行、失败和产物；进程重启后凭恢复标记接上，否则标成中断，不自动重派。草稿不会直接外发。结构化群内提及已在 0.11.1 交付。上面其余限制仍在。
 
 ---
 
@@ -148,6 +154,9 @@ node dist/src/cli.js teams
 
 详细说明见各版 [release-notes](release-notes/)。此处只保留一行摘要。
 
+- **0.11.2** — [桌面交接回执、移动端同步和邮件草稿](release-notes/0.11.2.md)
+- **0.11.1** — [外部成员持续收件、群内点名和协作复盘](release-notes/0.11.1.md)
+- **0.11.0** — [成员接入和默认工作区授权](release-notes/0.11.0.md)
 - **0.10.10** — 群聊分派/查证进度、阶段结果试点、工具与授权归并、审批模式、本机 Agent 与桌面草稿、CUA 驱动版本显示。[说明](release-notes/0.10.10.md)
 - **0.10.9** — 公开查询与只读诊断少确认；通知中说明待批准操作。[说明](release-notes/0.10.9.md)
 - **0.10.8** — 团队状态板（手动刷新）、预览侧栏、首次启动发现。[说明](release-notes/0.10.8.md)
