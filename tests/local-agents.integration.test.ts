@@ -300,3 +300,20 @@ test('a Grok routine uses an isolated search turn and never replays an unverifie
   assert.equal((await f.upstream.messages(member.roomId,0,100)).messages.filter((message:any)=>message.text==='SYNTHETIC_NATIVE_REPLY').length,1);
  }finally{await automation?.close();await f.close();}
 });
+
+test('Codex turns use the saved member model and effort without rebinding or changing the permission profile',async()=>{
+ const f=await setup();
+ try{
+  await ready(f);
+  const {bot,roomId}=await f.local.create({name:'独立模型',driver:'codex',requestId:'codex-model-choice'},f.c);
+  const binding=f.store.binding(bot.id)!;
+  const {saveCodexModelSettings}=await import('../src/service/codex-model-settings.js');
+  await saveCodexModelSettings(f.store,{botId:bot.id,bindingRevision:binding.revision,expectedRevision:0,model:'fixture-next',effort:'medium'});
+  await f.local.turn({binding,botId:bot.id,roomId,profileRevision:1,system:'fixture',prompt:'fixture',
+   signal:new AbortController().signal,onRequest:()=>{},assertCurrent:()=>{}});
+  const args:string[]=f.calls.at(-1).args;
+  assert.deepEqual(args.filter(arg=>/^model(_reasoning_effort)?=/.test(arg)),['model="fixture-next"','model_reasoning_effort="medium"']);
+  assert.ok(args.includes('--ignore-user-config')&&args.includes('default_permissions="kteam-scoped"'));
+  assert.deepEqual(f.store.binding(bot.id),binding);
+ }finally{await f.close();}
+});

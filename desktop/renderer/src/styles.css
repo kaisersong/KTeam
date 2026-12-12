@@ -206,6 +206,14 @@
 
 
 /* Bare modal fields (Bot 设置 · Agent、群名称) keep the same stacked layout as form fields. */
+.codex-model{margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.codex-model-fields{display:flex;flex-wrap:wrap;gap:12px}
+.codex-model-fields label{display:grid;gap:7px;min-width:0;flex:1 1 158px;font-size:12px;font-weight:550}
+.codex-model-fields label:first-child{flex:1.6 1 225px}
+.codex-model-fields select{min-width:0;text-overflow:ellipsis}
+.codex-model .form-note{margin:6px 0 0}
+.modal .codex-model form.workspace-inline{display:flex;flex-direction:row;gap:8px;margin-top:8px}
+.codex-model .workspace-inline input{min-width:0;flex:1}
 .agent-source>label,.modal>label{display:flex;flex-direction:column;font-size:12px;font-weight:550;gap:9px;margin-bottom:20px}
 .modal .full{display:flex}
 /* Opened advanced sections separate their summary from the first control. */

@@ -1,3 +1,4 @@
+import type {CodexModelView} from '../../../src/service/codex-model-settings';
 import type {TeamRolesState} from '../../../src/service/team-roles';
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
 import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
@@ -114,6 +115,8 @@ export interface KTeamAPI {
  stopSpeech(input?:any):Promise<any>;
  speechStatus(input?:any):Promise<any>;
  exportConversation(input?:any):Promise<any>;
+ codexModelSettings(botId:string):Promise<CodexModelView>;
+ saveCodexModelSettings(input:{botId:string;model:string|null;effort:string|null;bindingRevision:number;expectedRevision:number}):Promise<CodexModelView>;
  codexWriteGrant(botId:string):Promise<CodexGrantView>;
  saveCodexWriteGrant(input:{botId:string;path:string|null;expectedRevision:number}):Promise<CodexGrantView>;
  dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string;isolatedWorkspace?:boolean;previousJobId?:string}):Promise<{messageId:string}>;
@@ -189,6 +192,9 @@ const reasons:Record<string,string>={
  codex_write_sandbox_denied:'Codex 报告文件操作受限，请核对实际目标是否超出授权范围',
  codex_dispatch_member_unavailable:'执行成员已变更或不在当前群组',
  codex_dispatch_conflict:'派工提交已变化，请先核对原任务',
+ codex_model_changed:'成员或模型设置已变更，请重新加载',
+ codex_model_invalid:'请填写有效的 Codex 模型 ID',
+ codex_effort_invalid:'这个模型不支持所选的推理强度，请重新选择',
  codex_member_required:'请选择已绑定本机 Codex 的成员',
  native_codex_write_sandbox_unavailable:'这台电脑尚不支持受限的 Codex 写入任务',
  native_codex_login_unavailable:'无法安全使用本机 Codex 登录，请检查 Codex 的登录状态',

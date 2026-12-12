@@ -130,6 +130,8 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  createBot:(input:unknown)=>call('/v1/bot-create',input),createTeam:(input:unknown)=>call('/v1/teams',input),
  messageReference:(input:unknown)=>call('/v1/message-reference',input),
  send:(input:any)=>call('/v1/messages',messageEnvelope(input)),
+ codexModelSettings:(botId:string)=>call('/v1/codex/model-settings?botId='+room(botId)),
+ saveCodexModelSettings:(input:unknown)=>call('/v1/codex/model-settings',input),
  codexWriteGrant:(botId:string)=>call('/v1/codex/write-grant?botId='+room(botId)),
  saveCodexWriteGrant:(input:unknown)=>call('/v1/codex/write-grant',input),
  approveCodexWorkspace:(input:unknown)=>call('/v1/codex/workspace/approve',input),
