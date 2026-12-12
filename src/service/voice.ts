@@ -23,11 +23,7 @@ export async function transcribeAudio(input:unknown){
  const headers:Record<string,string>={};let body:string|FormData,url=settings.baseUrl;
  if(provider==='volcengine'){
   if(!['audio/wav','audio/ogg','audio/mpeg'].includes(String(v.mimeType)))throw new KTeamError('voice_audio_unsupported');
-  if(settings.authMode==='app-access-key'){
-   if(!settings.appKey||!settings.accessKey)throw new KTeamError('voice_asr_unconfigured');
-   headers['X-Api-App-Key']=settings.appKey;headers['X-Api-Access-Key']=settings.accessKey;
-  }else {if(!settings.apiKey)throw new KTeamError('voice_asr_unconfigured');headers['X-Api-Key']=settings.apiKey;}
-  Object.assign(headers,{'Content-Type':'application/json','X-Api-Resource-Id':settings.resourceId,'X-Api-Request-Id':randomUUID(),'X-Api-Sequence':'-1'});
+  Object.assign(headers,volcHeaders(settings));
   if(/^wss?:/.test(settings.baseUrl)){if(v.mimeType!=='audio/wav')throw new KTeamError('voice_audio_unsupported');const text=await transcribeVolcengineSocket(bytes,settings,headers);return {ok:true,text};}
   body=JSON.stringify({user:{uid:'kteam-desktop'},audio:{data:v.audioBase64},request:{model_name:settings.model,enable_itn:true,enable_punc:true}});
  }else if(provider==='qwen'){
@@ -55,4 +51,14 @@ export async function transcribeAudio(input:unknown){
   if((error as Error)?.name==='TimeoutError'||(error as Error)?.name==='AbortError')throw new KTeamError('voice_request_timeout',504);
   throw new KTeamError('voice_transcription_failed',502);
  }
+}
+
+export function volcHeaders(settings:Record<string,string>){
+ const headers:Record<string,string>={};
+  if(settings.authMode==='app-access-key'){
+   if(!settings.appKey||!settings.accessKey)throw new KTeamError('voice_asr_unconfigured');
+   headers['X-Api-App-Key']=settings.appKey;headers['X-Api-Access-Key']=settings.accessKey;
+  }else {if(!settings.apiKey)throw new KTeamError('voice_asr_unconfigured');headers['X-Api-Key']=settings.apiKey;}
+  Object.assign(headers,{'Content-Type':'application/json','X-Api-Resource-Id':settings.resourceId,'X-Api-Request-Id':randomUUID(),'X-Api-Sequence':'-1'});
+ return headers;
 }

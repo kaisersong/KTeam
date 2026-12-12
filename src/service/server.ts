@@ -46,6 +46,9 @@ import {ensureSharedServices} from '../runtime/services.js';
 import {WorkRecovery} from './work-recovery.js';
 import {TeamRoles} from './team-roles.js';
 import {loadConfig} from './config.js';
+import {loadVoiceContext} from './voice-context.js';
+import {VoiceDuplex} from './voice-duplex.js';
+import {VoiceStream} from './voice-stream.js';
 import {transcribeAudio} from './voice.js';
 import {IntegrationSettings} from './integration-settings.js';
 import {EnterpriseConnectors} from './enterprise-connectors.js';
@@ -123,12 +126,14 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const localDiscovery=new LocalDiscovery();
   void localAgents.rememberBoundInstallations().catch(()=>{/* An unavailable CLI stays visible through normal diagnostics. */});
   const builtinAgent=new BuiltinAgent(teamStore);
+  const voiceStream=new VoiceStream();
   const modelSettings=new ModelSettings(undefined,()=>onboarding.ensureConfigured()),integrationSettings=new IntegrationSettings(),enterpriseConnectors=new EnterpriseConnectors({configRoot:process.env.KTEAM_MODEL_CONFIG_DIR??join(options.root,'runtime')}),mailConnectors=new MailConnectors();
   const conversations=new ConversationService(options.root,upstream,teamStore);
   const approvals=new ToolApprovals(teamStore);
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
   const coordinator=new TeamCoordinator(upstream,teamStore,owner.epoch,{catalog:modelCatalog,identity:id=>isNativeModel(id)?localAgents.identity(id):modelIdentity(id),boundIdentity:binding=>isNativeModel(binding.modelId)?localAgents.boundIdentity(binding):modelIdentity(binding.modelId)});
+  const voiceDuplex=new VoiceDuplex((roomId,botId)=>loadVoiceContext(upstream,teamStore,coordinator,roomId,botId));
   const groupMembers=new GroupMembers(upstream,teamStore);
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles);
@@ -401,6 +406,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         }
         if(url.pathname==='/v1/app/notices/legacy-shared-services'&&req.method==='GET')return send(res,200,legacySharedNoticeView(options.root));
         if(url.pathname==='/v1/app/notices/legacy-shared-services/dismiss'&&req.method==='POST'){fields(record(await body(req)),[]);return send(res,200,dismissLegacySharedNotice(options.root));}
+        if(url.pathname==='/v1/app/voice/duplex'&&req.method==='POST')return send(res,200,await voiceDuplex.handle(await body(req,16000)));
+        if(url.pathname==='/v1/app/voice/stream'&&req.method==='POST')return send(res,200,await voiceStream.handle(await body(req,16000)));
         if(url.pathname==='/v1/app/voice/transcribe'&&req.method==='POST')return send(res,200,await transcribeAudio(await body(req,12*1024*1024)));
         if(url.pathname==='/v1/app/tool-permissions'&&req.method==='GET')return send(res,200,{ok:true,permissions:approvals.permissions.list()});
         if(url.pathname==='/v1/app/tool-permissions/revoke'&&req.method==='POST')return send(res,200,approvals.permissions.revoke(await body(req)));
@@ -759,7 +766,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await mobileGateway.close();
         await sharedListener?.close();
         await dailyWork.close();
-        links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        voiceDuplex.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));

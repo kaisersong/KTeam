@@ -1,13 +1,104 @@
-import {prepareVoiceAudio} from './voice-audio';
 import {useEffect,useRef,useState} from 'react';
-import {Mic,Square,LoaderCircle} from 'lucide-react';
+import {Mic,Square,LoaderCircle,Check} from 'lucide-react';
 import {api,explain} from './api';
-export function VoiceInput({onText,disabled,onConfigure}:{onText:(text:string)=>void;disabled:boolean;onConfigure?:()=>void}){
- const [enabled,setEnabled]=useState(false),[recording,setRecording]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');const config=useRef<any>(undefined),recorder=useRef<MediaRecorder|undefined>(undefined),stream=useRef<MediaStream|undefined>(undefined),alive=useRef(true),generation=useRef(0),onTextRef=useRef(onText);
- useEffect(()=>{onTextRef.current=onText;},[onText]);
- useEffect(()=>{alive.current=true;const refresh=()=>{void api.integrationSettings().then(r=>{if(alive.current){config.current=r;setEnabled(r.settings.voice.asrEnabled);}}).catch(()=>{});};refresh();window.addEventListener('kteam:integration-settings-saved',refresh);return()=>{alive.current=false;generation.current++;window.removeEventListener('kteam:integration-settings-saved',refresh);if(recorder.current?.state==='recording')recorder.current.stop();stream.current?.getTracks().forEach(t=>t.stop());};},[]);
- async function start(){if(recorder.current?.state==='recording'){recorder.current.stop();return;}if(disabled||busy)return;setError('');const current=++generation.current;try{const audio=await navigator.mediaDevices.getUserMedia({audio:true});if(!alive.current||current!==generation.current){audio.getTracks().forEach(t=>t.stop());return;}stream.current=audio;const type=['audio/webm','audio/ogg','audio/mp4'].find(t=>MediaRecorder.isTypeSupported(t));if(!type)throw Error('voice_recorder_unavailable');const active=new MediaRecorder(audio,{mimeType:type}),chunks:Blob[]=[];let size=0;recorder.current=active;active.ondataavailable=e=>{size+=e.data.size;if(size>8*1024*1024){chunks.length=0;active.stop();setError('录音过大，请缩短后重试');}else chunks.push(e.data);};const timer=setTimeout(()=>{if(active.state==='recording')active.stop();},60000);active.onstop=()=>{clearTimeout(timer);audio.getTracks().forEach(t=>t.stop());if(!alive.current||current!==generation.current)return;setRecording(false);if(!chunks.length)return;setBusy(true);const voice=config.current?.settings.voice,provider=voice?.profiles?.[voice.defaultProfileId]?.provider??'whisper';void prepareVoiceAudio(new Blob(chunks,{type}),provider).then(payload=>{if(!alive.current||current!==generation.current)return;return api.transcribeAudio({...payload,expectedRevision:config.current.revision});}).then(r=>{if(r&&alive.current&&current===generation.current)onTextRef.current(r.text);}).catch(e=>{if(alive.current&&current===generation.current)setError(explain(e));}).finally(()=>{if(alive.current&&current===generation.current)setBusy(false);});};active.onerror=()=>{audio.getTracks().forEach(t=>t.stop());if(alive.current){setRecording(false);setError('录音失败，请重试');}};active.start(1000);setRecording(true);}catch(e){stream.current?.getTracks().forEach(t=>t.stop());if(alive.current)setError((e as Error).name==='NotAllowedError'?'请在系统设置中允许 KTeam 使用麦克风':explain(e));}}
- const voice=config.current?.settings.voice,ready=enabled&&!!(voice?.profiles?.[voice.defaultProfileId]||voice?.baseUrl&&voice?.model);
- if(!ready)return <span className="voice-input"><button type="button" className="icon-button voice-config" aria-label="语音输入（未启用）" title="语音输入未启用或未配置，点击前往设置" onClick={()=>onConfigure?.()}><Mic size={18}/></button></span>;
- return <span className="voice-input"><button type="button" className={'icon-button '+(recording?'recording':'')} disabled={busy||disabled&&!recording} aria-label={recording?'停止录音':busy?'正在转文字':'语音输入'} title={error||'录音最多60秒；转文字后由你确认发送'} onClick={()=>void start()}>{busy?<LoaderCircle size={17} className="spinner"/>:recording?<Square size={17}/>:<Mic size={18}/>}</button>{error&&<span role="alert" className="voice-error">{error}</span>}</span>;
+import {clientPlatform} from './platform';
+import {microphone,utterance} from './voice-capture';
+import {PauseDetector} from './voice-audio';
+
+const mac=clientPlatform()==='mac';
+export const voiceShortcut=mac?'⌘ ⇧ M':'Ctrl + Shift + M';
+type Handlers={onText:(text:string)=>void;onPreview?:(text:string|null)=>void;disabled:boolean;onConfigure?:()=>void};
+type Phase='idle'|'starting'|'listening'|'finishing'|'done';
+
+export function VoiceInput(props:Handlers){
+ const [enabled,setEnabled]=useState(false),[phase,setPhase]=useState<Phase>('idle'),[error,setError]=useState('');
+ const callbacks=useRef(props);callbacks.current=props;
+ const button=useRef<HTMLButtonElement>(null);
+ const active=useRef<{cancel:()=>void;finish:()=>void}|null>(null);
+ const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+ const toggle=useRef<()=>void>(()=>{});
+ const composer=!!props.onPreview;
+ useEffect(()=>{
+  if(!composer||!['starting','listening','finishing'].includes(phase))return;
+  const field=button.current?.closest('form')?.querySelector('textarea');
+  if(field)field.scrollTop=field.scrollHeight;
+ });
+ useEffect(()=>{
+  let alive=true;
+  const refresh=()=>void api.integrationSettings().then(r=>{if(alive)setEnabled(r.settings.voice.asrEnabled);}).catch(()=>{});
+  refresh();
+  const stop=()=>active.current?.cancel();
+  window.addEventListener('kteam:calling',stop);
+  const key=(event:KeyboardEvent)=>{
+   if(event.isComposing||event.defaultPrevented)return;
+   if(event.key==='Escape'&&active.current){event.preventDefault();event.stopPropagation();active.current.cancel();return;}
+   if(!composer||event.altKey||!event.shiftKey||!(mac?event.metaKey:event.ctrlKey)||event.code!=='KeyM')return;
+   if(!button.current?.getClientRects().length||document.querySelector('[aria-modal="true"]'))return;
+   const target=event.target;
+   if(target instanceof Element&&target.closest('input,textarea,[contenteditable=true]')&&!target.closest('.composer'))return;
+   event.preventDefault();if(!event.repeat)toggle.current();
+  };
+  window.addEventListener('keydown',key,true);
+  window.addEventListener('kteam:integration-settings-saved',refresh);
+  return ()=>{
+   alive=false;window.removeEventListener('keydown',key,true);window.removeEventListener('kteam:calling',stop);
+   window.removeEventListener('kteam:integration-settings-saved',refresh);
+   active.current?.cancel();clearTimeout(timer.current);
+  };
+ },[composer]);
+ async function start(){
+  if(active.current){active.current.finish();return;}
+  if(callbacks.current.disabled)return;
+  if(!enabled){callbacks.current.onConfigure?.();return;}
+  clearTimeout(timer.current);setError('');setPhase('starting');
+  const controller=new AbortController();
+  let turn:ReturnType<typeof utterance>|undefined,finishing=false;
+  const reset=(done=false)=>{
+   if(active.current!==capture)return;
+   active.current=null;controller.abort();clearTimeout(timer.current);
+   if(!done)turn?.cancel();
+   callbacks.current.onPreview?.(null);setPhase(done?'done':'idle');
+   if(done)timer.current=setTimeout(()=>setPhase('idle'),2200);
+  };
+  const fail=(e:unknown)=>{
+   if(active.current!==capture)return;
+   reset();setError((e as Error)?.name==='NotAllowedError'?'请在系统设置中允许 KTeam 使用麦克风':explain(e));
+  };
+  const capture={cancel:()=>reset(),finish:()=>{
+   if(finishing)return;
+   if(!turn){reset();return;}
+   finishing=true;clearTimeout(timer.current);controller.abort();setPhase('finishing');
+   void turn.finish().then(text=>{
+    if(active.current!==capture)return;
+    callbacks.current.onText(text);reset(true);
+   }).catch(fail);
+  }};
+  active.current=capture;callbacks.current.onPreview?.('');
+  try{
+   const config=await api.integrationSettings();
+   if(controller.signal.aborted)return;
+   if(!config.settings.voice.asrEnabled)throw Error('voice_asr_unconfigured');
+   const detector=new PauseDetector();
+   turn=utterance(config,text=>callbacks.current.onPreview?.(text),fail);
+   let count=0;
+   await microphone(controller.signal,frame=>{
+    turn!.feed(frame);
+    if(detector.push(frame)||++count>=3000)capture.finish();
+   },()=>fail(Error('voice_recorder_unavailable')));
+   if(controller.signal.aborted)return;
+   setPhase('listening');
+   timer.current=setTimeout(capture.finish,60000);
+  }catch(e){fail(e);}
+ }
+ toggle.current=()=>void start();
+ const recording=phase==='listening',pending=phase==='starting'||phase==='finishing';
+ const hint=recording?'正在聆听 · 停顿后结束':phase==='starting'?'正在连接…':phase==='finishing'?'正在整理…':phase==='done'?'输入完成':'';
+ const title=!enabled?'点击前往语音设置':(recording?'结束听写 · Esc 取消':'语音输入')+(composer?' · '+voiceShortcut:'');
+ return <span className="voice-input">
+  <button ref={button} type="button" className={'icon-button '+(recording?'recording':enabled?'':'voice-config')} disabled={phase==='finishing'||props.disabled&&!active.current}
+   aria-label={recording?'停止录音':!enabled?'语音输入（未启用）':'语音输入'} aria-keyshortcuts={composer?(mac?'Meta+Shift+M':'Control+Shift+M'):undefined}
+   title={title} onClick={()=>void start()}>{pending?<LoaderCircle size={17} className="spinner"/>:recording?<Square size={17}/>:<Mic size={18}/>}</button>
+  {hint&&<span role="status" className="dictation-status">{phase==='done'&&<Check size={13}/>}{hint}</span>}
+  {error&&<span role="alert" className="voice-error">{error}<button type="button" className="text-button" onClick={()=>setError('')}>关闭</button></span>}
+ </span>;
 }
