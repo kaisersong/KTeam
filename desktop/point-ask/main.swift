@@ -11,6 +11,35 @@ final class PointApp: NSObject, NSApplicationDelegate {
     private let model = Conversation()
     private var panel: KeyPanel?
     private var monitor: Any?
+    private var highlight: NSPanel?
+    private var outside: Any?
+    private func clearHighlight() {
+        highlight?.orderOut(nil)
+        highlight = nil
+        if let outside { NSEvent.removeMonitor(outside); self.outside = nil }
+    }
+    private func highlightQuote(_ area: CGRect) {
+        let rect = area.insetBy(dx:-2,dy:-2)
+        let marker = NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        marker.animationBehavior = .none
+        marker.isOpaque = false
+        marker.backgroundColor = .clear
+        marker.ignoresMouseEvents = true
+        marker.hasShadow = false
+        marker.level = .floating
+        marker.collectionBehavior = [.fullScreenAuxiliary,.stationary]
+        marker.contentView?.wantsLayer = true
+        marker.contentView?.layer?.cornerRadius = 5
+        marker.contentView?.layer?.backgroundColor = jade.withAlphaComponent(0.10).cgColor
+        marker.contentView?.layer?.borderColor = jade.cgColor
+        marker.contentView?.layer?.borderWidth = 1.5
+        highlight = marker
+        marker.orderFrontRegardless()
+        // Keep the source visible while typing, never pin it over another document.
+        outside = NSEvent.addGlobalMonitorForEvents(matching:[.scrollWheel,.leftMouseDown,.rightMouseDown]) { [weak self] _ in
+            self?.clearHighlight()
+        }
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
             if event.keyCode == 53 && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true {
@@ -18,6 +47,7 @@ final class PointApp: NSObject, NSApplicationDelegate {
             }
             return event
         }
+        model.clearHighlight = { [weak self] in self?.clearHighlight() }
         model.reselect = { [weak self] in self?.select() }
         model.resize = { [weak self] size in self?.fit(size) }
         select()
@@ -31,6 +61,7 @@ final class PointApp: NSObject, NSApplicationDelegate {
         }
     }
     private func select() {
+        clearHighlight()
         panel?.orderOut(nil)
         guard let screen = NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main else { NSApp.terminate(nil);return }
         let picker = Picker(frame:NSRect(origin:.zero,size:screen.frame.size))
@@ -50,6 +81,7 @@ final class PointApp: NSObject, NSApplicationDelegate {
     }
     private func chat(_ selection:Selection,_ area:CGRect,_ screen:NSScreen) {
         panel?.orderOut(nil)
+        if !selection.quote.isEmpty { highlightQuote(area) }
         model.context = selection
         model.inspecting = false
         let view = NSHostingView(rootView:Chat(model:model))

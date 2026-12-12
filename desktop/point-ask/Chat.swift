@@ -14,7 +14,10 @@ struct Bubble: Identifiable {
 final class Conversation: ObservableObject {
     @Published var members = [Member]()
     @Published var bot = ""
-    @Published var context = Selection()
+    @Published var context = Selection() {
+        didSet { if context.quote.isEmpty { clearHighlight?() } }
+    }
+    var clearHighlight: (() -> Void)?
     @Published var draft = ""
     @Published var messages = [Bubble]()
     @Published var busy = false
@@ -37,8 +40,8 @@ final class Conversation: ObservableObject {
         if !context.app.isEmpty { event["app"] = context.app }
         if !context.quote.isEmpty { event["quote"] = context.quote }
         if let png = context.png {
+            event["capture"] = "region"
             event["image"] = png.base64EncodedString()
-            if context.marked { event["focus"] = "ring" }
         }
         pending = text
         busy = true
@@ -173,8 +176,9 @@ struct Chat: View {
     private var header: some View {
         HStack(spacing:5) {
             HStack(spacing:5) {
-                Image(systemName:"viewfinder").font(.system(size:16,weight:.semibold)).foregroundColor(accent)
-                Text("KTeam 随处问").font(.system(size:13,weight:.semibold)).fixedSize()
+                Image(systemName:model.context.quote.isEmpty ? "viewfinder" : "text.quote").font(.system(size:15,weight:.semibold)).foregroundColor(accent)
+                Text(model.context.quote.isEmpty || model.context.app.isEmpty ? "KTeam 随处问" : model.context.app)
+                    .font(.system(size:13,weight:.semibold)).lineLimit(1).frame(maxWidth:115,alignment:.leading)
                 Divider().frame(height:12).padding(.horizontal,4)
             }.frame(height:26).overlay(PanelDragArea())
             if model.loading { Text("连接中…").foregroundColor(.secondary) }
@@ -203,34 +207,43 @@ struct Chat: View {
 
     @ViewBuilder private var reference: some View {
         let context = model.context
-        if context.hasContent {
+        if !context.quote.isEmpty {
+            HStack(spacing:8) {
+                Button { model.inspecting.toggle() } label: {
+                    HStack(spacing:7) {
+                        RoundedRectangle(cornerRadius:1).fill(accent).frame(width:2,height:model.inspecting ? 115 : 15)
+                        if model.inspecting {
+                            ScrollView { Text(context.quote).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading) }
+                                .frame(height:115)
+                        } else {
+                            Text(context.quote).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                        Image(systemName:model.inspecting ? "chevron.up" : "chevron.down").font(.system(size:10))
+                    }.foregroundColor(accent).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看引用原文")
+                icon("xmark.circle.fill","移除引用") { model.context = Selection(); model.inspecting = false }
+            }.font(.system(size:12)).frame(height:model.inspecting ? 115 : 20).disabled(model.busy)
+        } else if let png = context.png, let image = NSImage(data:png) {
             HStack(spacing:8) {
                 Button { model.inspecting.toggle() } label: {
                     HStack(spacing:9) {
-                        if let png = context.png, let image = NSImage(data:png) {
-                            if model.inspecting {
-                                Image(nsImage:image).resizable().scaledToFit().frame(maxWidth:310,maxHeight:182)
-                            } else {
-                                Image(nsImage:image).resizable().scaledToFit().frame(width:56,height:38)
-                                    .clipShape(RoundedRectangle(cornerRadius:5))
-                            }
-                        } else { Image(systemName:"text.quote").foregroundColor(accent) }
-                        if context.png == nil || !model.inspecting {
-                            VStack(alignment:.leading,spacing:3) {
-                                Text(context.app.isEmpty ? "选取区域" : context.app).font(.system(size:11,weight:.medium)).foregroundColor(accent)
-                                if model.inspecting {
-                                    ScrollView { Text(context.quote).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading) }
-                                        .frame(height:132)
-                                } else {
-                                    Text(context.png == nil ? context.quote : context.marked ? "绿圈标出点击位置 · 点击预览" : "区域截图 · 点击预览").lineLimit(2).multilineTextAlignment(.leading)
-                                }
-                            }
+                        if model.inspecting {
+                            Image(nsImage:image).resizable().scaledToFit().frame(maxWidth:310,maxHeight:182)
+                        } else {
+                            Image(nsImage:image).resizable().scaledToFit().frame(width:56,height:38)
+                                .clipShape(RoundedRectangle(cornerRadius:5))
+                            Text("区域截图 · 点击预览")
                         }
                         Spacer(minLength:0)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help("展开或收起选取内容")
                 icon("xmark.circle.fill","移除引用") { model.context = Selection(); model.inspecting = false }
             }.font(.system(size:12)).padding(9).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:10)).disabled(model.busy)
+        } else if context.needsAccessibility {
+            VStack(alignment:.leading,spacing:7) {
+                Text("开启辅助功能后，就能点击引用文字、按钮和单元格。")
+                Button("开启辅助功能",action:requestTextSelection).buttonStyle(.borderedProminent).tint(accent)
+            }.font(.system(size:12))
         } else if !context.warning.isEmpty {
             VStack(alignment:.leading,spacing:7) {
                 Text(context.warning).fixedSize(horizontal:false,vertical:true)
@@ -241,9 +254,6 @@ struct Chat: View {
                             NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
                             NSApp.terminate(nil)
                         }.buttonStyle(.borderedProminent).tint(accent)
-                        if !AXIsProcessTrusted() {
-                            Button("开启辅助功能以点选文字",action:requestTextSelection)
-                        }
                     }
                 }
             }.font(.system(size:12)).foregroundColor(.secondary)
@@ -294,7 +304,7 @@ struct Chat: View {
                 }.font(.system(size:12)).foregroundColor(.secondary)
             }
             HStack(alignment:.center,spacing:6) {
-                icon("crop","重新选取，保留问题") { model.reselect?() }.disabled(model.busy || model.uncertain)
+                icon("cursorarrow.click","重新选取，保留问题") { model.reselect?() }.disabled(model.busy || model.uncertain)
                 ZStack(alignment:.topLeading) {
                     if model.draft.isEmpty {
                         Text(model.bound ? "继续追问…" : model.context.hasContent ? "想了解这部分的什么？" : "给成员发消息…")

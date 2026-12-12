@@ -18,14 +18,14 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 ### Ask about anything on your Mac
 
-Checking a deadline in a plan or a number on a chart? Press **⌘ Shift Space** and click what you want to ask about. In the floating panel, preview the selection, choose a team member, and send your question. Drag the panel by its top edge to keep the original in view as you ask follow-ups.
+Checking a date in a calendar or a number in a table? Press <kbd>⇧ Shift</kbd> + <kbd>⌘ Command</kbd> + <kbd>Space</kbd> and click what you want to ask about. In the floating panel, preview the selection, choose a team member, and send your question. Drag the panel by its top edge to keep the original in view as you ask follow-ups.
 
 [![Watch the demo. The KTeam pointer highlights a launch date in a project plan.](media/kteam-point-ask.png)](media/kteam-point-ask.mp4)
 
 [Watch the 36-second demo](media/kteam-point-ask.mp4) · [Download the MP4](media/kteam-point-ask.mp4?raw=1)
 
-- **Click** to quote recognized text or capture the surrounding area with a green ring around the point you clicked. **Drag** to select a custom area. Press Space for a question without a selection or Esc to exit.
-- In the macOS menu bar, open **KTeam → 随处问快捷键** to switch to **⌥ Space** or disable the global shortcut. Quoting text requires Accessibility access. Capturing an area requires Screen Recording permission.
+- **Click** a highlighted item to quote its text, button label or cell value. Clicking never takes a screenshot. **Drag** to capture an area such as a chart or photo. Press Space for a question without a selection or Esc to exit.
+- In the macOS menu bar, open **KTeam → 随处问快捷键** to switch to <kbd>⌥ Option</kbd> + <kbd>Space</kbd> or disable the global shortcut. Quoting text requires Accessibility access. Capturing an area requires Screen Recording permission.
 
 ### Voice and member settings
 
