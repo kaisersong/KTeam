@@ -153,6 +153,16 @@ test("redacted approval keeps its input and hash, and mixed inspection permits o
       await approvals.decide({id:scriptCard.id,expectedHash:scriptCard.hash,decision:"deny"});
       assert.equal(await script,false);
 
+      const key="a".repeat(64),snapshot=join(root,"harness",key,"sessions","kteam_"+key+".json");
+      const query=["python3 - <<'EOF'","import json",'p="'+snapshot+'"',"d=json.load(open(p))",'print(d.get("messages"))',"EOF"].join("\n");
+      const request=approvals.ask({roomId:"room",botId:"bot",jobId:"job-private-json",cwd:join(root,"workspace")},
+        "bash",{command:query},AbortSignal.timeout(5000),async()=>{});
+      const cardForSession=await listed(approvals,"job-private-json");
+      assert.match(cardForSession.reason,/内部会话记录/);
+      assert.equal(cardForSession.operationFacts[0]?.target,snapshot);
+      await approvals.decide({id:cardForSession.id,expectedHash:cardForSession.hash,decision:"deny"});
+      assert.equal(await request,false);
+
       const reportInput={command:reportWorkflow};
       const report=approvals.ask({roomId:"room",botId:"bot",jobId:"job-report",cwd:root},
         "bash",reportInput,AbortSignal.timeout(5000),async()=>{});
