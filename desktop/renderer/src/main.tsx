@@ -299,7 +299,7 @@ function App(){
   for(let suffix=2;names.has(suggestion);suffix++)suggestion=preset.name+' '+suffix;
   if(!name.trim()||name===suggestedPresetName.current)setName(suggestion);
   suggestedPresetName.current=suggestion;
-  if(preset.id===processReviewPreset.id)setAgent(BUILTIN);
+  if(preset.id===processReviewPreset.id||agent===LINGEE_SESSION_AGENT)setAgent(BUILTIN);
   setMemberSetup({presetId:preset.id,description:preset.description,instructions:preset.instructions});
  };
  const selectCreatedMember=(result:{roomId:string;presetId?:string})=>{
@@ -500,7 +500,7 @@ function App(){
    <button onClick={()=>{setEditingBot(undefined);setInviteId(directConnection.id);setModal('connect');}}>继续接收指令</button>
   </div>}
   {modal!=='settings'&&modal!=='welcome'&&needsModel&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')&&<div className="pending-note model-setup-note"><span>历史消息已保留。请配置 KTeam 的独立模型后继续交流。</span><button onClick={()=>{setSettingsTab('models');void open('settings');}}>配置模型</button></div>}
- {modal==='status-board'?<StatusBoardPage onClose={()=>setModal(undefined)}/>:modal==='settings'?<SettingsWorkspace initialConnector={settingsTab==='connectors'?connectorTarget:undefined} initialPage={settingsTab} needsAssistant={onboarding?.assistantConfigured===false} bots={bots} preferences={preferences} onModelsSaved={async()=>{const catalog=await api.models();setModels(catalog.models);setModelId(catalog.defaultModelId);setNeedsModel(catalog.models.length===0);const initial=await api.onboarding();setOnboarding(initial.onboarding);await load();setRoomId(current=>current??initial.onboarding.roomId);}} onPreferences={value=>setPreferences(previous=>!previous||value.revision>=previous.revision?value:previous)} onClose={()=>setModal(undefined)} onCreate={()=>void open('create')} onBot={bot=>{setEditingBot(bot);setEditingTab('agent');setModal('bot-settings');}}/>:<>
+ {modal==='status-board'?<StatusBoardPage onClose={()=>setModal(undefined)}/>:modal==='settings'?<SettingsWorkspace initialConnector={settingsTab==='connectors'?connectorTarget:undefined} initialPage={settingsTab} needsAssistant={onboarding?.assistantConfigured===false} bots={bots} preferences={preferences} onModelsSaved={async()=>{const catalog=await api.models();setModels(catalog.models);setModelId(catalog.defaultModelId);setNeedsModel(catalog.models.length===0);const initial=await api.onboarding();setOnboarding(initial.onboarding);await load();setRoomId(current=>current??initial.onboarding.roomId);}} onPreferences={value=>setPreferences(previous=>!previous||value.revision>=previous.revision?value:previous)} onClose={()=>setModal(undefined)} onCreate={()=>void open('create')} onOpenConversation={async id=>{await load();select(id);}} onBot={bot=>{setEditingBot(bot);setEditingTab('agent');setModal('bot-settings');}}/>:<>
  {!room?<div className="empty-state" role="status"><img src="./icon.svg" alt="KTeam"/><h1>{opening?(error?'KTeam 还没准备好':'正在准备 KTeam…'):'让小K助理帮你开始'}</h1><p>{opening?(error||'正在启动本机协作服务，准备好后将带你接入模型。'):'先接入模型，小K助理会自动就位，帮你创建 Bot 和群聊。'}</p>{opening&&<button className="primary" disabled={starting} onClick={()=>void (async()=>{setStarting(true);try{await api.reconnectServices();}catch{}await initialize();})()}>{starting?'正在准备…':'重新启动服务'}</button>}{!opening&&!starting&&<button className="primary" onClick={()=>{setOnboarding({step:'welcome'});setModal('welcome');}}>接入模型</button>}</div>:
  <><header className={'conversation-header'+(room.kind==='group'?' group-conversation-header':'')}><button className="conversation-title" title={room.kind==='group'?'会话详情':undefined} aria-expanded={room.kind==='group'?!!panel:undefined} onClick={()=>room.kind==='group'?(panel?closeWorkDetails():setPanel('details')):roomBots[0]&&['assistant','direct'].includes(room.kind??'')?setMemberProfile({botId:roomBots[0].id,roomId:room.roomId}):setPanel('details')}>{['assistant','direct'].includes(room.kind??'')?<Avatar {...bots.find(bot=>bot.id===room.botId)} name={room.title} id={room.botId} isAssistant={room.kind==='assistant'} expressive working={!!room.botId&&workingBotIds.includes(room.botId)}/>:<GroupAvatar room={room} bots={bots} workingBotIds={workingBotIds}/>}<h1>{room.title}</h1><ChevronDown size={16}/></button>{room.kind==='group'&&activityFrame.roomId===room.roomId&&activityFrame.generation===navigation.current&&<GroupActivityStage key={room.roomId} frame={activityFrame} bots={bots} configuredModels={models} connected={!reconnecting}/>}<div className="conversation-controls">{room.kind==='assistant'&&<button className="agent-pill" onClick={()=>setModal('assistant-today')}>简报</button>}{room.kind==='group'&&<button className="agent-pill" aria-haspopup="dialog" onClick={()=>setModal('team-coordinator')}><span>{groupCoordinator?groupCoordinator.name+' · 负责人':'选择负责人'}</span><ChevronDown size={12}/></button>}{directBot&&<button className="model-pill" aria-label="Agent 与模型设置" title={agentSettingsLabel} onClick={()=>{setEditingTab('agent');setEditingBot(directBot);setModal('bot-settings');}}><span>{agentSettingsLabel}</span><ChevronDown size={12}/></button>}{room.kind!=='group'&&<button className="icon-button" aria-label="会话详情" title="会话详情" aria-expanded={!!panel} onClick={()=>panel?closeWorkDetails():setPanel('details')}><Info size={19}/></button>}</div></header>
  <ConversationWorkControls key={room.roomId} roomId={room.roomId} jobs={jobs} attention={workAttention} routingStatus={routingJob?{jobId:routingJob.id,label:routingLabel+(routingWait?' · 尚未派发':'')}:undefined} bots={bots} disabled={busy||reconnecting} recoveryJob={recoveryJob} onContinue={workRecovery?.canContinue?continueWork:undefined} onFiles={workRecovery?.hasGeneratedFiles?()=>setPanel('library'):undefined} onOpen={openWorkDetails} onAttention={openConfirmation} onAppend={(jobId,independent)=>{setAppendText('');appendIdentity.current=undefined;setAppendJob({roomId:room.roomId,jobId,independent});}} onStop={jobId=>void act(()=>api.stopWork({roomId:room.roomId,jobId}))}/>
@@ -538,6 +538,10 @@ function App(){
   <form onSubmit={event=>{
    event.preventDefault();
    if(busy||!name.trim()||memberSetup&&(!memberSetup.description.trim()||!memberSetup.instructions.trim()))return;
+   if(agent===LINGEE_SESSION_AGENT){
+    if(!memberSetup)setModal('create-lingee');
+    return;
+   }
    const controller=botCreation.current;
    const creationId=requestId.current!;
    void act(async()=>{
@@ -557,7 +561,7 @@ function App(){
    <MemberPresetFields setup={memberSetup} disabled={busy||presetSubmitted} onSelect={chooseMemberPreset} onChange={setMemberSetup}/>
    <label>名字<input placeholder="例如 方案评审、产品经理" maxLength={60} disabled={busy||presetSubmitted} value={name} onChange={event=>setName(event.target.value)}/></label>
    {!memberSetup&&<p className="form-note">取好名字，选择 Agent，就能开始。</p>}
-   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted||memberSetup?.presetId===processReviewPreset.id} modelId={modelId}/>
+   <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted||memberSetup?.presetId===processReviewPreset.id} modelId={modelId} lingee={memberSetup?'preset-selected':'available'}/>
    {agent===BUILTIN&&<details className="advanced"><summary>更多设置<ChevronDown size={14}/></summary>
     <label>模型<select value={modelId} disabled={busy||presetSubmitted} onChange={event=>setModelId(event.target.value)}>
      {models.map(model=><option value={model.id} key={model.id}>{model.label}</option>)}
@@ -565,10 +569,11 @@ function App(){
    </details>}
    <button className="primary full" disabled={busy||!name.trim()||(agent===BUILTIN&&!modelId)
     ||!!memberSetup&&(!memberSetup.description.trim()||!memberSetup.instructions.trim())}>
-    {busy?'正在检测并创建…':presetSubmitted?'核对并继续创建':'创建并开聊'}<ArrowRight size={16}/>
+    {busy?'正在检测并创建…':presetSubmitted?'核对并继续创建':agent===LINGEE_SESSION_AGENT?'连接 Lingee CLI':'创建并开聊'}<ArrowRight size={16}/>
    </button>
   </form>
  </Modal>}
+ {modal==='create-lingee'&&<AgentConnect fixedDriver={LINGEE_SESSION_AGENT} initialName={name} onClose={()=>setModal('bot')} onDone={async id=>{await load();select(id);}}/>}
  {modal==='team'&&<Modal title="新建群聊" onClose={()=>{botCreation.current.abort();setModal(undefined);}}><form onSubmit={event=>{event.preventDefault();void act(async()=>{const generation=navigation.current;const result=await api.createTeam({title:name,memberAgentIds:selectedBots,requestId:requestId.current!});if(navigation.current===generation)select(result.room.roomId);});}}><label>群名称<input autoFocus placeholder="例如 经营复盘" maxLength={80} value={name} onChange={event=>setName(event.target.value)}/></label><p className="form-note">先邀请成员，方向和目标直接在群里讨论。</p><fieldset><legend>邀请成员 · 最多 5 位</legend>{chatCandidates.map(bot=><label className="member-choice" key={bot.id}><input type="checkbox" checked={selectedBots.includes(bot.id)} onChange={event=>setSelectedBots(current=>event.target.checked?[...current,bot.id]:current.filter(id=>id!==bot.id))}/><Avatar {...bot}/><strong>{bot.name}</strong></label>)}</fieldset><button className="primary full" disabled={busy||!name.trim()||!selectedBots.length||selectedBots.length>5}>创建群聊<ArrowRight size={16}/></button></form></Modal>}
  {modal==='quick-jump'&&<QuickJump targets={jumpTargets} currentRoom={room} loading={!inboxLoaded} onClose={()=>setModal(undefined)} onOpen={target=>{
   select(target.roomId);
