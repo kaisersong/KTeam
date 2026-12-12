@@ -131,7 +131,7 @@ npm run check
 npm run pack:desktop
 ```
 
-`pack:desktop` 打出的是本地 ad-hoc 签名的开发包；正式签名、公证和发布由 GitHub Actions 的发版流程完成。
+在 Mac 上，`pack:desktop` 会优先使用与已安装 KTeam 同一团队的 Developer ID Application 证书，校验主程序、随处问和 Mac 连接器的签名。找不到已安装版本对应的证书或有多个候选时，打包会停止。初次打包时，若只有一张可用证书则使用它，没有证书则使用临时签名。仅做临时测试可运行 `npm run pack:desktop -- --adhoc`。用临时签名包覆盖安装可能需要重新授权。正式版的公证和发布仍由 GitHub Actions 完成。
 
 从本地 ad-hoc 签名的 Mac 开发包切换到正式版时，需要下载官方 DMG，覆盖安装一次。Squirrel 无法跨越这种签名变化自动更新；后续保持官方应用签名，即可继续自动更新。
 

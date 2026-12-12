@@ -131,7 +131,7 @@ npm run check
 npm run pack:desktop
 ```
 
-`pack:desktop` produces a local ad-hoc-signed development package. Formal signing, notarization, and publishing run in GitHub Actions.
+On macOS, `pack:desktop` uses a Developer ID Application certificate from the same team as the installed KTeam and checks the signatures of the app, the point helper and the Mac connector. Packaging stops if that team’s certificate is missing or ambiguous. For a first build it uses the sole available Developer ID Application certificate, or an ad-hoc signature if none is available. For temporary testing, run `npm run pack:desktop -- --adhoc`. Installing an ad-hoc build can reset macOS permissions. GitHub Actions handles notarization and publication of official builds.
 
 When switching from a local ad-hoc Mac build to an official build, download the official DMG and overwrite once. Squirrel cannot auto-update across that signing change; keep official signing afterward for auto-update.
 
