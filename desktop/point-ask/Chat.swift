@@ -177,8 +177,12 @@ struct Chat: View {
         HStack(spacing:5) {
             HStack(spacing:5) {
                 Image(systemName:model.context.quote.isEmpty ? "viewfinder" : "text.quote").font(.system(size:15,weight:.semibold)).foregroundColor(accent)
-                Text(model.context.quote.isEmpty || model.context.app.isEmpty ? "KTeam 随处问" : model.context.app)
-                    .font(.system(size:13,weight:.semibold)).lineLimit(1).frame(maxWidth:115,alignment:.leading)
+                if model.context.quote.isEmpty || model.context.app.isEmpty {
+                    Text("KTeam 随处问").font(.system(size:13,weight:.semibold)).fixedSize()
+                } else {
+                    Text(model.context.app).font(.system(size:13,weight:.semibold)).lineLimit(1)
+                        .frame(maxWidth:110,alignment:.leading).layoutPriority(1)
+                }
                 Divider().frame(height:12).padding(.horizontal,4)
             }.frame(height:26).overlay(PanelDragArea())
             if model.loading { Text("连接中…").foregroundColor(.secondary) }
