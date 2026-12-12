@@ -36,7 +36,10 @@ final class Conversation: ObservableObject {
         var event = ["type":"ask","bot":bot,"id":UUID().uuidString,"question":text]
         if !context.app.isEmpty { event["app"] = context.app }
         if !context.quote.isEmpty { event["quote"] = context.quote }
-        if let png = context.png { event["image"] = png.base64EncodedString() }
+        if let png = context.png {
+            event["image"] = png.base64EncodedString()
+            if context.marked { event["focus"] = "ring" }
+        }
         pending = text
         busy = true
         inspecting = false
@@ -171,7 +174,7 @@ struct Chat: View {
         HStack(spacing:5) {
             HStack(spacing:5) {
                 Image(systemName:"viewfinder").font(.system(size:16,weight:.semibold)).foregroundColor(accent)
-                Text("KTeam 随处问").font(.system(size:13,weight:.semibold))
+                Text("KTeam 随处问").font(.system(size:13,weight:.semibold)).fixedSize()
                 Divider().frame(height:12).padding(.horizontal,4)
             }.frame(height:26).overlay(PanelDragArea())
             if model.loading { Text("连接中…").foregroundColor(.secondary) }
@@ -208,7 +211,7 @@ struct Chat: View {
                             if model.inspecting {
                                 Image(nsImage:image).resizable().scaledToFit().frame(maxWidth:310,maxHeight:182)
                             } else {
-                                Image(nsImage:image).resizable().scaledToFill().frame(width:56,height:38)
+                                Image(nsImage:image).resizable().scaledToFit().frame(width:56,height:38)
                                     .clipShape(RoundedRectangle(cornerRadius:5))
                             }
                         } else { Image(systemName:"text.quote").foregroundColor(accent) }
@@ -219,7 +222,7 @@ struct Chat: View {
                                     ScrollView { Text(context.quote).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading) }
                                         .frame(height:132)
                                 } else {
-                                    Text(context.png == nil ? context.quote : "区域截图 · 点击预览").lineLimit(2).multilineTextAlignment(.leading)
+                                    Text(context.png == nil ? context.quote : context.marked ? "绿圈标出点击位置 · 点击预览" : "区域截图 · 点击预览").lineLimit(2).multilineTextAlignment(.leading)
                                 }
                             }
                         }
@@ -229,13 +232,18 @@ struct Chat: View {
                 icon("xmark.circle.fill","移除引用") { model.context = Selection(); model.inspecting = false }
             }.font(.system(size:12)).padding(9).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:10)).disabled(model.busy)
         } else if !context.warning.isEmpty {
-            HStack {
+            VStack(alignment:.leading,spacing:7) {
                 Text(context.warning).fixedSize(horizontal:false,vertical:true)
                 if !CGPreflightScreenCaptureAccess() {
-                    Button("去授权"){
-                        CGRequestScreenCaptureAccess()
-                        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                        NSApp.terminate(nil)
+                    HStack(spacing:8) {
+                        Button("开启屏幕录制") {
+                            CGRequestScreenCaptureAccess()
+                            NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                            NSApp.terminate(nil)
+                        }.buttonStyle(.borderedProminent).tint(accent)
+                        if !AXIsProcessTrusted() {
+                            Button("开启辅助功能以点选文字",action:requestTextSelection)
+                        }
                     }
                 }
             }.font(.system(size:12)).foregroundColor(.secondary)

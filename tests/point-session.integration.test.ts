@@ -64,13 +64,14 @@ test('随处问在独立私聊交付选区、拒绝越权成员和重复发送�
   assert.equal(events.at(-1).type,'error');
   assert.equal(requests.length,0);
   const image=await sharp({create:{width:80,height:100,channels:3,background:'green'}}).png().toBuffer();
-  const input={type:'ask',id:'first',bot:vision.bot.id,question:'合成问题',image:image.toString('base64')};
+  const input={type:'ask',id:'first',bot:vision.bot.id,question:'合成问题',focus:'ring',image:image.toString('base64')};
   await Promise.all([session.receive(input),session.receive(input)]);
   await session.receive({type:'open',room:'other'});
   assert(room&&room!==vision.roomId);
   const answer=async(n:number)=>until(async()=>events.filter(e=>e.type==='answer')[n-1]);
   assert.equal((await answer(1)).text,'合成回复 1');
   assert.match(JSON.stringify(requests[0].messages),/image_url/);
+  assert.match(JSON.stringify(requests[0].messages),/绿色圆环/);
   await session.receive(input);
   assert.equal(requests.length,1);
   await session.receive({type:'ask',id:'next',bot:vision.bot.id,question:'继续分析'});

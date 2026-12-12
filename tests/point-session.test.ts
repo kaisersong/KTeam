@@ -21,6 +21,8 @@ test('随处问拒绝过期绑定、内部成员和不合规的选区数据',asy
  await f.session.receive({type:'list'});
  assert.deepEqual(f.events[0].members.map((m:any)=>m.id),['a']);
  await f.session.receive({...turn,image:'file:///tmp/invalid'});
+ await f.session.receive({...turn,focus:'ring'});
+ assert.equal(f.stats().sends,0);
  f.change();
  await f.session.receive({...turn,id:'two'});
  assert.equal(f.events.at(-1).type,'error');
