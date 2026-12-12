@@ -16,7 +16,9 @@ export const NON_PAYLOAD_LINKS=['design-qa.md','docs'];
 export const PACK_ROOT_FILES=['package.json','package-lock.json','electron-builder.yml','LICENSE','NOTICE'];
 export const FRESH_IDENTITY=['build/build-info.json','build/package-identity/build-info.json'];
 const DESKTOP_ENTRIES=new Set(['assets','yzj-cli','bin','skills','app-update.yml']);
-const MAC_PACK_INPUTS=new Set(['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift','desktop/point-ask/main.swift','desktop/point-ask/Selection.swift','desktop/point-ask/Chat.swift']);
+const MAC_PACK_INPUTS=new Set(['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift',
+  'desktop/point-ask/main.swift','desktop/point-ask/Selection.swift','desktop/point-ask/MessageSelection.swift',
+  'desktop/point-ask/CanvasSelection.swift','desktop/point-ask/LocalRecognition.swift','desktop/point-ask/Chat.swift']);
 const cloneFlag=constants.COPYFILE_FICLONE??0;
 
 export function commandStatus(result){

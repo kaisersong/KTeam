@@ -2,9 +2,11 @@ import AppKit
 import ApplicationServices
 
 let jade = NSColor(srgbRed: 36/255, green: 99/255, blue: 75/255, alpha: 1)
+enum QuoteSource { case text, message, recognized }
 struct Selection {
     var app = ""
     var quote = ""
+    var source: QuoteSource = .text
     var png: Data?
     var needsAccessibility = false
     var warning = ""
@@ -41,9 +43,10 @@ struct Target {
     let app: String
     let quote: String
     let secure: Bool
+    var source: QuoteSource = .text
 }
 
-private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
     return value
@@ -70,7 +73,7 @@ private func lineAt(_ point: CGPoint, in element: AXUIElement, frame: CGRect) ->
     return (text,box)
 }
 
-private func boundsOf(_ element: AXUIElement) -> CGRect? {
+func boundsOf(_ element: AXUIElement) -> CGRect? {
     var origin = CGPoint.zero, size = CGSize.zero
     guard let p = attribute(element,kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
           let s = attribute(element,kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
@@ -79,14 +82,14 @@ private func boundsOf(_ element: AXUIElement) -> CGRect? {
     return CGRect(origin:origin,size:size)
 }
 
-private func protectedField(_ element: AXUIElement) -> Bool {
+func protectedField(_ element: AXUIElement) -> Bool {
     attribute(element,kAXSubroleAttribute) as? String == "AXSecureTextField" ||
         attribute(element,"AXProtectedContent") as? Bool == true
 }
 
 // Prefer the pointed leaf. Group labels are useful for calendar entries,
 // table cells and icon buttons, but never serialize a whole window or editor.
-private func labelOf(_ element: AXUIElement, role: String) -> String? {
+func labelOf(_ element: AXUIElement, role: String) -> String? {
     let keys = ["AXButton","AXCheckBox","AXRadioButton","AXMenuItem","AXPopUpButton"].contains(role)
         ? [kAXTitleAttribute,kAXDescriptionAttribute,kAXValueAttribute]
         : [kAXValueAttribute,kAXTitleAttribute,kAXDescriptionAttribute]
@@ -100,7 +103,7 @@ private func labelOf(_ element: AXUIElement, role: String) -> String? {
     return nil
 }
 
-private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
+func hit(_ point: CGPoint, pid: pid_t, app: String, bundle:String, viewport:CGRect) -> Target? {
     let application = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(application, 0.16)
     var element: AXUIElement?
@@ -109,13 +112,17 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
     let containers = ["AXGroup","AXRow","AXCell","AXHeading","AXLink","AXListItem"]
     let labels = ["AXStaticText","AXButton","AXMenuItem","AXImage","AXCheckBox","AXRadioButton",
                   "AXPopUpButton","AXMenuButton","AXTab","AXSlider","AXValueIndicator","AXDisclosureTriangle"]
-    var candidates: [(AXUIElement,String,CGRect)] = []
+    var candidates: [PointNode] = []
+    let leaf = element
+    let firstRole = leaf.flatMap { attribute($0,kAXRoleAttribute) as? String }
+    var inWebView = false
     // Check ancestors for protected fields before asking for any text.
-    for _ in 0..<6 {
+    for _ in 0..<16 {
         guard let item = element, ProcessInfo.processInfo.systemUptime < deadline else { break }
         AXUIElementSetMessagingTimeout(item, 0.12)
         let role = attribute(item,kAXRoleAttribute) as? String ?? ""
-        if ["AXWindow","AXApplication","AXWebArea","AXScrollArea","AXSplitGroup","AXTable","AXList"].contains(role) { break }
+        if role == "AXWebArea" { inWebView = true }
+        if ["AXWindow","AXApplication","AXWebArea","AXScrollArea","AXSplitGroup","AXTable"].contains(role) { break }
         if protectedField(item) {
             return Target(frame:boundsOf(item) ?? CGRect(origin:point,size:CGSize(width:1,height:1)),app:app,quote:"",secure:true)
         }
@@ -135,23 +142,29 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
                 let text = line.trimmingCharacters(in:.whitespacesAndNewlines)
                 return text.isEmpty ? nil : Target(frame:rect,app:app,quote:text,secure:false)
             }
-            if labels.contains(role) || containers.contains(role) {
-                candidates.append((item,role,box))
+            if labels.contains(role) || containers.contains(role) || role == "AXList" {
+                candidates.append(PointNode(element:item,role:role,frame:box))
             }
         }
         guard let parent = attribute(item,kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
         element = (parent as! AXUIElement)
     }
-    for (item,role,frame) in candidates {
+    if let message = messageTarget(candidates,bundle:bundle,app:app,point:point,viewport:viewport,deadline:deadline) {
+        return message
+    }
+    if bundle == "com.yzj.cloudhub.mac", let chat = focusedChat(application,point:point,viewport:viewport),
+       let message = webTarget(in:chat,point:point,app:app,bundle:bundle,viewport:viewport,deadline:deadline,chatOnly:true) {
+        return message
+    }
+    for candidate in candidates.prefix(6) {
+        let (item,role,frame) = (candidate.element,candidate.role,candidate.frame)
+        if role == "AXList" { continue }
         guard ProcessInfo.processInfo.systemUptime < deadline else { break }
         if containers.contains(role) && (frame.height > 320 || frame.width > 1450) { continue }
         if let text = labelOf(item,role:role) {
             return Target(frame:frame,app:app,quote:text,secure:false)
         }
-        var count: CFIndex = 0
-        guard containers.contains(role),
-              AXUIElementGetAttributeValueCount(item,kAXChildrenAttribute as CFString,&count) == .success,
-              (1...24).contains(count), let children = attribute(item,kAXChildrenAttribute) as? [AXUIElement] else { continue }
+        guard containers.contains(role), let children = boundedChildren(item,limit:24) else { continue }
         // A click on the padding of a named cell or link belongs to that object.
         // Never collect a row of neighbours or traverse unrelated groups.
         let singleLabel = children.count == 1 && ["AXCell","AXLink","AXHeading"].contains(role)
@@ -163,6 +176,16 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
             return Target(frame:singleLabel ? frame : rect,app:app,quote:text,secure:false)
         }
     }
+    if let leaf, let firstRole {
+        var root:AXUIElement?
+        if ["AXWindow","AXScrollArea"].contains(firstRole) { root = leaf }
+        else if firstRole == "AXUnknown", let window = attribute(leaf,kAXWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID() {
+            root = (window as! AXUIElement)
+        } else if inWebView { root = leaf }
+        if let root {
+            return webTarget(in:root,point:point,app:app,bundle:bundle,viewport:viewport,deadline:deadline,insideWeb:inWebView)
+        }
+    }
     return nil
 }
 
@@ -171,6 +194,7 @@ private func hit(_ point: CGPoint, pid: pid_t, app: String) -> Target? {
 enum PointCursor {
     static let pick = arrow(label:"KTeam")
     static let quote = arrow(label:"点击引用")
+    static let recognize = arrow(label:"本机识别")
     static let pressed = arrow(label:nil)
     private static func arrow(label:String?) -> NSCursor {
         let size = label == nil ? NSSize(width:30,height:30) : NSSize(width:88,height:48)
@@ -248,16 +272,8 @@ final class Picker: NSView {
     private let trusted = AXIsProcessTrusted()
     private var missed = false
     private var prepared = Set<pid_t>()
-    private let windows: [(CGRect,pid_t,String)] = {
-        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
-        return rows.compactMap { row in
-            guard row[kCGWindowLayer as String] as? Int == 0,
-                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds),
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t else { return nil }
-            return (rect, pid, row[kCGWindowOwnerName as String] as? String ?? "")
-        }
-    }()
+    private var local: CanvasKind?
+    private let resolver = DispatchQueue(label:"com.kteam.point.selection",qos:.userInteractive)
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     private var activeCursor: NSCursor = PointCursor.pick
@@ -268,6 +284,7 @@ final class Picker: NSView {
         else if drag != nil { next = PointCursor.crop }
         else if origin != nil || choosing { next = PointCursor.pressed }
         else if target?.quote.isEmpty == false { next = PointCursor.quote }
+        else if local != nil { next = PointCursor.recognize }
         else { next = PointCursor.pick }
         guard next !== activeCursor, let window, window.isVisible else { return }
         activeCursor = next
@@ -279,33 +296,38 @@ final class Picker: NSView {
         activeCursor.set()
         probe()
     }
-    private func locate(_ p: CGPoint, then: @escaping (Target?) -> Void) {
-        guard trusted, let window else { then(nil); return }
+    private func locate(_ p: CGPoint, clicked:Bool = false, then: @escaping (PointLookup) -> Void) {
+        guard trusted, let window else { then(.empty); return }
         let point = flipped(CGRect(origin:window.convertPoint(toScreen:p),size:.zero)).origin
-        guard let (_,pid,app) = windows.first(where: { $0.0.contains(point) }) else { then(nil); return }
+        let screen = flipped(window.frame)
+        guard let source = PointWindow.at(point) else { then(.empty); return }
         let maxArea = bounds.width * bounds.height * 0.55
-        let prepare = prepared.insert(pid).inserted
-        let url = prepare ? NSRunningApplication(processIdentifier:pid)?.bundleURL : nil
-        DispatchQueue.global(qos:.userInteractive).async {
+        let prepare = prepared.insert(source.pid).inserted
+        let url = prepare ? NSRunningApplication(processIdentifier:source.pid)?.bundleURL : nil
+        resolver.async {
             // Chromium/Electron may not expose the web accessibility tree until requested.
-            if let url, ["Electron Framework","Google Chrome Framework","Chromium Framework","Microsoft Edge Framework"].contains(where:{
-                FileManager.default.fileExists(atPath:url.appendingPathComponent("Contents/Frameworks/"+$0+".framework").path)
-            }) {
-                let application = AXUIElementCreateApplication(pid)
+            let chromium = url.map { root in
+                ["Electron Framework","Google Chrome Framework","Chromium Framework","Microsoft Edge Framework"].contains {
+                    FileManager.default.fileExists(atPath:root.appendingPathComponent("Contents/Frameworks/"+$0+".framework").path)
+                }
+            } ?? false
+            if chromium {
+                let application = AXUIElementCreateApplication(source.pid)
                 AXUIElementSetMessagingTimeout(application,0.12)
                 AXUIElementSetAttributeValue(application,"AXManualAccessibility" as CFString,kCFBooleanTrue)
             }
-            var found = hit(point,pid:pid,app:app)
-            if prepare && found == nil {
-                Thread.sleep(forTimeInterval:0.07)
-                found = hit(point,pid:pid,app:app)
-            }
-            let result = found
-            DispatchQueue.main.async {
-                guard let found = result, found.secure || found.frame.width * found.frame.height < maxArea else {
-                    then(nil); return
+            let result = autoreleasepool { () -> PointLookup in
+                let found = lookup(point,source:source,screen:screen,clicked:clicked)
+                if chromium, case .empty = found {
+                    Thread.sleep(forTimeInterval:0.07)
+                    return lookup(point,source:source,screen:screen,clicked:clicked)
                 }
-                then(found)
+                return found
+            }
+            DispatchQueue.main.async {
+                if case .target(let found) = result, !found.secure, found.frame.width*found.frame.height >= maxArea {
+                    then(.empty)
+                } else { then(result) }
             }
         }
     }
@@ -325,7 +347,13 @@ final class Picker: NSView {
             guard let self else { return }
             self.probing = false
             guard !self.choosing, self.origin == nil, self.window?.isVisible == true, self.pointer == p else { return }
-            self.target = found
+            self.target = nil
+            self.local = nil
+            switch found {
+            case .target(let item): self.target = item
+            case .local(let kind): self.local = kind
+            default: break
+            }
             self.updateCursor()
             self.needsDisplay = true
         }
@@ -347,7 +375,8 @@ final class Picker: NSView {
             box.stroke()
             if drag == nil, let target, !target.secure {
                 let preview = target.quote.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
-                let title = (target.app.isEmpty ? "" : target.app+"  ·  ") + String(preview.prefix(28)) + (preview.count > 28 ? "…" : "")
+                let source = target.source == .message ? "整条消息" : target.app
+                let title = (source.isEmpty ? "" : source+"  ·  ") + String(preview.prefix(28)) + (preview.count > 28 ? "…" : "")
                 let style = NSMutableParagraphStyle()
                 style.lineBreakMode = .byTruncatingTail
                 let label = NSAttributedString(string:title,attributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),
@@ -372,12 +401,14 @@ final class Picker: NSView {
         }
         let hint: String
         if let drag { hint = "\(Int(drag.width)) × \(Int(drag.height))    松开选取    ·    Esc 取消" }
-        else if choosing { hint = "正在选取…" }
+        else if choosing { hint = local == nil ? "正在选取…" : "正在本机识别文字…    ·    Esc 取消" }
         else if !trusted { hint = "点选需要辅助功能权限    ·    按 A 开启    ·    拖动截图    ·    Esc 退出" }
         else if let target {
             hint = target.secure ? "密码输入框不可选取    ·    Esc 退出" :
                 target.app + "    点击引用    ·    拖动截图    ·    Esc 退出"
-        } else if missed { hint = "这里没有可引用的内容    ·    换个位置点选，或拖动截图" }
+        } else if missed && local != nil { hint = "没有识别到文字    ·    试试点在文字上，或拖动截图" }
+        else if let local { hint = local.hint + "    ·    仅在本机识别，预览后发送文字    ·    Esc 退出" }
+        else if missed { hint = "这里没有可引用的内容    ·    换个位置点选，或拖动截图" }
         else { hint = "移到内容上，单击引用    ·    拖动截图    ·    空格直接问    ·    Esc 退出" }
         let label = NSAttributedString(string:hint,attributes:[.font:NSFont.systemFont(ofSize:13,weight:.medium),.foregroundColor:NSColor.white])
         let size = label.size()
@@ -413,7 +444,7 @@ final class Picker: NSView {
             captureDrag(box)
             return
         }
-        // A click never captures pixels, even when the app exposes no AX content.
+        // Clicks can quote text only. Region capture is exclusive to a drag.
         guard trusted else {
             if let window {
                 finish(Selection(needsAccessibility:true),CGRect(origin:window.convertPoint(toScreen:start),size:.zero))
@@ -422,18 +453,27 @@ final class Picker: NSView {
         }
         // Recheck the exact click instead of using a stale hover target.
         choosing = true
-        locate(start) { [weak self] found in
+        locate(start,clicked:true) { [weak self] result in
             guard let self, self.choosing, let window = self.window, window.isVisible else { return }
-            self.target = found
+            self.target = nil
             self.choosing = false
             self.needsDisplay = true
-            if found?.secure == true { self.updateCursor(); return }
-            if let found, !found.quote.isEmpty, let rect = self.targetRect {
-                self.finish(Selection(app:found.app,quote:found.quote),window.convertToScreen(rect))
-            } else {
-                self.missed = true
-                self.updateCursor()
+            switch result {
+            case .target(let found):
+                self.target = found
+                if found.secure { self.updateCursor(); return }
+                if !found.quote.isEmpty, let rect = self.targetRect {
+                    self.finish(Selection(app:found.app,quote:found.quote,source:found.source),window.convertToScreen(rect))
+                    return
+                }
+            case .needsScreen:
+                self.finish(Selection(warning:"本机文字识别需要屏幕录制权限。识别的画面不会保存或上传。"),
+                            CGRect(origin:window.convertPoint(toScreen:start),size:.zero))
+                return
+            default: break
             }
+            self.missed = true
+            self.updateCursor()
         }
     }
     private func captureDrag(_ rect: CGRect) {
@@ -458,7 +498,7 @@ final class Picker: NSView {
     override func rightMouseDown(with event:NSEvent) { NSApp.terminate(nil) }
     override func keyDown(with event:NSEvent) {
         if event.keyCode == 53 { NSApp.terminate(nil) }
-        if event.keyCode == 49 { finish(Selection(),CGRect(origin:NSEvent.mouseLocation,size:.zero)) }
+        if event.keyCode == 49 && !choosing { finish(Selection(),CGRect(origin:NSEvent.mouseLocation,size:.zero)) }
         if event.keyCode == 0 && !trusted {
             requestTextSelection()
         }

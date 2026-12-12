@@ -26,12 +26,13 @@ final class Conversation: ObservableObject {
     @Published var status = ""
     @Published var loading = true
     @Published var inspecting = false
+    @Published var correcting = false
     var reselect: (() -> Void)?
     var resize: ((CGSize) -> Void)?
     var pending = ""
     weak var editor: Editor?
     var ready: Bool {
-        !busy && !uncertain && !bot.isEmpty && !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && draft.utf16.count <= 8192
+        !busy && !uncertain && !correcting && !bot.isEmpty && !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && draft.utf16.count <= 8192
     }
     func send() {
         guard ready else { return }
@@ -81,6 +82,17 @@ final class Conversation: ObservableObject {
 
 final class Editor: NSTextView {
     var submit: (() -> Void)?
+    // Reselecting creates a new panel. SwiftUI may attach its editor after
+    // makeKeyAndOrderFront, by which time the old editor has lost its window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window, window.isKeyWindow,
+                  window.firstResponder === window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
     override func keyDown(with event:NSEvent) {
         if (event.keyCode == 36 || event.keyCode == 76) && !hasMarkedText() && !event.modifierFlags.contains(.shift) {
             submit?();return
@@ -133,7 +145,6 @@ private struct Composer: NSViewRepresentable {
         editor.setAccessibilityLabel("向 KTeam 提问")
         scroll.documentView = editor
         model.editor = editor
-        DispatchQueue.main.async { editor.window?.makeFirstResponder(editor) }
         return scroll
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
@@ -167,6 +178,8 @@ private struct SizeKey: PreferenceKey {
 }
 struct Chat: View {
     @ObservedObject var model: Conversation
+    @State private var correction = ""
+    @FocusState private var correctingText: Bool
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { scheme == .dark ? Color(red:0.49,green:0.83,blue:0.69) : Color(nsColor:jade) }
     private func icon(_ image:String,_ label:String,_ action:@escaping ()->Void) -> some View {
@@ -181,7 +194,7 @@ struct Chat: View {
                     Text("KTeam 随处问").font(.system(size:13,weight:.semibold)).fixedSize()
                 } else {
                     Text(model.context.app).font(.system(size:13,weight:.semibold)).lineLimit(1)
-                        .frame(maxWidth:110,alignment:.leading).layoutPriority(1)
+                        .frame(minWidth:82,maxWidth:110,alignment:.leading).layoutPriority(1)
                 }
                 Divider().frame(height:12).padding(.horizontal,4)
             }.frame(height:26).overlay(PanelDragArea())
@@ -200,7 +213,7 @@ struct Chat: View {
                         }
                     }
                 } label: { Text(model.members.first(where:{$0.id == model.bot})?.name ?? "选择成员").lineLimit(1) }
-                .menuStyle(.borderlessButton).frame(maxWidth:165,alignment:.leading)
+                .menuStyle(.borderlessButton).frame(maxWidth:145,alignment:.leading)
                 .help("首次发送会创建独立私聊")
             }
             PanelDragArea().frame(maxWidth:.infinity).frame(height:26)
@@ -209,24 +222,62 @@ struct Chat: View {
         }.font(.system(size:12))
     }
 
+    private func finishCorrection() {
+        model.correcting = false
+        correction = ""
+        DispatchQueue.main.async { model.editor?.window?.makeFirstResponder(model.editor) }
+    }
+
     @ViewBuilder private var reference: some View {
         let context = model.context
         if !context.quote.isEmpty {
-            HStack(spacing:8) {
-                Button { model.inspecting.toggle() } label: {
-                    HStack(spacing:7) {
-                        RoundedRectangle(cornerRadius:1).fill(accent).frame(width:2,height:model.inspecting ? 115 : 15)
-                        if model.inspecting {
-                            ScrollView { Text(context.quote).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading) }
-                                .frame(height:115)
-                        } else {
-                            Text(context.quote).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                        Image(systemName:model.inspecting ? "chevron.up" : "chevron.down").font(.system(size:10))
-                    }.foregroundColor(accent).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("查看引用原文")
-                icon("xmark.circle.fill","移除引用") { model.context = Selection(); model.inspecting = false }
-            }.font(.system(size:12)).frame(height:model.inspecting ? 115 : 20).disabled(model.busy)
+            let multiple = context.quote.contains("\n") || context.quote.count > 38
+            let height: CGFloat = model.inspecting ? 115 : (multiple ? 36 : 20)
+            if context.source == .recognized {
+                HStack {
+                    Label("本机识别 · 仅发送文字",systemImage:"text.viewfinder").foregroundColor(.secondary)
+                    Spacer()
+                    if model.correcting {
+                        let value = correction.trimmingCharacters(in:.whitespacesAndNewlines)
+                        if value.utf16.count > 12000 { Text("文字过长").foregroundColor(.secondary) }
+                        Button("取消") { finishCorrection() }.foregroundColor(.secondary)
+                        Button("完成") { model.context.quote = value; finishCorrection() }
+                            .disabled(value.isEmpty || value.utf16.count > 12000)
+                    } else {
+                        Button {
+                            correction = context.quote
+                            model.correcting = true
+                            DispatchQueue.main.async { correctingText = true }
+                        } label: { Label("校对",systemImage:"pencil") }
+                    }
+                }.buttonStyle(.plain).font(.system(size:12,weight:.medium)).foregroundColor(accent)
+                    .disabled(model.busy || model.uncertain)
+            }
+            if model.correcting {
+                TextEditor(text:$correction).font(.system(size:13)).focused($correctingText)
+                    .accessibilityLabel("校对识别文字").frame(height:86)
+                    .clipShape(RoundedRectangle(cornerRadius:7))
+            } else {
+                HStack(spacing:8) {
+                    RoundedRectangle(cornerRadius:1).fill(accent).frame(width:2,height:height-4)
+                    if model.inspecting {
+                        ScrollView {
+                            Text(context.quote).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }.frame(height:115)
+                        icon("chevron.up","收起引用") { model.inspecting = false }
+                    } else {
+                        Button { model.inspecting = true } label: {
+                            HStack(spacing:7) {
+                                Text(context.quote).lineLimit(multiple ? 2 : 1).frame(maxWidth:.infinity,alignment:.leading)
+                                Image(systemName:"chevron.down").font(.system(size:10))
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("查看引用原文")
+                    }
+                    icon("xmark.circle.fill","移除引用") { model.context = Selection(); model.inspecting = false }
+                        .disabled(model.busy)
+                }.font(.system(size:12)).foregroundColor(accent).frame(height:height)
+            }
         } else if let png = context.png, let image = NSImage(data:png) {
             HStack(spacing:8) {
                 Button { model.inspecting.toggle() } label: {

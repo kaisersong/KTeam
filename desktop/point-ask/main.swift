@@ -61,6 +61,7 @@ final class PointApp: NSObject, NSApplicationDelegate {
         }
     }
     private func select() {
+        model.correcting = false
         clearHighlight()
         panel?.orderOut(nil)
         guard let screen = NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main else { NSApp.terminate(nil);return }
@@ -93,7 +94,7 @@ final class PointApp: NSObject, NSApplicationDelegate {
         panel = card
         card.contentView = view
         card.makeKeyAndOrderFront(nil)
-        if let editor = model.editor { card.makeFirstResponder(editor) }
+        if let editor = model.editor, editor.window === card { card.makeFirstResponder(editor) }
         card.invalidateShadow()
     }
     private func fit(_ size:CGSize) {
