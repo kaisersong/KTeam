@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {Children,isValidElement} from 'react';
 import assert from 'node:assert/strict';
 import {currentModelFailure,modelFailureMessage} from '../src/protocol/model-failure-notice.js';
 const failed={id:'routing',roomId:'group',originId:'message',trigger:'group-discussion',state:'blocked',failure:{code:'model_authentication_failed',phase:'routing',httpStatus:401,botId:'cto',model:'model'}};
@@ -22,21 +23,59 @@ test('credential and quota explanations describe actionable causes without raw p
  assert.match(modelFailureMessage('model_quota_exhausted','model').reason,/额度|限流/);
  assert.match(modelFailureMessage('model_service_unavailable','model').guidance,/工作记录已保留/);
 });
-test('real failure component exposes the member, model, cause and settings action without a technical-details detour',async()=>{
+function findButton(element:any,label:string):any{
+ if(!isValidElement<any>(element))return;
+ if(element.type==='button'&&(element.props['aria-label']??element.props.children)===label)return element;
+ for(const child of Children.toArray(element.props.children)){
+  const match=findButton(child,label);
+  if(match)return match;
+ }
+}
+
+test('failure notice starts collapsed and offers independent dismissal, settings and details',async()=>{
  const {build}=await import('esbuild'),{renderToStaticMarkup}=await import('react-dom/server'),{createElement}=await import('react'),{mkdtempSync,writeFileSync,rmSync}=await import('node:fs'),{join}=await import('node:path'),{pathToFileURL}=await import('node:url');
- const output=await build({stdin:{contents:"export {ModelFailureNotice} from './desktop/renderer/src/execution-failure';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
+ const output=await build({stdin:{contents:"export {ModelFailureNotice,useModelFailureNotice} from './desktop/renderer/src/execution-failure';",resolveDir:process.cwd(),loader:'tsx'},bundle:true,platform:'node',format:'esm',write:false,packages:'external'});
  const directory=mkdtempSync(join(process.cwd(),'node_modules/.kteam-failure-notice-')),file=join(directory,'render.mjs'),previous=(globalThis as any).window;(globalThis as any).window={kteam:{}};
- try{writeFileSync(file,output.outputFiles[0]!.text);const {ModelFailureNotice}=await import(pathToFileURL(file).href);let opened=false;
- const element=ModelFailureNotice({notice:currentModelFailure('group',[failed]),bots:[{id:'cto',name:'CTO'}],onSettings(){opened=true;},onDetails(){}}),html=renderToStaticMarkup(createElement(()=>element));
- for(const content of ['role="alert"','CTO','model','HTTP 401','凭据无效','打开模型设置','查看失败详情'])assert(html.includes(content),content);
- const settings=element.props.children.find((child:any)=>child?.props?.children==='打开模型设置');settings.props.onClick();assert(opened);
- const limited={...failed,failure:{...failed.failure,code:'model_http_429',httpStatus:429,phase:'model'}};
- const limitElement=ModelFailureNotice({notice:currentModelFailure('group',[limited]),bots:[{id:'cto',name:'CTO'}],onSettings(){opened=true;},onDetails(){}});
- const limitHtml=renderToStaticMarkup(createElement(()=>limitElement));
- for(const content of ['CTO','model','HTTP 429','具体原因未确认','调整成员模型'])assert(limitHtml.includes(content),content);
- opened=false;
- limitElement.props.children.find((child:any)=>child?.props?.children==='调整成员模型').props.onClick();
- assert(opened);
+ try{
+  writeFileSync(file,output.outputFiles[0]!.text);
+  const {ModelFailureNotice,useModelFailureNotice}=await import(pathToFileURL(file).href);
+  const limited={...failed,failure:{...failed.failure,code:'model_http_429',httpStatus:429,phase:'model'}};
+  for(const [job,action,reason] of [[failed,'打开模型设置','凭据无效'],[limited,'调整成员模型','具体原因未确认']] as const){
+   const calls:string[]=[];
+   const element=ModelFailureNotice({
+    notice:currentModelFailure('group',[job]),bots:[{id:'cto',name:'CTO'}],
+    onSettings:()=>calls.push('settings'),onDetails:()=>calls.push('details'),onDismiss:()=>calls.push('dismiss'),
+   });
+   const html=renderToStaticMarkup(element);
+   assert.match(html,/<details><summary>/);
+   const summary=html.split('</summary>')[0]!;
+   for(const content of ['role="alert"','CTO','model','HTTP '+job.failure.httpStatus,reason])assert(summary.includes(content),content);
+   assert(!summary.includes(action));
+   assert(html.indexOf('关闭本次失败提示')>html.indexOf('</details>'));
+   for(const label of ['关闭本次失败提示',action,'查看失败详情'])findButton(element,label).props.onClick();
+   assert.deepEqual(calls,['dismiss','settings','details']);
+  }
+  const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  const saved=new Map<string,string>();
+  try{
+   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:(key:string)=>saved.get(key)??null,
+    setItem:(key:string,value:string)=>saved.set(key,value),
+   }});
+   function read(job:typeof failed){
+    let result:any;
+    renderToStaticMarkup(createElement(function Probe(){result=useModelFailureNotice(job.roomId,[job]);return null;}));
+    return result;
+   }
+   read(limited).dismiss();
+   assert.equal(read({...limited}),undefined);
+   assert(read({...limited,id:'next'}));
+   assert(read({...limited,roomId:'other'}));
+   assert(read({...limited,failure:{...limited.failure,at:'2026-01-01T00:00:00Z'}} as typeof failed));
+  }finally{
+   if(storage)Object.defineProperty(globalThis,'localStorage',storage);
+   else Reflect.deleteProperty(globalThis,'localStorage');
+  }
  }finally{rmSync(directory,{recursive:true,force:true});if(previous===undefined)delete (globalThis as any).window;else (globalThis as any).window=previous;}
 });
 test('one group member failure stays visible beside another member reply and clears after its own successful retry',()=>{

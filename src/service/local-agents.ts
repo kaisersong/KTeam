@@ -4,6 +4,7 @@ import{TeamStore,type Binding}from'./team-store.js';import{TeamCoordinator}from'
 import{LOCAL_AGENTS,type LocalAgentId,type LocalInstallation,isLocalAgent,inspectLocalAgent,localAgentExecutable,nativeEnvironment,localArgs,localStdin,parseNativeOutput,grokRoutineToolset}from'../runtime/local-agents.js';import{calendarWindow}from'../runtime/calendar.js';
 import{runLocal}from'../runtime/local-process.js';
 import {configuredWorkspace,effectiveWorkspace} from './kteam-space.js';
+import {codexModelSettings} from './codex-model-settings.js';
 import {codexTaskArgs,codexWriteDenied} from '../runtime/codex-task-policy.js';
 import {currentCodexWriteRoot,directoryContains,type CodexDispatch} from './codex-write-grants.js';
 import {codexWorkspaceDirectory,inspectCodexWorkspace} from './codex-workspace.js';
@@ -160,7 +161,7 @@ export class LocalAgents{
   catch{throw new KTeamError('native_workspace_changed',409);}
   if(granted!==writeRoot())throw new KTeamError('codex_write_grant_changed',409);
   const env=nativeEnvironment(driver);
-  const codexArgs=scoped?codexTaskArgs(cwd,prompt,env,granted):undefined;
+  const codexArgs=scoped?codexTaskArgs(cwd,prompt,env,granted,codexModelSettings(this.store,input.botId)):undefined;
   this.store.setState(key,{state:'running',runId,driver,cwd,installationFingerprint:installed.fingerprint,nativeId:null,participantId,botId:input.botId,roomId:input.roomId,purpose:input.purpose??'conversation',writeRoot:granted,launchCommitted:false,stopConfirmed:false});
   try{const result=await this.runAgent(installed,prompt,owned,{sessionId:nativeId,readonly:input.readonly,publicSearch:routine},{cwd,env,signal:input.signal,timeoutMs:input.purpose==='decision'||input.purpose==='team-roles'?90000:30*60000,onSpawn:(pid,known)=>{input.signal.throwIfAborted();this.current();localAgentExecutable(installed);const birth=known??processBirth(pid);if(!birth)throw new KTeamError('native_process_identity_missing',503);this.store.setState(key,{...this.store.state<any>(key),pid,pgid:pid,birth,uid:process.getuid?.(),launchCommitted:true});spawned=true;},onLine:line=>{try{const v=JSON.parse(line),nativeId=v.thread_id??v.session_id??v.sessionId;if(typeof nativeId==='string')this.store.setState(key,{...this.store.state<any>(key),state:'running',runId,driver,cwd,nativeId,participantId});if(v.type==='item.completed'&&v.item?.type==='agent_message')input.onText?.(String(v.item.text).replace(/<kteam-(proposal|followup|shared|question|contact)>[\s\S]*?(?:<\/kteam-\1>|$)/g,''));}catch{/* A non-JSON diagnostic is not a native message. */}}},codexArgs);const output=parseNativeOutput(driver,result);if(['antigravity','grok','codebuddy','muse'].includes(driver)&&nativeId&&output.sessionId!==nativeId)throw new KTeamError('native_session_invalid',502);const current=await this.installation(driver,true);if(current.fingerprint!==installed.fingerprint)throw new KTeamError('native_installation_changed',409);await input.assertCurrent();this.store.setState(key,{...this.store.state<any>(key),state:'idle',runId,driver,cwd,nativeId:output.sessionId??nativeId??null,participantId,stopConfirmed:true});if(requested&&codexWriteDenied(output.toolCalls,output.text)){
     // A successful tool can warn about an unrelated protected system cache.

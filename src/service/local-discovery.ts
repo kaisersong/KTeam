@@ -15,8 +15,12 @@ const maxConfigBytes=1024*1024;
 const cacheDuration=30_000;
 const object=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 
+export function validModelName(value:unknown):value is string{
+ return typeof value==='string'&&/^[\w.-][\w./:-]{0,159}$/.test(value)&&!value.includes('://')&&!/^(?:sk-|gh[pousr]_)/i.test(value);
+}
+
 function modelNames(values:unknown[]){
- return [...new Set(values.filter((value):value is string=>typeof value==='string'&&/^[\w.-][\w./:-]{0,159}$/.test(value)&&!value.includes('://')&&!/^(?:sk-|gh[pousr]_)/i.test(value)))].slice(0,32);
+ return [...new Set(values.filter(validModelName))].slice(0,32);
 }
 
 function configuredNames(config:Record<string,unknown>){
@@ -58,6 +62,27 @@ async function readModelDocument(paths:string[]){
  }
 }
 
+const validEffort=(value:unknown):value is string=>typeof value==='string'&&/^[a-z][a-z0-9_-]{0,23}$/.test(value)&&!value.startsWith('sk-');
+const visibleModels=(models:unknown)=>Array.isArray(models)?models.map(object).filter(item=>item.visibility==='list'):[];
+
+export async function codexModelOptions(){
+ const paths=localAgentConfigPaths('codex');
+ const [config,cache]=await Promise.all([readModelDocument(paths),readModelDocument([join(dirname(paths[0]!),'models_cache.json')])]);
+ const visible=visibleModels(cache?.models);
+ const defaults={
+  model:validModelName(config?.model)?config.model:null,
+  effort:validEffort(config?.model_reasoning_effort)?config.model_reasoning_effort:null,
+ };
+ const efforts=['low','medium','high','xhigh','max','ultra'];
+ const ids=modelNames([...configuredNames(config??{}),...visible.map(item=>item.slug)]);
+ const models=ids.map(id=>{
+  const levels=visible.find(item=>item.slug===id)?.supported_reasoning_levels;
+  const supported=Array.isArray(levels)?levels.map(level=>object(level).effort).filter(validEffort):[];
+  return {id,efforts:supported.length?[...new Set(supported)]:efforts};
+ });
+ return {defaults,models,efforts};
+}
+
 async function scan():Promise<LocalDiscoveryCatalog>{
  await setImmediate();
  // File discovery is cheap and never launches the executable. A real call is
@@ -92,7 +117,7 @@ async function scan():Promise<LocalDiscoveryCatalog>{
    if(alternate)names=configuredNames(alternate);
   }
   const cached=id==='codex'?documents.get('codex-cache')?.models:undefined;
-  const cachedNames=Array.isArray(cached)?cached.map(object).filter(model=>model.visibility==='list').map(model=>model.slug):[];
+  const cachedNames=visibleModels(cached).map(model=>model.slug);
   return {id,label,models:modelNames([...names,...(agentNames.get(id)??[]),...cachedNames])};
  }));
  return {ok:true,agents,modelSources};

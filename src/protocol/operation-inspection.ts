@@ -1,3 +1,4 @@
+import {pythonJsonQuery} from './python-json-query.js';
 import {resolve,posix,win32} from 'node:path';
 import {isLiteralAwkFilter} from './awk-filter.js';
 import {maskSedPrintScripts} from './terminal-literals.js';
@@ -25,6 +26,8 @@ const quotedPythonDocument=/^[ \t]*(?:cd[ \t]+(?:"[^"\\$\x60\r\n]+"|'[^'\r\n]+'|
 /** Approval display only. Interpreter input is code, but its strings are not shell redirects. */
 export function pythonDocumentDisplayFacts(input:Record<string,unknown>,cwd:string):OperationFact[]|undefined{
  if(typeof input.command!=='string'||!cwd.startsWith('/')||cwd.startsWith('//'))return;
+ const json=pythonJsonQuery(input.command,cwd);
+ if(json)return [{kind:'path',target:json.path,reason:'Python 脚本请求读取这个 JSON 文件'}];
  const firstBreak=input.command.indexOf('\n');
  if(firstBreak<0)return;
  const header=input.command.slice(0,firstBreak),match=quotedPythonDocument.exec(header);

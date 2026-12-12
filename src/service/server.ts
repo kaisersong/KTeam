@@ -4,6 +4,7 @@ import {dailyBriefPublisher} from './assistant-daily-delivery.js';
 import {AssistantDaily} from './assistant-daily.js';
 import {AssistantDailySources} from './assistant-daily-sources.js';
 import {Plugins} from './plugins.js';
+import {codexModelView,saveCodexModelSettings} from './codex-model-settings.js';
 import {assertCodexBinding,codexWriteGrant,saveCodexWriteGrant,type CodexDispatch} from './codex-write-grants.js';
 import {codexWorkspaceDirectory,planCodexWorkspace,recordedCodexWorkspaceDirectory} from './codex-workspace.js';
 import {TeamWorkspace} from './team-workspace.js';
@@ -45,6 +46,9 @@ import {ensureSharedServices} from '../runtime/services.js';
 import {WorkRecovery} from './work-recovery.js';
 import {TeamRoles} from './team-roles.js';
 import {loadConfig} from './config.js';
+import {loadVoiceContext} from './voice-context.js';
+import {VoiceDuplex} from './voice-duplex.js';
+import {VoiceStream} from './voice-stream.js';
 import {transcribeAudio} from './voice.js';
 import {IntegrationSettings} from './integration-settings.js';
 import {EnterpriseConnectors} from './enterprise-connectors.js';
@@ -122,12 +126,14 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const localDiscovery=new LocalDiscovery();
   void localAgents.rememberBoundInstallations().catch(()=>{/* An unavailable CLI stays visible through normal diagnostics. */});
   const builtinAgent=new BuiltinAgent(teamStore);
+  const voiceStream=new VoiceStream();
   const modelSettings=new ModelSettings(undefined,()=>onboarding.ensureConfigured()),integrationSettings=new IntegrationSettings(),enterpriseConnectors=new EnterpriseConnectors({configRoot:process.env.KTEAM_MODEL_CONFIG_DIR??join(options.root,'runtime')}),mailConnectors=new MailConnectors();
   const conversations=new ConversationService(options.root,upstream,teamStore);
   const approvals=new ToolApprovals(teamStore);
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
   const coordinator=new TeamCoordinator(upstream,teamStore,owner.epoch,{catalog:modelCatalog,identity:id=>isNativeModel(id)?localAgents.identity(id):modelIdentity(id),boundIdentity:binding=>isNativeModel(binding.modelId)?localAgents.boundIdentity(binding):modelIdentity(binding.modelId)});
+  const voiceDuplex=new VoiceDuplex((roomId,botId)=>loadVoiceContext(upstream,teamStore,coordinator,roomId,botId));
   const groupMembers=new GroupMembers(upstream,teamStore);
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles);
@@ -400,6 +406,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         }
         if(url.pathname==='/v1/app/notices/legacy-shared-services'&&req.method==='GET')return send(res,200,legacySharedNoticeView(options.root));
         if(url.pathname==='/v1/app/notices/legacy-shared-services/dismiss'&&req.method==='POST'){fields(record(await body(req)),[]);return send(res,200,dismissLegacySharedNotice(options.root));}
+        if(url.pathname==='/v1/app/voice/duplex'&&req.method==='POST')return send(res,200,await voiceDuplex.handle(await body(req,16000)));
+        if(url.pathname==='/v1/app/voice/stream'&&req.method==='POST')return send(res,200,await voiceStream.handle(await body(req,16000)));
         if(url.pathname==='/v1/app/voice/transcribe'&&req.method==='POST')return send(res,200,await transcribeAudio(await body(req,12*1024*1024)));
         if(url.pathname==='/v1/app/tool-permissions'&&req.method==='GET')return send(res,200,{ok:true,permissions:approvals.permissions.list()});
         if(url.pathname==='/v1/app/tool-permissions/revoke'&&req.method==='POST')return send(res,200,approvals.permissions.revoke(await body(req)));
@@ -539,6 +547,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname.startsWith('/v1/composer-attachments')){if(client.id!=='kteam-main')throw new KTeamError('attachment_client_forbidden',403);if(req.method==='GET'&&url.pathname==='/v1/composer-attachments')return send(res,200,await composerAttachments.view(url.searchParams.get('roomId')??''));if(req.method==='GET'&&url.pathname==='/v1/composer-attachments/content')return send(res,200,await composerAttachments.content({roomId:url.searchParams.get('roomId')??'',id:url.searchParams.get('id')??''}));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/upload')return send(res,201,await composerAttachments.stage(await body(req,8*1024*1024)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/cancel')return send(res,200,await composerAttachments.cancel(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/send'){const input=record(await body(req));await new BotCapabilities(upstream,teamStore).validateCommand(String(input.roomId??''),String(input.text??''));const result=await composerAttachments.send(input);void automation.tick();return send(res,201,result);}if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/cancel-send')return send(res,200,await composerAttachments.cancelSend(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/preview')return send(res,200,await composerAttachments.preview(await body(req)));throw new KTeamError('route_not_found',404);}
       if(url.pathname==='/v1/work-inputs'||url.pathname==='/v1/work-inputs/release'){if(client.id!=='kteam-main')throw new KTeamError('work_input_forbidden',403);if(req.method==='GET'&&url.pathname==='/v1/work-inputs')return send(res,200,await automation.inputs!.view(url.searchParams.get('roomId')??''));if(req.method==='POST'){const result=url.pathname.endsWith('/release')?await automation.inputs!.release(await body(req)):await (async()=>{const input=record(await body(req));await new BotCapabilities(upstream,teamStore).validateCommand(String(input.roomId??''),String(input.text??''));return automation.inputs!.submit(input);})();void automation.tick();return send(res,201,result);}throw new KTeamError('route_not_found',404);}
+      if(url.pathname==='/v1/codex/model-settings'){
+        if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
+        if(req.method==='GET')return send(res,200,await codexModelView(teamStore,text(url.searchParams.get('botId'),'bot_id')));
+        if(req.method==='POST')return send(res,200,await saveCodexModelSettings(teamStore,await body(req)));
+      }
       if(url.pathname==='/v1/codex/write-grant'){
         if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
         if(req.method==='GET'){
@@ -753,7 +766,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await mobileGateway.close();
         await sharedListener?.close();
         await dailyWork.close();
-        links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        voiceDuplex.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));

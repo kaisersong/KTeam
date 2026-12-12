@@ -20,3 +20,23 @@ export async function prepareVoiceAudio(blob:Blob,provider:string){
  const audioBase64=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('voice_audio_invalid'));reader.onload=()=>resolve(String(reader.result).split(',')[1]??'');reader.readAsDataURL(audio);});
  return {audioBase64,mimeType:audio.type};
 }
+
+// A single knock or an initial pause must not complete an utterance.
+export class PauseDetector {
+ private voiced=0;
+ private quiet=0;
+ private floor=80;
+ started=false;
+ constructor(private pauseMs=1600){}
+ push(frame:Int16Array){
+  let energy=0;
+  for(const sample of frame)energy+=sample*sample;
+  const rms=Math.sqrt(energy/frame.length);
+  const speech=rms>Math.max(240,this.floor*3);
+  if(!speech)this.floor=this.floor*.95+Math.min(350,rms)*.05;
+  this.voiced=speech?this.voiced+1:Math.max(0,this.voiced-1);
+  if(this.voiced>=5)this.started=true;
+  this.quiet=speech?0:this.quiet+20;
+  return this.started&&this.quiet>=this.pauseMs;
+ }
+}
