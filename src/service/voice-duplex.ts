@@ -1,13 +1,33 @@
 import {randomUUID} from 'node:crypto';
 import WebSocket from 'ws';
-import {KTeamError,fields,record} from '../errors.js';
+import {KTeamError,fields,record,text} from '../errors.js';
 import {integrationRevision,readIntegrations} from './integration-settings.js';
 
 const endpoint='wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue';
 const session={model:'1.2.6.1',audio:{input:{format:{type:'pcm',rate:16000}},output:{format:{type:'pcm_s16le',rate:24000},voice:'zh_female_vv_jupiter_bigtts'}}};
 const failed=()=>new KTeamError('voice_call_failed',502);
 
-/** Dedicated audio-only call. No chat history, tools or user-supplied endpoints. */
+type TranscriptEvent={type:string;item_id?:string;delta?:string;text?:string};
+const asr='conversation.item.input_audio_transcription.';
+
+// The input delta is the entire current hypothesis, including punctuation revisions.
+// Only the assistant's output text protocol emits append-only fragments.
+export class CallTranscript {
+ private item?:string;
+ private final=false;
+ text='';
+ update(event:TranscriptEvent){
+  if(event.type===asr+'started'){
+   this.item=event.item_id;this.final=false;this.text='';return;
+  }
+  if(this.final||this.item&&event.item_id&&this.item!==event.item_id)return;
+  if(event.type===asr+'completed')this.final=true;
+  else if(event.type!==asr+'delta')return;
+  const value=this.final?event.text:event.delta;
+  if(typeof value==='string'&&value.trim())this.text=value.slice(-4096);
+ }
+}
+
 class Call {
  readonly id=randomUUID();
  private ws:WebSocket;
@@ -33,16 +53,16 @@ class Call {
   };
   tick();
  }
- private user='';
+ private transcript=new CallTranscript();
  private reply='';
  private interrupt=0;
  private muted=false;
- constructor(key:string,readonly revision:string,private release:()=>void){
+ constructor(key:string,instructions:string,readonly revision:string,private release:()=>void){
   this.ws=new WebSocket(endpoint,{headers:{'X-Api-Key':key},handshakeTimeout:9000,followRedirects:false,maxPayload:1024*1024});
   this.ready=new Promise<void>((resolve,reject)=>{
    this.rejectStart=reject;
    this.arm(12000);
-   this.ws.on('open',()=>this.send('session.create',{session}));
+   this.ws.on('open',()=>this.send('session.create',{session:{...session,instructions}}));
    this.ws.on('unexpected-response',(_,res)=>{
     res.resume();
     this.close(new KTeamError([401,403].includes(res.statusCode??0)?'voice_call_auth_failed':res.statusCode===429?'voice_quota_exceeded':'voice_call_failed',502));
@@ -68,13 +88,15 @@ class Call {
   if(this.ws.readyState!==WebSocket.OPEN||this.ws.bufferedAmount>128000){this.close();return;}
   this.ws.send(JSON.stringify({type,...payload}));
  }
- private receive(event:{type:string;delta?:string;text?:string}){
+ private receive(event:TranscriptEvent){
+  if(event.type.startsWith(asr)){
+   if(event.type===asr+'started'){
+    this.interrupt++;this.output=[];this.size=0;this.reply='';
+   }
+   this.transcript.update(event);return;
+  }
   switch(event.type){
    case 'error':this.close();break;
-   case 'conversation.item.input_audio_transcription.started':
-    this.interrupt++;this.output=[];this.size=0;this.user='';this.reply='';break;
-   case 'conversation.item.input_audio_transcription.delta':this.user=(this.user+(event.delta??'')).slice(-4096);break;
-   case 'conversation.item.input_audio_transcription.completed':this.user=event.text?.slice(-4096)??this.user;break;
    case 'response.output_text.delta':this.reply=(this.reply+(event.delta??'')).slice(-4096);break;
    case 'response.output_text.done':this.reply=event.text?.slice(-4096)??this.reply;break;
    case 'response.output_audio.delta':{
@@ -101,7 +123,7 @@ class Call {
   if(!this.beat)this.pump();
   const audio=Buffer.concat(this.output).toString('base64');
   this.output=[];this.size=0;
-  return {ok:true,audio,user:this.user,reply:this.reply,interrupt:this.interrupt};
+  return {ok:true,audio,user:this.transcript.text,reply:this.reply,interrupt:this.interrupt};
  }
  close(error=failed()){
   if(this.failure)return;
@@ -112,20 +134,23 @@ class Call {
 }
 
 export class VoiceDuplex {
+ constructor(private context:(roomId:string,botId:string)=>Promise<string>){}
  private call?:Call;
  private stopped=false;
  close(){this.stopped=true;this.call?.close();}
  async handle(value:unknown){
   const v=record(value);
   if(v.action==='start'){
-   fields(v,['action','expectedRevision']);
+   fields(v,['action','expectedRevision','roomId','botId']);
    const revision=await integrationRevision();
    if(revision!==v.expectedRevision)throw new KTeamError('integration_changed',409);
    const key=(await readIntegrations('realtime')).voice.realtimeApiKey;
    if(!key)throw new KTeamError('voice_call_key_required',409);
+   if(this.call||this.stopped)throw new KTeamError('voice_stream_busy',409);
+   const instructions=await this.context(text(v.roomId,'room_id'),text(v.botId,'bot_id'));
    if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
    if(this.call||this.stopped)throw new KTeamError('voice_stream_busy',409);
-   const call:Call=new Call(key,revision,()=>{if(this.call===call)this.call=undefined;});
+   const call:Call=new Call(key,instructions,revision,()=>{if(this.call===call)this.call=undefined;});
    this.call=call;
    return call.start();
   }

@@ -145,7 +145,7 @@ test('dictation waits for speech, ignores short pauses and ends after 1.6 second
 
 test('duplex calls reject missing keys, caller-selected endpoints, stale settings and unknown sessions',async()=>{
  const {VoiceDuplex}=await import('../src/service/voice-duplex.js');
- const f=await fixture(),duplex=new VoiceDuplex();
+ const f=await fixture(),duplex=new VoiceDuplex(async()=>assert.fail("invalid request reached context"));
  try{
   const start={action:'start',expectedRevision:(await f.settings.view()).revision};
   await assert.rejects(duplex.handle({...start,endpoint:f.baseUrl}),/unknown_field/);
@@ -154,4 +154,41 @@ test('duplex calls reject missing keys, caller-selected endpoints, stale setting
   await assert.rejects(duplex.handle({action:'audio',sequence:0,id:'stale',pcm:''}),/voice_stream_closed/);
   assert.deepEqual(await duplex.handle({action:'end',id:'stale'}),{ok:true});
  }finally{duplex.close();await f.close();}
+});
+
+test('live captions replace revised hypotheses and ignore late packets from the previous utterance',async()=>{
+ const {CallTranscript}=await import('../src/service/voice-duplex.js');
+ const captions=new CallTranscript();
+ const emit=(name:string,delta?:string,item_id='a')=>captions.update({type:'conversation.item.input_audio_transcription.'+name,item_id,...(name==='completed'?{text:delta}:{delta})});
+ emit('started');
+ for(const value of ['你','你如果','你如果没有。','你如果没有增加','你如果没有增加的上下文','你如果没有增加的上下文']){
+  emit('delta',value);assert.equal(captions.text,value);
+ }
+ emit('completed','你如果没有增加的上下文。');
+ emit('delta','旧的部分结果');
+ assert.equal(captions.text,'你如果没有增加的上下文。');
+ emit('started',undefined,'b');assert.equal(captions.text,'');
+ emit('delta','谢谢，谢谢。','b');emit('completed','上轮迟到的结果');
+ assert.equal(captions.text,'谢谢，谢谢。');
+});
+
+test('call context bounds recent visible dialogue to the selected room and Bot without metadata, credentials or other senders',async()=>{
+ const {voiceInstructions}=await import('../src/service/voice-context.js');
+ const bot={id:'test-member',name:'测试同事',description:'产品设计',instructions:'说话简明',workspace:'hidden-workspace'};
+ const user={roomId:'one',sender:{kind:'user'},sourceRef:{kind:'aimp_l0',envelope:{id:'hidden-id'}}};
+ const assistant={roomId:'one',sender:{kind:'agent',logicalAgentId:bot.id},sourceRef:{kind:'aimp_reply',taskRef:'hidden-task'}};
+ const messages=[
+  {...user,text:'hidden-old'},
+  ...Array.from({length:10},(_,i)=>({...user,text:'前文'+i})),
+  {...user,text:'请继续 secret-value'},
+  {...assistant,text:'代号蓝鲸'},
+  {...assistant,text:'hidden-member',sender:{kind:'agent',logicalAgentId:'other'}},
+  {...user,roomId:'other',text:'hidden-room'},
+  {...assistant,text:'hidden-event',sourceRef:{kind:'aimp_event'}},
+  {...user,text:'hidden-tool',sender:{kind:'tool'}}
+ ];
+ const context=voiceInstructions(bot,'one',messages,value=>value.replace('secret-value','[redacted]'));
+ assert.match(context,/测试同事.*产品设计.*说话简明/);
+ assert.match(context,/前文0.*请继续 \[redacted\].*代号蓝鲸/);
+ assert.doesNotMatch(context,/hidden|secret-value/);
 });

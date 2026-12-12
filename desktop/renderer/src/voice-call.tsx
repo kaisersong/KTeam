@@ -26,14 +26,14 @@ function playback(){
  }};
 }
 
-async function duplex(config:any,events:Events){
+async function duplex(config:any,events:Events,{roomId,botId}:Props){
  const {signal,fail}=events;
  if(!config.settings.voice.hasRealtimeApiKey)throw Error('voice_call_key_required');
  const player=playback();
  signal.addEventListener('abort',player.close,{once:true});
  let sequence=0,interrupt=0,waiting=false;
  const queue:Int16Array[]=[];
- const {id}=await api.voiceDuplex({action:'start',expectedRevision:config.revision});
+ const {id}=await api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
  const end=()=>void api.voiceDuplex({action:'end',id}).catch(()=>{});
  if(signal.aborted){end();return;}
  signal.addEventListener('abort',end,{once:true});
@@ -167,16 +167,16 @@ export function VoiceCall(props:Props){
   try{
    const config=await api.integrationSettings();
    if(signal.aborted)return;
-   if(mode==='duplex')await duplex(config,events);else await botCall(config,events,()=>current.current);
+   if(mode==='duplex')await duplex(config,events,props);else await botCall(config,events,()=>current.current);
   }catch(e){fail(e);}
  }
- const name=mode==='bot'?props.name:'豆包实时语音';
+ const name=props.name;
  return <>
   <button className="icon-button" title="语音通话" aria-label="语音通话" onClick={()=>{window.dispatchEvent(new Event('kteam:calling'));setMode('bot');setOpen(true);}}><Phone size={18}/></button>
   {open&&<Modal title="语音通话" className="voice-call" onClose={close}>
-   {!status&&<div className="voice-modes">{(['bot','duplex'] as const).map(value=><button key={value} type="button" aria-pressed={value===mode} onClick={()=>{setMode(value);setError('');setUser('');setReply('');}}>{value==='bot'?'当前 Bot':'豆包实时对话'}</button>)}</div>}
+   {!status&&<div className="voice-modes">{(['bot','duplex'] as const).map(value=><button key={value} type="button" aria-pressed={value===mode} onClick={()=>{setMode(value);setError('');setUser('');setReply('');}}>{value==='bot'?'当前 Bot':'实时对话'}</button>)}</div>}
    <div className="call-center"><AudioLines size={30}/><h3>{name}</h3>
-    <p role="status">{status?(muted?'麦克风已静音':status):mode==='bot'?'每次停顿后自动发给当前 Bot，回复会朗读。消息保留在本会话中。':'语音直接发给豆包，独立对话，不读取或写入当前会话。'}</p></div>
+    <p role="status">{status?(muted?'麦克风已静音':status):mode==='bot'?'每次停顿后自动发给当前 Bot，回复会朗读。消息保留在本会话中。':'接通时将成员设定和本单聊最近 12 条对话文字发给实时语音服务。可随时插话，不调用工具，不写入聊天。'}</p></div>
    {error&&<p role="alert" className="flow-error">{error}</p>}
    {(user||reply)&&<div className="call-captions" ref={captions}>{user&&<p><strong>我</strong>{user}</p>}{reply&&<p><strong>{name}</strong>{reply}</p>}</div>}
    <div className="call-actions">{status?<><button className="secondary" aria-pressed={muted} onClick={()=>{mute.current=!muted;setMuted(!muted);}}>{muted?<MicOff size={17}/>:<Mic size={17}/>}{muted?'取消静音':'静音'}</button><button className="primary hangup" onClick={close}><PhoneOff size={17}/>挂断</button></>:<button className="primary" onClick={()=>void start()}><Phone size={17}/>开始通话</button>}</div>
