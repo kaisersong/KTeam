@@ -304,7 +304,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
      void panel.voiceBar({action,id,...(quiet===undefined?{}:{quiet,kind})}).catch(error=>{if(destination.followFront&&action==='speechStart')fail(error);});
    };
    const turns=voiceBarTurns({signal,onSpeechStart:()=>mark('speechStart'),onSpeechQuiet:()=>mark('speechQuiet'),
-    onSpeechEnd:(ms,kind)=>mark('speechEnd',ms,kind),streaming:destination.streaming,control:!!control,fail,
+    onSpeechEnd:(ms,kind)=>mark('speechEnd',ms,kind),streaming:destination.streaming,control:!!control,hearComputer,fail,
     onTranscript:(part,text,final)=>{
      if(signal.aborted)return;
      const segment=id+':'+part;

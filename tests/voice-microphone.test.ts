@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openVoiceMicrophone} from '../desktop/renderer/src/voice-microphone.js';
+import {PlaybackMeter,PauseDetector} from '../desktop/renderer/src/voice-audio.js';
 
 function input(echoCancellation:boolean|string|undefined,state='live'){
  const requests:MediaStreamConstraints[]=[];
@@ -26,6 +27,29 @@ test('voice strip suppresses system playback by default and accepts speaker inpu
    mic.release();
    assert.equal(d.stopped(),1);
   }
+ }
+});
+
+test('外放模式下的稳定底噪不能开启或拖住一轮，短暂停顿和原始识别音频保持不变',()=>{
+ const meter=new PlaybackMeter();
+ let detector=new PauseDetector(650);
+ for(let i=0;i<12;i++)detector.push(meter.measure(new Int16Array(320),false),false,true);
+ const feed=(voice:boolean)=>{
+  const pcm=Int16Array.from({length:320},(_,i)=>Math.round(650*Math.sin(Math.PI*i/8)+(voice?2200*Math.sin(Math.PI*i/5):0)));
+  const copy=pcm.slice();
+  const end=detector.push(meter.measure(pcm,detector.started),false,true);
+  assert.deepEqual(pcm,copy);
+  return end;
+ };
+ for(let turn=0;turn<2;turn++){
+  for(let i=0;i<70;i++)assert.equal(feed(false),false);
+  assert.equal(detector.started,false);
+  for(let i=0;i<90;i++)assert.equal(feed(i<30||i>=40),false);
+  assert.equal(detector.started,true);
+  for(let i=0;i<64;i++)assert.equal(feed(false),false);
+  assert.equal(feed(false),true);
+  assert.equal(detector.silentMs,1300);
+  detector=detector.next();
  }
 });
 

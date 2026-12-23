@@ -26,6 +26,39 @@ export async function prepareVoiceAudio(blob:Blob,provider:string){
 export type SpeechBoundary='open'|'sentence'|'navigation'|'disclosure'|'sequence'|'halt'|'continuation';
 export type SpeechEndpoint=Exclude<SpeechBoundary,'halt'|'disclosure'|'continuation'>|'default';
 
+// Speaker playback uses fixed microphone gain with echo suppression off.
+// Measure pauses separately so amplified room noise cannot hold a turn
+// open. Never attenuate or trim the actual samples sent to recognition.
+export class PlaybackMeter {
+ private bass=0;
+ private levels:number[]=[];
+ private noise=0;
+ measure(pcm:Int16Array,speaking:boolean){
+  const band=new Int16Array(pcm.length);
+  let energy=0;
+  for(let i=0;i<pcm.length;i++){
+   const x=pcm[i]!;
+   this.bass+=.09*(x-this.bass); // roughly 240 Hz at 16 kHz
+   const high=Math.min(32767,Math.max(-32768,x-this.bass));
+   band[i]=high;
+   energy+=high*high;
+  }
+  const rms=Math.sqrt(energy/pcm.length);
+  // Some inputs start with digital silence before delivering room audio.
+  if(rms<1)return band;
+  // Estimate the lower fifth of the last second. Keep the floor from
+  // rising during a phrase, including a long vowel or an interruption.
+  this.levels.push(rms);
+  if(this.levels.length>50)this.levels.shift();
+  const sorted=this.levels.slice().sort((a,b)=>a-b);
+  const floor=Math.min(480,sorted[Math.floor(sorted.length/5)]!);
+  this.noise=speaking?Math.min(this.noise,floor):floor;
+  const scale=1-Math.min(1,Math.max(0,this.noise-80)*1.65/Math.max(1,rms));
+  for(let i=0;i<band.length;i++)band[i]=band[i]!*scale;
+  return band;
+ }
+}
+
 // A single knock or an initial pause must not complete an utterance.
 export class PauseDetector {
  private voiced=0;
