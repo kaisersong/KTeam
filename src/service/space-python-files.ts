@@ -11,7 +11,7 @@ const launcher='/usr/bin/sandbox-exec';
 const env={PATH:'/usr/bin:/bin',LC_CTYPE:'UTF-8'};
 const frameworks=['/Library/Developer/CommandLineTools','/Applications/Xcode.app/Contents/Developer']
  .map(base=>join(base,'Library/Frameworks/Python3.framework'));
-function interpreter(){
+export function interpreter(){
  for(const framework of frameworks){
   const executable=join(framework,'Versions/Current/Resources/Python.app/Contents/MacOS/Python');
   if(!existsSync(executable))continue;
