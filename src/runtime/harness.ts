@@ -1,6 +1,6 @@
 import {spaceReadBatch} from '../service/space-read-batch.js';
 import {authorizeEffects,boundToSpace,type SpaceEffects} from '../service/space-authority.js';
-import {spaceDataBox} from '../service/space-data-box.js';
+import {spaceDataBox,fullModeBox} from '../service/space-data-box.js';
 import {canSuggestInspection,inspectionHint,remoteInspection,remoteShell} from '../service/remote-inspection.js';
 import {spaceArithmeticCandidate,spacePythonCandidate,spacePythonFiles,publishSpacePython} from '../service/space-python-files.js';
 import {spaceFileOperations,executeSpaceFileOperations} from '../service/space-file-operations.js';
@@ -81,7 +81,7 @@ export async function createHarness(input:HarnessContext){
  const localAdmissions=new Map<string,NonNullable<ReturnType<typeof spaceLocalCommand>>>();
  const localFor=(command:string,base:string)=>{
   if(!spaceActive(base))return;
-  const plan=spaceLocalCommand(command,base)??(defaultSpaceAccess?spaceReadPipeline(command,base):undefined);
+  const plan=spaceLocalCommand(command,base,integrations.approval.mode==='run-all'&&!input.unattended&&!input.recoveryReview)??(defaultSpaceAccess?spaceReadPipeline(command,base):undefined);
   if(!plan||!plan.reads.concat(plan.writes).every(path=>insideDirectory(workspaceRoot,path)&&
      toolPolicy.sandbox.checkPath(path).allowed&&!sensitiveFileInvocation(core,'read',{file_path:path},base)))return;
   return plan;
@@ -114,7 +114,8 @@ export async function createHarness(input:HarnessContext){
   const plan=spacePythonCandidate(command)||spaceArithmeticCandidate(command)?spacePythonFiles(command,base,workspaceRoot,cwd):
    applicationDeclaration(command,base)??spaceFileOperations(command,base);
   if(!plan&&defaultSpaceAccess)return spaceDataBox(command,base,input.scope?workspaceRoot:cwd)??
-   (input.scope?spaceReadBatch(command,base,workspaceRoot):undefined);
+   (input.scope?spaceReadBatch(command,base,workspaceRoot):undefined)??
+   (integrations.approval.mode==='run-all'&&!rawTerminalRequiresConfirmation(core,command)?fullModeBox(command,base,cwd):undefined);
   if(!plan||'removals' in plan&&plan.removals.length&&!input.scope)return;
   return plan;
  };

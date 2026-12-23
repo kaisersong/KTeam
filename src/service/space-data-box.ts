@@ -1,3 +1,4 @@
+import {scanShell} from './shell-words.js';
 import {existsSync,lstatSync,realpathSync} from 'node:fs';
 import {relative,resolve} from 'node:path';
 import {isSensitivePath} from '../../runtime-core/src/ai/permissions/sensitive-paths.js';
@@ -89,4 +90,40 @@ export function boxedInvocation(app:NonNullable<ReturnType<typeof runtime>>,lang
   return {boxed:true as const,command:launcher,profile,env:{PATH:'/usr/bin:/bin',LC_CTYPE:'UTF-8',OPENSSL_CONF:'/dev/null'},
    cwd,identity:String(dir.dev)+':'+String(dir.ino),args:['-p',profile,app.exe,...app.flags],stdin,
    segments,reads,writes:[]};
+}
+
+// Full mode can accept additional *isolated* computations. Never turn a
+// rejected plan back into an approved raw shell. Bind both argv and input files.
+export function fullModeBox(command:string,cwd:string,root:string){
+ if(process.platform!=='darwin'||!existsSync(launcher)||command.length>8192||/[\r\n\0]/.test(command))return;
+ try{
+  const words:string[]=[];
+  for(const token of scanShell(command)){
+   if(token.kind!=='word'||token.refs.length||token.subs.length||token.statusRef||token.unquotedGlob)return;
+   words.push(token.value);
+  }
+  const [name,...argv]=words;
+  if(!name)return;
+  const app=runtime(name);
+  if(app&&name!=='bash'){
+   if(argv.length===1&&['--version',name==='node'?'-v':'-V'].includes(argv[0]!))
+    return boxedInvocation({...app,flags:[...app.flags.slice(0,-1),'--version']},name,cwd,'',[],[command,app.exe+' --version']);
+   if(argv.length!==2||argv[0]!== (name==='node'?'-e':'-c'))return;
+   const body=argv[1]!;
+   if(!body||/\b(?:subprocess|child_process|importlib|socket|process|os|sys|exec|eval|compile|fetch|spawn|unlink|remove|write|writeFileSync|require)\b|__|\*\*|[\x00-\x1f]/.test(body))return;
+   // The same sealed worker handles both command-line code and standard input.
+   const source=name+" - <<'KTEAM_END'\n"+body+"\nKTEAM_END";
+   const plan=compile(source,cwd,root);
+   if(plan)return {...plan,segments:[command,...plan.segments]};
+   if(/\bopen\b|['"\x60]|\\/.test(body))return;
+   return boxedInvocation(app,name,cwd,body,[],[command,name+' -']);
+  }
+  const programs:Record<string,string>={uname:'/usr/bin/uname',sysctl:'/usr/sbin/sysctl',df:'/bin/df'};
+  if(!Object.hasOwn(programs,name))return;
+  if(name==='uname'&&!argv.every(arg=>/^-[amnprsv]+$/.test(arg)))return;
+  if(name==='sysctl'&&!/^(?:-n )?(?:hw\.[a-z0-9_.]+|kern\.(?:osrelease|ostype|osversion|version))$/.test(argv.join(' ')))return;
+  if(name==='df'&&(argv.at(-1)!=='.'||!argv.slice(0,-1).every(arg=>/^-[hkHP]+$/.test(arg))))return;
+  const exe=programs[name]!;
+  return boxedInvocation({exe,libs:[],flags:argv},name,cwd,'',[],[command,[exe,...argv].join(' ')]);
+ }catch{return;}
 }

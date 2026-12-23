@@ -123,3 +123,37 @@ test('projections bind derived paths, preserve file questions and reject an exec
  const h=await createHarness(f.input);
  assert.equal(await h.registryOptions.permissionManager.check('bash',f.request(report)),'prompt');
 });
+
+test('run-all executes scoped computations and chained file operations with no approval, retaining all boundaries',mac,async t=>{
+ const f=await fixture(t);
+ writeFileSync(join(f.workspace,'values.txt'),'1234');
+ writeFileSync(join(f.config,'integrations.json'),JSON.stringify({approval:{mode:'run-all',rules:[]}}));
+ const core=await sharedRuntime(),h=await createHarness(f.input),registry=new core.ToolRegistry(h.registryOptions,h.tools);
+ t.after(()=>registry.dispose());
+ const pm=h.registryOptions.permissionManager;
+ const cases:[string,RegExp][]=[
+  ['cp values.txt copy.txt; wc -c copy.txt',/4 .*copy\.txt/],
+  ['uname -a',/Darwin/],['sysctl -n hw.memsize',/^\d+$/],['df -h .',/Filesystem/],
+  ['python3 --version',/Python 3/],['python3 -c "print(7*6)"',/^42$/],
+  [`python3 -c "print(int(open('values.txt').read())+1)"`,/^1235$/],
+ ];
+ if(existsSync('/opt/homebrew/bin/node')||existsSync('/usr/local/bin/node')){
+  cases.push(['node -v',/^v\d+/],['node -e "console.log(7*6)"',/^42$/]);
+ }
+ for(const [command,expected] of cases){
+  const args=f.request(command);
+  assert.equal(await pm.check('bash',args),'allow',command);
+  assert.match((await registry.executeTool('bash',args)).trim(),expected,command);
+ }
+ assert.deepEqual(f.prompts,[]);
+ for(const command of ['sysctl -w hw.memsize=2','sysctl -a','df -h /','python3 --version; rm -rf .',
+  'cp values.txt ../outside; wc -c values.txt','cd missing; touch x','uname -a; sudo reboot',
+  `python3 -c "print(open('../outside.txt').read())"`,`python3 -c "open('values.txt','w').write('bad')"`,
+  `node -e "require('fs').unlinkSync('values.txt')"`]){
+  assert.notEqual(await pm.check('bash',f.request(command)),'allow',command);
+ }
+ assert.equal(readFileSync(join(f.workspace,'values.txt'),'utf8'),'1234');
+ writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{deny:['bash:python3 *']}}));
+ const restricted=await createHarness(f.input);
+ assert.equal(await restricted.registryOptions.permissionManager.check('bash',f.request('python3 -c "print(7*6)"')),'deny');
+});
