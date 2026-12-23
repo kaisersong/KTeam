@@ -53,6 +53,26 @@ test('外放模式下的稳定底噪不能开启或拖住一轮，短暂停顿�
  }
 });
 
+test('低电平预热后噪声抬升不会误触发，语音中底噪升高后仍能正常断句',()=>{
+ let seed=338;
+ for(const speaking of [false,true]){
+  const meter=new PlaybackMeter(),detector=new PauseDetector(650);
+  const feed=(level:number,voice=false)=>{
+   const pcm=Int16Array.from({length:320},(_,i)=>{
+    seed=seed*16807%2147483647;
+    return (seed/2147483647*2-1)*level+(voice?2400*Math.sin(Math.PI*i/40):0);
+   });
+   return detector.push(meter.measure(pcm,detector.started),false,true);
+  };
+  for(let i=0;i<20;i++)feed(12);
+  if(speaking)for(let i=0;i<85;i++)assert.equal(feed(200,true),false);
+  assert.equal(detector.started,speaking);
+  const ended=Array.from({length:120}).some(()=>feed(1700));
+  assert.equal(ended,speaking);
+  assert.equal(detector.started,speaking);
+ }
+});
+
 test('voice strip refuses missing, weakened or ignored echo settings without a second capture',async()=>{
  for(const [hear,actual] of [[false,true],[false,false],[false,'remote-only'],[false,undefined],[true,'all']] as const){
   const d=input(actual);

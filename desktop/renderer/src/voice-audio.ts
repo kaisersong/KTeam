@@ -1,4 +1,4 @@
-import {SpokenInterruption} from './voice-interruption.js';
+import {pitchPeriod,SpokenInterruption} from './voice-interruption.js';
 
 /** PCM16 WAV is accepted by both Chinese ASR services regardless of MediaRecorder's container. */
 export function encodeMonoWav(samples:Float32Array,sampleRate=16000):ArrayBuffer {
@@ -33,6 +33,7 @@ export class PlaybackMeter {
  private bass=0;
  private levels:number[]=[];
  private noise=0;
+ private unvoiced=0;
  measure(pcm:Int16Array,speaking:boolean){
   const band=new Int16Array(pcm.length);
   let energy=0;
@@ -44,16 +45,33 @@ export class PlaybackMeter {
    energy+=high*high;
   }
   const rms=Math.sqrt(energy/pcm.length);
-  // Some inputs start with digital silence before delivering room audio.
-  if(rms<1)return band;
-  // Estimate the lower fifth of the last second. Keep the floor from
-  // rising during a phrase, including a long vowel or an interruption.
+  // Startup padding and quantization noise below the detector's initial
+  // floor are not a sample of room audio.
+  if(rms<80){
+   this.unvoiced=0;
+   return band;
+  }
+  // A microphone can ramp up after opening. Adapt before five loud
+  // frames falsely start a turn. During speech require a longer stretch
+  // of steady, unpitched energy so a vowel does not become the noise floor.
+  this.unvoiced=rms>180&&!pitchPeriod(band,0)?this.unvoiced+1:0;
   this.levels.push(rms);
   if(this.levels.length>50)this.levels.shift();
+  const span=speaking?15:4;
+  if(this.unvoiced>=span){
+   const recent=this.levels.slice(-span);
+   const low=Math.min(...recent);
+   // Never learn a sustained loud foreground sound as room noise,
+   // even if it sits above the pitch detector's range.
+   if(low<1024&&Math.max(...recent)<low*1.7&&low>this.noise*1.25){
+    this.noise=low;
+    this.levels=recent;
+   }
+  }
   const sorted=this.levels.slice().sort((a,b)=>a-b);
-  const floor=Math.min(480,sorted[Math.floor(sorted.length/5)]!);
-  this.noise=speaking?Math.min(this.noise,floor):floor;
-  const scale=1-Math.min(1,Math.max(0,this.noise-80)*1.65/Math.max(1,rms));
+  const floor=sorted[Math.floor(sorted.length/5)]!;
+  this.noise=Math.min(floor,speaking?this.noise:Math.max(480,this.noise));
+  const scale=1-Math.min(1,(this.noise-80)*1.65/rms);
   for(let i=0;i<band.length;i++)band[i]=band[i]!*scale;
   return band;
  }
