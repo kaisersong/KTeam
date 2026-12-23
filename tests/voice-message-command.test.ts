@@ -17,8 +17,9 @@ test('未绑定的会话不能读写编辑器',async()=>{
 
 test('口述写入只领取一次，先核对目标，写入后只指向发送，接管、草稿、目标变化或结果未知均不重放',async()=>{
  for(const mode of ['current','list','unknown','existing','changed','takeover','ambiguous','disabled','empty','otherApp'] as const){
-  const text='明天见。[测试]';
-  const question=(mode==='otherApp'?'在星海':'')+'给乐闻发一条消息'+(mode==='empty'?'':'，说'+text);
+  const text=mode==='current'?'你说昨天提交了两份报告，怎么找不到？':'明天见。[测试]';
+  const question=mode==='current'?'在协作给乐闻发消息'+text:
+   (mode==='otherApp'?'在星海':'')+'给乐闻发一条消息'+(mode==='empty'?'':'，说'+text);
   const session=new VoiceControlSession();
   const controlId=session.audio({action:'transcribe',id:randomUUID(),audioBase64:''},0,1).finish({text:question})!;
   const id=randomUUID(),events:string[]=[];

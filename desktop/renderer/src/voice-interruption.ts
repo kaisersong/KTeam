@@ -1,7 +1,7 @@
 // 20 ms of mono PCM at 16 kHz. A vowel repeats at its pitch period. Compare
 // overlapping energy, so a louder microphone or an isolated tap isn't evidence
 // of speech. Decimate by two for the lag search. No PCM leaves this frame.
-function period(frame:Int16Array,mean:number){
+export function pitchPeriod(frame:Int16Array,mean:number){
  let best=.55,pitch=0,previous=1,rising=false;
  // Accept periods of 32–210 samples (500–76 Hz). Prefer the first strong peak to
  // its nearly equal multiples, which would look like a change of pitch.
@@ -40,7 +40,7 @@ export class SpokenInterruption{
   if(this.history.length>25)this.history.shift();
   const ambient=this.history.length===25?[...this.history].sort((a,b)=>a-b)[6]!:0;
   const limit=Math.max(240,this.rejected,this.floor*1.8,ambient*2,Math.min(640,this.reference*.21));
-  const pitch=level>limit?period(frame,mean):0;
+  const pitch=level>limit?pitchPeriod(frame,mean):0;
   // Learn rising non-speech noise too. Bound each increase so a consonant
   // before a quiet correction cannot raise the floor to the speaker's level.
   if(!pitch)this.floor+=.1*(Math.min(level,Math.max(120,this.floor*2))-this.floor);

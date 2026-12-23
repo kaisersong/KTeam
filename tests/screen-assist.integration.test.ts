@@ -756,6 +756,20 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       await assert.rejects(run({...claim,sequence:4,controlId}),/assist_stale/);
       const ordinary=await run({...frame,png:undefined,navigationOnly:true,sequence:4,controlId});
       assert.deepEqual(ordinary.plan,{action:'answer',text:manualSendHint});
+      recognizedSpeech='在星海里面发消息说你说昨天提交了两份报告，怎么找不到？';
+      const current={...claim,sequence:5,controlId:(await run(clip(5))).controlId};
+      assert.deepEqual(await run(current),{ok:true,message:{app:'星海',text:'你说昨天提交了两份报告，怎么找不到？'}});
+      await assert.rejects(run(current),/assist_stale/);
+      recognizedSpeech='在星海发条消息';
+      const partial={sequence:6,controlId:(await run(clip(6))).controlId};
+      await assert.rejects(run({...claim,...partial}),/assist_stale/);
+      const clarification=await run({...frame,png:undefined,controls:[],navigationOnly:true,...partial});
+      assert.partialDeepStrictEqual(clarification.plan,{action:'answer'});
+      assert.match(JSON.stringify(clarification.plan),/想发什么/);
+      recognizedSpeech='在星海给青禾发消息你说昨天提交了两份报告，怎么找不到？';
+      const named={...claim,sequence:7,controlId:(await run(clip(7))).controlId};
+      assert.deepEqual(await run(named),{ok:true,message:{app:'星海',name:'青禾',text:'你说昨天提交了两份报告，怎么找不到？'}});
+      await assert.rejects(run(named),/assist_stale/);
       assert.equal(calls.length,initial);
      }finally{await run({action:'stop'});}
     }finally{recognizedSpeech=prior;}

@@ -1,6 +1,5 @@
 import {cornerName,hypotheticalRead,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
-import {asksToSend,manualSendHint} from '../protocol/manual-send.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {KTeamError} from '../errors.js';
 import {parseJson} from '../protocol/json.js';
@@ -10,7 +9,7 @@ import {spokenEntry,spokenFieldFocus,spokenComposition,sensitiveEntry,type Entry
 import {spokenApplication} from './spoken-application.js';
 import {isApplicationSpelling,repairApplication} from './spoken-application-repair.js';
 import {spokenConversation} from './spoken-conversation.js';
-import {spokenMessage} from './spoken-message.js';
+import {messageRoute,spokenMessage} from './spoken-message.js';
 import {verifiedControlResult,clickLabel,entryLabel,focusLabel,controlPlan,controlStepLimit,type ControlPlan,type VoiceControl} from '../protocol/voice-control.js';
 
 export const voiceControlSystem=[
@@ -162,7 +161,7 @@ export function parseControlPlan(raw:string,controls:VoiceControl[],readOnly:boo
 
 type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown};
 type PendingName={name:string;sequence:number;expires:number};
-type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;manualSend?:boolean;corrected?:boolean;
+type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;messageHint?:string;corrected?:boolean;
  spelling?:{prior?:PendingName};
  compose?:{id:number};focus?:VoiceFocus;awaitingFrame?:string;budget:{id:string;calls:number}};
 export function safeComposedLine(value:string){
@@ -317,7 +316,7 @@ export class VoiceControlSession{
  claimNavigation(input:Step,sequence:number){
   const item=this.check(input,sequence);
   if(item.awaitingFrame)throw stale();
-  if(!item.spelling&&!item.navigation&&!item.manualSend&&!item.entry&&!item.compose){
+  if(!item.spelling&&!item.navigation&&!item.messageHint&&!item.entry&&!item.compose){
    if(input.step!==1)throw stale();
    item.awaitingFrame=scene(input);
    return;
@@ -340,8 +339,8 @@ export class VoiceControlSession{
   if(item.spelling)return item;
   if(input.step===1){
    if(!item.awaitingFrame){
-    item.manualSend=asksToSend(item.question)||!!spokenMessage(item.question);
-    if(!item.manualSend){
+    item.messageHint=messageRoute(item.question)?.hint;
+    if(!item.messageHint){
      item.entry=spokenFieldFocus(item.question,input.controls);
      if(!item.entry)item.navigation=spokenNavigation(item.question,input.controls);
      if(!item.navigation&&!item.entry)item.entry=spokenEntry(item.question,input.controls);
@@ -377,7 +376,7 @@ export class VoiceControlSession{
   const readOnly=input.step===controlStepLimit||typeof item.entry==='string'||(!item.navigation&&!item.entry&&!visualOperationRequested(item.question));
   const local:ControlPlan|undefined=item.spelling?{action:'answer',text:'听到了字词说明。要打开应用，请说「打开」加应用全名。'}:
    item.entry?entryStep(item.entry,input.step):
-   item.manualSend?{action:'answer',text:manualSendHint}:item.navigation&&navigationStep(item.navigation,input.step,input.controls);
+   item.messageHint?{action:'answer',text:item.messageHint}:item.navigation&&navigationStep(item.navigation,input.step,input.controls);
   const compose=item.compose;
   const focus=item.focus;
   const cornerRead=readOnly&&!!focus&&'corner' in focus;
