@@ -150,6 +150,39 @@ test('streaming uses one authenticated socket per utterance, enforces order and 
  }finally{stream.close();for(const socket of wss.clients)socket.terminate();wss.close();await f.close();}
 });
 
+test('流式终稿去掉纯填充词并剥掉句首填充，确认用语保持原样',async()=>{
+ const {VoiceStream}=await import('../src/service/voice-stream.js');
+ const {WebSocketServer}=createRequire(import.meta.url)('ws');
+ const f=await fixture(),wss=new WebSocketServer({server:f.server}),stream=new VoiceStream();
+ let spoken='嗯。';
+ wss.on('connection',(socket:any)=>{
+  socket.on('message',(data:Buffer)=>{
+   if((data[1]!>>4)!==2)return;
+   const final=!!(data[1]!&2),payload=gzipSync(Buffer.from(JSON.stringify({result:{text:final?spoken:'嗯'}})));
+   const prefix=Buffer.alloc(12);prefix.set([0x11,final?0x93:0x91,0x11,0]);prefix.writeInt32BE(final?-1:1,4);prefix.writeUInt32BE(payload.length,8);
+   socket.send(Buffer.concat([prefix,payload]));
+  });
+ });
+ try{
+  const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:{name:'语音',baseUrl:f.baseUrl.replace('http:','ws:'),provider:'volcengine',apiKey:'TEST_SPEECH',model:'bigmodel',resourceId:'volc.bigasr.sauc.duration'}}};
+  const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
+  const start={action:'start',expectedRevision:state.revision};
+  const once=async(text:string)=>{
+   spoken=text;
+   const {id}=await stream.handle(start) as {id:string};
+   await stream.handle({action:'audio',sequence:0,id,pcm:Buffer.alloc(3200).toString('base64')});
+   return stream.handle({action:'finish',sequence:1,id,pcm:Buffer.alloc(640).toString('base64')});
+  };
+  assert.deepEqual(await once('嗯。'),{ok:true,text:''});
+  assert.deepEqual(await once('那个'),{ok:true,text:''});
+  assert.deepEqual(await once('嗯，打开设置'),{ok:true,text:'打开设置'});
+  assert.deepEqual(await once('好的'),{ok:true,text:'好的'});
+  assert.deepEqual(await once('确认'),{ok:true,text:'确认'});
+  assert.deepEqual(await once('可以'),{ok:true,text:'可以'});
+  assert.deepEqual(await once('停一下'),{ok:true,text:'停一下'});
+ }finally{stream.close();for(const socket of wss.clients)socket.terminate();wss.close();await f.close();}
+});
+
 test('dictation waits for speech, ignores short pauses and ends after 1.6 seconds of silence',()=>{
  const detector=new PauseDetector();
  const quiet=new Int16Array(320).fill(45),speech=new Int16Array(320).fill(1200);

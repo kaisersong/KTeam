@@ -1,6 +1,7 @@
 import type {VoicePacket} from '../../../src/protocol/assist-voice.js';
 import {controlStepLimit,dangerousVoiceControl,type PartialControlResult} from '../../../src/protocol/voice-control.js';
 import type {AssistText} from '../../../src/protocol/screen-assist.js';
+import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,stripLeadingFillers,voiceStitchGapMs} from '../../../src/protocol/voice-utterance.js';
 import {encodeMonoWav,PauseDetector,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
 
 export type VoiceBarState={
@@ -12,6 +13,7 @@ type Input={action:'audio';packet:VoicePacket;tentative?:true}|{action:'draft';s
 type Transcript={text?:string};
 type Options={
  signal:AbortSignal;streaming:boolean;control?:boolean;
+ awaitingConfirmation?:boolean|(()=>boolean);
  onSpeechStart?():void;onSpeechQuiet?():void;onSpeechEnd?(silentMs:number,kind?:SpeechEndpoint):void;
  onTranscript?:(segment:number,text:string,final:boolean)=>void;
  request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;partial?:PartialControlResult;ok?:boolean}>;
@@ -84,6 +86,7 @@ function closedSequence(stem:string,total?:number){
   steps.slice(1).every(step=>command.test(step.replace(/^(?:然后|接着|再)/u,''))||/^[\p{L}\p{N}]{2,20}$/u.test(step));
 }
 function boundary(text:string,stable:boolean,grew:boolean,paused:boolean):SpeechBoundary|undefined{
+ text=stripLeadingFillers(text);
  if(!text)return;
  // Drop spacing at a script boundary only. A split Latin word may be
  // the beginning of a longer name and must not qualify as a closed one.
@@ -144,7 +147,8 @@ function encode(frames:Int16Array[],wave:boolean){
 
 /** Audio keeps flowing while a provisional draft is in flight. Each lane has
  * its own handoff so a slow model can never hold up the next microphone frame. */
-export function voiceBarTurns({signal,streaming,control=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
+export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
+ const confirming=()=>typeof awaitingConfirmation==='function'?awaitingConfirmation():awaitingConfirmation;
  // Preserve the 100 ms preview cadence while speaking. Use shorter packets
  // only during the decision window. The 200 ms catch-up cap still applies.
  const packetFrames=control?10:5;
@@ -152,11 +156,13 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
  // When the microphone picks up a possible correction, freeze future
  // dispatch first. The final ASR result decides which turn survives.
  let held:{turn:Turn;onset:PauseDetector;settled:Promise<void>;release:()=>void}|undefined;
+ let pending:{text:string;quiet:number;turn:Turn}|undefined;
  const lead:Int16Array[]=[];
  let audioGate=Promise.resolve(),modelGate=Promise.resolve(),sequence=0,segment=0;
  function stop(){
   running=false;clear(lead);
   held?.release();held=undefined;
+  pending=undefined;
   if(current)clear(current.frames);
   current=undefined;
  }
@@ -201,7 +207,16 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
  function interrupt(){
   if(!running)return;
   clear(lead);detector=new PauseDetector(650);
+  pending=undefined;
   discard();update({phase:'interrupted',text:''});
+ }
+ function dispatchPending(){
+  const hold=pending;
+  if(!hold||!running)return;
+  pending=undefined;
+  hold.turn.text=hold.text;hold.turn.final=true;
+  current=hold.turn;
+  void draft(hold.turn);
  }
 
  function publish(turn:Turn){
@@ -255,13 +270,14 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
  }
  function transcript(turn:Turn,result:Transcript,final:boolean,sentThrough=turn.count){
   if(current!==turn)return;
-  const text=result.text?.trim()??'';
-  if(text.length>2000)throw Error('voice_transcript_too_long');
+  const raw=result.text?.trim()??'';
+  if(raw.length>2000)throw Error('voice_transcript_too_long');
+  const text=final?prepareVoiceUtterance(raw,{awaitingConfirmation:confirming()}):stripLeadingFillers(raw)||raw;
   // Display partial text independently. Only a final, nonempty recognition
   // can authorize this segment's control request.
-  if(text&&(final||turn.text!==text)){
-   onTranscript?.(turn.segment,text,final);
-   turn.continuing=!final&&(control&&missingTarget.test(text.replace(/ +/gu,''))||
+  if(raw&&(final||turn.text!==text)){
+   onTranscript?.(turn.segment,raw,final);
+   turn.continuing=!final&&(isIncompleteUtterance(text)||control&&missingTarget.test(text.replace(/ +/gu,''))||
     /(?:[，,、：:…]|(?:然后|接着|以及|并且|还有|但是|因为|我想|帮我看一下|先把|改成|改为|比如|我说的是|\b(?:and|then|because))[。.!！]?)$/iu.test(text));
   }
   if(control&&!final){
@@ -301,7 +317,7 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
    const hint=boundary(text,stable||freshWord,grew,turn.resumedAt!==undefined);
    // A one-word stop may never produce an incremental transcript. It can
    // shorten only a held turn, where dispatch is already suspended.
-   turn.boundary=held&&stable&&!turn.resumedAt&&/^(?:请)?(?:先)?(?:停|停止|暂停|停下|别动|取消)(?:一下)?[。.!！]?$/u.test(text)?
+   turn.boundary=held&&stable&&!turn.resumedAt&&isVoiceStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    turn.boundaryFrame=sentThrough;
   }
@@ -318,7 +334,10 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
    retireHeld();
   }
   if(!text){
-   if(final){discard();update({phase:'listening',text:''});}
+   if(final){
+    discard();
+    update({phase:'listening',text:pending?.text??''});
+   }
    return;
   }
   if(comparable(turn.text)!==comparable(text)){
@@ -327,6 +346,20 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
    if(!final)update({phase:held?'checking':'speaking',text});
   }else{turn.text=text;turn.stable++;}
   if(final){
+   let spoken=text;
+   if(pending){
+    spoken=isVoiceStop(spoken)||confirming()&&isVoiceConfirmation(spoken)?spoken:stitchUtterances(pending.text,spoken);
+    pending=undefined;
+    turn.text=spoken;
+   }
+   // Confirmation replies stay eligible while a prompt is waiting. Fillers
+   // never become approvals, and incomplete fragments wait for a short gap.
+   if(!confirming()&&isIncompleteUtterance(spoken)&&!isVoiceStop(spoken)&&!turn.draft){
+    pending={text:spoken,quiet:0,turn};
+    current=undefined;
+    update({phase:'listening',text:spoken});
+    return;
+   }
    turn.final=true;
    if(turn.draft)publish(turn);
    else void draft(turn);
@@ -428,6 +461,10 @@ export function voiceBarTurns({signal,streaming,control=false,request,update,fai
   const priorQuiet=detector.silentMs;
   const started=detector.started,ended=detector.push(pcm,replacing,control,hint);
   if(!detector.started){
+   if(pending){
+    pending.quiet+=20;
+    if(pending.quiet>=voiceStitchGapMs)dispatchPending();
+   }
    lead.push(pcm);
    // Retain initial consonants while waiting for a voiced syllable. Trim
    // promptly if the old answer arrives before this becomes a correction.

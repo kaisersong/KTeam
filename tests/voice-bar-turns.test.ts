@@ -551,6 +551,68 @@ test('连续口令的句中弱音不能提前结束首段，短打断和普通�
  }
 });
 
+test('纯填充词不派发，句首填充词去掉后仍保留命令正文',async()=>{
+ for(const streaming of [true,false]){
+  const f=fixture(streaming,input=>{
+   if(input.action!=='audio')return;
+   const p=input.packet;
+   if(p.action==='finish'||p.action==='transcribe')return Promise.resolve({text:f.audio().filter(row=>row.action==='finish'||row.action==='transcribe').length===1?'嗯。':'嗯，打开设置'});
+  });
+  f.frames(20);f.pause();await flush();
+  assert.deepEqual(f.model(),[]);
+  assert.equal(f.last()?.phase,'listening');
+  f.frames(20);f.pause();await flush();
+  assert.deepEqual(f.model(),[{action:'draft',sequence:1,question:'打开设置'},{action:'accept',sequence:1}]);
+  assert.equal(f.last()?.text,'打开设置');
+  assert.deepEqual(f.errors,[]);
+  f.control.abort();
+ }
+});
+
+test('短暂停顿后的未完口令会拼成一句，完整短指令和停止口令仍立即派发',async()=>{
+ const finals=['请打开','设置面板','停一下','下一页'];
+ let n=0;
+ const f=fixture(true,input=>{
+  if(input.action!=='audio')return;
+  const p=input.packet;
+  if(p.action==='finish')return Promise.resolve({text:finals[n++]});
+ });
+ f.frames(20);f.pause();await flush();
+ assert.deepEqual(f.model(),[]);
+ f.frames(8);f.pause();await flush();
+ assert.deepEqual(f.model().map(row=>row.action),['draft','accept']);
+ const first=f.calls.find(row=>row.action==='draft'&&row.sequence===1);
+ assert.equal(first&&first.action==='draft'?first.question:'','请打开设置面板');
+ f.frames(12);f.pause();await flush();
+ assert.equal(f.model().filter(row=>row.action==='draft').at(-1)?.question,'停一下');
+ f.frames(12);f.pause();await flush();
+ assert.equal(f.model().filter(row=>row.action==='draft').at(-1)?.question,'下一页');
+ assert.deepEqual(f.errors,[]);
+ f.control.abort();
+});
+
+test('等待确认时好的、确认、可以等答复必须原样保留，不能当填充词丢掉',async()=>{
+ for(const reply of ['好的','好','确认','可以','行','是的']){
+  const control=new AbortController(),calls:Input[]=[],states:VoiceBarState[]=[],errors:unknown[]=[];
+  const turns=voiceBarTurns({streaming:true,control:true,awaitingConfirmation:true,signal:control.signal,
+   update:state=>states.push(state),fail:e=>errors.push(e),
+   async request(input){
+    calls.push(input);
+    if(input.action==='draft')return answer(input.question);
+    if(input.action!=='audio'||input.packet.action==='cancel')return {ok:true};
+    if(input.packet.action==='start')return {id:'confirm-'+reply};
+    return {text:reply};
+   }});
+  for(let i=0;i<20;i++)turns.receive(new Int16Array(320).fill(1500));
+  for(let i=0;i<65;i++)turns.receive(new Int16Array(320));
+  await flush();
+  assert.deepEqual(calls.filter(row=>row.action!=='audio'),[{action:'draft',sequence:1,question:reply},{action:'accept',sequence:1}],reply);
+  assert.equal(states.at(-1)?.text,reply);
+  assert.deepEqual(errors,[]);
+  control.abort();
+ }
+});
+
 test('长句里弱音不提高下一段的门限，持续弱背景也不能阻止收尾',async()=>{
  for(const streaming of [false,true]){
   const f=fixture(streaming,undefined,true);

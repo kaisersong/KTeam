@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
 import {dangerousVoiceControl} from '../protocol/voice-control.js';
+import {prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
 import {volcHeaders} from './voice.js';
 import {openVolcengine} from './voice-volcengine.js';
 
@@ -30,8 +31,9 @@ function quietBytes(bytes:Buffer,prior:number){
 // A partial can flag a truncated final, never supply the target. Only
 // simple, affirmative navigation in a control session is eligible.
 function navigation(text:string){
- if(text.length>72||dangerousVoiceControl.test(text)||/别|不|取消|然后|接着|或者|填写|输入|说|吗|么|呢/u.test(text))return;
- const line=text.normalize('NFKC').replace(/\s+/gu,'').replace(/[。.!]$/u,'');
+ const spoken=stripLeadingFillers(text);
+ if(spoken.length>72||dangerousVoiceControl.test(spoken)||/别|不|取消|然后|接着|或者|填写|输入|说|吗|么|呢/u.test(spoken))return;
+ const line=spoken.normalize('NFKC').replace(/\s+/gu,'').replace(/[。.!]$/u,'');
  const match=/^((?:请|麻烦)?你?(?:帮我)?先?(?:展开|显示|隐藏|切换到|切换至|选择|点击|点按|单击))([\p{L}\p{N}]{0,24})$/u.exec(line);
  if(match)return {command:match[1]!,object:match[2]!};
 }
@@ -85,6 +87,10 @@ export class VoiceStream {
   capture.socket.close();
  }
  close(){this.stopped=true;this.end(this.active);}
+ private deliver(result:string){
+  // Pure filler is silence for dispatch. Confirmation replies never match this path.
+  return prepareVoiceUtterance(result);
+ }
  private resetTimeout(capture:Capture,ms=10000){
   clearTimeout(this.timeout);
   this.timeout=setTimeout(()=>this.end(capture),ms);
@@ -162,7 +168,7 @@ export class VoiceStream {
     try{result=await originalSocket.result;}
     catch(error){
      if(!tail||this.active!==capture||capture.bytes>8*32000)throw error;
-     if(originalSocket.disconnected)return {ok:true,text:await this.recognizeAgain(capture,tail)};
+     if(originalSocket.disconnected)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail))};
      if(!(error instanceof KTeamError)||error.code!=='voice_no_speech'||!originalSocket.blankPreview)throw error;
      result='';
     }
@@ -173,7 +179,7 @@ export class VoiceStream {
      const second=await this.recognizeAgain(capture,tail);
      // Even punctuation must match. Never substitute the withdrawn text.
      if(second!==blank)throw new KTeamError('voice_no_speech',502);
-     return {ok:true,text:second};
+     return {ok:true,text:this.deliver(second)};
     }
     if(!result)throw new KTeamError('voice_no_speech',502);
     const preview=tail?.preview;
@@ -187,7 +193,9 @@ export class VoiceStream {
         verified.object.toLowerCase().startsWith(preview.object.toLowerCase()))result=second;
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
-    return {ok:true,text:result};
+    const spoken=this.deliver(result);
+    if(!spoken)return {ok:true,text:''};
+    return {ok:true,text:spoken};
    }finally{this.end(capture);}
   }catch(error){this.end(capture);throw error;}
  }
