@@ -330,3 +330,27 @@ test('Space evaluates bounded numeric output without directory approval or shell
  const outside=await createHarness({...context,defaultWorkspaceRoot:undefined});
  assert.notEqual(await outside.registryOptions.permissionManager.check('bash',request(command)),'allow');
 });
+
+test('Space binds absolute log inputs and simple read aliases without granting directory access',mac,async t=>{
+ const {file,request,pm,registry,prompts,root,context,config}=await fixture(t);
+ const log=file('data.log');
+ writeFileSync(log,'elapsed 1.0\nelapsed 2.0\n');
+ const script=(path:string)=>["python3 - <<'PY'",'import re, statistics, math','p='+JSON.stringify(path),
+  "lines=open(p, encoding='utf-8', errors='replace').read().splitlines()",'values=[]',
+  "for line in lines: values.append(float(line.split()[1]))",'print(statistics.median(values))','PY'].join('\n');
+ for(const path of [log,'data.log',log])
+  assert.equal((await registry.executeTool('bash',request(script(path)))).trim(),'1.5');
+ assert.deepEqual(prompts,[]);
+ assert.deepEqual(context.permissions.store.list(),[]);
+ const sibling=join(root,'space','other');
+ mkdirSync(sibling,{recursive:true});writeFileSync(join(sibling,'data.log'),'elapsed 4');
+ symlinkSync(log,file('alias.log'));
+ for(const path of [file('alias.log'),file('.env'),join(sibling,'data.log'),file('')+'/../other/data.log'])
+  assert.notEqual(await pm.check('bash',request(script(path))),'allow',path);
+ for(const command of [script(log).replace('lines=',"p='data.log'\nlines="),script(log).replace('open(p,',"open(p,'w',"),
+  script(log).replace('open(p,',"open(p+'',"),script(log).replace('print(',"open('out.txt','w')\nprint(")])
+  assert.notEqual(await pm.check('bash',request(command)),'allow',command);
+ writeFileSync(join(config,'integrations.json'),JSON.stringify({tools:{disabled:['read'],descriptions:{}}}));
+ const denied=await createHarness(context);
+ assert.equal(await denied.registryOptions.permissionManager.check('bash',request(script(log))),'deny');
+});

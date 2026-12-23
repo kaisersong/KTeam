@@ -35,6 +35,11 @@ import ast,json,sys
 tree=ast.parse(sys.stdin.read())
 allowed={'email','re','html','json','csv','io','math','collections','statistics','base64','datetime','itertools','string','textwrap','unicodedata'}
 files={}
+bindings={}
+for stmt in tree.body:
+    if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,ast.Constant):
+        bindings[stmt.targets[0].id]=stmt
+stores=[n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)]
 def literal(node):
     assert isinstance(node,ast.Constant) and isinstance(node.value,str)
     return node.value
@@ -54,8 +59,15 @@ for n in ast.walk(tree):
     assert isinstance(n.func,(ast.Name,ast.Attribute))
     if not isinstance(n.func,ast.Name) or n.func.id!='open': continue
     assert 1<=len(n.args)<=2
-    name=literal(n.args[0])
+    operand=n.args[0]
+    if isinstance(operand,ast.Name):
+        stmt=bindings[operand.id]
+        assert stores.count(operand.id)==1 and stmt.lineno<n.lineno
+        operand=stmt.value
+    name=literal(operand)
     mode=literal(n.args[1]) if len(n.args)>1 else 'r'
+    if isinstance(n.args[0],ast.Name) or name.startswith('/'):
+        assert mode.startswith('r')
     assert mode in ('r','rb','rt','w','wt','wb')
     assert all((kw.arg=='encoding' and literal(kw.value).lower() in ('utf8','utf-8')) or
                (kw.arg=='errors' and literal(kw.value) in ('ignore','strict','replace')) for kw in n.keywords)
@@ -78,7 +90,7 @@ else:
         if isinstance(n,ast.BinOp) and isinstance(n.op,ast.Pow):
             assert isinstance(n.left,ast.Constant) and isinstance(n.right,ast.Constant)
             assert type(n.right.value) is int and 0<=n.right.value<=32
-if any('/' in name for name in files):
+if any('/' in name and not name.startswith('/') for name in files):
     # Nested inputs are for read-only text queries. Keep the broader single-directory
     # file conversion grammar (including write buffers) out of this path.
     methods={'read','readline','readlines','split','splitlines','strip','lstrip','rstrip','lower','upper','join',
@@ -199,8 +211,12 @@ export function spacePythonFiles(command:string,base:string,root=base,workspace=
      Object.values(parsed).some(mode=>!mode.startsWith('r'))))return;
   const files:File[]=[],preview:[string,string,number][]=[],segments:string[]=['python3 -',start.program,...(start.segment?[start.segment]:[])];
   for(const [name,mode] of Object.entries(parsed)){
-   if(name.split('/').some(part=>isSensitivePath(part.toLowerCase())||!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,160}$/u.test(part)))return;
-   const path=join(cwd,name),version=spaceFileVersion(path);
+   // Absolute inputs are bound only to an immediate child of this exact cwd.
+   // The sandbox uses the original operand as its lookup key, never as authority.
+   const local=name.startsWith(cwd+'/')?name.slice(cwd.length+1):name;
+   if(name.startsWith('/')&&(local.includes('/')||!mode.startsWith('r')))return;
+   if(local.split('/').some(part=>isSensitivePath(part.toLowerCase())||!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,160}$/u.test(part)))return;
+   const path=join(cwd,local),version=spaceFileVersion(path);
    if(version===undefined||canonicalFile(path)!==path||mode.startsWith('r')&&!version)return;
    if(mode.startsWith('w')&&!/\.(?:txt|md|html?|csv|tsv|jsonl?|xml|log|sdef)$/i.test(name))return;
    files.push({name,path,mode,version});
