@@ -11,7 +11,7 @@ import {safeComposedLine} from '../src/service/voice-control.js';
 import {spokenApplication} from '../src/service/spoken-application.js';
 import {isApplicationSpelling,repairApplication} from '../src/service/spoken-application-repair.js';
 import {spokenConversation} from '../src/service/spoken-conversation.js';
-import {spokenMessage} from '../src/service/spoken-message.js';
+import {messageRoute,type spokenMessage} from '../src/service/spoken-message.js';
 import {applicationSession,type voiceApplication} from './voice-application.js';
 import {bottomEditor} from './voice-controls.js';
 import {pureNavigationStop} from '../src/service/spoken-navigation.js';
@@ -491,7 +491,8 @@ export class VoiceComputer{
     input.onTakeover?.();
    });
    signal.addEventListener('abort',()=>watch?.close(),{once:true});
-   const message=input.question&&spokenMessage(input.question);
+   const route=input.question?messageRoute(input.question):undefined;
+   const message=route?.draft;
    if(message&&(message.text||message.name)&&!selected.switchOnly&&this.front&&input.localNavigation){
     this.discardWarm();
     if(!input.claimMessage)throw failure('assist_control_blocked');
@@ -642,9 +643,10 @@ export class VoiceComputer{
     guard();
     return answer('当前窗口无法查看。可以说「打开」加应用名称，切换到其他应用。');
    }
-   // A pure stop has no target. Recheck the selected window and let the
-   // host consume its own final transcript. Offer no image or action.
-   if(input.localNavigation&&input.question&&this.capture.checkControl&&pureNavigationStop(input.question)){
+   // Neither a stop nor a request for missing message details needs
+   // screen content. The host still consumes its own final transcript.
+   if(input.localNavigation&&input.question&&this.capture.checkControl&&
+      (pureNavigationStop(input.question)||route?.clarify)){
     guard();
     this.discardWarm();
     // Binding and permission failures throw. The boolean compares a pixel

@@ -1,5 +1,5 @@
 import {voiceFocus} from '../src/protocol/voice-focus.js';
-import {spokenMessage} from '../src/service/spoken-message.js';
+import {messageRoute} from '../src/service/spoken-message.js';
 import {windowScope,type VoiceWindowPreferences} from './voice-window-preferences.js';
 import {voiceAppHint,windowPreference} from '../src/service/voice-preferences.js';
 import type {VideoSink} from './assist-capture.js';
@@ -685,7 +685,7 @@ export class VoiceBar{
    case 'accept':
     if(!s.turn?.answer||s.turn.hold||s.sequence!==input.sequence)throw fail('assist_stale');
     s.computer?.acceptGuide(input.sequence);
-    s.previous=s.turn.localOnly||spokenMessage(s.turn.question)?undefined:{question:s.turn.question,...s.turn.answer};
+    s.previous=s.turn.localOnly||messageRoute(s.turn.question)?undefined:{question:s.turn.question,...s.turn.answer};
     s.turn=undefined;
     return ok;
   }
