@@ -25,12 +25,12 @@ export const runtimeArtifactRevision=()=>artifactRevision??=readFile(entry).then
 let loaded:Promise<any>|undefined;
 export const sharedRuntime=()=>loaded??=import(pathToFileURL(entry).href);
 const finalAnswerInstruction='本轮工具执行已到轮次上限。现在直接向用户交付一份独立完整的答复，只依据已完成的工具结果和已核对的事实。列出已有报告或文件的实际位置，明确哪些部分已完成、哪些尚待核实。不要声称未执行的工作已完成，不要再请求或模拟工具调用。';
-const finalAnswerRecovery={
+const finalAnswerRecovery=(toolsEnabled:boolean)=>({
  progressReminder:(remaining:number)=>`本轮最多还可用 ${remaining} 轮工具。核对原始交付条件和剩余工作。已有足够证据就停止探索，优先完成授权范围内的交付和验证。不要重做已完成或结果不明的操作。`,
  instruction:'上一份总结含有未执行的工具请求。请只用普通文字报告已有回执、未完成事项和验证缺口，省略工具标记和参数。',
- errorForText:(text:string)=>unexecutedModelToolOutput(text)
+ errorForText:(text:string)=>unexecutedModelToolOutput(text,{toolsEnabled})
   ?new KTeamError('model_response_protocol_invalid',502,{causeCode:'final_answer_tool_markup'}):undefined,
-};
+});
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export async function modelCatalog(){
@@ -73,6 +73,7 @@ async function nativeTurnOwned(input:{onToolAdmission?:()=>void;modelId:string;f
  // Empty registries must also omit the platform's automatically added tool_search.
  // Advertising it made tool-free routing consume its sole iteration on a rejected call.
  const registry=owner?.registry??new core.ToolRegistry({autoMode:true,...input.registryOptions,...(!tools.length?{nativeReadonlyOnly:true}:{})},tools);if(!owner)registry.setAllowedTools(tools.flatMap((tool:any)=>[tool.definition.name,...(tool.companionTools??[]).map((child:any)=>child.definition.name)]).concat(tools.length?['tool_search']:[]));
+ const toolsEnabled=!input.disallowToolCalls&&(owner?registry.getModelToolDefinitions().length>0:tools.length>0);
  let text='',usage={inputTokens:0,outputTokens:0},failure:Error|undefined,completed=false,usageReported:boolean|undefined,suspended:string|undefined;
  const invocationUsage=new Map<string,{inputTokens:number;outputTokens:number}>();
  const observeUsage=(event:any)=>{
@@ -98,7 +99,7 @@ async function nativeTurnOwned(input:{onToolAdmission?:()=>void;modelId:string;f
  const promptSnapshot = snapshot && {...snapshot,rendered:systemPrompt,segments:[
   ...snapshot.segments,{key:'dynamic_context',title:'Host clock',kind:'background_context',text:time,cacheable:false},
  ]};
- const runtime=new core.AgentRuntime({...(observing||answering||selecting||planning?{reasoningMode:'disabled'}:{}),...(answering||selecting||planning?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages())){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,...(input.finalAnswerOnLimit?{finalAnswerInstruction,finalAnswerRecovery}:{})});
+ const runtime=new core.AgentRuntime({...(observing||answering||selecting||planning?{reasoningMode:'disabled'}:{}),...(answering||selecting||planning?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages())){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,...(input.finalAnswerOnLimit?{finalAnswerInstruction,finalAnswerRecovery:finalAnswerRecovery(toolsEnabled)}:{})});
  try{
   await input.onInputReady?.();
   await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:admit},()=>owner?owner.runOwned(()=>run()):run());
@@ -107,20 +108,20 @@ async function nativeTurnOwned(input:{onToolAdmission?:()=>void;modelId:string;f
    if(event.type==='tool_started')input.onToolAdmission?.();
    if(owner&&!['assistant_text','execution_progress'].includes(event.type))owner.onEvent({...event,...(event.error?{error:{name:event.error.name,message:core.redactSecrets(String(event.error.message??event.error)).text.slice(0,1000)}}:{})});
    if(event.type==='final_answer_started'){text='';input.onText?.('');}
-   if(event.type==='assistant_text'){text+=event.delta;input.onText?.(unexecutedModelToolOutput(text)?'':text);}
+   if(event.type==='assistant_text'){text+=event.delta;input.onText?.(unexecutedModelToolOutput(text,{toolsEnabled})?'':text);}
    if(event.type==='usage_updated')observeUsage(event);
    if(event.type==='run_failed')failure=event.error;
    if(event.type==='run_suspended')suspended=event.approvalId;
    if(event.type==='run_completed')completed=true;
    if(event.type==='max_iterations_reached')failure=new KTeamError('iteration_budget_exhausted');
   },signal);}
-  if(owner&&!suspended&&!failure&&!signal.aborted){for(let join=0;;join++){const children=await owner.settleChildren();if(!children.length)break;if(join>=3)throw new KTeamError('subagent_join_budget_exhausted');completed=false;await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:admit},()=>owner.runOwned(()=>runtime.run(JSON.stringify({kind:'settled_child_work',instruction:'子任务已返回。核对实际结果并完成原任务；失败不是完成，不要只汇报委派。',children}),(event:any)=>{owner.onEvent({...event,...(event.error?{error:{name:event.error.name,message:core.redactSecrets(String(event.error.message??event.error)).text.slice(0,1000)}}:{})});if(event.type==='final_answer_started'){text='';input.onText?.('');}if(event.type==='assistant_text'){text+=event.delta;input.onText?.(unexecutedModelToolOutput(text)?'':text);}if(event.type==='usage_updated')observeUsage(event);if(event.type==='run_failed')failure=event.error;if(event.type==='run_suspended')suspended=event.approvalId;if(event.type==='max_iterations_reached')failure=new KTeamError('iteration_budget_exhausted');if(event.type==='run_completed')completed=true;},signal)));if(failure||signal.aborted||suspended)break;}}
+  if(owner&&!suspended&&!failure&&!signal.aborted){for(let join=0;;join++){const children=await owner.settleChildren();if(!children.length)break;if(join>=3)throw new KTeamError('subagent_join_budget_exhausted');completed=false;await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:admit},()=>owner.runOwned(()=>runtime.run(JSON.stringify({kind:'settled_child_work',instruction:'子任务已返回。核对实际结果并完成原任务；失败不是完成，不要只汇报委派。',children}),(event:any)=>{owner.onEvent({...event,...(event.error?{error:{name:event.error.name,message:core.redactSecrets(String(event.error.message??event.error)).text.slice(0,1000)}}:{})});if(event.type==='final_answer_started'){text='';input.onText?.('');}if(event.type==='assistant_text'){text+=event.delta;input.onText?.(unexecutedModelToolOutput(text,{toolsEnabled})?'':text);}if(event.type==='usage_updated')observeUsage(event);if(event.type==='run_failed')failure=event.error;if(event.type==='run_suspended')suspended=event.approvalId;if(event.type==='max_iterations_reached')failure=new KTeamError('iteration_budget_exhausted');if(event.type==='run_completed')completed=true;},signal)));if(failure||signal.aborted||suspended)break;}}
   if(budgetFailure)throw budgetFailure;
   signal.throwIfAborted();
   if(suspended)throw new KTeamError('work_waiting_for_approval',409);
   if(failure)throw failure;
   if(!text.trim()||!completed)throw new KTeamError('model_response_incomplete');
-  if(unexecutedModelToolOutput(text)){failure=new KTeamError('model_response_protocol_invalid',502);throw failure;}
+  if(unexecutedModelToolOutput(text,{toolsEnabled})){failure=new KTeamError('model_response_protocol_invalid',502);throw failure;}
   if(owner)await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:async witness=>{await input.onRequest?.(witness);}},()=>owner.distill(text));
   signal.throwIfAborted();
   return {text,usage,usageReported:usageReported===true,model,fingerprint};
