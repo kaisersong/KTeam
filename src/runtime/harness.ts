@@ -151,7 +151,7 @@ export async function createHarness(input:HarnessContext){
    !sensitiveFileInvocation(core,'read',{file_path:path},base),input.scope?.root);
  };
  const permissionScope=(base:string)=>input.permissions?{botId:input.permissions.botId,bindingRevision:input.permissions.bindingRevision,cwd:base}:undefined; const permissionEpochs=new Map<string,number>();
- type RetryTarget=readonly string[]|'application'|'modelSettings';
+ type RetryTarget=readonly string[]|{output:string}|'application'|'modelSettings';
  const deferredRequests=new Map<string,RetryTarget|undefined>();
  let modelQueryAvailable=false;
  let inventoryRegistered:boolean|undefined;
@@ -248,6 +248,8 @@ export async function createHarness(input:HarnessContext){
     input.onTool?.({id:randomUUID(),name,type:'tool_policy_deferred',state:'failed',code:'automation_action_unverified',startedAt:new Date().toISOString()});
    }
    const urls=deferredRequests.get(key);
+   if(urls&&typeof urls==='object'&&'output' in urls)
+    return 'Error: automation_action_unverified。旧的大输出提示指向会话私有存储。未执行文件或终端操作。仅能在原会话调用 read_runtime_output({"toolCallId":"'+urls.output+'"})。';
    if(urls==='modelSettings')return 'Error: automation_action_unverified。未执行端口枚举或网络请求，未写入文件。KTeam 模型设置不通过本机监听端口提供。查询已配置模型、默认模型和当前绑定请调用 get_execution_state({"includeModels":true})。若确需诊断网络，请限定到具体进程或服务端口。';
    if(urls==='application')return 'Error: automation_action_unverified。未运行此组合命令，未申请目录权限。'+applicationHint;
    if(urls?.length)return 'Error: automation_action_unverified。请用 web_fetch 分别读取以下公开 JSON 地址，再根据返回内容整理结果。脚本未执行。\n'+urls.join('\n');
@@ -292,6 +294,13 @@ export async function createHarness(input:HarnessContext){
    const terminal:TerminalAnalysis=name==='bash'?analyzeTerminalCommand(String(normalized.command??'')):{kind:'other'};
    if(integrations.tools.disabled.includes(name))return 'deny';if(input.transientReadOnly&&!observationToolAllowed(name))return 'deny';if(input.discussionOnly&&(name==='bash'?!readOnlyTerminalCommands(core,String(normalized.command??''),terminal):!discussionToolAllowed(name)))return 'deny';if(!toolPolicy.permits(name,normalized,this.base))return 'deny';
    const decision=await super.check(name,normalized);if(decision==='deny')return 'deny';
+   // A legacy spill URI is only a reference, even if the model prepends a Space path.
+   // Never resolve it or execute a script containing it on the member's behalf.
+   if(name==='bash'||name==='read'){
+    const raw=String(name==='bash'?normalized.command:normalized.file_path);
+    const key=/(?:^|[\\/\s'"])\.kteam[\\/]spill[\\/]kteam_[a-f0-9]{64}[\\/]([a-f0-9]{64})\.txt(?=$|[\s'")\]])/.exec(raw)?.[1];
+    if(key)return defer(name,normalized,this.base,{output:key});
+   }
    if(name==='web_fetch'&&typeof normalized.url==='string'){
     const publicUrl=publicApiReadUrl(normalized.url);
     if(publicUrl&&await super.check('bash',{command:'curl '+publicUrl,workdir:this.base})==='deny')return 'deny';

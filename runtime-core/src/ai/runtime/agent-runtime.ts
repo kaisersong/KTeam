@@ -665,7 +665,7 @@ export class AgentRuntime {
                 const snapshot=this.session.exportSnapshot(),saved=truncateToolResult(content,0,{sessionId:snapshot.sessionId,toolCallId:toolCall.id,runId:spillRunId,spillDir:this.spillDir??join(snapshot.cwd,'.kteam','spill')});
                 if(!saved.spillPath)return;
                 onEvent({type:'tool_output_saved',runId:run.runId,invocationId:toolCall.id,toolName:toolCall.name,sessionId:snapshot.sessionId,key:createHash('sha256').update(JSON.stringify([spillRunId,toolCall.id])).digest('hex'),sha256:createHash('sha256').update(content).digest('hex'),bytes:Buffer.byteLength(content)});
-                return '\n[已保存完整返回正文：'+saved.hint+'；可用 read_runtime_output 分段读取。]';
+                return '\n[已保存完整返回正文。用 '+saved.hint+' 分段读取。]';
               },
               // Install host media callbacks only after strict provider projection.
               modelSupportsImageInput: supportsImages,

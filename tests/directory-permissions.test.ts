@@ -98,3 +98,16 @@ test('a revoked remote reviewer cannot commit a decision after asynchronous appr
   assert.equal(readFileSync(output,'utf8'),'confirmed once');
  }finally{f.close();}
 });
+
+test('SSH approval explains that the local directory is only the starting point',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();
+ try{
+  const {registry}=await f.make();
+  const work=registry.executeTool('bash',{command:'ssh -o BatchMode=yes example.invalid hostname',workdir:f.workspace});
+  const pending=await f.pending();
+  assert.match(pending.reason,/SSH.*远端/);
+  await f.approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'deny'});
+  await work;
+  assert.equal(f.approvals.permissions.list().length,0);
+ }finally{f.close();}
+});
