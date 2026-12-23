@@ -61,7 +61,23 @@ for n in ast.walk(tree):
                (kw.arg=='errors' and literal(kw.value) in ('ignore','strict','replace')) for kw in n.keywords)
     assert name not in files or files[name]==mode
     files[name]=mode
-assert 1<=len(files)<=8 and any(mode.startswith('r') for mode in files.values())
+if files:
+    assert len(files)<=8 and any(mode.startswith('r') for mode in files.values())
+else:
+    # Numeric output only. A power may not recursively amplify another power.
+    assert len(tree.body)==1 and isinstance(tree.body[0],ast.Expr)
+    call=tree.body[0].value
+    assert isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='print'
+    assert not call.keywords and 1<=len(call.args)<=8
+    nodes=[n for arg in call.args for n in ast.walk(arg)]
+    assert len(nodes)<=64
+    for n in nodes:
+        assert isinstance(n,(ast.Constant,ast.UnaryOp,ast.BinOp,ast.UAdd,ast.USub,ast.Add,ast.Sub,ast.Mult,ast.Div,ast.FloorDiv,ast.Mod,ast.Pow))
+        if isinstance(n,ast.Constant):
+            assert type(n.value) in (int,float) and abs(n.value)<=10**30
+        if isinstance(n,ast.BinOp) and isinstance(n.op,ast.Pow):
+            assert isinstance(n.left,ast.Constant) and isinstance(n.right,ast.Constant)
+            assert type(n.right.value) is int and 0<=n.right.value<=32
 if any('/' in name for name in files):
     # Nested inputs are for read-only text queries. Keep the broader single-directory
     # file conversion grammar (including write buffers) out of this path.
@@ -136,6 +152,10 @@ function invocationHeader(command:string){
 export function spacePythonCandidate(command:string){
  return process.platform==='darwin'&&command.length<=32768&&!!invocationHeader(command)&&/\bopen\s*\(/.test(command);
 }
+export function spaceArithmeticCandidate(command:string){
+ return process.platform==='darwin'&&command.length<=512&&!!invocationHeader(command)&&
+  /\n[ \t]*print\([\d.,+*/%() \t-]+\)[ \t]*\n/.test(command);
+}
 type File={name:string;path:string;mode:string;version:string[]|null};
 export function spaceFileVersion(path:string){
  try{
@@ -159,7 +179,7 @@ function analyze(runtime:Runtime,program:string){
 }
 
 export function spacePythonFiles(command:string,base:string,root=base,workspace=base){
- if(!spacePythonCandidate(command)||!existsSync(launcher)||command.includes('\0'))return;
+ if(!spacePythonCandidate(command)&&!spaceArithmeticCandidate(command)||!existsSync(launcher)||command.includes('\0'))return;
  const start=invocationHeader(command)!;
  const lines=command.trim().split('\n').slice(1),end=lines.indexOf(start.delimiter);
  const cwd=start.directory?resolve(base,start.directory):base;

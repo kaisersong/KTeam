@@ -1,4 +1,4 @@
-import {spacePythonCandidate,spacePythonFiles,publishSpacePython} from '../service/space-python-files.js';
+import {spaceArithmeticCandidate,spacePythonCandidate,spacePythonFiles,publishSpacePython} from '../service/space-python-files.js';
 import {spaceFileOperations,executeSpaceFileOperations} from '../service/space-file-operations.js';
 import {spaceReadPipeline} from '../service/space-read-pipeline.js';
 import {spaceLocalCommand} from '../service/space-local-command.js';
@@ -105,7 +105,7 @@ export async function createHarness(input:HarnessContext){
  const diagnosticAdmissions=new Map<string,{plan:NonNullable<TerminalAnalysis['diagnostic']>;command:string;ask:boolean}>();
  const spacePlanFor=(command:string,base:string)=>{
   if(!spaceActive(base)||input.unattended||input.recoveryReview||input.transientReadOnly)return;
-  const plan=spacePythonCandidate(command)?spacePythonFiles(command,base,workspaceRoot,cwd):
+  const plan=spacePythonCandidate(command)||spaceArithmeticCandidate(command)?spacePythonFiles(command,base,workspaceRoot,cwd):
    applicationDeclaration(command,base)??spaceFileOperations(command,base);
   if(!plan||'removals' in plan&&plan.removals.length&&!input.scope)return;
   return plan;

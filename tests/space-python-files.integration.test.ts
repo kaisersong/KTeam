@@ -315,3 +315,18 @@ test('nested Space Python reads abort on directory replacement and can retry aft
  assert.equal((await registry.executeTool('bash',request(command))).trim(),'original');
  assert.deepEqual(prompts,[]);
 });
+
+test('Space evaluates bounded numeric output without directory approval or shell fallback',mac,async t=>{
+ const {file,request,pm,registry,prompts,context}=await fixture(t);
+ const script=(expr:string)=>"python3 - <<'PY'\nprint("+expr+")\nPY";
+ const command=script('34185404416/1024**3');
+ for(let i=0;i<2;i++)
+  assert.equal((await registry.executeTool('bash',request(command))).trim(),String(34185404416/1024**3));
+ assert.deepEqual(prompts,[]);
+ for(const other of [script('2**100000000'),script('(2**30)**30'),script('2**3**4'),script('1')+'\ntouch ran',
+  script('1').replace('print','import os\nprint'),script('1').replace('print',"open('ran','w')\nprint"),script('1').replace("'PY'",'PY')])
+  assert.notEqual(await pm.check('bash',request(other)),'allow',other);
+ assert.equal(existsSync(file('ran')),false);
+ const outside=await createHarness({...context,defaultWorkspaceRoot:undefined});
+ assert.notEqual(await outside.registryOptions.permissionManager.check('bash',request(command)),'allow');
+});
