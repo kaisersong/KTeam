@@ -10,29 +10,33 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.16.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.16.2](#whats-new-in-0162) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.17.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.0](#whats-new-in-0170) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.16.2
+## What's new in 0.17.0
 
-### Voice control follows the front window
+### Safer, faster voice control on Mac
 
-Opening voice control starts listening immediately. Each utterance follows the current front window, and the voice bar shows that window’s icon. You do not pick a window first. Switching to draft-only shows a pen icon; switching back continues with the front window and keeps the transcript already on the panel. Drafting stays off until you turn it on.
+Voice transcripts and window-control snapshots are redacted for credentials before they are sent to a model. There is no switch to turn this off. Local copies stay available for authorization, target checks and write-back verification.
 
-A short pause keeps each spoken segment. If a sentence is clearly unfinished, KTeam waits 2.2 seconds before cutting it. Asking to focus a text field focuses only the one field that can be checked. A short phrase you clearly spoke can be written into the only empty field the system has verified, then read back. Text already in the field stays. Sending and deleting stay manual.
+While you speak, KTeam can prepare a few short, read-only commands such as opening the sidebar or switching to a named app. Negations, writes and dangerous actions are not prepared. Moving the mouse stops the current takeover. A personal word list stays on this computer, is limited to 100 entries, and is not written to logs.
 
-Say “open” followed by an app name to launch it or switch to its window. If the name was misheard, you can correct the spelling in the next turn. In a chat app, ask to open a message from someone whose conversation is visible and uniquely identified. If two contacts have the same name, select the conversation first, then dictate a message for that conversation. Review the text and click Send yourself.
+Computer sound can be kept in a short in-memory buffer for follow-up questions only. It is not saved to disk and cannot trigger actions. If system-audio capture is unavailable, KTeam can briefly lower speaker volume while listening, then restore it. Headphones skip that ducking. You can turn ducking off in voice settings.
 
-The system screen-sharing indicator is not treated as a window switch. The voice bar no longer closes just because a minute passed without speech, or because ten minutes elapsed. Revoking access, disconnecting or locking the screen still stops it.
+Plain-text choices among named candidates can use a faster local route. If that route is unavailable, KTeam falls back once to the member’s usual model. Clicks still go through the existing confirmation and replay checks.
 
-### The default model, and a safer runtime
+The voice bar shows the current action, a stop button while work is running, and a short reason when it stops. Filler words are ignored, and a short pause no longer splits one command into two.
 
-- **Settings → 模型设置** (Models) shows the current default model at the top: its provider, display name and model ID. If none is set, or the saved default is no longer in the list, the page says **未设置默认模型** (No default model).
-- Voice drafting, screen reading, selection and rollback that you start yourself are counted separately. They do not use the team’s daily limit or a task’s call limit.
-- The desktop app runs on Electron 45.8.2, including the fix for a V8 `JSON.parse` memory-corruption issue (CVE-2026-143945). The bundled Node runtime is 24.24.0. Running from source requires Node 22.24.0 or newer.
+### Interrupt work, group topics, and local agents
 
-[Full 0.16.2 release notes](release-notes/0.16.2.md)
+While a conversation is running, Send becomes Stop. The work area shows elapsed time and expandable reasoning, and streamed replies render as Markdown.
+
+A group can hold several topics. New topics keep the same members and their own history. You can switch or delete a topic; deleting the current topic returns to the root topic.
+
+KTeam can bind a local Kiro CLI after login and a real call succeed. Whole-response JSON that only looks like a tool call is rejected instead of being executed.
+
+[Full 0.17.0 release notes](release-notes/0.17.0.md)
 
 ## Voice control on Mac
 
@@ -293,6 +297,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.16.2** — [Voice control that follows the front window, and a safer runtime](release-notes/0.16.2.md)
 - **0.16.1** — [Saved chats on a cold start, manual Continue and the first live-screen frame](release-notes/0.16.1.md)
 - **0.16.0** — [Local models for Mac voice control and step-by-step checks](release-notes/0.16.0.md)
 - **0.15.0** — [Project review, cross-device text checks and voice control on Mac](release-notes/0.15.0.md)
