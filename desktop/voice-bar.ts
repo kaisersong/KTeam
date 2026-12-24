@@ -10,6 +10,7 @@ import {VoiceTiming} from './voice-timing.js';
 import {PartialTranscriptPrewarm} from './voice-partial-prewarm.js';
 import {VoiceTiles} from './voice-tiles.js';
 import type {VoicePerformance} from './voice-performance.js';
+import type {AudioDuckingController} from './voice-audio-ducking.js';
 import type {Progress} from './voice-computer.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -69,7 +70,7 @@ export class VoiceBar{
  private current?:Session;
  private timer?:NodeJS.Timeout;
  constructor(private call:(route:string,input:unknown)=>Promise<any>,private now=()=>performance.now(),private createComputer=()=>new VoiceComputer(),
-  private events?:{preferences?:VoiceWindowPreferences;panelBounds?:()=>{x:number;y:number;width:number;height:number}|undefined;notify:(id:string,progress:Progress)=>void;performance?:VoicePerformance}){}
+  private events?:{preferences?:VoiceWindowPreferences;panelBounds?:()=>{x:number;y:number;width:number;height:number}|undefined;notify:(id:string,progress:Progress)=>void;performance?:VoicePerformance;audioDucking?:AudioDuckingController}){}
  get pendingApproval(){return this.current?.computer?.progress?.approval?.id;}
  get occupied(){return !!this.current;}
  get acceptedText(){
@@ -86,6 +87,7 @@ export class VoiceBar{
   const s=this.current;
   this.current=undefined;clearInterval(this.timer);
   if(s){s.prewarm?.invalidate('stopped');s.video?.stop?.();s.video=undefined;s.endTurn?.(true,true);s.timing?.close();s.media?.close();s.turn=undefined;s.previous=undefined;s.computer?.close();s.instruction=undefined;s.stream=undefined;s.segments.clear();}
+  void this.events?.audioDucking?.restore().catch(()=>{});
   return s;
  }
  private async stop(){
@@ -374,7 +376,7 @@ export class VoiceBar{
   };
   if(!s.streaming&&(packet.action==='cancel'||packet.action==='transcribe')&&
    !s.segments.has(packet.id)&&s.segments.size>=voiceSegmentLimit)throw fail('voice_stream_closed');
-  if(packet.action==='cancel'){s.prewarm?.invalidate('stopped');
+  if(packet.action==='cancel'){s.prewarm?.invalidate('stopped');void this.events?.audioDucking?.restore().catch(()=>{});
    if(!s.streaming)s.segments.add(packet.id);
    if(!s.speech||s.speech.ended||stream?.id===packet.id&&stream.speech===s.speech)s.computer?.discardWarm();
    if(s.instruction?.clip===packet.id){s.instruction=undefined;await send();}
@@ -402,6 +404,7 @@ export class VoiceBar{
   if(!s.streaming)throw fail('assist_invalid');
   if(packet.action==='start'){
    if(s.stream)throw fail('voice_stream_busy');
+   if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
    const capture:NonNullable<Session['stream']>={next:0,pending:false,sequence:s.sequence+1,hold,speech:s.speech};
    s.stream=capture;
    try{
@@ -413,7 +416,7 @@ export class VoiceBar{
      if(!hold)s.video?.opened?.();
     }
     return {...ok,id:capture.id};
-   }catch(error){release(capture);throw error;}
+   }catch(error){if(!s.computer)void this.events?.audioDucking?.restore().catch(()=>{});release(capture);throw error;}
   }
   if(!stream||stream.id!==packet.id||stream.pending||stream.next!==packet.sequence)throw fail('voice_stream_closed');
   stream.pending=true;
@@ -438,7 +441,7 @@ export class VoiceBar{
    return reply;
   }finally{
    stream.pending=false;
-   if(packet.action==='finish')release(stream);
+   if(packet.action==='finish'){if(!s.computer)void this.events?.audioDucking?.restore().catch(()=>{});release(stream);}
   }
  }
  private async visualStep(s:Session,payload:Record<string,unknown>,guard:()=>void,metric?:(event:'thumbnail',ms:number)=>void){
@@ -608,6 +611,7 @@ export class VoiceBar{
   if(s.failedControl===sequence&&s.sequence===sequence&&!s.turn)return ok;
   if(s.interrupting||sequence!==(s.turn?s.sequence:s.sequence+1))throw fail('assist_stale');
   if(s.instruction?.sequence===sequence)s.instruction=undefined;
+  void this.events?.audioDucking?.restore().catch(()=>{});
   s.prewarm?.invalidate('stopped');s.video?.stop?.();s.speech=undefined;
   s.endTurn?.(true,true);s.computer?.interrupt();s.turn=undefined;s.sequence=sequence;s.interrupting=true;
   try{
@@ -640,6 +644,7 @@ export class VoiceBar{
   switch(input.action){
    case 'speechCancel':
     s.prewarm?.invalidate('stopped');
+    void this.events?.audioDucking?.restore().catch(()=>{});
     s.speech=undefined;
     s.video?.stop?.();
     if(s.followFront&&!s.turn)s.computer?.releaseFront();
@@ -650,6 +655,7 @@ export class VoiceBar{
     if(!s.computer)throw fail('assist_invalid');
     if(input.action==='speechStart'){
      s.prewarm?.invalidate('stopped');
+     void this.events?.audioDucking?.duck().catch(()=>{});
      s.speech={ended:false};
      s.computer.clearGuide();
      s.timing?.start(s.media);
@@ -666,6 +672,7 @@ export class VoiceBar{
      if(s.video)this.video(s);
      if(!s.turn&&!s.interrupting)s.computer.prefetch(s.localNavigation?undefined:png=>s.media?.stageScreen(png));
     }else if(input.action==='speechEnd'){
+     void this.events?.audioDucking?.restore().catch(()=>{});
      s.video?.stop?.();
      s.timing?.end(input.quiet,input.kind);
      const speech=s.speech;
