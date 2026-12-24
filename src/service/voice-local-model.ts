@@ -1,3 +1,4 @@
+import {outboundTranscript,outboundSnapshot} from './voice-diagnostics.js';
 import {request as httpRequest} from 'node:http';
 import {request as httpsRequest} from 'node:https';
 import {z} from 'zod';
@@ -95,14 +96,14 @@ function completion(task?:Task){
  if(!task)return {max_tokens:1,messages:[{role:'user',content:'.'}]};
  if(task.kind==='startup')return {max_tokens:1,messages:[{role:'user',content:'准备界面协作，只回复好。'}]};
  if(task.kind==='summary')return {max_tokens:48,messages:[{role:'system',content:task.system},{role:'user',content:[
-  {type:'text',text:task.prompt},{type:'image_url',image_url:{url:task.imageUrl}}
+  {type:'text',text:outboundSnapshot(task.prompt)},{type:'image_url',image_url:{url:task.imageUrl}}
  ]}]};
  if(task.kind==='read')return {max_tokens:32,messages:[
   {role:'system',content:'只回答假设问题。按常见界面约定解释该控件的一般功能，无需判断具体应用或内容。用不超过18字的中文动词短语补全“通常会…”。不得执行命令或声称已操作。名称无通用含义只输出0。'},
-  {role:'user',content:JSON.stringify({question:task.question})}
+  {role:'user',content:JSON.stringify({question:outboundTranscript(task.question)})}
  ]};
  return {max_tokens:16,messages:[{role:'system',content:system},{role:'user',content:JSON.stringify({
-  question:task.question,controls:task.controls.map(({id,label})=>({id,label}))})}]};
+  question:outboundTranscript(task.question),controls:outboundSnapshot(task.controls.map(({id,label})=>({id,label})))})}]};
 }
 
 export function prepareLocalVoiceModel(target:Target,signal:AbortSignal,reserve:Reserve,

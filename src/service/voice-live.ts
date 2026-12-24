@@ -1,3 +1,4 @@
+import {outboundSnapshot} from './voice-diagnostics.js';
 import type {CheckedPicture} from './voice-frames.js';
 import WebSocket from 'ws';
 import {randomUUID} from 'node:crypto';
@@ -142,9 +143,9 @@ export class LiveVoiceSession{
  // Use a base only after the server acknowledged that exact input in this
  // lease. An ID can refer to an entirely different element on the next step.
  private compact(input:string,anchor:string){
-  const scene=JSON.parse(input),base=this.previous;
+  const scene=outboundSnapshot(JSON.parse(input)),base=this.previous;
   const controls=scene.controls;
-  if(!Array.isArray(controls))return input;
+  if(!Array.isArray(controls))return JSON.stringify(scene);
   this.previous={app:scene.app,controls,anchor};
   const full=JSON.stringify({...scene,anchor});
   if(!base||base.app!==scene.app||this.count%5===0)return full;

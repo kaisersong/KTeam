@@ -1,3 +1,4 @@
+import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {cornerName,hypotheticalRead,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
 import {asksToSend,manualSendHint} from '../protocol/manual-send.js';
@@ -189,7 +190,7 @@ export function silentControlTranscript(text:string,tentative:boolean){
 // observation and one new execution receipt. An unknown step is never retried.
 export class VoiceControlSession{
  private pendingName?:PendingName;
- constructor(private readonly now=()=>performance.now()){}
+ constructor(private readonly now=()=>performance.now(),private readonly root?:string){}
  private app?:string;
  private capture?:{id?:string;sequence:number;tentative:boolean};
  private answered?:number;
@@ -396,20 +397,22 @@ export class VoiceControlSession{
    offered.every(c=>c.actions.length===1&&c.actions[0]==='click'&&!c.panelLauncher&&
     (c.value===undefined||c.value==='未选中'));
   // Reuse the same bound candidates. Spatial and visual references require the image.
+  const root=this.root;
+  const question=outboundTranscript(item.question,root);
   const textChoice=boundChoice&&!needsVisualContext(item.question)&&
    offered.every(c=>c.label.length<=64&&!/[\r\n]/u.test(c.label))?
-   {question:item.question,controls:offered.map(({id,label})=>({id,label}))}:undefined;
+   {question,controls:outboundSnapshot(offered.map(({id,label})=>({id,label})),root)}:undefined;
   const textRead=bound&&readOnly&&!local&&!focus&&input.step===1&&!input.results.length?
-   hypotheticalRead(item.question,offered):undefined;
+   hypotheticalRead(question,offered):undefined;
   // Only a functional description can bind several choices. Share the
   // common state once, without renaming, sorting or inventing control IDs.
   const byPurpose=!!textChoice&&offered.length>1&&offered.every(c=>c.role==='AXRadioButton'&&c.value==='未选中');
   const selection=boundChoice&&input.previous===undefined?
-   {voiceVision:'selection' as const,system:selectionSystem(byPurpose),prompt:JSON.stringify({
-    question:item.question,app:input.app,...(byPurpose?
+   {voiceVision:'selection' as const,system:selectionSystem(byPurpose),prompt:JSON.stringify(outboundSnapshot({
+    question,app:input.app,...(byPurpose?
      {role:'AXRadioButton',value:'未选中',controls:textChoice.controls}:
      {controls:offered.map(({id,role,label,value})=>({id,role,label,value}))})
-   })}:undefined;
+   },root))}:undefined;
   let started=false;
   const current=()=>{if(this.latest!==item||item.next!==0)throw stale();};
   const begin=()=>{
@@ -453,7 +456,7 @@ export class VoiceControlSession{
    }
    return plan;
   };
-  return {budget:item.budget,local:!!local,compose:compose?item.question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
+  return {budget:item.budget,local:!!local,compose:compose?question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
    get prompt(){
     // A read-only answer needs visible context, never a dispatch handle.
     // Keep duplicate labels in order. Editable values stay out of both forms.
@@ -462,10 +465,10 @@ export class VoiceControlSession{
      if(readOnly)return {role:c.role,label:c.label,value:editable?undefined:c.value};
      return editable?{...c,value:undefined,requiresConfirmation:true}:c;
     });
-    return JSON.stringify({question:item.question,app:input.app,controls,buttonNames,results:input.results,previous:focus?undefined:input.previous,readOnly,
+    return JSON.stringify(outboundSnapshot({question,app:input.app,controls,buttonNames,results:input.results,previous:focus?undefined:input.previous,readOnly,
      view:focus&&('corner' in focus?'当前窗口的'+focus.corner+'角，可能只显示局部'+
       (buttonNames?'。buttonNames 是该角落可见按钮的辅助功能名称。图标无文字时结合画面核对，名称照录，证据不足时说明。':''):
-      (byPurpose?purposeHint:'候选区域。')+'只可提议唯一明确符合口述的一次点击，不确定时说明原因。')});
+      (byPurpose?purposeHint:'候选区域。')+'只可提议唯一明确符合口述的一次点击，不确定时说明原因。')},root));
    },
    finalAction:!!compose||local?.action==='setText'||local?.action==='focus'||local?.action==='click'&&item.navigation?.targets.length===input.step,
    finish:(raw?:string)=>{begin();return complete(raw);},

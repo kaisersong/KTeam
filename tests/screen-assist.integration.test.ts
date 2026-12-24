@@ -406,8 +406,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    await assert.rejects(voice({...draft,sequence:3}),/assist_model/);
    badReply=false;
    await voice({...interrupt,sequence:3});
-   const previous={suggestion:'仅给建议',tradeoff:'待客户确认',draft:'保留的上轮草稿',question:draft.question};
-   await voice({...draft,sequence:4,question:'改成明天',previous});
+   const previous={suggestion:'仅给建议',tradeoff:'待客户确认',draft:'保留的上轮草稿',question:'验证码是 723419'};
+   await voice({...draft,sequence:4,question:'改成明天 Bearer draftToken123',previous});
+   assert.doesNotMatch(JSON.stringify(calls.at(-1)),/723419|draftToken123/);
+   assert.match(JSON.stringify(calls.at(-1)),/改成明天 Bearer \[REDACTED\]/u);
    assert.equal(calls.at(-1).tools?.length??0,0);
    assert.match(JSON.stringify(calls.at(-1)),/保留的上轮草稿/);
    assert.doesNotMatch(JSON.stringify(calls.at(-1)),/data:image|仅可见的文字|fixture-key/);

@@ -81,12 +81,13 @@ test('本地 WebSocket 实际传输重采样音频、画面和带基准的控件
  client.audio(Buffer.alloc(3200));client.endSpeech(false);
  assert.equal(await client.observe({bytes:Buffer.from('ffd8ffd9','hex'),media:'image/jpeg',position:'完整画面'}),true);
  const controls=Array.from({length:20},(_,id)=>({id,label:'按钮'+id}));
+ Object.assign(controls[0]!,{role:'AXSecureTextField',value:'livePassword'});
  const ask=()=>{
-  const pending=client.generate(JSON.stringify({app:'demo',controls}),'eA==',ctrl.signal);
+  const pending=client.generate(JSON.stringify({app:'demo',question:'OTP 751469',controls}),'eA==',ctrl.signal);
   assert.ok(pending);return pending;
  };
  assert.equal((await ask()).usage?.input_tokens,123);
- controls[2]!.label='下一页';controls.pop();
+ controls[2]!.label='下一页 sk-liveSecret';controls.pop();
  assert.equal(JSON.parse((await ask()).text).text,'ok');
  assert.equal(Buffer.from(events[1].audio,'base64').length,4800);
  assert.equal(events[2].type,'input_audio_buffer.commit');
@@ -95,7 +96,8 @@ test('本地 WebSocket 实际传输重采样音频、画面和带基准的控件
  const texts=events.filter(e=>!e.item?.id&&e.item?.content?.[1]).map(e=>JSON.parse(e.item.content[1].text));
  assert.equal(texts[0].anchor,texts[1].base);
  assert.deepEqual(texts[1].removed,[19]);
- assert.deepEqual(texts[1].updates,[controls[2]]);
+ assert.deepEqual(texts[1].updates,[{id:2,label:'下一页 [REDACTED]'}]);
+ assert.doesNotMatch(JSON.stringify(events),/751469|livePassword|liveSecret/);
  ctrl.abort();
  assert.equal(client.failed,true);
 });
