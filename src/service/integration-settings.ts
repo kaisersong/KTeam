@@ -7,10 +7,11 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {sharedRuntime} from '../runtime/native.js';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {defaultApprovalSettings} from '../protocol/approval-settings.js';
+import {parsePersonalWords} from '../protocol/voice-personal-words.js';
 import {parseApprovalSettings} from './approval-settings.js';
 import {verifyMail} from '../runtime/mail-connector.js';
 
-export const integrationDefaults=()=>({web:{search:{provider:'duckduckgo'},fetch:{provider:'basic'}},memory:{enabled:true,autoCompact:true,retrievalLimit:10,embedding:{provider:'local',model:'all-MiniLM-L6-v2',apiUrl:'http://localhost:11434/v1',dimensions:384}},voice:{voice:'',rate:180,asrEnabled:false,baseUrl:'',model:'',language:'zh',profiles:{} as Record<string,any>,defaultProfileId:''},approval:defaultApprovalSettings(),tools:{disabled:[] as string[],descriptions:{} as Record<string,string>},mcp:{} as Record<string,any>,cua:{enabled:false,command:'',args:['mcp'] as string[]},mail:{} as Record<string,any>});
+export const integrationDefaults=()=>({web:{search:{provider:'duckduckgo'},fetch:{provider:'basic'}},memory:{enabled:true,autoCompact:true,retrievalLimit:10,embedding:{provider:'local',model:'all-MiniLM-L6-v2',apiUrl:'http://localhost:11434/v1',dimensions:384}},voice:{voice:'',rate:180,asrEnabled:false,baseUrl:'',model:'',language:'zh',personalWords:[] as string[],profiles:{} as Record<string,any>,defaultProfileId:''},approval:defaultApprovalSettings(),tools:{disabled:[] as string[],descriptions:{} as Record<string,string>},mcp:{} as Record<string,any>,cua:{enabled:false,command:'',args:['mcp'] as string[]},mail:{} as Record<string,any>});
 const digest=(file:string)=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):'missing';
 const fail=():never=>{throw new KTeamError('integration_input_invalid');};
 const bool=(v:unknown)=>typeof v==='boolean'?v:fail();
@@ -152,8 +153,8 @@ export class IntegrationSettings{
     if(v.enabled!==undefined)config.voice.realtimeEnabled=bool(v.enabled);
    }
    if(section==='voice'){
-    fields(v,['voice','rate','asrEnabled','baseUrl','model','language','apiKey','profiles','defaultProfileId']);
-    config.voice={...config.voice,voice:str(v.voice,120),rate:number(v.rate,80,400),asrEnabled:bool(v.asrEnabled),baseUrl:v.baseUrl?url(v.baseUrl):'',model:str(v.model,160),language:str(v.language,16),...(v.apiKey!==undefined?{apiKey:str(v.apiKey,16384)}:{})};
+    fields(v,['voice','rate','asrEnabled','baseUrl','model','language','personalWords','apiKey','profiles','defaultProfileId']);
+    config.voice={...config.voice,voice:str(v.voice,120),rate:number(v.rate,80,400),asrEnabled:bool(v.asrEnabled),baseUrl:v.baseUrl?url(v.baseUrl):'',model:str(v.model,160),language:str(v.language,16),...(v.personalWords!==undefined?{personalWords:parsePersonalWords(v.personalWords)}:{}),...(v.apiKey!==undefined?{apiKey:str(v.apiKey,16384)}:{})};
     if(v.profiles!==undefined){const profiles=record(v.profiles);if(Object.keys(profiles).length>16)fail();const next:Record<string,any>={};for(const [id,raw]of Object.entries(profiles)){if(!/^[\w.-]{1,80}$/.test(id)||['__proto__','constructor','prototype'].includes(id))fail();const row=record(raw);fields(row,['name','provider','baseUrl','model','apiKey','appKey','accessKey','authMode','resourceId']);
      const prior=config.voice.profiles?.[id],provider=row.provider??'whisper';if(!['whisper','qwen','volcengine'].includes(String(provider))||prior&&(prior.provider??'whisper')!==provider)fail();
      const profile:any={name:required(row.name,80),provider,baseUrl:url(row.baseUrl,provider==='volcengine'),model:required(row.model,160)};
