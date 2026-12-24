@@ -260,6 +260,8 @@
 .approval-card .imessage-approval-front pre{max-height:none;overflow:visible;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .approval-card>p{margin:6px 0 0;line-height:1.55}
 .approval-card .approval-warning{padding:8px 10px;border-inline-start:2px solid var(--line);background:var(--surface);border-radius:4px}
+.approval-control{direction:ltr;unicode-bidi:isolate;white-space:nowrap;padding:0 3px;border-radius:3px;background:#ffe19a;color:#522900;font:600 .95em monospace}
+.approval-card .approval-control-warning,.approval-mail .approval-control-warning{border-inline-start:3px solid #c57500;font-weight:600}
 .approval-card>.approval-scope{display:block;margin-top:10px}
 .approval-scope ul,.approval-targets,.approval-facts{list-style:none;margin:0;padding:0}
 .approval-scope ul{padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:12px}

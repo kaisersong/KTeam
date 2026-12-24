@@ -160,6 +160,7 @@ import {
 import { readMobileRoomWindow, type MobileRoomWindow } from "../src/protocol/mobile-room-window";
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import { MailApprovalFront } from "./src/mail-approval-front";
+import { annotateApprovalText, approvalInvisibleWarning, hasApprovalControl } from "../src/protocol/approval-invisible-chars";
 import { mobileApprovalCard } from "../src/protocol/mobile-approval-card";
 import { imessageApprovalFront } from "../src/protocol/imessage-approval";
 import { approvalChangeText,approvalReceiptSummary,applicationApprovalLabel,fileOperationLabel,mixedInspectionWarning,toolApprovalSummary } from "../src/protocol/tool-approval-summary";
@@ -3038,8 +3039,9 @@ function AppBody() {
           {(attentionItem?.kind === "approval" ? [attentionItem.item] : []).map((a: any) => {
             const card = mobileApprovalCard(a);
             const allowDecision=card.decisions.find(decision=>decision!=="deny");
-            const description=toolApprovalSummary(card.toolName,card.parameters),change=approvalChangeText(a.change);
-            const imessage=imessageApprovalFront(card.toolName,card.parameters);
+            const description=toolApprovalSummary(card.toolName,a.display),change=approvalChangeText(a.change);
+            const imessage=imessageApprovalFront(card.toolName,a.display);
+            const member=botById.get(a.botId)?.name ?? "成员";
             const target=a.fileMutation?.path??(a.canAllowWindow===true?a.windowAppName:description.target);
             return (
             <View
@@ -3049,12 +3051,13 @@ function AppBody() {
                 { backgroundColor: colors.panel, borderColor: colors.line },
               ]}
             >
+              {(card.warning || hasApprovalControl(member)) && <Text accessibilityRole="alert" style={{color:colors.text,fontWeight:"bold",marginBottom:8}}>{approvalInvisibleWarning}</Text>}
               <Text style={[s.title, { color: colors.text }]}>
-                {botById.get(a.botId)?.name ?? "成员"}请求{a.fileMutation?fileOperationLabel(a.fileMutation.operation):description.summary}
+                {annotateApprovalText(member)}请求{a.fileMutation?fileOperationLabel(a.fileMutation.operation):description.summary}
               </Text>
-              {target && <Text style={{color:colors.muted}}>{target}</Text>}
-              {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{change}</Text>}
-              <MailApprovalFront toolName={card.toolName} display={card.parameters} colors={colors}/>
+              {target && <Text style={{color:colors.muted}}>{annotateApprovalText(target)}</Text>}
+              {change && <Text style={{ color: colors.text, marginBottom: 8 }}>{annotateApprovalText(change)}</Text>}
+              <MailApprovalFront toolName={card.toolName} display={a.display} colors={colors} embedded/>
               {card.reason ? (
                 <Text style={{ color: colors.text, marginBottom: 8 }}>{card.reason}</Text>
               ) : null}
@@ -3076,9 +3079,9 @@ function AppBody() {
               ))}
               {imessage && <>
                 <Text style={{ color: colors.text, marginTop: 8 }}>收件人</Text>
-                <Text selectable style={{ color: colors.text }}>{imessage.recipient}</Text>
+                <Text selectable style={{ color: colors.text }}>{annotateApprovalText(imessage.recipient)}</Text>
                 <Text style={{ color: colors.text, marginTop: 8 }}>完整正文</Text>
-                <Text selectable style={{ color: colors.text }}>{imessage.text}</Text>
+                <Text selectable style={{ color: colors.text }}>{annotateApprovalText(imessage.text)}</Text>
               </>}
               {button(openApprovalDetails===a.id?"收起技术详情":"技术详情",
                 ()=>setOpenApprovalDetails(current=>current===a.id?undefined:a.id))}
