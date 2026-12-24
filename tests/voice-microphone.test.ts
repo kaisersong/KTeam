@@ -11,18 +11,16 @@ function input(echoCancellation:boolean|string|undefined,state='live'){
  return {devices,requests,stopped:()=>stopped};
 }
 
-test('voice strip suppresses system playback by default and accepts speaker input only for that recording',async()=>{
+test('voice strip always isolates main microphone from computer playback even when hearComputer is enabled',async()=>{
  for(const mode of ['control','conversation'] as const){
   for(const hear of [false,true,false,undefined]){
-   const echo=hear===undefined?true:hear?false:'all';
+   const echo=hear===undefined?true:'all';
    const d=input(echo);
    const mic=await openVoiceMicrophone(d.devices,new AbortController().signal,mode,hear);
-   assert.deepEqual(d.requests,[{audio:{channelCount:1,noiseSuppression:mode!=='control'||hear!==true,autoGainControl:mode!=='control',
+   assert.deepEqual(d.requests,[{audio:{channelCount:1,noiseSuppression:true,autoGainControl:mode!=='control',
     echoCancellation:hear===undefined?true:{exact:echo}}}]);
    assert.equal(d.stopped(),0);
-   const pcm=Int16Array.of(-32768,-120,0,120,32767);
-   mic.prepare?.(pcm);
-   assert.deepEqual([...pcm],mode==='control'&&hear===true?[-32768,-357,0,357,32767]:[-32768,-120,0,120,32767]);
+   assert.equal(mic.prepare,undefined);
    mic.release();
    assert.equal(d.stopped(),1);
   }
@@ -30,7 +28,7 @@ test('voice strip suppresses system playback by default and accepts speaker inpu
 });
 
 test('voice strip refuses missing, weakened or ignored echo settings without a second capture',async()=>{
- for(const [hear,actual] of [[false,true],[false,false],[false,'remote-only'],[false,undefined],[true,'all']] as const){
+ for(const [hear,actual] of [[false,true],[false,false],[false,'remote-only'],[false,undefined],[true,false]] as const){
   const d=input(actual);
   await assert.rejects(openVoiceMicrophone(d.devices,new AbortController().signal,'control',hear),/voice_echo_unavailable/);
   assert.equal(d.stopped(),1);

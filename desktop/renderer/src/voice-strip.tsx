@@ -118,7 +118,7 @@ function Confirm({to,select,start}:{to:Destination;select:(id:string)=>void;star
   <div><strong>{operate?'理解画面':'起草'}</strong><span>{to.model} · {to.provider}</span></div>
   <div className="strip-sound">
    <div><label htmlFor={soundSwitch}>听取电脑声音</label>
-    <p id={soundHint}>仅本次。只用麦克风，开启后外放可能{operate?'触发操作':'写入草稿'}。</p>
+    <p id={soundHint}>仅本次。独立内存缓冲最近 3 分钟，不落盘、仅追问时参考、不触发操作；关闭或退出即清空。</p>
    </div>
    <button id={soundSwitch} type="button" role="switch" aria-label="听取电脑声音" aria-describedby={soundHint} aria-checked={hearComputer}
     className={'settings-switch'+(hearComputer?' on':'')} onClick={()=>setHearComputer(value=>!value)}><span/></button>
@@ -165,7 +165,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
   const selection=window.getSelection?.();
   if(view&&followEnd.current&&(!selection||selection.isCollapsed||!view.contains(selection.anchorNode)))view.scrollTop=view.scrollHeight;
  },[captions,expanded]);
- const [frontName,setFrontName]=useState('');
+ const [frontName,setFrontName]=useState(''),[computerAudioActive,setComputerAudioActive]=useState(false);
  const next=useRef<{mode:ListenMode;options?:boolean;resume?:true}|undefined>(autoStart?{mode:'current'}:undefined);
  const draftOnly=!!destination&&!destination.control&&!destination.followFront;
  const windowName=destination?.followFront?(frontName||'当前窗口'):destination?.control?.windows.find(w=>w.id===destination.control?.windowId)?.label;
@@ -178,7 +178,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
   const stopped=error??(job?.sequence?{message:'已停止，已发出的操作可能仍在进行，无法撤回。'}:undefined);
   setNotice(stopped);
   setHalt(stopped?.message??(job?'已停止':''));
-  setDestination(undefined);setFrontName('');setProgress(undefined);setSamples([]);
+  setDestination(undefined);setFrontName('');setComputerAudioActive(false);setProgress(undefined);setSamples([]);
   setState(last.current);
   if(!job){setStage('idle');return;}
   setStage('stopping');
@@ -256,7 +256,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
   const job:Recording={controller:new AbortController(),stamp:destination.stamp};
   current.current=job;
   const {signal}=job.controller;
-  setStage('opening');setNotice(undefined);setHalt('');
+  setStage('opening');setComputerAudioActive(hearComputer);setNotice(undefined);setHalt('');
   const fail=(error:unknown)=>{if(!signal.aborted)stop(problem(error,control,job.sequence!==undefined));};
   try{
    const {id}=await panel.voiceBar({action:'begin',confirmed:true,stamp:destination.stamp,...(control?{control:true,...options}:{})});
@@ -368,7 +368,8 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
  const responseName=!answer?'转写':state?.control?'结果':'草稿';
  const action=active?'停止语音':stage==='checking'||stage==='confirm'?'取消开启':stage==='stopping'?'正在停止':'开启语音协作';
  const executing=live&&!draftOnly&&(!!progress||pending||state?.phase==='acting'||state?.phase==='checking');
- const status=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?'已完成 · 已核对':labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
+ const baseStatus=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?'已完成 · 已核对':labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
+ const status=live&&computerAudioActive?(baseStatus?`${baseStatus} · 电脑声音不落盘、仅追问时参考、不触发操作`:'电脑声音：不落盘、仅追问时参考、不触发操作'):baseStatus;
  const title=draftOnly?'仅起草，不操作窗口':windowName??target.name;
  return <section className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
   <div className="strip-head">

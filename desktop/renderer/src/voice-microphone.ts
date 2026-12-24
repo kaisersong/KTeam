@@ -3,13 +3,12 @@
 export async function openVoiceMicrophone(devices:Pick<MediaDevices,'getUserMedia'>,signal:AbortSignal,
  mode:'conversation'|'control',hearComputer?:boolean){
  signal.throwIfAborted();
- const echo=hearComputer===undefined?undefined:hearComputer===true?false:'all';
- const playback=mode==='control'&&hearComputer===true;
+ // Computer audio stays in its own read-only memory buffer and must never
+ // leak into the primary command/ASR microphone stream.
+ const echo=hearComputer===undefined?undefined:'all';
  const constraints:MediaTrackConstraints={
   channelCount:1,echoCancellation:echo===undefined?true:{exact:echo},
-  // A distant speaker is the desired source during opted-in playback.
-  // Keep browser noise filtering for normal speech, calls and dictation.
-  noiseSuppression:!playback,autoGainControl:mode!=='control',
+  noiseSuppression:true,autoGainControl:mode!=='control',
  };
  let audio:MediaStream;
  try{audio=await devices.getUserMedia({audio:constraints});}
@@ -27,17 +26,7 @@ export async function openVoiceMicrophone(devices:Pick<MediaDevices,'getUserMedi
   // A device may silently ignore an unrecognised constraint. An ordinary
   // boolean true can cancel the app's audio yet leave other apps audible.
   if(echo!==undefined&&track.getSettings().echoCancellation!==echo)throw Error('voice_echo_unavailable');
-  // Playback reaching the mic may be much quieter than near-field speech.
-  // Apply fixed, peak-limited gain only to the opted-in control stream.
-  // Unlike device AGC, this never ramps up during a pause or changes macOS.
-  const prepare=playback?boostPlayback:undefined;
-  return {audio,track,release,prepare};
+  return {audio,track,release,prepare:undefined as ((frame:Int16Array)=>void)|undefined};
  }catch(error){release();throw error;}
 }
 
-function boostPlayback(frame:Int16Array){
- for(let i=0;i<frame.length;i++){
-  const x=frame[i]!;
-  frame[i]=3*x/(1+2*Math.abs(x)/32768);
- }
-}
