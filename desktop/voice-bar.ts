@@ -431,12 +431,14 @@ export class VoiceBar{
    if(packet.action==='finish')release(stream);
   }
  }
- private async visualStep(s:Session,payload:Record<string,unknown>,guard:()=>void){
+ private async visualStep(s:Session,payload:Record<string,unknown>,guard:()=>void,metric?:(event:'thumbnail',ms:number)=>void){
   const png=payload.png;
   if(typeof png!=='string'||!png||png.startsWith('rtc:'))throw fail('assist_invalid');
   if(s.media){
    const bytes=Buffer.from(png,'base64');
+   const prepared=performance.now();
    const ref=await s.media.screen(bytes).finally(()=>bytes.fill(0));
+   metric?.('thumbnail',performance.now()-prepared);
    guard();
    if(ref){
     const reply=await this.remote(s,'controlStep',{...payload,png:ref});
@@ -537,7 +539,7 @@ export class VoiceBar{
       if(navigating||payload.step!==1||!claimImage)throw fail('assist_invalid');
       const image=await claimImage(frame.focus);
       guard();
-      reply=await this.visualStep(s,{...payload,png:image},guard);
+      reply=await this.visualStep(s,{...payload,png:image},guard,timing?.metric);
       if(frame.focus&&reply.controlError===undefined){
        const plan=controlPlan.parse(reply.plan);
        if(plan.action!=='answer'){
@@ -559,7 +561,7 @@ export class VoiceBar{
       }else if(local.plan.action!=='answer'||local.finalAction)throw fail('assist_invalid');
       reply=local;
      }
-    }else reply=await this.visualStep(s,payload,guard);
+    }else reply=await this.visualStep(s,payload,guard,timing?.metric);
     if(reply.mediaMissing!==undefined||reply.needsFrame!==undefined||reply.plan?.action==='focus'&&!localFocus)throw fail('assist_invalid');
     timing?.usage(reply.metrics);
     guard();
