@@ -10,7 +10,6 @@ import {VoiceTiming} from './voice-timing.js';
 import {VoiceTiles} from './voice-tiles.js';
 import type {VoicePerformance} from './voice-performance.js';
 import type {AudioDuckingController} from './voice-audio-ducking.js';
-import type {SystemAudioReferenceChannel} from './voice-system-audio.js';
 import type {Progress} from './voice-computer.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -70,7 +69,7 @@ export class VoiceBar{
  private current?:Session;
  private timer?:NodeJS.Timeout;
  constructor(private call:(route:string,input:unknown)=>Promise<any>,private now=()=>performance.now(),private createComputer=()=>new VoiceComputer(),
-    private events?:{preferences?:VoiceWindowPreferences;panelBounds?:()=>{x:number;y:number;width:number;height:number}|undefined;notify:(id:string,progress:Progress)=>void;performance?:VoicePerformance;audioDucking?:AudioDuckingController;systemAudio?:SystemAudioReferenceChannel}){}
+  private events?:{preferences?:VoiceWindowPreferences;panelBounds?:()=>{x:number;y:number;width:number;height:number}|undefined;notify:(id:string,progress:Progress)=>void;performance?:VoicePerformance;audioDucking?:AudioDuckingController}){}
  get pendingApproval(){return this.current?.computer?.progress?.approval?.id;}
  get occupied(){return !!this.current;}
  get acceptedText(){
@@ -88,7 +87,6 @@ export class VoiceBar{
   this.current=undefined;clearInterval(this.timer);
   if(s){s.video?.stop?.();s.video=undefined;s.endTurn?.(true,true);s.timing?.close();s.media?.close();s.turn=undefined;s.previous=undefined;s.computer?.close();s.instruction=undefined;s.stream=undefined;s.segments.clear();}
   void this.events?.audioDucking?.restore().catch(()=>{});
-  this.events?.systemAudio?.clear();
   return s;
  }
  private async stop(){
@@ -370,7 +368,7 @@ export class VoiceBar{
   };
   if(!s.streaming&&(packet.action==='cancel'||packet.action==='transcribe')&&
    !s.segments.has(packet.id)&&s.segments.size>=voiceSegmentLimit)throw fail('voice_stream_closed');
-  if(packet.action==='cancel'){
+  if(packet.action==='cancel'){void this.events?.audioDucking?.restore().catch(()=>{});
    if(!s.streaming)s.segments.add(packet.id);
    if(!s.speech||s.speech.ended||stream?.id===packet.id&&stream.speech===s.speech)s.computer?.discardWarm();
    if(s.instruction?.clip===packet.id){s.instruction=undefined;await send();}
@@ -384,7 +382,7 @@ export class VoiceBar{
    if(s.turn)s.computer.interrupt();
    s.instruction=undefined;
   }
-  if(packet.action==='transcribe'){
+  if(packet.action==='transcribe'){if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
    if(s.streaming)throw fail('assist_invalid');
    if(s.stream)throw fail('voice_stream_busy');
    if(s.segments.has(packet.id))throw fail('assist_cancelled');
@@ -396,7 +394,7 @@ export class VoiceBar{
    }finally{if(s.stream===recording)s.stream=undefined;}
   }
   if(!s.streaming)throw fail('assist_invalid');
-  if(packet.action==='start'){
+  if(packet.action==='start'){if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
    if(s.stream)throw fail('voice_stream_busy');
    const capture:NonNullable<Session['stream']>={next:0,pending:false,sequence:s.sequence+1,hold,speech:s.speech};
    s.stream=capture;
@@ -432,7 +430,7 @@ export class VoiceBar{
    return reply;
   }finally{
    stream.pending=false;
-   if(packet.action==='finish')release(stream);
+   if(packet.action==='finish'){if(!s.computer)void this.events?.audioDucking?.restore().catch(()=>{});release(stream);}
   }
  }
  private async visualStep(s:Session,payload:Record<string,unknown>,guard:()=>void){
@@ -580,7 +578,7 @@ export class VoiceBar{
     retireControl();
    }
    throw error;
-  }):await (async()=>{const ref=await this.events?.systemAudio?.queryReference(question).catch(()=>undefined);const prompt=ref?question+'\n\n'+ref.contextBlock:question;return (await this.remote(s,'voiceDraft',{sequence,question:prompt,previous:s.previous})).answer;})();
+  }):(await this.remote(s,'voiceDraft',{sequence,question,previous:s.previous})).answer;
   guard();
   if(result.partial){
    const {issue}=result.partial;

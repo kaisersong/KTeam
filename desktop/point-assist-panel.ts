@@ -3,7 +3,6 @@ import {app,BrowserWindow,clipboard,ipcMain,Menu,screen} from 'electron';
 import {join} from 'node:path';
 import {VoiceBar} from './voice-bar.js';
 import type {AudioDuckingController} from './voice-audio-ducking.js';
-import type {SystemAudioReferenceChannel} from './voice-system-audio.js';
 import {voicePanelInput} from './voice-takeover.js';
 import {VoiceWindowPreferences} from './voice-window-preferences.js';
 import {ScreenAssist} from './screen-assist.js';
@@ -20,7 +19,6 @@ type Dependencies={
  screenInChat:(roomId:string)=>void;
  settings:(page:AssistSettingsPage)=>void;
  audioDucking?:AudioDuckingController;
- systemAudio?:SystemAudioReferenceChannel;
 };
 
 export function installPointAssistPanel(options:Dependencies){
@@ -43,8 +41,7 @@ export function installPointAssistPanel(options:Dependencies){
     window.webContents.send('kteam:voice-progress',{id,progress});
    },
    performance:new VoicePerformance(options.root),
-   audioDucking:options.audioDucking,
-   systemAudio:options.systemAudio
+   audioDucking:options.audioDucking
   });
  };
  let mainVisible=false;
@@ -179,8 +176,9 @@ export function installPointAssistPanel(options:Dependencies){
   });
   let reveal!:()=>void;
   const shown=new Promise<void>(resolve=>{reveal=resolve;});
-  panel={window,shown,target,fromChat,voice:newVoice(window),session:new ScreenAssist(options.call)};
-  const release=()=>{reveal();if(panel?.window===window)close();};
+  const voice=newVoice(window);
+  panel={window,shown,target,fromChat,voice,session:new ScreenAssist(options.call)};
+  const release=()=>{reveal();voice.close();if(panel?.window===window)close();};
   const contents=window.webContents;
   window.setContentProtection(true);
   window.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});

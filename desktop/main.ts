@@ -1,6 +1,5 @@
 import {scheduleVoiceStartup} from './voice-startup.js';
 import {AudioDuckingController,createPlatformSystemAudioDevice} from './voice-audio-ducking.js';
-import {SystemAudioReferenceChannel} from './voice-system-audio.js';
 import {installPointAssistPanel} from './point-assist-panel.js';
 import {ScreenAssist} from './screen-assist.js';
 import {installPointAsk} from './point-ask.js';
@@ -43,6 +42,8 @@ const notificationActivations=createNotificationActivationRouter(process.platfor
 const root=dataRoot();
 const previews=htmlPreviews(root);
 let assist:ScreenAssist|undefined;
+let voiceAudioDucking:AudioDuckingController|undefined;
+let duckingQuitRestored=false;
 let floating:ReturnType<typeof installPointAssistPanel>|undefined;
 protocol.registerSchemesAsPrivileged([{scheme:'kteam-preview',privileges:{standard:true}}]);
 const telegram=new TelegramConnector(new TelegramStore(root,safeStorage),approval=>confirmTelegramSend(window,approval,owner=>window===owner));
@@ -174,17 +175,15 @@ if(locked){
    process.execPath,
    join(app.isPackaged?join(process.resourcesPath,'app.asar.unpacked'):app.getAppPath(),'build','agent-cli.cjs'),
   ];
-  const voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'));
-  const voiceSystemAudio=new SystemAudioReferenceChannel({enabled:false,transcribe:async()=>''});
+  voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'),{resolveEnabled:async()=>{try{const settings=await api.integrationSettings();return settings?.voice?.audioDucking!==false;}catch{return true;}}});
   void voiceAudioDucking.recoverOnStartup().catch(()=>{});
-  const cleanupVoiceAudio=()=>{void voiceAudioDucking.restore().catch(()=>{});voiceSystemAudio.dispose();};
-  powerMonitor.on('suspend',cleanupVoiceAudio);
-  powerMonitor.on('lock-screen',cleanupVoiceAudio);
-  powerMonitor.on('shutdown',cleanupVoiceAudio);
-  app.once('before-quit',cleanupVoiceAudio);
+  const restoreVoiceDucking=()=>{void voiceAudioDucking?.restore().catch(()=>{});};
+  powerMonitor.on('suspend',restoreVoiceDucking);
+  powerMonitor.on('lock-screen',restoreVoiceDucking);
+  powerMonitor.on('shutdown',restoreVoiceDucking);
   if(packagedMac){
    assist=new ScreenAssist(connectedRequest);
-   floating=installPointAssistPanel({root,controller:assist,call:connectedRequest,audioDucking:voiceAudioDucking,systemAudio:voiceSystemAudio,main:()=>window,api:()=>api,screenInChat:roomId=>{
+   floating=installPointAssistPanel({root,controller:assist,call:connectedRequest,audioDucking:voiceAudioDucking,main:()=>window,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
@@ -237,6 +236,12 @@ if(locked){
  });
  // The only place an install handoff is committed: the real before-quit (see desktop/updater-handoff.ts).
  app.on('before-quit',(event)=>{
+  if(voiceAudioDucking?.isDucked&&!duckingQuitRestored){
+   event.preventDefault();
+   duckingQuitRestored=true;
+   void Promise.race([voiceAudioDucking.restore().catch(()=>{}),new Promise<void>(resolve=>{setTimeout(resolve,1500).unref();})]).finally(()=>{app.quit();});
+   return;
+  }
   if(process.platform==='win32'&&windowsHost&&!windowsHostQuitStarted){
    event.preventDefault();
    windowsHostQuitStarted=true;

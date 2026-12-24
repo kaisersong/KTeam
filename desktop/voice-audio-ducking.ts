@@ -56,13 +56,15 @@ export class AudioDuckingController{
  private readonly tolerance:number;
  private active?:PersistedDuckState;
  private queue:Promise<unknown>=Promise.resolve();
+ private readonly resolveEnabled?:()=>Promise<boolean>|boolean;
 
  constructor(
   private readonly device:SystemAudioDevice,
   private readonly statePath:string,
-  options?:{enabled?:boolean;duckRatio?:number;minVolume?:number;tolerance?:number}
+  options?:{enabled?:boolean;resolveEnabled?:()=>Promise<boolean>|boolean;duckRatio?:number;minVolume?:number;tolerance?:number}
  ){
   this.enabled=options?.enabled??true;
+  this.resolveEnabled=options?.resolveEnabled;
   this.duckRatio=options?.duckRatio??DEFAULT_DUCK_RATIO;
   this.minVolume=options?.minVolume??MIN_DUCK_VOLUME;
   this.tolerance=options?.tolerance??DEFAULT_TOLERANCE;
@@ -129,14 +131,17 @@ export class AudioDuckingController{
    try{
     const current=clampVolume(await this.device.getVolume());
     const muted=this.device.isMuted?await this.device.isMuted():false;
-    this.clearPersisted();
-    this.active=undefined;
     if(muted||Math.abs(current-persisted.targetVolume)>this.tolerance){
+     this.clearPersisted();
+     this.active=undefined;
      return {restored:false,reason:'user_modified',volume:current};
     }
     await this.device.setVolume(persisted.originalVolume);
+    this.clearPersisted();
+    this.active=undefined;
     return {restored:true,reason:'restored',volume:persisted.originalVolume};
    }catch{
+    // Keep persisted sentinel intact so next startup/retry can still recover original volume.
     return {restored:false,reason:'device_error'};
    }
   });
@@ -145,7 +150,11 @@ export class AudioDuckingController{
  /** Temporarily lower speaker volume while the user is speaking. */
  duck():Promise<DuckResult>{
   return this.enqueue(async()=>{
-   if(!this.enabled)return {ducked:false,reason:'disabled'};
+   let enabled=this.enabled;
+   if(enabled&&this.resolveEnabled){
+    try{enabled=Boolean(await this.resolveEnabled());}catch{enabled=this.enabled;}
+   }
+   if(!enabled)return {ducked:false,reason:'disabled'};
    if(this.device.available===false)return {ducked:false,reason:'unsupported_platform'};
    if(this.active||this.readPersisted())return {ducked:false,reason:'already_ducked'};
    try{
@@ -184,20 +193,29 @@ export class AudioDuckingController{
   return this.enqueue(async()=>{
    const state=this.active??this.readPersisted();
    if(!state)return {restored:false,reason:'not_ducked'};
-   this.active=undefined;
-   this.clearPersisted();
-   if(this.device.available===false)return {restored:false,reason:'not_ducked'};
+   if(this.device.available===false){
+    this.active=undefined;
+    this.clearPersisted();
+    return {restored:false,reason:'not_ducked'};
+   }
    try{
     if(this.device.isMuted&&(await this.device.isMuted())){
+     this.active=undefined;
+     this.clearPersisted();
      return {restored:false,reason:'user_modified'};
     }
     const current=clampVolume(await this.device.getVolume());
     if(Math.abs(current-state.targetVolume)>this.tolerance){
+     this.active=undefined;
+     this.clearPersisted();
      return {restored:false,reason:'user_modified',volume:current};
     }
     await this.device.setVolume(state.originalVolume);
+    this.active=undefined;
+    this.clearPersisted();
     return {restored:true,reason:'restored',volume:state.originalVolume};
    }catch{
+    // Keep persisted sentinel intact if setVolume fails so recovery can still restore.
     return {restored:false,reason:'device_error'};
    }
   });

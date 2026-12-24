@@ -142,7 +142,7 @@ test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停�
    assert.match(dom.markup(),/role="switch"[^>]*aria-checked="true"/);
   };
   await dom.click('看屏并操作');
-  assert.match(dom.markup(),/不落盘、仅追问时参考、不触发操作/);
+  assert.match(dom.markup(),/仅本次。只用麦克风，开启后外放可能触发操作/);
   await previewEvent('onLoad');await enable();
   await act(async()=>elementProps('select').onChange({target:{value:'window-2'}}));
   off();
@@ -154,7 +154,7 @@ test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停�
   await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
   await dom.click('停止语音');
   await dom.click('只起草');await dom.click('语音选项');await enable();
-  assert.match(dom.markup(),/不落盘、仅追问时参考、不触发操作/);
+  assert.match(dom.markup(),/外放可能写入草稿/);
   assert.match(dom.markup(),/speech.test/);assert.match(dom.markup(),/image.test/);
   await dom.click('取消开启');await dom.click('只起草');await dom.click('语音选项');await enable();
   await dom.click('应用并继续聆听');await dom.click('停止语音');
