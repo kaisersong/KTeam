@@ -23,16 +23,17 @@ export type PrewarmReadOnlyResult<T=unknown>={
 export type PrewarmEntry<T=unknown>={
  intent:PrewarmIntent;
  startedAt:number;
+ ready:boolean;
  snapshotId?:string;
  readonly:true;
  data?:T;
 };
 
 const NEGATION_OR_CANCEL_PATTERN=
- /(?:不要|别|不用|先不|算了|不是|取消|停止|停下|等等|慢着|换个|不对|别点|don't|do not|never\s*mind|cancel|stop|wait|\bno\b)/iu;
+ /(?:不要|别|不用|先不|不想|不行|算了|算啦|不是|取消|撤回|停止|停下|等等|等一下|慢着|换个|不对|别点|\bdon't\b|\bdo not\b|\bnever\s*mind\b|\bnever\b|\bnot\b|\bcancel\b|\babort\b|\bundo\b|\bstop\b|\bwait\b|\bnope\b|\bno\b)/iu;
 
 const SIDE_EFFECT_OR_WRITE_PATTERN=
- /(?:发送|发出去|删除|删掉|清空|移除|关闭|退出|保存|提交|确认|同意|允许|批准|支付|付款|下单|购买|转账|输入|打字|写入|填写|修改|编辑|粘贴|剪切|回复|转发|发布|上传|下载|send|delete|remove|clear|close|quit|save|submit|confirm|approve|pay|buy|type|write|edit|paste|post|publish)/iu;
+ /(?:发送|发出去|删除|删掉|清空|移除|关闭|退出|保存|提交|确认|同意|允许|批准|支付|付款|下单|购买|转账|输入|打字|写入|填写|修改|编辑|粘贴|剪切|回复|转发|发布|上传|下载|\bsend\b|\bdelete\b|\bremove\b|\bclear\b|\bclose\b|\bquit\b|\bsave\b|\bsubmit\b|\bconfirm\b|\bapprove\b|\bpay\b|\bbuy\b|\btype\b|\bwrite\b|\bedit\b|\bpaste\b|\bpost\b|\bpublish\b)/iu;
 
 const SIDEBAR_SHOW=/^(?:帮我|请)?(?:展开|打开|显示)(?:左侧|右边|右侧)?(?:侧边栏|侧栏|边栏)[。！!？?]*$/u;
 const SIDEBAR_HIDE=/^(?:帮我|请)?(?:收起|隐藏|折叠)(?:左侧|右边|右侧)?(?:侧边栏|侧栏|边栏)[。！!？?]*$/u;
@@ -76,17 +77,18 @@ export function samePrewarmIntent(a:PrewarmIntent,b:PrewarmIntent):boolean{
  */
 export class PartialTranscriptPrewarm<T=unknown>{
  private entry?:PrewarmEntry<T>;
+ private abortController?:AbortController;
  private epoch=0;
  private readonly ttlMs:number;
  private readonly now:()=>number;
  private readonly onInvalidate?:(reason:PrewarmInvalidationReason)=>void;
 
  constructor(
-  private readonly prepareReadOnly:(intent:PrewarmIntent)=>Promise<PrewarmReadOnlyResult<T>|void>|PrewarmReadOnlyResult<T>|void,
+  private readonly prepareReadOnly:(intent:PrewarmIntent,signal:AbortSignal)=>Promise<PrewarmReadOnlyResult<T>|void>|PrewarmReadOnlyResult<T>|void,
   options?:{ttlMs?:number;now?:()=>number;onInvalidate?:(reason:PrewarmInvalidationReason)=>void}
  ){
   this.ttlMs=options?.ttlMs??DEFAULT_PREWARM_TTL_MS;
-  this.now=options?.now??(()=>Date.now());
+  this.now=options?.now??(()=>performance.now());
   this.onInvalidate=options?.onInvalidate;
  }
 
@@ -102,7 +104,10 @@ export class PartialTranscriptPrewarm<T=unknown>{
  /** Process a streaming partial transcript. Strictly read-only. */
  onPartial(partialText:string):boolean{
   const normalized=normalizeSpeech(partialText);
-  if(!normalized)return false;
+  if(!normalized){
+   if(this.entry)this.invalidate('revised');
+   return false;
+  }
   if(NEGATION_OR_CANCEL_PATTERN.test(normalized)){
    if(this.entry)this.invalidate('negated');
    return false;
@@ -118,14 +123,19 @@ export class PartialTranscriptPrewarm<T=unknown>{
   if(this.entry)this.invalidate('revised');
   const ticket=++this.epoch;
   const startedAt=this.now();
-  const entry:PrewarmEntry<T>={intent,startedAt,readonly:true};
+  const controller=new AbortController();
+  this.abortController=controller;
+  const entry:PrewarmEntry<T>={intent,startedAt,ready:false,readonly:true};
   this.entry=entry;
-  Promise.resolve().then(()=>this.prepareReadOnly(intent)).then(result=>{
-    if(ticket!==this.epoch||this.entry!==entry)return;
+  Promise.resolve()
+   .then(()=>this.prepareReadOnly(intent,controller.signal))
+   .then(result=>{
+    if(ticket!==this.epoch||this.entry!==entry||controller.signal.aborted)return;
     if(result){
      entry.snapshotId=result.snapshotId;
      entry.data=result.data;
     }
+    entry.ready=true;
    })
    .catch(()=>{
     if(ticket===this.epoch&&this.entry===entry)this.invalidate('disallowed');
@@ -135,11 +145,16 @@ export class PartialTranscriptPrewarm<T=unknown>{
 
  /**
   * Validate and consume the prewarmed read-only context once the final transcript settles.
-  * Returns undefined (and invalidates) on any mismatch, negation, TTL expiry, or snapshot drift.
+  * Fail-closed: returns undefined (and invalidates) on in-flight prepare, mismatch, negation,
+  * TTL expiry, or snapshot drift/missing snapshot.
   */
  claim(finalText:string,currentSnapshotId?:string):PrewarmEntry<T>|undefined{
   const entry=this.entry;
   if(!entry)return undefined;
+  if(!entry.ready){
+   this.invalidate('disallowed');
+   return undefined;
+  }
   const normalized=normalizeSpeech(finalText);
   if(NEGATION_OR_CANCEL_PATTERN.test(normalized)){
    this.invalidate('negated');
@@ -154,11 +169,12 @@ export class PartialTranscriptPrewarm<T=unknown>{
    this.invalidate('mismatch');
    return undefined;
   }
-  if(currentSnapshotId!==undefined&&entry.snapshotId!==currentSnapshotId){
+  if((entry.snapshotId!==undefined||currentSnapshotId!==undefined)&&entry.snapshotId!==currentSnapshotId){
    this.invalidate('snapshot_changed');
    return undefined;
   }
   this.entry=undefined;
+  this.abortController=undefined;
   this.epoch++;
   this.onInvalidate?.('consumed');
   return entry;
@@ -168,6 +184,9 @@ export class PartialTranscriptPrewarm<T=unknown>{
   const had=!!this.entry;
   this.entry=undefined;
   this.epoch++;
+  const controller=this.abortController;
+  this.abortController=undefined;
+  if(controller&&!controller.signal.aborted)controller.abort();
   if(had)this.onInvalidate?.(reason);
  }
 }
