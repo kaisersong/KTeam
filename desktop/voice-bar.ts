@@ -382,7 +382,7 @@ export class VoiceBar{
    if(s.turn)s.computer.interrupt();
    s.instruction=undefined;
   }
-  if(packet.action==='transcribe'){if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
+  if(packet.action==='transcribe'){
    if(s.streaming)throw fail('assist_invalid');
    if(s.stream)throw fail('voice_stream_busy');
    if(s.segments.has(packet.id))throw fail('assist_cancelled');
@@ -394,8 +394,9 @@ export class VoiceBar{
    }finally{if(s.stream===recording)s.stream=undefined;}
   }
   if(!s.streaming)throw fail('assist_invalid');
-  if(packet.action==='start'){if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
+  if(packet.action==='start'){
    if(s.stream)throw fail('voice_stream_busy');
+   if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
    const capture:NonNullable<Session['stream']>={next:0,pending:false,sequence:s.sequence+1,hold,speech:s.speech};
    s.stream=capture;
    try{
@@ -407,7 +408,7 @@ export class VoiceBar{
      if(!hold)s.video?.opened?.();
     }
     return {...ok,id:capture.id};
-   }catch(error){release(capture);throw error;}
+   }catch(error){if(!s.computer)void this.events?.audioDucking?.restore().catch(()=>{});release(capture);throw error;}
   }
   if(!stream||stream.id!==packet.id||stream.pending||stream.next!==packet.sequence)throw fail('voice_stream_closed');
   stream.pending=true;
