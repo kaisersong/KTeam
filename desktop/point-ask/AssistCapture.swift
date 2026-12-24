@@ -741,6 +741,7 @@ struct AssistClickGuard {
     private var deadline:TimeInterval?
     private var pressedAt:TimeInterval?
     init(_ counts:Counts) { baseline = counts }
+    var allowsPointerMove: Bool { state == .waiting || state == .physical }
 
     mutating func accept(_ event:Signal,_ counts:Counts,now:TimeInterval) -> Bool {
         if let deadline, now > deadline { return false }
@@ -779,6 +780,36 @@ struct AssistClickGuard {
     }
 }
 
+struct AssistMouseMoveGuard {
+    private var anchor:CGPoint?
+    private var lastCounter:UInt32
+    private let threshold:CGFloat
+    init(counter:UInt32,location:CGPoint?,threshold:CGFloat = 16.0) {
+        lastCounter = counter
+        anchor = location
+        self.threshold = threshold
+    }
+    mutating func accept(counter:UInt32,location:CGPoint?,allowMove:Bool) -> Bool {
+        if allowMove {
+            lastCounter = counter
+            if let location { anchor = location }
+            return true
+        }
+        if counter == lastCounter { return true }
+        lastCounter = counter
+        guard let location else { return true }
+        guard let origin = anchor else {
+            anchor = location
+            return true
+        }
+        return hypot(location.x - origin.x, location.y - origin.y) < threshold
+    }
+    mutating func reset(counter:UInt32,location:CGPoint?) {
+        lastCounter = counter
+        if let location { anchor = location }
+    }
+}
+
 // Hardware activity only. No event tap, keystroke, text or cursor history.
 // A voice turn owns this process and ends the watch by closing its pipe.
 private final class AssistInputGuard {
@@ -793,14 +824,24 @@ private final class AssistInputGuard {
     private static func counts() -> AssistClickGuard.Counts {
         .init(down:counter(.leftMouseDown),up:counter(.leftMouseUp),drag:counter(.leftMouseDragged))
     }
+    private static func pointerLocation() -> CGPoint? {
+        CGEvent(source:nil)?.location
+    }
     private let baseline = otherActivity()
     private var clicks = AssistClickGuard(counts())
+    private var mouseMove = AssistMouseMoveGuard(counter:counter(.mouseMoved),location:pointerLocation())
     private func poll(_ event:AssistClickGuard.Signal = .sample) {
+        let moveCounter = Self.counter(.mouseMoved)
+        let location = Self.pointerLocation()
         guard !IsSecureEventInputEnabled(), baseline == Self.otherActivity(),
-              clicks.accept(event,Self.counts(),now:ProcessInfo.processInfo.systemUptime) else {
+              clicks.accept(event,Self.counts(),now:ProcessInfo.processInfo.systemUptime),
+              mouseMove.accept(counter:moveCounter,location:location,allowMove:clicks.allowsPointerMove) else {
             print("takeover")
             fflush(stdout)
             exit(0)
+        }
+        if event == .check || event == .up {
+            mouseMove.reset(counter:moveCounter,location:location)
         }
     }
     static func run() -> Never {

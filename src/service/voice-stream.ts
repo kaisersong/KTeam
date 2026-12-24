@@ -3,12 +3,13 @@ import {fields,KTeamError,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
 import {dangerousVoiceControl} from '../protocol/voice-control.js';
 import {prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
+import {applyPersonalWords} from '../protocol/voice-personal-words.js';
 import {volcHeaders} from './voice.js';
 import {openVolcengine} from './voice-volcengine.js';
 
 type Socket=ReturnType<typeof openVolcengine>;
 type Tail={audio:Buffer[];preview?:{command:string;object:string};silence:number;sealed?:number;open:()=>Socket};
-type Capture={id:string;revision:string;next:number;bytes:number;socket:Socket;tail?:Tail};
+type Capture={id:string;revision:string;next:number;bytes:number;socket:Socket;personalWords:string[];tail?:Tail};
 function release(capture:Capture){
  const tail=capture.tail;
  capture.tail=undefined;
@@ -87,9 +88,9 @@ export class VoiceStream {
   capture.socket.close();
  }
  close(){this.stopped=true;this.end(this.active);}
- private deliver(result:string){
+ private deliver(result:string,personalWords?:readonly string[]){
   // Pure filler is silence for dispatch. Confirmation replies never match this path.
-  return prepareVoiceUtterance(result);
+  return prepareVoiceUtterance(applyPersonalWords(result,personalWords));
  }
  private resetTimeout(capture:Capture,ms=10000){
   clearTimeout(this.timeout);
@@ -125,7 +126,8 @@ export class VoiceStream {
    if(this.stopped||this.active)throw new KTeamError('voice_stream_busy',409);
    const id=randomUUID();
    const open=()=>openVolcengine(profile,volcHeaders(profile));
-   this.active={id,revision,next:0,bytes:0,socket:open(),tail:prepareFinal?{audio:[],silence:0,open}:undefined};
+   const personalWords=Array.isArray(voice.personalWords)?voice.personalWords:[];
+   this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,open}:undefined};
    this.resetTimeout(this.active);
    return {ok:true,id};
   }
@@ -160,7 +162,7 @@ export class VoiceStream {
      if(hint?.object)tail.preview=hint;
      else if(!hint||hint.command!==tail.preview?.command)tail.preview=undefined;
     }
-    return {ok:true,text};
+    return {ok:true,text:applyPersonalWords(text,capture.personalWords)};
    }
    try{
     const originalSocket=capture.socket;
@@ -168,7 +170,7 @@ export class VoiceStream {
     try{result=await originalSocket.result;}
     catch(error){
      if(!tail||this.active!==capture||capture.bytes>8*32000)throw error;
-     if(originalSocket.disconnected)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail))};
+     if(originalSocket.disconnected)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
      if(!(error instanceof KTeamError)||error.code!=='voice_no_speech'||!originalSocket.blankPreview)throw error;
      result='';
     }
@@ -179,7 +181,7 @@ export class VoiceStream {
      const second=await this.recognizeAgain(capture,tail);
      // Even punctuation must match. Never substitute the withdrawn text.
      if(second!==blank)throw new KTeamError('voice_no_speech',502);
-     return {ok:true,text:this.deliver(second)};
+     return {ok:true,text:this.deliver(second,capture.personalWords)};
     }
     if(!result)throw new KTeamError('voice_no_speech',502);
     const preview=tail?.preview;
@@ -193,7 +195,7 @@ export class VoiceStream {
         verified.object.toLowerCase().startsWith(preview.object.toLowerCase()))result=second;
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
-    const spoken=this.deliver(result);
+    const spoken=this.deliver(result,capture.personalWords);
     if(!spoken)return {ok:true,text:''};
     return {ok:true,text:spoken};
    }finally{this.end(capture);}

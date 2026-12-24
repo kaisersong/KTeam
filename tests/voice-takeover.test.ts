@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {setImmediate as tick} from 'node:timers/promises';
-import {voicePanelInput,watchVoiceInput} from '../desktop/voice-takeover.js';
+import {MOUSE_MOVE_TAKEOVER_PX,createMouseMoveGuard,voicePanelInput,watchVoiceInput} from '../desktop/voice-takeover.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {voiceSurface} from '../desktop/voice-controls.js';
 
@@ -170,5 +170,56 @@ test('用户接管立即中断规划、审批和派发，已派发未核验按�
    assert.equal(sends,sent?1:0);
    assert.equal(closed,2);
   }finally{computer.close();}
+ }
+});
+
+test('移动鼠标超过阈值立即接管，微抖动忽略，审批点击期间暂停并重新锚定',()=>{
+ const guard=createMouseMoveGuard({x:100,y:100});
+ assert.equal(guard.sample({x:108,y:108}),true);
+ assert.equal(guard.sample({x:100+MOUSE_MOVE_TAKEOVER_PX,y:100}),false);
+ // Approval gesture allows moving cursor to the approval card and re-anchors.
+ assert.equal(guard.sample({x:320,y:240},true),true);
+ assert.equal(guard.sample({x:325,y:242},false),true);
+ assert.equal(guard.sample({x:350,y:240},false),false);
+});
+
+test('watchVoiceInput 监测到用户移动鼠标时立即停止且拒绝后续 check',{skip:process.platform==='win32'},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'kteam-voice-move-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const helper=join(root,'guard.sh');
+ writeFileSync(helper,[
+  '#!/bin/sh',
+  'echo ready',
+  'while IFS= read -r line; do',
+  ' case "$line" in',
+  '  approval|down|up) ;;',
+  '  *) echo ok ;;',
+  ' esac',
+  'done'
+ ].join('\n'),{mode:0o755});
+ let pos={x:100,y:100};
+ let stops=0;
+ let listener:((gesture:'approval'|'down'|'up')=>void)|undefined;
+ const panel=Object.assign(()=>({x:10,y:10,width:300,height:120}),{
+  monitor(send:(gesture:'approval'|'down'|'up')=>void){listener=send;return ()=>{listener=undefined;};},
+  cursor:()=>pos
+ });
+ const watch=watchVoiceInput(helper,panel,()=>{stops++;});
+ try{
+  await watch.check();
+  assert.equal(stops,0);
+  // Moving mouse during approval click is allowed.
+  listener?.('approval');
+  pos={x:260,y:160};
+  listener?.('down');
+  listener?.('up');
+  await watch.check();
+  assert.equal(stops,0);
+  // Moving mouse outside approval immediately triggers takeover.
+  pos={x:340,y:160};
+  await assert.rejects(()=>watch.check(),/assist_taken_over/);
+  assert.equal(stops,1);
+ }finally{
+  watch.close();
  }
 });
