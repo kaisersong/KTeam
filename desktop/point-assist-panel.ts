@@ -26,7 +26,7 @@ export function installPointAssistPanel(options:Dependencies){
  const microphone=new MainMicrophone();
  const preferences=new VoiceWindowPreferences(options.root);
  const newVoice=(window:BrowserWindow)=>{
-  const input=voicePanelInput(window,()=>panel?.window===window?panel.voice.pendingApproval:undefined);
+  const input=voicePanelInput(window,()=>panel?.window===window?panel.voice.pendingApproval:undefined,()=>screen.getCursorScreenPoint());
   return new VoiceBar(options.call,undefined,undefined,{
    preferences,
    panelBounds:input.panelBounds,

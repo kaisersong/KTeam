@@ -2,6 +2,7 @@ import {transcribeVolcengineSocket} from './voice-volcengine.js';
 import {randomUUID} from 'node:crypto';
 import {KTeamError,fields,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
+import {applyPersonalWords,buildLocalWhisperPrompt,isLoopbackAsrUrl} from '../protocol/voice-personal-words.js';
 
 const mimeFormats:Record<string,string>={'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/wav':'wav','audio/mpeg':'mp3'};
 function failure(status:number,code?:string):never {
@@ -18,6 +19,7 @@ export async function transcribeAudio(input:unknown,signal?:AbortSignal){
  if(v.expectedRevision!==undefined&&v.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);
  const voice=(await readIntegrations('voice')).voice,settings=voice.defaultProfileId?voice.profiles[voice.defaultProfileId]:voice;
  const provider=settings?.provider??'whisper';
+ const personalWords:string[]=Array.isArray(voice.personalWords)?voice.personalWords:[];
  if(!voice.asrEnabled||!settings?.baseUrl||!settings?.model)throw new KTeamError('voice_asr_unconfigured');
  if(v.expectedRevision!==undefined&&v.expectedRevision!==await integrationRevision())throw new KTeamError('integration_changed',409);
  signal?.throwIfAborted();
@@ -25,14 +27,14 @@ export async function transcribeAudio(input:unknown,signal?:AbortSignal){
  if(provider==='volcengine'){
   if(!['audio/wav','audio/ogg','audio/mpeg'].includes(String(v.mimeType)))throw new KTeamError('voice_audio_unsupported');
   Object.assign(headers,volcHeaders(settings));
-  if(/^wss?:/.test(settings.baseUrl)){if(v.mimeType!=='audio/wav')throw new KTeamError('voice_audio_unsupported');const text=await transcribeVolcengineSocket(bytes,settings,headers,signal);return {ok:true,text};}
+  if(/^wss?:/.test(settings.baseUrl)){if(v.mimeType!=='audio/wav')throw new KTeamError('voice_audio_unsupported');const text=applyPersonalWords(await transcribeVolcengineSocket(bytes,settings,headers,signal),personalWords);return {ok:true,text};}
   body=JSON.stringify({user:{uid:'kteam-desktop'},audio:{data:v.audioBase64},request:{model_name:settings.model,enable_itn:true,enable_punc:true}});
  }else if(provider==='qwen'){
   if(!settings.apiKey)throw new KTeamError('voice_asr_unconfigured');
   url+='/chat/completions';Object.assign(headers,{'Content-Type':'application/json',Authorization:'Bearer '+settings.apiKey});
   body=JSON.stringify({model:settings.model,messages:[{role:'user',content:[{type:'input_audio',input_audio:{data:`data:${v.mimeType};base64,${v.audioBase64}`}}]}],stream:false,asr_options:{enable_itn:true,...(voice.language?{language:voice.language}:{})}});
  }else if(provider==='whisper'){
-  url+='/audio/transcriptions';const form=new FormData();form.append('file',new Blob([bytes],{type:String(v.mimeType)}),'speech.'+mimeFormats[String(v.mimeType)]);form.append('model',settings.model);if(voice.language)form.append('language',voice.language);if(settings.apiKey)headers.Authorization='Bearer '+settings.apiKey;body=form;
+  url+='/audio/transcriptions';const form=new FormData();form.append('file',new Blob([bytes],{type:String(v.mimeType)}),'speech.'+mimeFormats[String(v.mimeType)]);form.append('model',settings.model);if(voice.language)form.append('language',voice.language);if(personalWords.length&&isLoopbackAsrUrl(settings.baseUrl)){const hint=buildLocalWhisperPrompt(personalWords);if(hint)form.append('prompt',hint);}if(settings.apiKey)headers.Authorization='Bearer '+settings.apiKey;body=form;
  }else throw new KTeamError('voice_asr_unconfigured');
  try{
   const result=await fetch(url,{method:'POST',headers,body,redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});
@@ -46,7 +48,7 @@ export async function transcribeAudio(input:unknown,signal?:AbortSignal){
   const text=provider==='volcengine'?data.result?.text:provider==='qwen'?data.choices?.[0]?.message?.content:data.text;
   if(typeof text!=='string'||text.length>32000)failure(502);
   if(!text.trim())throw new KTeamError('voice_no_speech',502);
-  return {ok:true,text};
+  return {ok:true,text:applyPersonalWords(text,personalWords)};
  }catch(error){
   if(error instanceof KTeamError)throw error;
   if((error as Error)?.name==='TimeoutError'||(error as Error)?.name==='AbortError')throw new KTeamError('voice_request_timeout',504);
