@@ -116,7 +116,14 @@ export class VoiceTiming{
      dispatch=undefined;
      break;
     }
-    case 'observe':n.observations++;n.observeMs+=ms;break;
+    case 'observe':
+     n.observations++;n.observeMs+=ms;
+     // Capture before the first plan is on the decision path. Later reads verify an effect.
+     if(values.stopToPlanMs===undefined)values.preDecisionCaptureMs=(values.preDecisionCaptureMs??0)+ms;
+     break;
+    case 'thumbnail':
+     if(values.stopToPlanMs===undefined)values.preDecisionThumbnailMs=(values.preDecisionThumbnailMs??0)+ms;
+     break;
     case 'approval':n.approvalMs+=ms;if(values.stopToDispatchMs===undefined)values.firstApprovalMs=n.approvalMs;break;
     case 'native':values.nativeObservations=(values.nativeObservations??0)+1;break;
     case 'localPlan':values.localPlans=(values.localPlans??0)+1;break;
@@ -140,7 +147,7 @@ export class VoiceTiming{
      values[key]=(values[key]??0)+(count?1:ms);
      break;
     }
-    case 'prefetched':n.prefetched++;break;
+    case 'prefetched':n.prefetched++;values.preDecisionPrefetched=1;break;
    }
   };
   const localFields=['localModelCalls','localReadCalls','localModelMs','localModelFallbacks','localModelSkipped','localInputTokens','localOutputTokens'] as const;
@@ -162,6 +169,8 @@ export class VoiceTiming{
    if(!failed)values.stopToAnswerMs=since();
    // Keep stopToEffectMs as the first effect, including on partial turns.
    if(!failed&&!interrupted&&dispatch===undefined&&lastVerified!==undefined)values.stopToVerifiedMs=lastVerified;
+   const local=(values.localPlans??0)>0,model=n.calls>0;
+   values.routeKind=local&&model?2:model?1:local?0:3;
    this.monitor?.record({...values,...n,elapsedMs:this.now()-start,failed:Number(failed),interruptions:Number(interrupted),
     rtc:Number((values.screenFrames??0)+(values.audioPackets??0)>0)});
   };

@@ -372,6 +372,9 @@ export class TeamAutomation {
  private async assertRoomMember(roomId:string,botId:string){const snapshot=await this.upstream.membership(roomId),members=snapshot.members as any[];if((snapshot.room as any)?.status!=='active'||!members.some(m=>m.status==='active'&&m.subject?.kind==='agent'&&m.subject.logicalAgentId===botId)||!members.some(m=>m.status==='active'&&m.subject?.kind==='user'&&m.subject.userId==='user.local'))throw new KTeamError('team_scope_changed',403);}
  private async run(job:any,signal:AbortSignal){
   let heartbeat:ExecutionHeartbeat|undefined,executionSignal=signal,noticeRejected=false;const continuation=job.handoffResume;
+  let thinking='',thinkingTimer:NodeJS.Timeout|undefined;
+  const flushThinking=()=>{thinkingTimer=undefined;if(!thinking)return;job.partialThinking=(String(job.partialThinking??'')+thinking).slice(-16000);thinking='';this.store.save(job);};
+  const onThinking=(delta:string)=>{if(!delta)return;thinking+=delta;if(!thinkingTimer)thinkingTimer=setTimeout(flushThinking,250);};
   try{
    const parentId=job.peer?.rootJobId??job.masterRelay?.rootJobId??job.groupResponse?.sourceJobId??job.id;
    if(this.store.operation('staged-interrupt:'+parentId)){
@@ -772,7 +775,7 @@ export class TeamAutomation {
       ?'用户要求这个 Bot 每天或按周期工作时，使用会话详情里的 KTeam 例行任务。先核对 executionStatus.routines 或 get_execution_state，已有同一事项就报告真实状态；暂停时指向原任务的启用入口，缺少任务时指向例行任务入口。只有平台回执能证明周期已启用。普通 Bot 周期任务不通过 cron、launchd、后台脚本或另一个 CLI 搭建。'
       :'当前执行来源不支持 KTeam 例行任务。用户要求按周期工作时如实说明当前来源的限制，不能声称已启用，也不要用其他调度器代替。';
     let toolsEnabled=false;
-    const turnInput:Parameters<typeof nativeTurn>[0]={onToolAdmission:()=>this.store.transaction(()=>{chargeWork(this.store,job,team,'tool');}),images:attachmentInputs?.images,tools,takePendingInput:liveInput?.take,onInputReady:liveInput?.ready,onInputCheckpoint:liveInput?.checkpoint,onInputClosed:liveInput?.close,...(harness?{registryOptions:harness.registryOptions,prepareRuntime:harness.prepare?async(adapter,model,system,allTools)=>{
+    const turnInput:Parameters<typeof nativeTurn>[0]={onThinking,onToolAdmission:()=>this.store.transaction(()=>{chargeWork(this.store,job,team,'tool');}),images:attachmentInputs?.images,tools,takePendingInput:liveInput?.take,onInputReady:liveInput?.ready,onInputCheckpoint:liveInput?.checkpoint,onInputClosed:liveInput?.close,...(harness?{registryOptions:harness.registryOptions,prepareRuntime:harness.prepare?async(adapter,model,system,allTools)=>{
      const owner=await harness.prepare!(adapter,model,system,allTools.filter(tool=>!harness.toolNames.includes(tool.definition.name)));
      toolsEnabled=!turnInput.disallowToolCalls&&owner.registry.getModelToolDefinitions().length>0;
      return owner;
@@ -1092,6 +1095,6 @@ export class TeamAutomation {
     job.failure=this.store.withModelBudgetEvidence(job).failure;
    }
    this.store.save(job);
-  }finally{heartbeat?.stop();finishNotice(this.store,job,noticeRejected);}
+  }finally{heartbeat?.stop();if(thinkingTimer)clearTimeout(thinkingTimer);flushThinking();finishNotice(this.store,job,noticeRejected);}
  }
 }

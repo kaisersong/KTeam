@@ -27,7 +27,7 @@ type Observation=Awaited<ReturnType<Capture['observe']>>;
 type Selection={windowId:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
 type Warm={selected:Selection;reading:boolean;capturedAt?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
  video?:symbol;queued?:symbol;probing?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
-export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
+export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
 type Turn={generation:number;held?:Promise<void>;controller:AbortController;progress:Progress;decide?:(allow:boolean)=>void};
 type Input={
@@ -838,12 +838,16 @@ export class VoiceComputer{
       guard();
       if(!available||navigating)throw failure('assist_invalid');
       available=false;
+      const prepared=performance.now();
       const image=await planningImage(frame.png,surface,focus);
+      input.metric?.('thumbnail',performance.now()-prepared);
       while(turn.held)await turn.held;
       guard();
       return image;
      };
+     const encoded=performance.now();
      const png=!navigating&&!available?frame.png.toString('base64'):undefined;
+     if(png)input.metric?.('thumbnail',performance.now()-encoded);
      if(!available&&!receiptOnly)frame.png.fill(0);
      try{
       response=await request({sequence,step,controlId,app,...(png?{png}:{}),controls,...(cornerIds?{cornerIds}:{}),results:[...results],previous},(final,visual)=>{

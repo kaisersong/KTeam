@@ -46,13 +46,14 @@ test('语音性能仅在已开启期间记录，按序号一次写入，停止�
   assert.ok(row.rssBytes!>0&&Number.isFinite(row.rssDeltaBytes));
  }
  if(process.platform!=='win32')assert.equal(statSync(file).mode&0o777,0o600);
- assert.deepEqual(readdirSync(root),['voice-performance.jsonl']);
+ assert.deepEqual(readdirSync(root).sort(),['voice-latency.json','voice-performance.jsonl']);
 });
 
 test('只记录白名单中的有限数值，拒绝原型字段、访问器、正文、媒体、标识和外部指定的进程指标',t=>{
  const {metrics,read,file}=fixture(t);
  const fields={sequence:2,spokenMs:123,stopToPlanMs:1,stopToDispatchMs:2,stopToEffectMs:3,stopToAnswerMs:4,elapsedMs:5,
   tailHintLeadMs:180,nativeObservations:1,localPlans:3,localReceiptMs:22,firstApprovalMs:4,approvalMs:6,verified:1,interruptions:2,observations:3,observeMs:7,prefetched:1,calls:1,inputTokens:100,outputTokens:8,
+  routeKind:1,preDecisionCaptureMs:18,preDecisionThumbnailMs:4,preDecisionPrefetched:1,
   usageReported:1,corrected:1,modelMs:9,audioBytes:55,screenBytes:66,audioPackets:5,screenFrames:3,fallbacks:1,rtc:1,failed:0};
  metrics.start();
  metrics.record({roomId:44,window:55,session:66,text:77,token:88});
