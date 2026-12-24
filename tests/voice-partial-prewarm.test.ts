@@ -35,6 +35,10 @@ test('matchPrewarmWhitelist accepts deterministic side-effect-free short command
   assert.equal(switchApp.app,'微信');
  }
  assert.equal(samePrewarmIntent(switchApp!,matchPrewarmWhitelist('切到 微信')!),true);
+ const deno=matchPrewarmWhitelist('切换到 Deno');
+ assert.equal(deno?.kind,'switch_app');
+ const rhino=matchPrewarmWhitelist('切到 Rhino');
+ assert.equal(rhino?.kind,'switch_app');
 });
 
 test('matchPrewarmWhitelist rejects negations, write/side-effect commands, and long utterances',()=>{
@@ -73,8 +77,7 @@ test('PartialTranscriptPrewarm performs strictly read-only prepare and hits once
  assert.equal(prewarm.onPartial('展开侧边栏'),true);
  // Duplicate partial for same intent does not re-run prepare
  assert.equal(prewarm.onPartial('请展开侧边栏'),true);
- await Promise.resolve();
- await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
 
  assert.deepEqual(prepared,['nav:sidebar:show']);
  assert.equal(sideEffectCount,0);
@@ -100,7 +103,7 @@ test('PartialTranscriptPrewarm invalidates with zero side effects on rephrase, n
 
  // 1. Negation during partial transcript immediately invalidates
  assert.equal(prewarm.onPartial('展开侧边栏'),true);
- await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
  assert.equal(prewarm.onPartial('展开侧边栏算了'),false);
  assert.equal(prewarm.active,undefined);
  assert.equal(prewarm.claim('展开侧边栏','snap-a'),undefined);
@@ -108,21 +111,20 @@ test('PartialTranscriptPrewarm invalidates with zero side effects on rephrase, n
 
  // 2. Final transcript mismatch invalidates
  assert.equal(prewarm.onPartial('展开侧边栏'),true);
- await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
  assert.equal(prewarm.claim('收起侧边栏','snap-a'),undefined);
  assert.ok(reasons.includes('mismatch'));
 
  // 3. TTL expiry invalidates
  assert.equal(prewarm.onPartial('隐藏工具栏'),true);
- await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
  now+=DEFAULT_PREWARM_TTL_MS+1;
  assert.equal(prewarm.claim('隐藏工具栏','snap-a'),undefined);
  assert.ok(reasons.includes('expired'));
 
  // 4. Snapshot drift invalidates
  assert.equal(prewarm.onPartial('切换到 Safari'),true);
- await Promise.resolve();
- await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
  assert.equal(prewarm.claim('切换到 Safari','snap-b'),undefined);
  assert.ok(reasons.includes('snapshot_changed'));
 
@@ -139,4 +141,13 @@ test('non-whitelist partial transcripts never trigger prepare',()=>{
  assert.equal(prewarm.onPartial('发送这条消息'),false);
  assert.equal(prewarm.onPartial('删除刚才的内容'),false);
  assert.equal(calls,0);
+});
+
+test('synchronous throw in prepareReadOnly is caught and invalidates without disrupting caller',async()=>{
+ const reasons:string[]=[];
+ const prewarm=new PartialTranscriptPrewarm(()=>{throw new Error('sync_boom');},{onInvalidate:r=>reasons.push(r)});
+ assert.doesNotThrow(()=>{prewarm.onPartial('展开侧边栏');});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(prewarm.active,undefined);
+ assert.ok(reasons.includes('disallowed'));
 });

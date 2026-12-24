@@ -29,7 +29,7 @@ export type PrewarmEntry<T=unknown>={
 };
 
 const NEGATION_OR_CANCEL_PATTERN=
- /(?:不要|别|不用|先不|算了|不是|取消|停止|停下|等等|慢着|换个|不对|别点|don't|do not|never\s*mind|cancel|stop|wait|no\b)/iu;
+ /(?:不要|别|不用|先不|算了|不是|取消|停止|停下|等等|慢着|换个|不对|别点|don't|do not|never\s*mind|cancel|stop|wait|\bno\b)/iu;
 
 const SIDE_EFFECT_OR_WRITE_PATTERN=
  /(?:发送|发出去|删除|删掉|清空|移除|关闭|退出|保存|提交|确认|同意|允许|批准|支付|付款|下单|购买|转账|输入|打字|写入|填写|修改|编辑|粘贴|剪切|回复|转发|发布|上传|下载|send|delete|remove|clear|close|quit|save|submit|confirm|approve|pay|buy|type|write|edit|paste|post|publish)/iu;
@@ -120,7 +120,7 @@ export class PartialTranscriptPrewarm<T=unknown>{
   const startedAt=this.now();
   const entry:PrewarmEntry<T>={intent,startedAt,readonly:true};
   this.entry=entry;
-  Promise.resolve(this.prepareReadOnly(intent)).then(result=>{
+  Promise.resolve().then(()=>this.prepareReadOnly(intent)).then(result=>{
     if(ticket!==this.epoch||this.entry!==entry)return;
     if(result){
      entry.snapshotId=result.snapshotId;

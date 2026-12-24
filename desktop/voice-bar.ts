@@ -157,8 +157,8 @@ export class VoiceBar{
     s.prewarm=new PartialTranscriptPrewarm(intent=>{
      if(this.current!==s||s.turn||s.interrupting||!s.computer)return;
      if(intent.kind==='switch_app'){s.computer.prepareApplications?.();return;}
-     if(!s.followFront||s.speech?.bound)s.computer.prefetch(s.localNavigation?undefined:png=>s.media?.stageScreen(png));
-    },{now:this.now});
+     if(!s.followFront||s.speech?.bound)s.computer.prefetch(undefined);
+    },{now:this.now,onInvalidate:reason=>{if(reason!=='consumed')s.computer?.discardWarm();}});
     if(started.media==='rtc-v1'){
      const media=s.media=new VoiceMedia();
      if(started.realtime===true&&options.realtime)s.video={busy:false};
