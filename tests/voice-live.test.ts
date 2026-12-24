@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {rmSync} from 'node:fs';
+import {readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -36,7 +36,7 @@ async function until(predicate:()=>boolean){
  for(let i=0;i<300&&!predicate();i++)await delay(10);
  assert.ok(predicate());
 }
-async function fixture(){
+async function fixture(root?:string){
  const server=new WebSocketServer({host:'127.0.0.1',port:0});
  await once(server,'listening');
  const address=server.address();
@@ -62,7 +62,7 @@ async function fixture(){
   });
  });
  const ctrl=new AbortController();
- const client=new LiveVoiceSession(liveRoute(local(origin),'agent',origin)!,ctrl.signal,'observe');
+ const client=new LiveVoiceSession(liveRoute(local(origin),'agent',origin)!,ctrl.signal,'observe',root);
  return {client,events,ctrl,route:()=>url,fault:(v:string)=>{fault=v;},close:()=>{
   ctrl.abort();
   for(const s of server.clients)s.terminate();
@@ -100,6 +100,30 @@ test('本地 WebSocket 实际传输重采样音频、画面和带基准的控件
  assert.doesNotMatch(JSON.stringify(events),/751469|livePassword|liveSecret/);
  ctrl.abort();
  assert.equal(client.failed,true);
+});
+
+test('实时快照在准入前记录脱敏统计，拒绝后沿用已发送的基准',async t=>{
+ const root=privateTempDir(join(tmpdir(),'voice-live-privacy-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const f=await fixture(root);t.after(f.close);
+ const {client,events,ctrl}=f;
+ await until(()=>client.ready);
+ const controls=Array.from({length:20},(_,id)=>({id,label:'控件'+id}));
+ const prompt=JSON.stringify({app:'demo',controls});
+ await client.generate(prompt,'eA==',ctrl.signal);
+ const denied=JSON.stringify({app:'demo',controls,db_password:'neverSend'});
+ assert.throws(()=>client.generate(denied,'eA==',ctrl.signal,undefined,()=>{
+  const log=readFileSync(join(root,'voice-redaction.jsonl'),'utf8');
+  assert.deepEqual(JSON.parse(log),{totalCount:1,categories:{secureFieldValue:1}});
+  throw Error('denied');
+ }),/denied/);
+ assert.throws(()=>client.generate('{','eA==',ctrl.signal,undefined,()=>assert.fail('提前准入')),SyntaxError);
+ await client.generate(prompt,'eA==',ctrl.signal,'Bearer hiddenHint');
+ const texts=events.filter(e=>e.type==='conversation.item.create').map(e=>e.item.content[1].text);
+ assert.equal(texts.length,2);
+ assert.equal(JSON.parse(texts[1].split('\n')[0]).base,JSON.parse(texts[0]).anchor);
+ assert.match(texts[1],/Bearer \[REDACTED\]$/u);
+ assert.doesNotMatch(JSON.stringify(events),/neverSend|hiddenHint|db_password/);
 });
 
 test('实时画面和生成共用容量，第 121 项在计费及派发前退出以便普通视觉接手',async t=>{
