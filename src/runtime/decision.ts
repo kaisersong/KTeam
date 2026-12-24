@@ -3,11 +3,11 @@ import {sharedRuntime} from './native.js';
 import {KTeamError} from '../errors.js';
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const kimRetryAfter=new Map<string,number>();
-export async function decisionModels(){const core=await sharedRuntime(),config=await core.loadConfig(),system=core.resolveSystemOneConfig(config),kim=await core.defaultKimDecisionRuntime.view();return {systemOne:{configured:system.configured,model:system.model,baseUrl:system.baseUrl},kim:{...kim,model:'Songkai/K-IM-Deiction'}};}
+export async function decisionModels(){const core=await sharedRuntime(),config=await core.loadConfig(),system=core.resolveSystemOneConfig(config),kim=await core.defaultKimDecisionRuntime.view();return {systemOne:{configured:system.configured&&config.systemOne?.enabled!==false,model:system.model,baseUrl:system.baseUrl},kim:{...kim,model:'Songkai/K-IM-Deiction'}};}
 /** Separate, explicitly configured product decision model. No tool is executed. */
 export async function systemOneChoice(input:{state:unknown;choices:{id:string;description:string}[];guard:()=>Promise<void>;signal:AbortSignal;onRequest:(witness?:any)=>void|Promise<void>;onRequestWitness?:(witness:any)=>void|Promise<void>}){
  const core=await sharedRuntime(),config=await core.loadConfig(),binding=core.resolveSystemOneConfig(config);
- if(!binding.configured)return null;
+ if(!binding.configured||config.systemOne?.enabled===false)return null;
  const before=digest(binding),adapter=core.createSystemOneAdapter(config);
  await input.guard();input.signal.throwIfAborted();await input.guard();input.signal.throwIfAborted();
  let chosen:string|undefined,usage:any;
@@ -18,7 +18,11 @@ export async function systemOneChoice(input:{state:unknown;choices:{id:string;de
   if(event.type==='usage')usage=event.usage;
  }
  });
- await input.guard();if(digest(core.resolveSystemOneConfig(await core.loadConfig()))!==before)throw new KTeamError('decision_config_changed',409);if(!chosen)throw new KTeamError('decision_response_invalid');return {chosen,model:adapter.getModelName(),usage,provider:'system-one'};
+ await input.guard();
+ const current=await core.loadConfig();
+ if(current.systemOne?.enabled===false||digest(core.resolveSystemOneConfig(current))!==before)throw new KTeamError('decision_config_changed',409);
+ if(!chosen)throw new KTeamError('decision_response_invalid');
+ return {chosen,model:adapter.getModelName(),usage,provider:'system-one'};
 }
 export async function kimJudgment(input:{window:any;guard:()=>Promise<void>;signal:AbortSignal;onRequest?:(witness?:any)=>void|Promise<void>;onRequestWitness?:(witness:any)=>void|Promise<void>}){
  await input.guard();input.signal.throwIfAborted();

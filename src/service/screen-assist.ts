@@ -2,6 +2,7 @@ import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {LiveVoiceSession,liveRoute} from './voice-live.js';
 import {appDigest,recallWindow,rememberWindow} from './voice-preferences.js';
 import {VoicePreparation,VoiceReadiness} from './voice-preparation.js';
+import {voiceSystemOneChoice} from './voice-system-one.js';
 import {VoiceObserver} from './voice-observer.js';
 import {VoiceFrames,voiceFrameFields} from './voice-frames.js';
 import {mediaSignal,VoiceMedia} from './voice-media.js';
@@ -681,7 +682,16 @@ export class ScreenAssistHost{
     signal.throwIfAborted();
     const started=this.now();
     try{
-     if(!hint&&(step?.textChoice||step?.textRead)&&s.localTarget&&images?.length===1){
+     const decision=!hint&&step?.textChoice?await voiceSystemOneChoice(step.textChoice,{
+      signal,guard:async()=>{await this.revalidate(l);},
+      reserve:witness=>{
+       this.store.reserveVoiceCall(budget,s.settings,witness);
+       metrics.calls++;
+      }
+     }):undefined;
+     if(decision?.reserved)recordUsage(decision.usage?.inputTokens,decision.usage?.outputTokens);
+     if(decision?.id)return JSON.stringify({action:'click',id:decision.id});
+     if(!decision&&!hint&&(step?.textChoice||step?.textRead)&&s.localTarget&&images?.length===1){
       const key=JSON.stringify(s.localTarget);
       // Native video and missed samples may not have provided a preparation
       // hint. Only a bound choice can start the same rate-limited probe here.
@@ -773,7 +783,7 @@ export class ScreenAssistHost{
   }catch(error){
    // Consume the failed turn, without touching speech that superseded it.
    if(step)l.control!.interrupt(input.sequence);
-   if(error instanceof KTeamError&&error.code==='assist_changed')throw error;
+   if(error instanceof KTeamError&&(error.code==='assist_changed'||error.code==='decision_config_changed'))throw error;
    if(signal.aborted)throw new KTeamError(l.controller.signal.aborted||turn?.controller.signal.aborted?'assist_cancelled':'assist_timeout',409);
    // A consumed plan failure carries its measurements, never a plan or the model output.
    if(step)return {ok:true,controlError:controlFailureCode(error),metrics};

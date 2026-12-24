@@ -51,6 +51,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
  const answer={suggestion:'核实范围',tradeoff:'有分歧',draft:'请确认模块',box:{x:.3,y:.2,w:.2,h:.4}};
  const calls:any[]=[],picks:any[]=[];
+ let decision='none',beforeDecision=()=>{};
  let pickerContent='{"id":7}',beforePick=async()=>{};
  let beforeReply:()=>Promise<void>=async()=>{};
  let beforeRecognition:()=>Promise<void>=async()=>{};
@@ -61,6 +62,12 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   if(req.url?.endsWith('/audio/transcriptions')){
    await beforeRecognition();
    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({text:recognizedSpeech}));return;
+  }
+  if(req.url==='/v1/systemone'){
+   beforeDecision();
+   res.writeHead(200,{'content-type':'application/json'});
+   res.end(JSON.stringify({answers:{next:{type:'choice',choice:decision}},usage:{input_tokens:8,output_tokens:1}}));
+   return;
   }
   if(req.url==='/pick/v1/chat/completions'){
    assert.equal(req.headers.authorization,undefined);
@@ -896,6 +903,43 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     await assert.rejects(named({...next,results}),/assist_stale/);
     assert.equal(calls.length,initial);
    }finally{recognizedSpeech='核实范围';await named({action:'stop'});}
+
+   await controlTest.test('文本候选命中只计一次，弃选回到工作模型，配置变更消耗本轮且不派发',async()=>{
+    const path=join(modelRoot,'config.json'),original=readFileSync(path);
+    const write=(model:string)=>writeFileSync(path,JSON.stringify({...JSON.parse(original.toString()),
+     systemOne:{apiKey:'fixture',baseUrl:'http://127.0.0.1:'+port,model}}));
+    write('choice');
+    const run=await start();
+    try{
+     recognizedSpeech='请切换到用于按年汇总的选项卡。';
+     controlReply=click;
+     const initial=calls.length;
+     const choose=async(sequence:number)=>{
+      const controlId=(await run(clip(sequence))).controlId;
+      const {png,...scene}={...frame,sequence,controlId,controls:['季度趋势','年度统计'].map((label,i)=>
+       ({id:i+6,role:'AXRadioButton',value:'未选中',label,actions:['click']}))};
+      assert.equal((await run({...scene,navigationOnly:true})).needsFrame,true);
+      return run({...scene,png});
+     };
+     decision='control_6';
+     assert.partialDeepStrictEqual(await choose(1),{plan:{action:'click',id:6},metrics:{calls:1,inputTokens:8,outputTokens:1}});
+     assert.equal(calls.length,initial);
+     await run({...stopTurn,sequence:1});
+     decision='none';
+     assert.partialDeepStrictEqual(await choose(2),{plan:JSON.parse(click),metrics:{calls:2,inputTokens:21,outputTokens:5}});
+     await run({...stopTurn,sequence:2});
+     decision='control_6';
+     beforeDecision=()=>write('changed');
+     await assert.rejects(choose(3),{code:'decision_config_changed',status:409});
+     assert.equal(calls.length,initial+1);
+    }finally{
+     beforeDecision=()=>{};
+     writeFileSync(path,original);
+     recognizedSpeech='核实范围';
+     controlReply=undefined;
+     await run({action:'stop'});
+    }
+   });
 
    await controlTest.test('后台额度已用完时，本地预热、控件选择与回退仍须授权、计量且单次派发',async localTest=>{
     const {charged}=exhaustCalls(localTest);
