@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
-import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdirSync,readdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
 import {TeamStore} from '../src/service/team-store.js';
@@ -74,6 +75,16 @@ test('the original HTTP adapter, AgentRuntime and SessionStore yield after a rea
   assert.equal(store.jobs().some(job=>job.trigger==='peer'&&!['delivered','blocked','unknown','stopped'].includes(job.state)),false,'original peer work must reach a known terminal state before the test ticks the waiting parent');
   const continuation=automation.tick();const approvalDeadline=Date.now()+90000;while(!approvals.list().length&&Date.now()<approvalDeadline)await new Promise(resolve=>setTimeout(resolve,20));const pending=approvals.list()[0];assert.ok(pending,JSON.stringify(store.job('native-handoff-root')));assert.equal(pending.toolName,'write');assert.equal(existsSync(reportPath),false);await approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});await continuation;await automation.tick();const root=store.job('native-handoff-root');assert.equal(root.state,'delivered',JSON.stringify(root));assert.equal(root.handoffResume.readonly,false,JSON.stringify(store.jobs()));assert.equal(parentRequests,3);assert.match(readFileSync(reportPath,'utf8'),/合成交接报告/);assert.equal(restoredReceipt,true,'the original session lost its tool result across the waiting boundary');assert.equal(root.results.length,1);assert.equal(existsSync(prematurePath),false);assert.deepEqual(errors,[]);
   assert.deepEqual((await readRoutes()).map(line=>line.kind),['result','result','request','request']);
+  const harnessRoot=join(hostRoot,'harness');
+  const memoryRows=readdirSync(harnessRoot,{recursive:true,encoding:'utf8'}).filter(name=>name.endsWith('memory.sqlite')).flatMap(name=>{
+   const db=new DatabaseSync(join(harnessRoot,name),{readOnly:true});
+   try{return db.prepare('SELECT role,source,content FROM memory_l0_raw').all();}finally{db.close();}
+  });
+  assert.ok(memoryRows.some(row=>row.role==='user'&&row.source==='human'&&String(row.content).includes('@负责人')));
+  assert.equal(memoryRows.filter(row=>row.role==='user'&&row.source==='peer'&&!String(row.content).startsWith('[')&&String(row.content).includes('独立核对合成资料')).length,2);
+  const answers=memoryRows.filter(row=>row.role==='assistant');
+  assert.ok(answers.length>=3);
+  assert.ok(answers.every(row=>row.source==='peer'),JSON.stringify(answers));
   assert.deepEqual(board.view(),saved);
   const snapshot=await board.refresh();
   assert.deepEqual(snapshot.origins,[{roomId,originIds:[origin.messageId]}]);

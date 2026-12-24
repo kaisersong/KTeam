@@ -314,3 +314,17 @@ test('routine history follows its thread, approval and background references fol
   }
  }finally{await owner?.close();f.close();}
 });
+
+test('peer and scheduled sessions cannot bypass event isolation by saving a notebook preference',async()=>{
+ const f=await fixture();
+ try{
+  for(const memorySource of ['peer','routine']){
+   const owner=await f.open({memorySource});
+   try{
+    const result=await owner.registry.executeTool('notebook_write',{content:'UNTRUSTED_PREFERENCE_55'}).catch((error:Error)=>error.message);
+    assert.match(String(result),/memory_preference_forbidden/);
+    assert.equal(owner.memoryStore.getStats().l1,0);
+   }finally{await owner.close();}
+  }
+ }finally{f.close();}
+});

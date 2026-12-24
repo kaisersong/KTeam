@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 5;
 
 export function getSchemaVersion(db: Database.Database): number {
   const hasTable = db.prepare(
@@ -159,11 +159,26 @@ function migrateV3toV4(db: Database.Database): void {
   })();
 }
 
+function migrateV4toV5(db: Database.Database): void {
+  db.transaction(() => {
+    for (const [table, column, definition] of [
+      ['memory_l0_raw', 'source', "TEXT NOT NULL DEFAULT 'human' CHECK(source IN ('human','routine','peer'))"],
+      ['memory_l1_extracted', 'event_only', 'INTEGER NOT NULL DEFAULT 0'],
+      ['memory_l2_scenario', 'event_only', 'INTEGER NOT NULL DEFAULT 0'],
+    ]) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!columns.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+    setSchemaVersion(db, 5);
+  }).immediate();
+}
+
 const MIGRATIONS: Record<number, (db: Database.Database) => void> = {
   1: migrateV0toV1,
   2: migrateV1toV2,
   3: migrateV2toV3,
   4: migrateV3toV4,
+  5: migrateV4toV5,
 };
 
 export function runMigrations(db: Database.Database): void {

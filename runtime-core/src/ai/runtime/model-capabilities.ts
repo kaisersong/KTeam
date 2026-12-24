@@ -43,6 +43,7 @@ export interface StreamOptions extends ModelInvocationOptions {
 }
 
 export interface RunInvocationContext {
+  rawMemory?: { sessionId: string; source: import('../memory/store.js').MemorySource; content?: string };
   cacheKey?: string;
 }
 
