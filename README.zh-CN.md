@@ -193,7 +193,7 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 | 类别 | 内容 |
 |---|---|
 | 协作 | 多 Bot 群聊 / 私聊、AIMP 讨论与审批卡、分派与交付、桌面草稿、个人跟进、项目协作与验收、跨设备文本检查、团队指挥室（协作地图、交接时间轴与手动刷新）、例行任务、手机配对共用部分会话与审批 |
-| 本机 Agent | 内置、xiaok CLI、Codex、Kimi、ZCode、Antigravity、Grok Build、CodeBuddy、Lingee CLI（发现 → 验证登录与真实调用后绑定） |
+| 本机 Agent | 内置、xiaok CLI、Codex、Kimi、ZCode、Antigravity、Grok Build、CodeBuddy、Muse CLI、Kiro CLI、Lingee CLI（发现 → 验证登录与真实调用后绑定） |
 | 连接 | 邮箱（Gmail、Outlook、QQ、网易 163、其他 IMAP/SMTP）、企业连接器（灵基、云之家、企微、钉钉、飞书）、Telegram Bot、Obsidian vault、本机 iMessage（仅 Mac）、Mac 日历 / 提醒事项 / 地点（Apple 芯片） |
 | 工具 | 网页搜索与读取、技能、插件、MCP |
 | CUA（电脑操作） | 安装电脑操作驱动后，在授权窗口内操作本机界面；工具管理显示驱动版本与可用更新；可按任务临时授权，或验签后给成员长期授权（可撤销） |
