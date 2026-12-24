@@ -118,3 +118,25 @@ test('Space checks anonymous HTTPS status after literal tool lookup and discards
   status+'; touch note',status+' > note',status.replace('tail -2','tail -2 note.txt'),
  ])assert.equal(spacePublicRead(unsafe),undefined,unsafe);
 });
+
+test('Space source previews restrict grep to stdin and keep fixed filters across redirects',unix,()=>{
+ const command='curl -sSL -m 20 '+url+' | grep -n -E "hello|world" | head -60';
+ const result=runWorker('/article',false,command);
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stdout.trim(),'1:<p>hello</p> world');
+ assert.notEqual(runWorker('/article',true,command).status,0);
+ for(const suffix of [' -f /tmp/file',' /tmp/file',' --include=secret',' -r',' > x',' | sh',' $(pwd)'])
+  assert.equal(spacePublicRead('curl '+url+' | grep -n name'+suffix),undefined,suffix);
+ for(const path of ['a/b/main/.env','a/b/main/a.py?token=x','a/b/../a.py','a/b/main/a.py#x'])
+  assert.equal(spacePublicRead('curl https://raw.githubusercontent.com/'+path),undefined,path);
+});
+
+test('compound public reads and inline JSON scripts request a safe tool retry without executing shell',unix,()=>{
+ const status='https://api.fxtwitter.com/status/1234';
+ const embed='https://publish.twitter.com/oembed?url=https%3A%2F%2Fx.com%2Fdemo%2Fstatus%2F1234&omit_script=1';
+ const batch='curl -sS -m 20 "'+embed+'" | head -c 3000; echo; echo ===; curl -sS -m 20 '+status+' | head -c 4000';
+ assert.deepEqual(analyzeTerminalCommand(batch),{kind:'retry',urls:[embed,status]});
+ assert.deepEqual(analyzeTerminalCommand('curl '+status+' | python3 -c "import json,sys;print(json.load(sys.stdin))" 2>&1 | head -60'),{kind:'retry',urls:[status]});
+ for(const other of [batch+'; touch file',batch+' | sh',batch.replace('echo ===','echo $(pwd)'),batch.replace('x.com','internal.local'),batch+'?token=x',batch.replace('curl','curl -d data')])
+  assert.notEqual(analyzeTerminalCommand(other).kind,'retry',other);
+});

@@ -11,7 +11,7 @@ const launcher='/usr/bin/sandbox-exec';
 const env={PATH:'/usr/bin:/bin',LC_CTYPE:'UTF-8'};
 const frameworks=['/Library/Developer/CommandLineTools','/Applications/Xcode.app/Contents/Developer']
  .map(base=>join(base,'Library/Frameworks/Python3.framework'));
-function interpreter(){
+export function interpreter(){
  for(const framework of frameworks){
   const executable=join(framework,'Versions/Current/Resources/Python.app/Contents/MacOS/Python');
   if(!existsSync(executable))continue;
@@ -35,6 +35,11 @@ import ast,json,sys
 tree=ast.parse(sys.stdin.read())
 allowed={'email','re','html','json','csv','io','math','collections','statistics','base64','datetime','itertools','string','textwrap','unicodedata'}
 files={}
+bindings={}
+for stmt in tree.body:
+    if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,ast.Constant):
+        bindings[stmt.targets[0].id]=stmt
+stores=[n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)]
 def literal(node):
     assert isinstance(node,ast.Constant) and isinstance(node.value,str)
     return node.value
@@ -54,15 +59,38 @@ for n in ast.walk(tree):
     assert isinstance(n.func,(ast.Name,ast.Attribute))
     if not isinstance(n.func,ast.Name) or n.func.id!='open': continue
     assert 1<=len(n.args)<=2
-    name=literal(n.args[0])
+    operand=n.args[0]
+    if isinstance(operand,ast.Name):
+        stmt=bindings[operand.id]
+        assert stores.count(operand.id)==1 and stmt.lineno<n.lineno
+        operand=stmt.value
+    name=literal(operand)
     mode=literal(n.args[1]) if len(n.args)>1 else 'r'
+    if isinstance(n.args[0],ast.Name) or name.startswith('/'):
+        assert mode.startswith('r')
     assert mode in ('r','rb','rt','w','wt','wb')
     assert all((kw.arg=='encoding' and literal(kw.value).lower() in ('utf8','utf-8')) or
                (kw.arg=='errors' and literal(kw.value) in ('ignore','strict','replace')) for kw in n.keywords)
     assert name not in files or files[name]==mode
     files[name]=mode
-assert 1<=len(files)<=8 and any(mode.startswith('r') for mode in files.values())
-if any('/' in name for name in files):
+if files:
+    assert len(files)<=8 and any(mode.startswith('r') for mode in files.values())
+else:
+    # Numeric output only. A power may not recursively amplify another power.
+    assert len(tree.body)==1 and isinstance(tree.body[0],ast.Expr)
+    call=tree.body[0].value
+    assert isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='print'
+    assert not call.keywords and 1<=len(call.args)<=8
+    nodes=[n for arg in call.args for n in ast.walk(arg)]
+    assert len(nodes)<=64
+    for n in nodes:
+        assert isinstance(n,(ast.Constant,ast.UnaryOp,ast.BinOp,ast.UAdd,ast.USub,ast.Add,ast.Sub,ast.Mult,ast.Div,ast.FloorDiv,ast.Mod,ast.Pow))
+        if isinstance(n,ast.Constant):
+            assert type(n.value) in (int,float) and abs(n.value)<=10**30
+        if isinstance(n,ast.BinOp) and isinstance(n.op,ast.Pow):
+            assert isinstance(n.left,ast.Constant) and isinstance(n.right,ast.Constant)
+            assert type(n.right.value) is int and 0<=n.right.value<=32
+if any('/' in name and not name.startswith('/') for name in files):
     # Nested inputs are for read-only text queries. Keep the broader single-directory
     # file conversion grammar (including write buffers) out of this path.
     methods={'read','readline','readlines','split','splitlines','strip','lstrip','rstrip','lower','upper','join',
@@ -136,6 +164,10 @@ function invocationHeader(command:string){
 export function spacePythonCandidate(command:string){
  return process.platform==='darwin'&&command.length<=32768&&!!invocationHeader(command)&&/\bopen\s*\(/.test(command);
 }
+export function spaceArithmeticCandidate(command:string){
+ return process.platform==='darwin'&&command.length<=512&&!!invocationHeader(command)&&
+  /\n[ \t]*print\([\d.,+*/%() \t-]+\)[ \t]*\n/.test(command);
+}
 type File={name:string;path:string;mode:string;version:string[]|null};
 export function spaceFileVersion(path:string){
  try{
@@ -159,7 +191,7 @@ function analyze(runtime:Runtime,program:string){
 }
 
 export function spacePythonFiles(command:string,base:string,root=base,workspace=base){
- if(!spacePythonCandidate(command)||!existsSync(launcher)||command.includes('\0'))return;
+ if(!spacePythonCandidate(command)&&!spaceArithmeticCandidate(command)||!existsSync(launcher)||command.includes('\0'))return;
  const start=invocationHeader(command)!;
  const lines=command.trim().split('\n').slice(1),end=lines.indexOf(start.delimiter);
  const cwd=start.directory?resolve(base,start.directory):base;
@@ -179,8 +211,12 @@ export function spacePythonFiles(command:string,base:string,root=base,workspace=
      Object.values(parsed).some(mode=>!mode.startsWith('r'))))return;
   const files:File[]=[],preview:[string,string,number][]=[],segments:string[]=['python3 -',start.program,...(start.segment?[start.segment]:[])];
   for(const [name,mode] of Object.entries(parsed)){
-   if(name.split('/').some(part=>isSensitivePath(part.toLowerCase())||!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,160}$/u.test(part)))return;
-   const path=join(cwd,name),version=spaceFileVersion(path);
+   // Absolute inputs are bound only to an immediate child of this exact cwd.
+   // The sandbox uses the original operand as its lookup key, never as authority.
+   const local=name.startsWith(cwd+'/')?name.slice(cwd.length+1):name;
+   if(name.startsWith('/')&&(local.includes('/')||!mode.startsWith('r')))return;
+   if(local.split('/').some(part=>isSensitivePath(part.toLowerCase())||!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,160}$/u.test(part)))return;
+   const path=join(cwd,local),version=spaceFileVersion(path);
    if(version===undefined||canonicalFile(path)!==path||mode.startsWith('r')&&!version)return;
    if(mode.startsWith('w')&&!/\.(?:txt|md|html?|csv|tsv|jsonl?|xml|log|sdef)$/i.test(name))return;
    files.push({name,path,mode,version});

@@ -203,6 +203,8 @@ async function download({url,destination,redirect,fail,timeout,format,userAgent,
 
 // Keep this function self-contained. The worker applies the same grammar to every redirect.
 export function spacePublicUrl(raw:string){
+ // Only anonymous, query-free source files from the raw content host.
+ if(/^https:\/\/raw\.githubusercontent\.com\/[\w-]{1,39}\/[\w-]{1,80}\/(?:[\w-]{1,64}\/){1,10}[\w-]{1,80}\.(?:py|js|ts|go|rs|java|cpp|c|h)$/.test(raw)&&raw.length<=256)return raw;
  if(raw.length>256||!/^https:\/\/(?:[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?\.){1,5}[a-z]{2,16}(?:\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?:\.(?:html?|json|txt|xml|md|csv|rss))?){0,8}\/?$/.test(raw))return;
  let url:URL;
  try{url=new URL(raw);}catch{return;}

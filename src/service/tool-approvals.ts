@@ -1,3 +1,5 @@
+import {defaultWorkspaceRoot} from './kteam-space.js';
+import {inspectionLease,remoteInspection,remoteShell} from './remote-inspection.js';
 import {handoffRecoveryMarker} from '../protocol/handoff-receipt.js';
 import {indexLegacyPermissions,linkApproval,windowGrantEnded,type Grant} from './tool-lifecycle.js';
 import {spacePythonCandidate} from './space-python-files.js';
@@ -95,6 +97,15 @@ export class ToolApprovals{
  }
  private access(core:any,scope:any,name:string,input:Record<string,unknown>,fresh=false,terminal=name==='bash'?analyzeTerminalCommand(String(input.command??'')):undefined){
   if(name===imessageSendTool)return imessageSendApproval();
+  const probe=name==='bash'&&remoteInspection(String(input.command??''));
+  if(probe){
+   const target=probe.target+' ('+probe.platform+') '+(probe.directory??'');
+   const operationFacts:OperationFact[]=[{kind:'unknown',target,reason:'只读巡检，禁止写入及自定义命令'}];
+   return {reason:'授权本成员在本任务内持续 10 分钟读取 '+target+' 的系统和显卡概况'+
+    (probe.directory?'、该目录普通结果文件清单、摘要及日志末尾':'')+'。不含远端脚本或修改权限。',
+    inspectionScope:probe.scope,riskTags:['remote-inspection'],operationFacts,inspectionRequired:false,highRisk:true,canAlways:false,
+    directoryAccess:undefined,directoryAccesses:undefined,commandAccess:undefined,fileMutation:undefined};
+  }
   if(name==='bash'&&typeof input.command==='string'&&terminalEnterpriseApproval(input.command)&&
      !core.isSensitiveToolInvocation(name,input)){
    const targets=enterpriseApprovalTargets(input.command);
@@ -118,8 +129,10 @@ export class ToolApprovals{
   const inspected=verified?{...input,command:verified.join('; ')}:input;
   const jsonRead=name==='bash'&&typeof scope.cwd==='string'?pythonJsonQuery(String(input.command??''),scope.cwd):undefined;
   const sessionRead=jsonRead&&/[/]harness[/][a-f0-9]{64}[/]sessions[/]kteam_[a-f0-9]{64}\.json$/.test(jsonRead.path);
+  const ssh=name==='bash'&&/(?:^|[;|&\n]\s*)(?:timeout\s+\d+\s+)?(?:\/usr\/bin\/)?ssh\s+(?!-[GV]\b)/.test(String(input.command??''));
+  const remote=name==='bash'&&remoteShell(String(input.command??''))&&!!defaultWorkspaceRoot(this.store,scope.cwd);
   const scopedPublicRead=terminal?.kind==='execute'||terminal?.kind==='retry';
-  const accesses=typeof scope.cwd==='string'?toolDirectoryAccesses(core,name,input,scope.cwd):[],command=typeof scope.cwd==='string'&&name==='bash'&&!accesses.length?commandAccess(core,String(input.command??''),scope.cwd):undefined;const inspection=inspectOperation(name,inspected,String(scope.cwd??''));if(jsonRead)inspection.facts=pythonDocumentDisplayFacts(input,scope.cwd)!;inspection.facts=inspection.facts.map(f=>({...f,target:core.redactSecrets(f.target).text}));const trigger=name==='bash'?terminalConfirmation(core,String(input.command??''),terminal):undefined,computer=name===computerUseTool,unscopedProbe=name==='bash'&&!readOnlyNetworkAllowed(String(input.command??''),[]),highRisk=computer||unscopedProbe||scopedPublicRead||!!trigger||!!verified||inspection.mixedInspection,terminalTrigger=trigger?.segment?core.redactSecrets(trigger.segment).text.slice(0,600):undefined,sensitive=core.isSensitiveToolInvocation(name,input),riskTags=sensitive?['sensitive-access']:computer?['computer-operation']:unscopedProbe?['network-target']:highRisk?['terminal-confirmation']:accesses.length?['directory-access']:command?['command-access']:['tool-access'];const reason=sensitive?'此操作涉及敏感位置或信息，需要单独确认。':trigger?trigger.reason+'，需要单独确认。':scopedPublicRead?'请核对本次公开读取的工具权限和执行条件。':verified?'命令包含文件清理，只能单次确认。':computer?'此动作可能读取窗口内容或改变界面，需要本次确认。':unscopedProbe?'请核对本次网络探测的目标。':fresh?'这次操作需要核对当前目标和权限。':accesses.length?'此成员的长期目录授权尚未覆盖这次操作。':sessionRead?'脚本要读取 KTeam 内部会话记录，工作目录的授权不包含这份记录。':command?'此成员尚未长期获准执行这条完整命令。':'此工具操作尚未获得授权。';return {reason,riskTags,terminalTrigger,operationFacts:inspection.facts,inspectionRequired:!verified&&inspection.mixedInspection,directory:accesses[0]?.directory,directories:accesses.map(access=>access.directory),directoryAccess:accesses[0],directoryAccesses:accesses,directoryOperations:'routine',highRisk,commandAccess:command,canAlways:!highRisk&&!sensitive&&typeof scope.cwd==='string'&&(name==='bash'?!!accesses.length||!!command||(!fresh&&persistentToolEligible(core,name,input)):persistentToolEligible(core,name,input)),
+  const accesses=typeof scope.cwd==='string'?toolDirectoryAccesses(core,name,input,scope.cwd):[],command=typeof scope.cwd==='string'&&name==='bash'&&!accesses.length?commandAccess(core,String(input.command??''),scope.cwd):undefined;const inspection=inspectOperation(name,inspected,String(scope.cwd??''));if(jsonRead)inspection.facts=pythonDocumentDisplayFacts(input,scope.cwd)!;inspection.facts=inspection.facts.map(f=>({...f,target:core.redactSecrets(f.target).text}));const trigger=name==='bash'?terminalConfirmation(core,String(input.command??''),terminal):undefined,computer=name===computerUseTool,unscopedProbe=name==='bash'&&!readOnlyNetworkAllowed(String(input.command??''),[]),highRisk=remote||computer||unscopedProbe||scopedPublicRead||!!trigger||!!verified||inspection.mixedInspection,terminalTrigger=trigger?.segment?core.redactSecrets(trigger.segment).text.slice(0,600):undefined,sensitive=core.isSensitiveToolInvocation(name,input),riskTags=sensitive?['sensitive-access']:computer?['computer-operation']:unscopedProbe?['network-target']:highRisk?['terminal-confirmation']:accesses.length?['directory-access']:command?['command-access']:['tool-access'];const reason=sensitive?'此操作涉及敏感位置或信息，需要单独确认。':trigger?trigger.reason+'，需要单独确认。':scopedPublicRead?'请核对本次公开读取的工具权限和执行条件。':verified?'命令包含文件清理，只能单次确认。':computer?'此动作可能读取窗口内容或改变界面，需要本次确认。':unscopedProbe?'请核对本次网络探测的目标。':ssh||remote?'命令包含 SSH 调用。工作目录是本机的起点，请核对远端主机和实际执行内容。':fresh?'这次操作需要核对当前目标和权限。':accesses.length?'此成员的长期目录授权尚未覆盖这次操作。':sessionRead?'脚本要读取 KTeam 内部会话记录，工作目录的授权不包含这份记录。':command?'此成员尚未长期获准执行这条完整命令。':'此工具操作尚未获得授权。';return {reason,riskTags,terminalTrigger,operationFacts:inspection.facts,inspectionRequired:!verified&&inspection.mixedInspection,directory:accesses[0]?.directory,directories:accesses.map(access=>access.directory),directoryAccess:accesses[0],directoryAccesses:accesses,directoryOperations:'routine',highRisk,commandAccess:command,canAlways:!highRisk&&!sensitive&&typeof scope.cwd==='string'&&(name==='bash'?!!accesses.length||!!command||(!fresh&&persistentToolEligible(core,name,input)):persistentToolEligible(core,name,input)),
    ...(fileMutation?{fileMutation,directory:undefined,directories:undefined,canAlways:false,reason:fileMutation.operation==='delete'?'请确认删除此文件。':'请确认覆盖此文件的内容。'}:{})};}
  private applyCustomAsk(access:ReturnType<ToolApprovals['access']>,customAsk:unknown){
   if(customAsk!==true)return access;
@@ -322,7 +335,7 @@ export class ToolApprovals{
   }
  }
  private grantsFor(row:any,core:any):Grant[]{
-  if(typeof row.cwd!=='string')return [];
+  if(row.highRisk||typeof row.cwd!=='string')return [];
   const scope={botId:row.botId,cwd:row.cwd,bindingRevision:row.bindingRevision};
   const directories=this.permissions.directoryGrants(scope,row.toolName,row.input,core);
   if(directories.length||row.toolName!=='bash')return directories;
@@ -498,6 +511,14 @@ export class ToolApprovals{
    return prior.decision==='policy_managed_create'?undefined:prior.status==='allowed';
   }
   if(decision!=='prompt'||permission==='safe')return undefined;
+  if(toolName==='bash'&&remoteInspection(String(input.command??''))){
+   const request={...scope,...facts,input};
+   const match=this.store.operationsWithPrefix('tool-approval:').find(row=>inspectionLease(row,request,Date.now()));
+   if(match){
+    if(match.approvalDevice)this.assertApprovalDevice?.(match.approvalDevice);
+    return true;
+   }
+  }
   if(!facts.customAsk&&managedFileCreation(core,toolName,input,scope.cwd,scope.managedCreateWorkspace))return undefined;
   const expiresAt=Math.min(Date.now()+3600000,scope.deadline??Infinity);
   const access=this.applyCustomAsk(this.access(core,scope,toolName,input,facts.requireFreshApproval===true),facts.customAsk);

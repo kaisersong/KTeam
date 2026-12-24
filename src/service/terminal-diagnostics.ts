@@ -586,6 +586,7 @@ export function publicGitHubUrl(value:string){
 
 export function publicApiReadUrl(raw:string){
  if(/^https:\/\/(?:api\.fxtwitter\.com|publish\.x\.com)\//.test(raw))return publicJsonUrl(raw);
+ if(raw.startsWith('https://publish.twitter.com/oembed?'))return publicJsonUrl(raw);
  return publicGitHubUrl(raw);
 }
 
@@ -693,6 +694,12 @@ function spaceReadFilter(stage:Stage):PublicFilter|undefined{
  if(name==='sed'&&values.length===2&&values[0]==='-e'&&values[1]==='s/<[^>]*>//g'||
     name==='tr'&&values.length===3&&values[0]==='-s'&&values[1]==='\\n '&&values[2]===' \\n')
   return {tool:commands[name]!,args:values,mergeError:false};
+ if(name==='grep'){
+  const pattern=values.pop();
+  if(!pattern||pattern.startsWith('-')||pattern.length>256||values.length>6||
+     !values.every(flag=>/^-[EinvcF]{1,6}$/.test(flag)))return;
+  return {tool:commands.grep!,args:[...values,'-e',pattern],mergeError:false};
+ }
  if(!['head','tail','wc','cut'].includes(name))return;
  const filter=publicFilter(stage);
  if(filter!=='retry')return filter;
@@ -729,6 +736,24 @@ function publicApiPipeline(original:Stage[],space=false){
  }
  if(retry)return {kind:'retry' as const,url:options.url};
  return {kind:'execute' as const,start,stages,options:{...options,filters,...(space?{spaceRead:true}:{})}};
+}
+
+// Keep independent public reads separate. Never execute a compound shell or
+// silently drop unverified stages when inviting a retry through web_fetch.
+function publicReadSequence(stages:Stage[]){
+ const urls:string[]=[];
+ let pipeline:Stage[]=[];
+ for(const stage of stages){
+  if(stage.next==='|'){pipeline.push(stage);continue;}
+  if(stage.next&&stage.next!==';')return;
+  if(!pipeline.length&&stage.words[0]?.value==='echo'&&!stage.redirect&&
+     stage.words.slice(1).every(w=>literal(w)&&/^[=-]{1,20}$/.test(w.value)))continue;
+  const read=publicApiPipeline([...pipeline,{...stage,next:''}]);
+  if(read?.kind!=='execute'||read.start!==0)return;
+  urls.push(read.options.url);
+  pipeline=[];
+ }
+ if(!pipeline.length&&urls.length>=2&&urls.length<=5)return urls;
 }
 
 // Opt-in only. Callers must bind this plan to a live Space and web_fetch permission.
@@ -1040,6 +1065,8 @@ export function analyzeTerminalCommand(command:string):TerminalAnalysis{
    const openApi=command.match(/^curl -s --max-time 20 (https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_./-]*openapi\.json) \| python3 -c 'import json,sys; d=json\.load\(sys\.stdin\); \[print\(p\) for p in d\["paths"\]\]'$/);
    if(openApi&&openApi[0]===command)return {kind:'execute',diagnostic:{...base,download:false,openApiUrl:openApi[1]!}};
   }
+  const sequence=stages?.some(s=>s.next===';')&&publicReadSequence(stages);
+  if(sequence)return {kind:'retry',urls:sequence};
   const read=stages&&publicApiPipeline(stages);
   if(read?.kind==='retry')return {kind:'retry',urls:[read.url]};
   if(nativeShell&&read?.kind==='execute')return {kind:'execute',diagnostic:{stages:read.stages,device:false,enterprise:false,download:false,publicApi:read}};
