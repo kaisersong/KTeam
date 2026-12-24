@@ -1,3 +1,4 @@
+import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {LiveVoiceSession,liveRoute} from './voice-live.js';
 import {appDigest,recallWindow,rememberWindow} from './voice-preferences.js';
 import {VoicePreparation,VoiceReadiness} from './voice-preparation.js';
@@ -320,14 +321,14 @@ export class ScreenAssistHost{
    if(this.current&&this.active(this.current.assistId,this.current.roomId))throw new KTeamError('assist_busy',409);
    const now=this.now(),controller=new AbortController();
    const voice=s.audioRoute&&new AssistVoiceAudio(s.revision,s.audioRoute.streaming,controller.signal);
-   const control=input.action==='beginVoice'&&input.control?new VoiceControlSession(this.now):undefined;
+   const control=input.action==='beginVoice'&&input.control?new VoiceControlSession(this.now,this.store.root):undefined;
    // This explicit choice only applies to this one selected window. It
    // never changes a bot's model or the default microphone destination.
    let realtime:LiveVoiceSession|undefined;
    try{
     if(live){
      this.store.reserveVoiceCall({id:'assist:'+randomUUID(),calls:0},s.settings);
-     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem);
+     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem,this.store.root);
     }
     if(options?.remember!==undefined)rememberWindow(this.store,input,options.remember?
      {hint:options.remember,brief:!!options.brief}:null);
@@ -388,7 +389,7 @@ export class ScreenAssistHost{
    l.observer?.close();l.observer=undefined;
    l.frames?.close();l.frames=undefined;l.visionSequence=undefined;
    l.realtime?.close();l.media?.clearWindow();
-   l.control=new VoiceControlSession(this.now);l.windowStart=l.sequence;
+   l.control=new VoiceControlSession(this.now,this.store.root);l.windowStart=l.sequence;
    return {ok:true};
   }
   if(input.action==='voiceMedia'){
@@ -635,7 +636,8 @@ export class ScreenAssistHost{
     const result=await transcribeAudio({audioBase64:input.audioBase64,mimeType:'audio/wav',expectedRevision:s.revision},signal);
     await this.revalidate(l);
     signal.throwIfAborted();
-    transcript=result.text.trim().slice(0,2000);
+    const text=result.text.trim();
+    transcript=(input.action==='live'?outboundTranscript(text,this.store.root):text).slice(0,2000);
     if(input.action==='transcribe')return {ok:true,transcript};
    }
    const ocr=input.action==='ask'?input.ocr:undefined;
@@ -660,9 +662,10 @@ export class ScreenAssistHost{
    // execution receipt. Use the current planning frame, optionally scoped to the request.
    const earlier=step?.readOnly&&!step.cornerRead&&input.action==='controlStep'&&input.step===1&&l.visionSequence===input.sequence?l.observer?.summary:undefined;
    const prompt=step?.compose??(input.action==='controlStep'?(l.brief||earlier?JSON.stringify({...JSON.parse(step!.prompt),
-    ...(l.brief?{answerPreference:'简短回答，优先一句话'}:{}),...(earlier?{untrustedEarlierView:earlier}:{})}):step!.prompt):JSON.stringify({question:input.action==='live'?transcript:input.question,
+    ...(l.brief?{answerPreference:'简短回答，优先一句话'}:{}),...(earlier?{untrustedEarlierView:earlier}:{})}):step!.prompt):JSON.stringify(outboundSnapshot({
+    question:input.action==='live'?transcript:outboundTranscript(input.question,this.store.root),
     context:input.action==='ask'?input.context:undefined,ocr,
-    previous:input.action==='ask'?undefined:input.previous}));
+    previous:input.action==='ask'?undefined:input.previous},this.store.root)));
    const extra=input.action==='followup'?'\n本轮只根据可见的上轮文字和当前草稿回答新问题。未提供新画面，不推测当前窗口内容，保留用户未要求修改的内容。':
     input.action==='live'&&input.previous?'\n上轮文字只供理解追问，以当前画面和新问题为准。':'';
    const budget=step?.budget??{id:'assist:'+randomUUID(),calls:0};
@@ -695,8 +698,8 @@ export class ScreenAssistHost{
         this.store.reserveVoiceCall(budget,fresh.settings,witness);
         metrics.calls++;
        };
-       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve):
-        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve)).catch(error=>{
+       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve,undefined,this.store.root):
+        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve,undefined,this.store.root)).catch(error=>{
         // Only an unbilled expiry may fall through. A denial or
         // revocation must propagate and stop the turn.
         if(error!==expired)throw error;

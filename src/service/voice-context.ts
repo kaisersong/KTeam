@@ -1,3 +1,4 @@
+import {outboundTranscript} from './voice-diagnostics.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import {KTeamError} from '../errors.js';
 import {messageDisplayText} from '../protocol/message-attachments.js';
@@ -10,8 +11,8 @@ const unavailable=()=>new KTeamError('voice_context_changed',409);
 
 // Only user-visible dialogue belongs in a call. Never serialize a full Bot, envelope or tool result.
 export function voiceInstructions(bot:{id:string;name:string;description?:string;instructions?:string},roomId:string,
- messages:Record<string,unknown>[],redact:(value:string)=>string){
- const clean=(value:unknown,limit:number)=>typeof value==='string'?redact(value.trim()).slice(0,limit):'';
+ messages:Record<string,unknown>[],redact:(value:string)=>string,root?:string){
+ const clean=(value:unknown,limit:number)=>typeof value==='string'?redact(outboundTranscript(value.trim(),root)).slice(0,limit):'';
  const member={name:clean(bot.name,120),description:clean(bot.description,512),instructions:clean(bot.instructions,8192)};
  const history:{role:'user'|'assistant';text:string}[]=[];
  for(const row of messages){
@@ -47,5 +48,5 @@ export async function loadVoiceContext(upstream:Upstreams,store:TeamStore,coordi
  const bot=(roster.agents as any[]).find(b=>b.id===botId&&!b.archivedAt);
  check();
  if(!bot)throw unavailable();
- return voiceInstructions(bot,roomId,page.messages,text=>core.redactSecrets(text).text);
+ return voiceInstructions(bot,roomId,page.messages,text=>core.redactSecrets(text).text,store.root);
 }

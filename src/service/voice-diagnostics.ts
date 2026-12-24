@@ -1,7 +1,35 @@
+import {redactControlSnapshot,redactVoiceTranscript,redactionCategories,type RedactionSummary} from '../protocol/voice-redaction.js';
 import {closeSync,constants,fchmodSync,fstatSync,ftruncateSync,lstatSync,openSync,readSync,writeSync} from 'node:fs';
 import {join} from 'node:path';
 
 const limit=512*1024;
+export function appendVoiceMetrics(root:string,name:'voice-performance.jsonl'|'voice-vision.jsonl'|'voice-preparation.jsonl',row:Record<string,number>){
+ if(Object.values(row).every(Number.isFinite))append(root,name,row);
+}
+
+function record(root:string|undefined,summary:RedactionSummary){
+ if(!root||!summary.totalCount)return;
+ const categories:RedactionSummary['categories']={};
+ for(const category of redactionCategories){
+  const count=summary.categories[category];
+  if(count)categories[category]=count;
+ }
+ try{append(root,'voice-redaction.jsonl',{totalCount:summary.totalCount,categories});}
+ catch{/* Diagnostics failure must never cause a retry or expose the input. */}
+}
+
+export function outboundTranscript(text:string,root?:string){
+ const result=redactVoiceTranscript(text);
+ record(root,result.summary);
+ return result.text;
+}
+
+export function outboundSnapshot<T>(snapshot:T,root?:string){
+ const result=redactControlSnapshot(snapshot);
+ record(root,result.summary);
+ return result.snapshot;
+}
+
 function openVoiceFile(root:string,name:string,append=true){
  if(!lstatSync(root).isDirectory())return;
  const path=join(root,name);
@@ -16,7 +44,8 @@ function openVoiceFile(root:string,name:string,append=true){
   return {fd,info,windows};
  }catch(error){closeSync(fd);throw error;}
 }
-export function appendVoiceMetrics(root:string,name:'voice-performance.jsonl'|'voice-vision.jsonl'|'voice-preparation.jsonl',row:Record<string,number>){
+
+function append(root:string,name:string,row:Record<string,number>|RedactionSummary){
  const line=Buffer.from(JSON.stringify(row)+'\n');
  if(line.length>limit)return;
  const opened=openVoiceFile(root,name);

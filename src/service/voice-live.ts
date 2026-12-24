@@ -1,3 +1,4 @@
+import {outboundSnapshot} from './voice-diagnostics.js';
 import type {CheckedPicture} from './voice-frames.js';
 import WebSocket from 'ws';
 import {randomUUID} from 'node:crypto';
@@ -50,7 +51,7 @@ export class LiveVoiceSession{
  private previous?:{app:string;controls:unknown[];anchor:string};
  private timeout:NodeJS.Timeout;
  private count=0;
- constructor(route:Route,private lifetime:AbortSignal,instructions:string){
+ constructor(route:Route,private lifetime:AbortSignal,instructions:string,private readonly root?:string){
   lifetime.throwIfAborted();
   this.socket=new WebSocket(route.url,{headers:route.key?{Authorization:'Bearer '+route.key}:{},
    followRedirects:false,handshakeTimeout:5000,maxPayload:512*1024,perMessageDeflate:false});
@@ -142,18 +143,18 @@ export class LiveVoiceSession{
  // Use a base only after the server acknowledged that exact input in this
  // lease. An ID can refer to an entirely different element on the next step.
  private compact(input:string,anchor:string){
-  const scene=JSON.parse(input),base=this.previous;
+  const scene=outboundSnapshot(JSON.parse(input),this.root),base=this.previous;
   const controls=scene.controls;
-  if(!Array.isArray(controls))return input;
-  this.previous={app:scene.app,controls,anchor};
+  if(!Array.isArray(controls))return {text:JSON.stringify(scene),next:base};
+  const next={app:scene.app,controls,anchor};
   const full=JSON.stringify({...scene,anchor});
-  if(!base||base.app!==scene.app||this.count%5===0)return full;
+  if(!base||base.app!==scene.app||this.count%5===0)return {text:full,next};
   const old=new Map(base.controls.map((x:any)=>[x.id,JSON.stringify(x)]));
   const updates=controls.filter((x:any)=>old.get(x.id)!==JSON.stringify(x));
   const ids=new Set(controls.map((x:any)=>x.id));
   const removed=[...old.keys()].filter(id=>!ids.has(id));
   const delta=JSON.stringify({...scene,controls:undefined,anchor,base:base.anchor,updates,removed});
-  return delta.length<full.length?delta:full;
+  return {text:delta.length<full.length?delta:full,next};
  }
  // Only an unsubmitted item can fall through to ordinary vision. Once
  // admitted, a rejected promise is never permission to submit it again.
@@ -161,8 +162,10 @@ export class LiveVoiceSession{
   signal.throwIfAborted();
   if(!this.ready||this.pending)throw unavailable();
   if(!this.hasCapacity())return;
+  const id=randomUUID(),scene=this.compact(prompt,id);
+  const text=scene.text+(hint?'\n'+outboundSnapshot(hint,this.root):'');
   admit?.();
-  const id=randomUUID(),text=this.compact(prompt,id)+(hint?'\n'+hint:'');
+  this.previous=scene.next;
   this.count++;
   return new Promise<Reply>((resolve,reject)=>{
    const cancel=()=>this.close();
