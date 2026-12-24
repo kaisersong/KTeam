@@ -7,30 +7,41 @@ export type RedactionSummary={totalCount:number;categories:Partial<Record<Redact
 
 const mask='[REDACTED]';
 const otpContext=/(?:验证码|校验码|动态码|一次性密码|\b(?:(?:otp|2fa)(?:[ -]?(?:code|token))?|(?:verification|one[ -]?time)[ -]?(?:code|password|passcode)))/iu;
-const otpAfter=new RegExp(otpContext.source+String.raw`["']?\s*(?:(?:is\b|为|是)\s*)?(?:[:：=]\s*)?["']?(\d{4,8})(?!\d|[-/.]\d|\s*[年月日元])`,'dgiu');
-const otpBefore=new RegExp(String.raw`(?<![\d./:-])(\d{4,8})\s*(?:is\s+(?:your\s+|the\s+)?|是(?:你的|您的)?|为(?:你的|您的)?)`+otpContext.source,'dgiu');
+const otpCode=String.raw`(?:G-)?(?:\d{3}[ -]\d{3}|\d{4,8})`;
+const otpValue=new RegExp(String.raw`^["'【「(\[]?`+otpCode+String.raw`["'】」)\]]?$`,'iu');
+const otpAfter=new RegExp(otpContext.source+String.raw`["']?\s*(?:(?:is\b|为|(?:好像)?是)\s*)?(?:[:：=]\s*)?["'【「(\[]?(`+
+ otpCode+String.raw`)(?!\d|[-/.:]\d|\s*[年月日元])`,'dgiu');
+const otpBefore=new RegExp(String.raw`(?<![\w./:-])(?:["'【「(\[])?(`+otpCode+
+ String.raw`)["'】」)\]]?\s*(?:is\s+(?:your\s+|the\s+)?|[是为](?:你的|您的)?)`+otpContext.source,'dgiu');
+const secureName=/(?:password|passcode|passwd|pwd|secret(?:[_-]?access[_-]?key)?|(?:access|refresh)[_-]?token|(?<![a-z])pin|密码|口令|密钥)/iu;
+const secureKey=new RegExp(secureName.source+'$','iu');
+const assignedValue=String.raw`("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;，。]+)`;
+const assignedSecret=new RegExp(secureName.source+String.raw`["']?\s*(?:[:=：]|is\b|是|为)\s*`+assignedValue,'dgiu');
+const spokenSecret=new RegExp(secureName.source+String.raw`\s+(?!is\b|[:=]|\[REDACTED\])("[^"\r\n]+"|'[^'\r\n]+'|[!-~]+)`,'dgiu');
 // Capture just the credential when the surrounding label is safe to retain.
 const rules:[RedactionCategory,RegExp][]=[
- ['privateKey',/-----BEGIN (?:[A-Z0-9 -]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 -]+ )?PRIVATE KEY-----|$)/dgu],
+ ['privateKey',/-----BEGIN (?:[A-Z0-9 -]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9 -]+ )?PRIVATE KEY(?: BLOCK)?-----|$)/dgu],
+ ['sessionCookie',/\b(?:set-)?cookie"\s*:\s*"((?:\\.|[^"\\])*)"/dgiu],
  ['sessionCookie',/\b(?:set-)?cookie\s*:\s*([^\r\n]+)/dgiu],
- ['sessionCookie',/\b(?:__Host-|__Secure-)?(?:session(?:[_-]?(?:id|key|token|cookie))?|sid|jsessionid|phpsessid|connect\.sid|asp\.net_sessionid|auth_token)\s*=\s*("[^"]*"|[^\s;,]+)/dgiu],
- ['credentialedURL',/\b[a-z][\w+.-]*:\/\/([^\s/?#@:]*:[^\s/?#]*)(?=@[^\s/?#])/dgiu],
- ['bearerToken',/\bbearer\s+([\w.~+/-]+=*)/dgiu],
- ['basicAuth',/\bbasic\s+([a-z0-9+/_-]{4,}={0,2})/dgiu],
- ['jwt',/eyJ[\w-]+\.[\w-]+\.[\w-]+/dgu],
- ['apiKey',/(?<![a-zA-Z0-9])(?:sk-(?:proj-|ant-)?|AIza|gh[po]_|github_pat_|xox[baprs]-|AKIA|npm_|gsk_)[\w-]+/dgu],
+ ['sessionCookie',/\b(?:__Host-|__Secure-)?(?:session(?:[_-]?(?:id|key|token|cookie))?|sid|jsessionid|phpsessid|connect\.sid|asp\.net_sessionid|auth_token|csrf_token)\s*=\s*("[^"]*"|[^\s;,&]+)/dgiu],
+ ['credentialedURL',/\b[a-z][\w+.-]*:\/\/([^\s/?#@:]+|[^\s/?#@:]*:[^\s"'<>]*)(?=@[^\s/?#])/dgiu],
+ ['bearerToken',/\b(?:bearer|authorization["']?\s*:\s*["']?token)\s+["']?([\w.~+/-]+=*)/dgiu],
+ ['basicAuth',/\b(?:authorization["']?\s*:\s*["']?)?basic\s+["']?([a-z0-9+/_-]+={0,2})/dgiu],
+ ['jwt',/eyJ[\w-]+={0,2}\.(?:[\w-]*={0,2}\.[\w-]+={0,2}\.[\w-]+={0,2}\.[\w-]+={0,2}|[\w-]+={0,2}\.[\w-]*={0,2})/dgu],
+ ['apiKey',/(?<![a-zA-Z0-9])(?:sk-(?:proj-|ant-)?|AIza|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|[sr]k_(?:live|test)_|glpat-|hf_|LTAI|AKID|npm_|gsk_)[\w-]+/dgu],
+ ['apiKey',/(?<![a-zA-Z0-9])ya29\.[\w.-]+/dgu],
  ['apiKey',/\bapi[_ -]?key["']?\s*[:=：]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;，。&]+)/dgiu],
  ['otp',otpAfter],['otp',otpBefore],
- ['secureFieldValue',/(?:\b(?:password|passcode)\b|密码)["']?\s*(?:[:=：]|is\b|是|为)\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;，。]+)/dgiu],
+ ['secureFieldValue',assignedSecret],['secureFieldValue',spokenSecret],
  // Check every length independently. A neighbouring count separated by
  // a space must not absorb a valid card into a longer invalid candidate.
  ...Array.from({length:7},(_,i):[RedactionCategory,RegExp]=>[
-  'paymentCard',new RegExp(String.raw`(?<!\d)(?=(\d(?:[ -]?\d){${12+i}})(?!\d))`,'dgu')
+  'paymentCard',new RegExp(String.raw`(?<!\d)(?=(\d(?:[ .\u00a0\u3000-]?\d){${12+i}})(?!\d))`,'dgu')
  ])
 ];
 
 function luhn(candidate:string){
- const digits=candidate.replace(/[ -]/gu,'');
+ const digits=candidate.replace(/\D/gu,'');
  let sum=0,double=false;
  for(let i=digits.length-1;i>=0;i--){
   const n=Number(digits[i])*(double?2:1);
@@ -59,8 +70,8 @@ function counter(){
    for(const match of text.matchAll(pattern)){
     const value=match[1]??match[0];
     if(value===mask||category==='paymentCard'&&!luhn(value))continue;
-    // Ordinary phrases such as “basic settings” have no credential separator.
-    if(category==='basicAuth'&&/^[a-z]+$/u.test(value)&&!hasBasicSeparator(value))continue;
+    // Outside headers, require decoded user:password regardless of label casing.
+    if(category==='basicAuth'&&!/^authorization/iu.test(match[0])&&!hasBasicSeparator(value))continue;
     const [start,end]=match.indices![1]??match.indices![0]!;
     spans.push({start,end,category});
    }
@@ -85,17 +96,25 @@ export function redactVoiceTranscript(text:string){
  return {text:clean(text),summary};
 }
 
-const password=/(?:secure[ _-]?(?:text|field)|password|passcode|密码)/iu;
+const password=/(?:secure[ _-]?(?:text|field)|password|passcode|passwd|密码|口令|密钥)/iu;
 const descriptor=/^(?:ax)?(?:role|subrole|type|inputtype|name|label|identifier|id|title|placeholder|autocomplete|description|help)$/iu;
 const content=/^(?:ax)?(?:value|text|content|selectedtext|stringvalue|attributedstringvalue|rawvalue|displayvalue|valuedescription|innertext|textcontent)$/iu;
 
 export function redactControlSnapshot<T>(snapshot:T){
  const {summary,count,clean}=counter();
+ const active=new WeakSet<object>();
  function visit(value:unknown,inSecureField=false):unknown{
   if(typeof value==='string')return clean(value);
-  if(Array.isArray(value))return value.map(item=>visit(item,inSecureField));
   if(value===null||typeof value==='number'||typeof value==='boolean'||value===undefined)return value;
-  if(typeof value!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(value)))
+  if(typeof value!=='object')throw Error('voice_snapshot_invalid');
+  if(active.has(value))return mask;
+  active.add(value);
+  const result=Array.isArray(value)?value.map(item=>visit(item,inSecureField)):visitObject(value,inSecureField);
+  active.delete(value);
+  return result;
+ }
+ function visitObject(value:object,inSecureField:boolean){
+  if(![Object.prototype,null].includes(Object.getPrototypeOf(value)))
    throw Error('voice_snapshot_invalid');
   const entries=Object.entries(value);
   let secure=inSecureField,otp=false;
@@ -103,28 +122,29 @@ export function redactControlSnapshot<T>(snapshot:T){
    const key=name.replace(/[_-]/gu,'');
    if(/^(?:is)?(?:secure|password|secureTextEntry|protected|passwordfield)$/iu.test(key)&&field===true)secure=true;
    if(descriptor.test(key)&&typeof field==='string'){
-    secure ||= password.test(field);
+    secure ||= password.test(field)||secureKey.test(field);
     otp ||= otpContext.test(field);
    }
   }
   return Object.fromEntries(entries.map(([key,field])=>{
    const normalized=key.replace(/[_-]/gu,'');
-   const direct=/^(?:password|passcode|密码)$/iu.test(normalized)&&typeof field!=='boolean';
+   const cleanedKey=clean(key);
+   const direct=secureKey.test(key)&&typeof field!=='boolean';
    const payload=content.test(normalized);
    let category:RedactionCategory|undefined;
    if(direct||secure&&payload)category='secureFieldValue';
-   else if((otp&&payload||otpContext.test(normalized))&&/^\d{4,8}$/u.test(String(field)))category='otp';
+   else if((otp&&payload||otpContext.test(normalized))&&(typeof field==='string'||typeof field==='number')&&otpValue.test(String(field)))category='otp';
    else if(typeof field==='string'&&/^(?:apikey|xapikey)$/iu.test(normalized))category='apiKey';
-   else if(typeof field==='string'&&/^(?:cookie|setcookie|sessionid|sessiontoken)$/iu.test(normalized))category='sessionCookie';
+   else if(typeof field==='string'&&/^(?:cookie|setcookie|sessionid|sessiontoken|csrftoken)$/iu.test(normalized))category='sessionCookie';
    if(category&&field!=null&&field!==''&&field!==mask){
     count(category);
-    return [key,mask];
+    return [cleanedKey,mask];
    }
    if(payload&&typeof field==='number'&&Number.isInteger(field)){
     const text=String(field);
-    if(clean(text)!==text)return [key,mask];
+    if(clean(text)!==text)return [cleanedKey,mask];
    }
-   return [key,visit(field,secure)];
+   return [cleanedKey,visit(field,secure)];
   }));
  }
  return {snapshot:visit(snapshot) as T,summary};

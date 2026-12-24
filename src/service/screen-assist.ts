@@ -329,7 +329,7 @@ export class ScreenAssistHost{
    try{
     if(live){
      this.store.reserveVoiceCall({id:'assist:'+randomUUID(),calls:0},s.settings);
-     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem);
+     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem,this.store.root);
     }
     if(options?.remember!==undefined)rememberWindow(this.store,input,options.remember?
      {hint:options.remember,brief:!!options.brief}:null);
@@ -708,8 +708,8 @@ export class ScreenAssistHost{
         this.store.reserveVoiceCall(budget,fresh.settings,witness);
         metrics.calls++;
        };
-       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve):
-        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve)).catch(error=>{
+       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve,undefined,this.store.root):
+        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve,undefined,this.store.root)).catch(error=>{
         // Only an unbilled expiry may fall through. A denial or
         // revocation must propagate and stop the turn.
         if(error!==expired)throw error;

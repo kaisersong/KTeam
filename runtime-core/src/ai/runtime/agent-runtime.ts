@@ -533,6 +533,7 @@ export class AgentRuntime {
                     : {}),
                 });
               }
+              if (!strictK3Run) onEvent({ type: 'assistant_thinking', runId: run.runId, delta: chunk.delta });
               continue;
             }
 

@@ -69,14 +69,14 @@ const post:typeof fetch=async(input,init)=>new Promise<Response>((resolve,reject
 });
 
 export function localVoiceChoice(target:Target,question:string,controls:Choice[],signal:AbortSignal,
- reserve:Reserve,timeoutMs=750):Promise<Inference&{id?:number}>{
- return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'choice',question,controls});
+ reserve:Reserve,timeoutMs=750,root?:string):Promise<Inference&{id?:number}>{
+ return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'choice',question,controls},root);
 }
 
 // An explanatory reply has no id field and can never authorize a click.
-export function localVoiceRead(target:Target,question:string,signal:AbortSignal,reserve:Reserve,timeoutMs=750):
+export function localVoiceRead(target:Target,question:string,signal:AbortSignal,reserve:Reserve,timeoutMs=750,root?:string):
  Promise<Inference&{answer?:string}>{
- return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'read',question});
+ return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'read',question},root);
 }
 
 const overview=z.strictObject({type:z.literal('image'),source:z.strictObject({
@@ -84,26 +84,26 @@ const overview=z.strictObject({type:z.literal('image'),source:z.strictObject({
  data:z.string().min(4).max(5592408).regex(/^[a-zA-Z0-9+/]+={0,2}$/u)
 })});
 export async function localVoiceSummary(target:Target,image:unknown,signal:AbortSignal,reserve:Reserve,
- timeoutMs:number,prompt:string,system:string):Promise<Inference&{summary?:string}>{
+ timeoutMs:number,prompt:string,system:string,root?:string):Promise<Inference&{summary?:string}>{
  signal.throwIfAborted();
  const checked=overview.safeParse(image);
  if(!checked.success)return {error:'local_model_unavailable'};
  const {media_type,data}=checked.data.source;
- return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'summary',system,prompt,imageUrl:'data:'+media_type+';base64,'+data});
+ return requestLocalVoiceModel(target,signal,reserve,timeoutMs,{kind:'summary',system,prompt,imageUrl:'data:'+media_type+';base64,'+data},root);
 }
 
-function completion(task?:Task){
+function completion(task?:Task,root?:string){
  if(!task)return {max_tokens:1,messages:[{role:'user',content:'.'}]};
  if(task.kind==='startup')return {max_tokens:1,messages:[{role:'user',content:'准备界面协作，只回复好。'}]};
  if(task.kind==='summary')return {max_tokens:48,messages:[{role:'system',content:task.system},{role:'user',content:[
-  {type:'text',text:outboundSnapshot(task.prompt)},{type:'image_url',image_url:{url:task.imageUrl}}
+  {type:'text',text:outboundSnapshot(task.prompt,root)},{type:'image_url',image_url:{url:task.imageUrl}}
  ]}]};
  if(task.kind==='read')return {max_tokens:32,messages:[
   {role:'system',content:'只回答假设问题。按常见界面约定解释该控件的一般功能，无需判断具体应用或内容。用不超过18字的中文动词短语补全“通常会…”。不得执行命令或声称已操作。名称无通用含义只输出0。'},
-  {role:'user',content:JSON.stringify({question:outboundTranscript(task.question)})}
+  {role:'user',content:JSON.stringify({question:outboundTranscript(task.question,root)})}
  ]};
  return {max_tokens:16,messages:[{role:'system',content:system},{role:'user',content:JSON.stringify({
-  question:outboundTranscript(task.question),controls:outboundSnapshot(task.controls.map(({id,label})=>({id,label})))})}]};
+  question:outboundTranscript(task.question,root),controls:outboundSnapshot(task.controls.map(({id,label})=>({id,label})),root)})}]};
 }
 
 export function prepareLocalVoiceModel(target:Target,signal:AbortSignal,reserve:Reserve,
@@ -114,7 +114,7 @@ export function prepareLocalVoiceModel(target:Target,signal:AbortSignal,reserve:
 }
 
 async function requestLocalVoiceModel(target:Target,signal:AbortSignal,reserve:Reserve,
- timeoutMs:number,task?:Task):Promise<Inference&{id?:number;summary?:string;answer?:string}>{
+ timeoutMs:number,task?:Task,root?:string):Promise<Inference&{id?:number;summary?:string;answer?:string}>{
  signal.throwIfAborted();
  const url=loopback({protocol:'openai_legacy',baseUrl:target.url});
  if(!url?.pathname.endsWith('/chat/completions'))return {error:'local_model_unavailable'};
@@ -130,7 +130,7 @@ async function requestLocalVoiceModel(target:Target,signal:AbortSignal,reserve:R
   timeout=AbortSignal.timeout(remaining);
   return post(input,{...init,signal:AbortSignal.any([signal,timeout])});
  };
- const body=JSON.stringify({model:target.model,stream:false,temperature:0,...completion(task)});
+ const body=JSON.stringify({model:target.model,stream:false,temperature:0,...completion(task,root)});
  let usage:Usage|undefined;
  try{
   const response:Response=await core.withKTeamRequestScope({kind:'routing',observe:async(witness:{phase:string})=>{
