@@ -274,6 +274,11 @@ export function createMacSystemAudioDevice(options?:{cacheTtlMs?:number;now?:()=
  };
 }
 
+export function resolveAudioDuckingEnabled(response:unknown):boolean{
+ const record=response as {settings?:{voice?:{audioDucking?:boolean}}} | null | undefined;
+ return record?.settings?.voice?.audioDucking!==false;
+}
+
 export function createPlatformSystemAudioDevice():SystemAudioDevice{
  if(process.platform==='darwin')return createMacSystemAudioDevice();
  return {

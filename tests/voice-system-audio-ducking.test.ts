@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {
  AudioDuckingController,
+ resolveAudioDuckingEnabled,
  type SystemAudioDevice
 } from '../desktop/voice-audio-ducking.js';
 import {VoiceBar} from '../desktop/voice-bar.js';
@@ -157,6 +158,34 @@ test('AudioDuckingController honors live resolveEnabled setting toggle and Voice
   await new Promise(r=>setTimeout(r,20));
   assert.equal(volume,80);
   await bar.invoke(target,{action:'stop',id:started.id});
+ }finally{
+  rmSync(dir,{recursive:true,force:true});
+ }
+});
+
+test('resolveAudioDuckingEnabled reads nested settings.voice.audioDucking from api.integrationSettings() response', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'kteam-duck-shape-'));
+ try{
+  assert.equal(resolveAudioDuckingEnabled({revision:'r1',settings:{voice:{audioDucking:false}}}),false);
+  assert.equal(resolveAudioDuckingEnabled({revision:'r2',settings:{voice:{audioDucking:true}}}),true);
+  assert.equal(resolveAudioDuckingEnabled({revision:'r3',settings:{voice:{}}}),true);
+  assert.equal(resolveAudioDuckingEnabled(undefined),true);
+
+  let currentResponse:unknown={revision:'r1',settings:{voice:{audioDucking:false}}};
+  let volume=60; const setCalls:number[]=[]; const device:SystemAudioDevice={available:true,async getVolume(){return volume;},async isMuted(){return false;},async setVolume(v:number){setCalls.push(v);volume=v;},async isHeadphonesActive(){return false;}};
+  const ducking=new AudioDuckingController(device,join(dir,'duck.json'),{
+   resolveEnabled:async()=>resolveAudioDuckingEnabled(currentResponse),
+  });
+  const disabledResult=await ducking.duck();
+  assert.equal(disabledResult.ducked,false);
+  assert.equal(disabledResult.reason,'disabled');
+  assert.equal(setCalls.length,0);
+
+  currentResponse={revision:'r2',settings:{voice:{audioDucking:true}}};
+  const enabledResult=await ducking.duck();
+  assert.equal(enabledResult.ducked,true);
+  assert.equal(setCalls.length,1);
+  await ducking.restore();
  }finally{
   rmSync(dir,{recursive:true,force:true});
  }

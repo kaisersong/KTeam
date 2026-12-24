@@ -1,5 +1,5 @@
 import {scheduleVoiceStartup} from './voice-startup.js';
-import {AudioDuckingController,createPlatformSystemAudioDevice} from './voice-audio-ducking.js';
+import {AudioDuckingController,createPlatformSystemAudioDevice,resolveAudioDuckingEnabled} from './voice-audio-ducking.js';
 import {installPointAssistPanel} from './point-assist-panel.js';
 import {ScreenAssist} from './screen-assist.js';
 import {installPointAsk} from './point-ask.js';
@@ -175,7 +175,7 @@ if(locked){
    process.execPath,
    join(app.isPackaged?join(process.resourcesPath,'app.asar.unpacked'):app.getAppPath(),'build','agent-cli.cjs'),
   ];
-  voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'),{resolveEnabled:async()=>{try{const settings=await api.integrationSettings();return settings?.voice?.audioDucking!==false;}catch{return true;}}});
+  voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'),{resolveEnabled:async()=>{try{return resolveAudioDuckingEnabled(await api.integrationSettings());}catch{return true;}}});
   void voiceAudioDucking.recoverOnStartup().catch(()=>{});
   const restoreVoiceDucking=()=>{void voiceAudioDucking?.restore().catch(()=>{});};
   powerMonitor.on('suspend',restoreVoiceDucking);
