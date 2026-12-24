@@ -23,6 +23,7 @@ import {voicePacket} from '../protocol/assist-voice.js';
 import {voiceControl,controlStepLimit,dangerousVoiceControl} from '../protocol/voice-control.js';
 import {maxCornerNames} from './voice-focus.js';
 import {compactVoiceReadPrompt,controlFailureCode,voiceProviderError,VoiceControlSession,voiceControlSystem,voiceReadSystem,silentControlTranscript} from './voice-control.js';
+import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,voiceStitchGapMs} from '../protocol/voice-utterance.js';
 import {AssistVoiceAudio,voiceRoute} from './assist-voice.js';
 
 const id=z.string().min(1).max(256),target={roomId:id,botId:id};
@@ -96,7 +97,7 @@ type Lease=Target&{assistId:string;key:string;stamp:string;continuous:boolean;li
  followFront?:true;
  realtime?:LiveVoiceSession;sampled?:boolean;observer?:VoiceObserver;liveClip?:string;visionSequence?:number;frames?:VoiceFrames;brief?:boolean;
  voice?:AssistVoiceAudio;media?:VoiceMedia;control?:VoiceControlSession;turn?:{kind:z.infer<typeof turnKind>;controller:AbortController};
- windowStart?:number;audioPending?:number;
+ windowStart?:number;audioPending?:number;fragment?:{text:string;at:number;join:boolean};
  screen?:{hard:number;idle:number};beat:number;sequence:number;busy:boolean;sent:boolean;binding:number;roomRevision:number};
 export function parseAssistAnswer(text:string,hasImage:boolean){
  try{
@@ -451,6 +452,10 @@ export class ScreenAssistHost{
    const start=input.packet.action==='start'||input.packet.action==='transcribe';
    if((!!l.control&&start)!==(input.sequence!==undefined)||input.tentative&&(!start||!l.control))throw invalid();
    const recording=l.control?.audio(input.packet,l.sequence,input.sequence,input.tentative);
+   if(start){
+    if(l.fragment&&this.now()-l.fragment.at<=voiceStitchGapMs)l.fragment={...l.fragment,join:true};
+    else l.fragment=undefined;
+   }
    // The desktop pauses video during a tentative interruption. The previous
    // clip is already sealed, but its last admitted observation can still
    // return usage. Silence must not replace that observer or abort its reply.
@@ -473,7 +478,7 @@ export class ScreenAssistHost{
      if(packet.action==='cancel'){l.realtime?.endSpeech(false);l.observer?.close();}
      else{finishing=true;l.observer?.finish();}
     }
-    const result=await l.voice.handle(input.packet,!!l.control&&!l.realtime&&!recording?.tentative);
+    let result=await l.voice.handle(input.packet,!!l.control&&!l.realtime&&!recording?.tentative);
     if(input.packet.action==='start'&&'id' in result)opened=result.id;
     this.verify(l);
     if(l.realtime&&'pcm' in input.packet&&input.packet.id===clip&&
@@ -484,8 +489,18 @@ export class ScreenAssistHost{
     if(input.packet.action==='finish'||input.packet.action==='transcribe')await this.revalidate(l);
     // A punctuation-only ASR final is silence. Return the same empty text
     // to the desktop so it can unhold the predecessor without redispatch.
+    if((input.packet.action==='finish'||input.packet.action==='transcribe')&&
+       'text' in result&&typeof result.text==='string'){
+     let spoken=prepareVoiceUtterance(result.text);
+     const pending=l.fragment;
+     l.fragment=undefined;
+     if(pending?.join&&spoken&&!isVoiceConfirmation(spoken)&&!isVoiceStop(spoken))spoken=stitchUtterances(pending.text,spoken);
+     else if(pending?.join&&!spoken)l.fragment=pending;
+     if(spoken&&isIncompleteUtterance(spoken))l.fragment={text:spoken,at:this.now(),join:false};
+     result={...result,text:spoken};
+    }
     if(l.control&&(input.packet.action==='finish'||input.packet.action==='transcribe')&&
-       'text' in result&&typeof result.text==='string'&&silentControlTranscript(result.text,!!recording?.tentative)){
+       'text' in result&&typeof result.text==='string'&&(!result.text||silentControlTranscript(result.text,!!recording?.tentative))){
      l.realtime?.endSpeech(false);
      if(!probing)l.observer?.close();
      recording?.finish({text:''});

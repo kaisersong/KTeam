@@ -305,6 +305,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
    };
    const turns=voiceBarTurns({signal,onSpeechStart:()=>mark('speechStart'),onSpeechQuiet:()=>mark('speechQuiet'),
     onSpeechEnd:(ms,kind)=>mark('speechEnd',ms,kind),streaming:destination.streaming,control:!!control,fail,
+    awaitingConfirmation:()=>!!job.progress?.approval,
     onTranscript:(part,text,final)=>{
      if(signal.aborted)return;
      const segment=id+':'+part;
