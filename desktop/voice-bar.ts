@@ -7,6 +7,7 @@ import {VoiceObservationPolicy} from './voice-observation-policy.js';
 import {AdaptiveVideoCadence,VideoEncodingCache} from './assist-stream.js';
 import {VoiceMedia} from '../src/service/voice-media.js';
 import {VoiceTiming} from './voice-timing.js';
+import {PartialTranscriptPrewarm} from './voice-partial-prewarm.js';
 import {VoiceTiles} from './voice-tiles.js';
 import type {VoicePerformance} from './voice-performance.js';
 import type {Progress} from './voice-computer.js';
@@ -43,7 +44,7 @@ type Context=AssistText&{question:string};
 type Hold={release:()=>void;started:boolean};
 type Session=Target&{
  quickNavigation?:boolean;sampled?:true;video?:{busy:boolean;opened?:()=>void;partial?:(text:string)=>void;stop?:()=>void};
- localNavigation?:boolean;media?:VoiceMedia;timing?:VoiceTiming;endTurn?:(failed:boolean,interrupted:boolean)=>void;
+ localNavigation?:boolean;media?:VoiceMedia;timing?:VoiceTiming;prewarm?:PartialTranscriptPrewarm;endTurn?:(failed:boolean,interrupted:boolean)=>void;
  followFront?:true;front?:{identity:string;label:string};
  speech?:{ended:boolean;probing?:boolean;binding?:Promise<void>;bound?:boolean};
  assistId:string;key:string;stamp:string;ready:boolean;streaming:boolean;beat:number;
@@ -84,7 +85,7 @@ export class VoiceBar{
   this.inspection++;this.candidate?.computer?.close();this.candidate=undefined;
   const s=this.current;
   this.current=undefined;clearInterval(this.timer);
-  if(s){s.video?.stop?.();s.video=undefined;s.endTurn?.(true,true);s.timing?.close();s.media?.close();s.turn=undefined;s.previous=undefined;s.computer?.close();s.instruction=undefined;s.stream=undefined;s.segments.clear();}
+  if(s){s.prewarm?.invalidate('stopped');s.video?.stop?.();s.video=undefined;s.endTurn?.(true,true);s.timing?.close();s.media?.close();s.turn=undefined;s.previous=undefined;s.computer?.close();s.instruction=undefined;s.stream=undefined;s.segments.clear();}
   return s;
  }
  private async stop(){
@@ -153,6 +154,13 @@ export class VoiceBar{
     s.localNavigation=started.localNavigation===true;
     if(s.followFront&&s.localNavigation)s.computer.prepareApplications?.();
     s.timing=new VoiceTiming(this.now,this.events?.performance);
+    s.prewarm=new PartialTranscriptPrewarm((intent,signal)=>{
+     if(signal.aborted||this.current!==s||s.turn||s.interrupting||!s.computer)return;
+     const snapshotId=String(s.sequence)+':'+(s.front?.identity??'fixed');
+     if(intent.kind==='switch_app'){s.computer.prepareApplications?.();return {snapshotId};}
+     if(!s.followFront||s.speech?.bound){s.computer.prefetch(undefined);return {snapshotId};}
+     return;
+    },{now:this.now,onInvalidate:reason=>{if(reason!=='consumed')s.computer?.discardWarm();}});
     if(started.media==='rtc-v1'){
      const media=s.media=new VoiceMedia();
      if(started.realtime===true&&options.realtime)s.video={busy:false};
@@ -366,7 +374,7 @@ export class VoiceBar{
   };
   if(!s.streaming&&(packet.action==='cancel'||packet.action==='transcribe')&&
    !s.segments.has(packet.id)&&s.segments.size>=voiceSegmentLimit)throw fail('voice_stream_closed');
-  if(packet.action==='cancel'){
+  if(packet.action==='cancel'){s.prewarm?.invalidate('stopped');
    if(!s.streaming)s.segments.add(packet.id);
    if(!s.speech||s.speech.ended||stream?.id===packet.id&&stream.speech===s.speech)s.computer?.discardWarm();
    if(s.instruction?.clip===packet.id){s.instruction=undefined;await send();}
@@ -422,8 +430,10 @@ export class VoiceBar{
    }
    const result=await send();
    const reply=transcript(result,stream);
-   if(packet.action==='audio'&&speech&&s.speech===speech&&!speech.ended&&!stream.hold&&typeof reply.text==='string')
+   if(packet.action==='audio'&&speech&&s.speech===speech&&!speech.ended&&!stream.hold&&typeof reply.text==='string'){
     s.video?.partial?.(reply.text);
+    if(s.computer&&!s.turn&&!s.interrupting)s.prewarm?.onPartial(reply.text);
+   }
    stream.next++;
    return reply;
   }finally{
@@ -456,6 +466,7 @@ export class VoiceBar{
   if(s.computer&&(instruction?.question!==question||instruction.sequence!==sequence))throw fail('assist_stale');
   s.instruction=undefined;
   s.sequence=sequence;
+  s.prewarm?.claim(question,String(s.sequence-1)+':'+(s.front?.identity??'fixed'));
   const turn:Session['turn']={question};
   s.turn=turn;
   const guard=()=>{
@@ -597,7 +608,7 @@ export class VoiceBar{
   if(s.failedControl===sequence&&s.sequence===sequence&&!s.turn)return ok;
   if(s.interrupting||sequence!==(s.turn?s.sequence:s.sequence+1))throw fail('assist_stale');
   if(s.instruction?.sequence===sequence)s.instruction=undefined;
-  s.video?.stop?.();s.speech=undefined;
+  s.prewarm?.invalidate('stopped');s.video?.stop?.();s.speech=undefined;
   s.endTurn?.(true,true);s.computer?.interrupt();s.turn=undefined;s.sequence=sequence;s.interrupting=true;
   try{
    await this.remote(s,'interrupt',{kind:s.computer?'controlStep':'voiceDraft',sequence});
@@ -628,6 +639,7 @@ export class VoiceBar{
   this.check(s);
   switch(input.action){
    case 'speechCancel':
+    s.prewarm?.invalidate('stopped');
     s.speech=undefined;
     s.video?.stop?.();
     if(s.followFront&&!s.turn)s.computer?.releaseFront();
@@ -637,6 +649,7 @@ export class VoiceBar{
    case 'speechQuiet':
     if(!s.computer)throw fail('assist_invalid');
     if(input.action==='speechStart'){
+     s.prewarm?.invalidate('stopped');
      s.speech={ended:false};
      s.computer.clearGuide();
      s.timing?.start(s.media);
