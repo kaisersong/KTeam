@@ -2,6 +2,8 @@ import {VoicePerformance} from './voice-performance.js';
 import {app,BrowserWindow,clipboard,ipcMain,Menu,screen} from 'electron';
 import {join} from 'node:path';
 import {VoiceBar} from './voice-bar.js';
+import type {AudioDuckingController} from './voice-audio-ducking.js';
+import type {SystemAudioReferenceChannel} from './voice-system-audio.js';
 import {voicePanelInput} from './voice-takeover.js';
 import {VoiceWindowPreferences} from './voice-window-preferences.js';
 import {ScreenAssist} from './screen-assist.js';
@@ -17,6 +19,8 @@ type Dependencies={
  api:()=>Pick<ReturnType<typeof createDesktopAPI>,'openComputerPermissionSettings'|'integrationSettings'|'bots'|'teams'>;
  screenInChat:(roomId:string)=>void;
  settings:(page:AssistSettingsPage)=>void;
+ audioDucking?:AudioDuckingController;
+ systemAudio?:SystemAudioReferenceChannel;
 };
 
 export function installPointAssistPanel(options:Dependencies){
@@ -38,7 +42,9 @@ export function installPointAssistPanel(options:Dependencies){
     }
     window.webContents.send('kteam:voice-progress',{id,progress});
    },
-   performance:new VoicePerformance(options.root)
+   performance:new VoicePerformance(options.root),
+   audioDucking:options.audioDucking,
+   systemAudio:options.systemAudio
   });
  };
  let mainVisible=false;

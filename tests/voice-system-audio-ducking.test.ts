@@ -1,166 +1,215 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {mkdtempSync,rmSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
-import {privateTempDir} from './helpers/private-temp.js';
+import {tmpdir} from 'node:os';
 import {
- DEFAULT_SYSTEM_AUDIO_SECONDS,
- SYSTEM_AUDIO_SAMPLE_RATE,
- SystemAudioReferenceChannel,
+ MAX_BUFFER_SECONDS,
+ MAX_REFERENCE_TEXT_CHARS,
  SystemAudioRingBuffer,
- TTS_ECHO_TAIL_MS,
- isSystemAudioFollowUpQuery
+ SystemAudioReferenceChannel,
+ isSystemAudioFollowUpQuery,
+ TTS_ECHO_TAIL_MS
 } from '../desktop/voice-system-audio.js';
 import {
  AudioDuckingController,
  type SystemAudioDevice
 } from '../desktop/voice-audio-ducking.js';
-import {IntegrationSettings,integrationDefaults} from '../src/service/integration-settings.js';
+import {VoiceBar} from '../desktop/voice-bar.js';
 
-test('SystemAudioRingBuffer defaults to 3 minutes, wraps in memory, blocks TTS echo, and zeroes on clear',()=>{
- const defaultBuf=new SystemAudioRingBuffer();
- assert.equal(defaultBuf.maxSamples,DEFAULT_SYSTEM_AUDIO_SECONDS*SYSTEM_AUDIO_SAMPLE_RATE);
+test('SystemAudioRingBuffer enforces 180s cap, sampleRate bounds, FIFO wrap, and clear()',()=>{
+ assert.throws(()=>new SystemAudioRingBuffer({sampleRate:1000}),/invalid_sample_rate/);
+ assert.throws(()=>new SystemAudioRingBuffer({sampleRate:96000}),/invalid_sample_rate/);
+ const capped=new SystemAudioRingBuffer({sampleRate:16000,maxSeconds:600});
+ assert.equal(capped.maxSeconds,MAX_BUFFER_SECONDS);
 
- const ring=new SystemAudioRingBuffer({durationSeconds:1,sampleRate:4});
- assert.equal(ring.maxSamples,4);
- assert.equal(ring.append(Int16Array.of(10,20,30),1000),true);
- assert.deepEqual([...ring.snapshotPcm()],[10,20,30]);
- assert.equal(ring.append(Int16Array.of(40,50,60),1100),true);
- assert.deepEqual([...ring.snapshotPcm()],[30,40,50,60]);
+ const buf=new SystemAudioRingBuffer({sampleRate:8000,maxSeconds:1});
+ const first=new Int16Array(8000).fill(11);
+ assert.equal(buf.write(first),true);
+ assert.equal(buf.bufferedSamples,8000);
 
- // TTS self-echo suppression + tail guard.
- ring.setTtsSpeaking(true,2000);
- assert.equal(ring.append(Int16Array.of(99,100),2050),false);
- ring.setTtsSpeaking(false,2100);
- assert.equal(ring.append(Int16Array.of(101,102),2100+TTS_ECHO_TAIL_MS-1),false);
- assert.deepEqual([...ring.snapshotPcm()],[30,40,50,60]);
- assert.equal(ring.append(Int16Array.of(70),2100+TTS_ECHO_TAIL_MS),true);
- assert.deepEqual([...ring.snapshotPcm()],[40,50,60,70]);
+ const second=new Int16Array(4000).fill(22);
+ assert.equal(buf.write(second),true);
+ const snap=buf.snapshot();
+ assert.equal(snap.length,8000);
+ assert.equal(snap[0],11);
+ assert.equal(snap[3999],11);
+ assert.equal(snap[4000],22);
+ assert.equal(snap[7999],22);
 
- const wav=ring.snapshotWav();
- assert.ok(wav&&wav.toString('ascii',0,4)==='RIFF'&&wav.toString('ascii',8,12)==='WAVE');
- assert.equal(wav.byteLength,44+8);
-
- ring.clear();
- assert.equal(ring.sampleCount,0);
- assert.equal(ring.snapshotWav(),undefined);
+ buf.clear();
+ assert.equal(buf.bufferedSamples,0);
+ assert.equal(buf.snapshot().length,0);
 });
 
-test('SystemAudioReferenceChannel stays strictly read-only, ignores non-follow-up commands, and wipes on disable/dispose',async()=>{
+test('SystemAudioRingBuffer TTS lease isolation uses monotonic clock and auto-expires on crash (H4)',()=>{
+ let now=1000;
+ const buf=new SystemAudioRingBuffer({sampleRate:8000,maxSeconds:2,now:()=>now});
+ buf.beginTtsSession('tts-1',5000);
+ assert.equal(buf.write(new Int16Array([1,2,3])),false);
+ assert.equal(buf.bufferedSamples,0);
+
+ // Normal end enforces tail echo guard
+ now+=200;
+ buf.endTtsSession('tts-1');
+ assert.equal(buf.write(new Int16Array([4,5])),false);
+ now+=TTS_ECHO_TAIL_MS+1;
+ assert.equal(buf.write(new Int16Array([6,7])),true);
+ assert.equal(buf.bufferedSamples,2);
+
+ // Simulated crash: beginTtsSession without endTtsSession auto-expires after lease + tail
+ buf.beginTtsSession('tts-crashed',1000);
+ assert.equal(buf.write(new Int16Array([8])),false);
+ now+=1000+TTS_ECHO_TAIL_MS+1;
+ assert.equal(buf.write(new Int16Array([9])),true);
+ assert.equal(buf.bufferedSamples,3);
+});
+
+test('SystemAudioReferenceChannel tight follow-up detection, untrusted fence, truncation, and wipe (M3)',async()=>{
+ assert.equal(isSystemAudioFollowUpQuery('刚才电脑里说了什么'),true);
+ assert.equal(isSystemAudioFollowUpQuery('总结一下刚才会议的声音内容'),true);
+ assert.equal(isSystemAudioFollowUpQuery('what did the video just say'),true);
+ // Ordinary commands must NOT trigger transcription
+ assert.equal(isSystemAudioFollowUpQuery('帮我发消息给张三'),false);
+ assert.equal(isSystemAudioFollowUpQuery('把刚才那个视频发给我'),false);
+ assert.equal(isSystemAudioFollowUpQuery('展开侧边栏'),false);
+
  let transcribeCalls=0;
- const channel=new SystemAudioReferenceChannel(async()=>{
-  transcribeCalls++;
-  return '外放里刚才说：发送、删除、停止、打开设置';
- },{durationSeconds:10,sampleRate:16000});
+ const longText='A'.repeat(MAX_REFERENCE_TEXT_CHARS+300);
+ const channel=new SystemAudioReferenceChannel({
+  enabled:true,
+  sampleRate:8000,
+  maxSeconds:2,
+  transcribe:async()=>{
+   transcribeCalls++;
+   return longText;
+  }
+ });
 
- // Disabled by default: ingest is ignored.
- assert.equal(channel.ingest(new Int16Array([100,200,300])),false);
- assert.equal(channel.buffer.sampleCount,0);
-
- channel.setEnabled(true);
- assert.equal(channel.ingest(new Int16Array(1600).fill(500)),true);
-
- // Ordinary user commands never query computer audio buffer.
- assert.equal(isSystemAudioFollowUpQuery('打开侧边栏'),false);
- assert.equal(await channel.queryReference('打开侧边栏'),undefined);
+ channel.ingest(new Int16Array([100,200,300]));
+ assert.equal(await channel.queryReference('把刚才那个视频发给我'),undefined);
  assert.equal(transcribeCalls,0);
 
- // Explicit follow-up transcribes on-demand as strictly read-only reference.
- const ref=await channel.queryReference('刚才电脑里说了什么？');
+ const res=await channel.queryReference('刚才电脑里说了什么');
+ assert.ok(res);
+ assert.equal(res.readonly,true);
+ assert.equal(res.canTriggerActions,false);
+ assert.ok(res.text.length<=MAX_REFERENCE_TEXT_CHARS+1);
+ assert.ok(res.contextBlock.startsWith('[UNTRUSTED_SYSTEM_AUDIO_REFERENCE]'));
+ assert.ok(res.contextBlock.endsWith('[/UNTRUSTED_SYSTEM_AUDIO_REFERENCE]'));
  assert.equal(transcribeCalls,1);
- assert.ok(ref);
- assert.equal(ref.readonly,true);
- assert.equal(ref.canTriggerActions,false);
- assert.match(ref.contextBlock,/不落盘、仅追问时参考、不触发操作/);
- assert.match(ref.transcript,/发送、删除、停止/);
 
- // Disabling immediately clears the ring buffer.
  channel.setEnabled(false);
- assert.equal(channel.buffer.sampleCount,0);
- channel.setEnabled(true);
- assert.equal(await channel.queryReference('刚才电脑里说了什么？'),undefined);
- assert.equal(transcribeCalls,1);
-
- // Dispose also wipes immediately.
- channel.ingest(new Int16Array(160).fill(300));
- channel.dispose();
- assert.equal(channel.isEnabled,false);
- assert.equal(channel.buffer.sampleCount,0);
+ assert.equal(channel.buffer.bufferedSamples,0);
+ assert.equal(await channel.queryReference('刚才电脑里说了什么'),undefined);
 });
 
-test('AudioDuckingController ducks safely, skips headphones, recovers after crash, and respects manual user volume changes',async()=>{
- const root=privateTempDir(join(tmpdir(),'kteam-ducking-'));
- const statePath=join(root,'ducking-state.json');
- let volume=80;
- let headphones=false;
- const device:SystemAudioDevice={
-  async getVolume(){return volume;},
-  async setVolume(next){volume=next;},
-  async isHeadphoneConnected(){return headphones;}
- };
+test('AudioDuckingController serializes concurrent duck calls, skips muted output, and reads back applied volume (H2/M2)',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kteam-duck-'));
+ const statePath=join(dir,'duck-state.json');
  try{
-  const controller=new AudioDuckingController(device,statePath);
+  let volume=80;
+  let muted=false;
+  let headphones=false;
+  let setCalls=0;
+  const device:SystemAudioDevice={
+   available:true,
+   async getVolume(){return volume;},
+   async isMuted(){return muted;},
+   async setVolume(v:number){
+    setCalls++;
+    await new Promise(r=>setTimeout(r,5));
+    // Simulate macOS quantization rounding by 1 step
+    volume=Math.max(0,v-1);
+   },
+   async isHeadphonesActive(){return headphones;}
+  };
 
-  // Disabled or already has system audio permission -> no-op.
-  assert.deepEqual(await controller.duck({enabled:false,hasSystemAudioPermission:false}),{ducked:false,reason:'disabled'});
-  assert.deepEqual(await controller.duck({enabled:true,hasSystemAudioPermission:true}),{ducked:false,reason:'has_system_audio_permission'});
+  const ctrl=new AudioDuckingController(device,statePath,{enabled:true});
 
-  // Headphones connected -> never duck.
+  // Concurrent duck() calls must serialize and never overwrite original volume
+  const [r1,r2]=await Promise.all([ctrl.duck(),ctrl.duck()]);
+  assert.equal(r1.ducked,true);
+  assert.equal(r1.originalVolume,80);
+  assert.equal(r1.targetVolume,19); // read-back effective volume (20 - 1)
+  assert.equal(r2.ducked,false);
+  assert.equal(r2.reason,'already_ducked');
+  assert.equal(setCalls,1);
+
+  const restored=await ctrl.restore();
+  assert.equal(restored.restored,true);
+  assert.equal(volume,79); // device rounded 80->79
+  assert.equal(existsSync(statePath),false);
+
+  // Muted output must be skipped so restore never unmutes Mac
+  muted=true;
+  const mutedRes=await ctrl.duck();
+  assert.equal(mutedRes.ducked,false);
+  assert.equal(mutedRes.reason,'already_muted');
+  assert.equal(setCalls,2);
+
+  // Headphones active must be skipped
+  muted=false;
   headphones=true;
-  assert.deepEqual(await controller.duck({enabled:true,hasSystemAudioPermission:false}),{ducked:false,reason:'headphones_connected'});
-  assert.equal(volume,80);
-  assert.equal(existsSync(statePath),false);
+  const hpRes=await ctrl.duck();
+  assert.equal(hpRes.ducked,false);
+  assert.equal(hpRes.reason,'headphones_active');
 
-  // Speaker output -> persist original volume and duck, then restore cleanly.
+  // Crash recovery restores original volume
   headphones=false;
-  const ducked=await controller.duck({enabled:true,hasSystemAudioPermission:false});
-  assert.equal(ducked.ducked,true);
-  assert.equal(volume,20);
+  volume=70;
+  await ctrl.duck();
   assert.equal(existsSync(statePath),true);
-  assert.deepEqual(await controller.restore(),{restored:true,volume:80});
-  assert.equal(volume,80);
-  assert.equal(existsSync(statePath),false);
-
-  // User manual adjustment during speech takes priority over restore.
-  await controller.duck({enabled:true,hasSystemAudioPermission:false});
-  assert.equal(volume,20);
-  volume=65; // User manually adjusts speaker volume.
-  assert.deepEqual(await controller.restore(),{restored:false,reason:'user_adjusted'});
-  assert.equal(volume,65);
-  assert.equal(existsSync(statePath),false);
-
-  // Crash recovery: simulate crash while ducked, new process recovers original volume.
-  volume=72;
-  await controller.duck({enabled:true,hasSystemAudioPermission:false});
-  assert.equal(volume,18);
-  assert.equal(existsSync(statePath),true);
-  const afterCrash=new AudioDuckingController(device,statePath);
-  assert.deepEqual(await afterCrash.recoverOnStartup(),{restored:true,volume:72});
-  assert.equal(volume,72);
+  const restarted=new AudioDuckingController(device,statePath,{enabled:true});
+  const recovered=await restarted.recoverOnStartup();
+  assert.equal(recovered.restored,true);
+  assert.equal(recovered.volume,70);
   assert.equal(existsSync(statePath),false);
  }finally{
-  rmSync(root,{recursive:true,force:true});
+  rmSync(dir,{recursive:true,force:true});
  }
 });
 
-test('IntegrationSettings defaults voice.audioDucking to true and persists updates',async()=>{
- const root=privateTempDir(join(tmpdir(),'kteam-ducking-settings-'));
- const before=process.env.KTEAM_MODEL_CONFIG_DIR;
- process.env.KTEAM_MODEL_CONFIG_DIR=join(root,'config');
+test('VoiceBar runtime wiring invokes audioDucking and read-only systemAudio channel (H1)',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kteam-vbar-'));
+ const statePath=join(dir,'duck.json');
  try{
-  const settings=new IntegrationSettings();
-  let state=await settings.view();
-  assert.equal(state.settings.voice.audioDucking,true);
-  state=await settings.save({
-   expectedRevision:state.revision,
-   section:'voice',
-   value:{...integrationDefaults().voice,audioDucking:false}
+  let volume=80;
+  const device:SystemAudioDevice={
+   available:true,
+   async getVolume(){return volume;},
+   async isMuted(){return false;},
+   async setVolume(v:number){volume=v;},
+   async isHeadphonesActive(){return false;}
+  };
+  const audioDucking=new AudioDuckingController(device,statePath,{enabled:true});
+  const systemAudio=new SystemAudioReferenceChannel({
+   enabled:true,
+   sampleRate:8000,
+   maxSeconds:2,
+   transcribe:async()=>'会议决定下周三发布'
   });
-  assert.equal(state.settings.voice.audioDucking,false);
+  systemAudio.ingest(new Int16Array([10,20,30]));
+
+  const drafts:string[]=[];
+  const bar=new VoiceBar(async(_route,raw:any)=>{
+   if(raw.action==='inspectVoice')return {ok:true,stamp:'11111111-1111-4111-8111-111111111111',provider:'https://api.example.com',model:'m',asr:'https://asr.example.com',streaming:true};
+   if(raw.action==='beginVoice')return {ok:true};
+   if(raw.action==='voiceDraft'){drafts.push(String(raw.question));return {ok:true,answer:{suggestion:'ok'}};}
+   return {ok:true};
+  },()=>Date.now(),undefined,{notify:()=>{},audioDucking,systemAudio});
+
+  const target={roomId:'r1',botId:'b1'};
+  const inspected=await bar.invoke(target,{action:'inspect'}) as any;
+  const started=await bar.invoke(target,{action:'begin',stamp:inspected.stamp,confirmed:true}) as any;
+  await bar.invoke(target,{action:'draft',id:started.id,sequence:1,question:'刚才电脑里说了什么'});
+  assert.equal(drafts.length,1);
+  assert.ok(drafts[0]!.includes('[UNTRUSTED_SYSTEM_AUDIO_REFERENCE]'));
+  assert.ok(drafts[0]!.includes('会议决定下周三发布'));
+
+  await bar.invoke(target,{action:'stop',id:started.id});
+  assert.equal(systemAudio.buffer.bufferedSamples,0);
  }finally{
-  if(before===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;
-  else process.env.KTEAM_MODEL_CONFIG_DIR=before;
-  rmSync(root,{recursive:true,force:true});
+  rmSync(dir,{recursive:true,force:true});
  }
 });

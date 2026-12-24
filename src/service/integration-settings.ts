@@ -153,7 +153,7 @@ export class IntegrationSettings{
    }
    if(section==='voice'){
     fields(v,['voice','rate','asrEnabled','audioDucking','baseUrl','model','language','apiKey','profiles','defaultProfileId']);
-    config.voice={...config.voice,voice:str(v.voice,120),rate:number(v.rate,80,400),asrEnabled:bool(v.asrEnabled),...(v.audioDucking!==undefined?{audioDucking:bool(v.audioDucking)}:{audioDucking:true}),baseUrl:v.baseUrl?url(v.baseUrl):'',model:str(v.model,160),language:str(v.language,16),...(v.apiKey!==undefined?{apiKey:str(v.apiKey,16384)}:{})};
+    config.voice={...config.voice,voice:str(v.voice,120),rate:number(v.rate,80,400),asrEnabled:bool(v.asrEnabled),...(v.audioDucking!==undefined?{audioDucking:bool(v.audioDucking)}:{audioDucking:config.voice?.audioDucking??true}),baseUrl:v.baseUrl?url(v.baseUrl):'',model:str(v.model,160),language:str(v.language,16),...(v.apiKey!==undefined?{apiKey:str(v.apiKey,16384)}:{})};
     if(v.profiles!==undefined){const profiles=record(v.profiles);if(Object.keys(profiles).length>16)fail();const next:Record<string,any>={};for(const [id,raw]of Object.entries(profiles)){if(!/^[\w.-]{1,80}$/.test(id)||['__proto__','constructor','prototype'].includes(id))fail();const row=record(raw);fields(row,['name','provider','baseUrl','model','apiKey','appKey','accessKey','authMode','resourceId']);
      const prior=config.voice.profiles?.[id],provider=row.provider??'whisper';if(!['whisper','qwen','volcengine'].includes(String(provider))||prior&&(prior.provider??'whisper')!==provider)fail();
      const profile:any={name:required(row.name,80),provider,baseUrl:url(row.baseUrl,provider==='volcengine'),model:required(row.model,160)};

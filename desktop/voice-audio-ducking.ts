@@ -1,80 +1,114 @@
 import {execFile} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 
 const execFileAsync=promisify(execFile);
 
+export const DEFAULT_DUCK_RATIO=0.25;
+export const MIN_DUCK_VOLUME=5;
+export const DEFAULT_TOLERANCE=2;
+export const HEADPHONE_CACHE_TTL_MS=10000;
+const OSASCRIPT_TIMEOUT_MS=1500;
+const PROFILER_TIMEOUT_MS=2500;
+
 export type SystemAudioDevice={
- getVolume:()=>Promise<number>;
- setVolume:(volume:number)=>Promise<void>;
- isHeadphoneConnected:()=>Promise<boolean>;
+ available?:boolean;
+ getVolume():Promise<number>;
+ isMuted?():Promise<boolean>;
+ setVolume(volume:number):Promise<void>;
+ isHeadphonesActive():Promise<boolean>;
 };
 
-export type PersistedDuckingState={
+export type PersistedDuckState={
  originalVolume:number;
  targetVolume:number;
  duckedAt:number;
- pid:number;
 };
 
-export type DuckResult=
- |{ducked:true;originalVolume:number;targetVolume:number}
- |{ducked:false;reason:'disabled'|'has_system_audio_permission'|'headphones_connected'|'already_ducked'|'already_quiet'|'device_error'};
+export type DuckResult={
+ ducked:boolean;
+ reason:'ducked'|'disabled'|'already_ducked'|'already_muted'|'headphones_active'|'volume_already_low'|'unsupported_platform'|'device_error';
+ originalVolume?:number;
+ targetVolume?:number;
+};
 
-export type RestoreResult=
- |{restored:true;volume:number}
- |{restored:false;reason:'not_ducked'|'user_adjusted'|'device_error'};
+export type RestoreResult={
+ restored:boolean;
+ reason:'restored'|'not_ducked'|'user_modified'|'device_error';
+ volume?:number;
+};
 
-const DEFAULT_DUCK_RATIO=0.25;
-const DEFAULT_MIN_VOLUME=12;
-const DEFAULT_TOLERANCE=2;
-
-function clampVolume(value:number){
- return Math.max(0,Math.min(100,Math.round(value)));
+function clampVolume(v:number):number{
+ if(!Number.isFinite(v))return 0;
+ return Math.max(0,Math.min(100,Math.round(v)));
 }
 
 /**
- * Crash-safe speaker volume ducking controller for environments without system-audio permission.
- * - Persists original volume before lowering so a crash never leaves speaker stuck low.
- * - Skips ducking when headphones/headsets are connected.
- * - Respects manual user volume changes during speech and never overwrites them.
+ * Permission-free macOS speaker volume ducking controller with crash-safe persistence
+ * and serialized operations (mutex) to prevent concurrent duck/restore races.
  */
 export class AudioDuckingController{
- private active?:PersistedDuckingState;
- private readonly ratio:number;
+ private enabled:boolean;
+ private readonly duckRatio:number;
  private readonly minVolume:number;
  private readonly tolerance:number;
+ private active?:PersistedDuckState;
+ private queue:Promise<unknown>=Promise.resolve();
 
  constructor(
   private readonly device:SystemAudioDevice,
   private readonly statePath:string,
-  options?:{ratio?:number;minVolume?:number;tolerance?:number}
+  options?:{enabled?:boolean;duckRatio?:number;minVolume?:number;tolerance?:number}
  ){
-  this.ratio=options?.ratio??DEFAULT_DUCK_RATIO;
-  this.minVolume=options?.minVolume??DEFAULT_MIN_VOLUME;
+  this.enabled=options?.enabled??true;
+  this.duckRatio=options?.duckRatio??DEFAULT_DUCK_RATIO;
+  this.minVolume=options?.minVolume??MIN_DUCK_VOLUME;
   this.tolerance=options?.tolerance??DEFAULT_TOLERANCE;
  }
 
- private readPersisted():PersistedDuckingState|undefined{
+ private enqueue<T>(task:()=>Promise<T>):Promise<T>{
+  const run=this.queue.then(task,task);
+  this.queue=run.then(()=>{},()=>{});
+  return run;
+ }
+
+ get isEnabled():boolean{
+  return this.enabled;
+ }
+
+ setEnabled(enabled:boolean){
+  this.enabled=enabled;
+ }
+
+ get isDucked():boolean{
+  return this.active!==undefined;
+ }
+
+ private readPersisted():PersistedDuckState|undefined{
   try{
-   const raw=JSON.parse(readFileSync(this.statePath,'utf8'));
-   if(typeof raw?.originalVolume==='number'&&typeof raw?.targetVolume==='number'&&
-      Number.isFinite(raw.originalVolume)&&Number.isFinite(raw.targetVolume)){
+   const raw=readFileSync(this.statePath,'utf8');
+   const parsed=JSON.parse(raw) as Partial<PersistedDuckState>;
+   if(
+    typeof parsed.originalVolume==='number'&&
+    typeof parsed.targetVolume==='number'&&
+    Number.isFinite(parsed.originalVolume)&&
+    Number.isFinite(parsed.targetVolume)
+   ){
     return {
-     originalVolume:clampVolume(raw.originalVolume),
-     targetVolume:clampVolume(raw.targetVolume),
-     duckedAt:typeof raw.duckedAt==='number'?raw.duckedAt:0,
-     pid:typeof raw.pid==='number'?raw.pid:0
+     originalVolume:clampVolume(parsed.originalVolume),
+     targetVolume:clampVolume(parsed.targetVolume),
+     duckedAt:typeof parsed.duckedAt==='number'?parsed.duckedAt:Date.now()
     };
    }
   }catch{}
   return undefined;
  }
 
- private writePersisted(state:PersistedDuckingState){
-  mkdirSync(dirname(this.statePath),{recursive:true,mode:0o700});
-  const tmp=`${this.statePath}.${process.pid}.tmp`;
+ private writePersisted(state:PersistedDuckState){
+  mkdirSync(dirname(this.statePath),{recursive:true});
+  const tmp=`${this.statePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   writeFileSync(tmp,JSON.stringify(state),{mode:0o600});
   renameSync(tmp,this.statePath);
  }
@@ -83,105 +117,152 @@ export class AudioDuckingController{
   try{rmSync(this.statePath,{force:true});}catch{}
  }
 
- /** Recover volume if a previous process crashed while speakers were ducked. */
- async recoverOnStartup():Promise<RestoreResult>{
-  const saved=this.readPersisted();
-  if(!saved)return {restored:false,reason:'not_ducked'};
-  try{
-   const current=clampVolume(await this.device.getVolume());
-   if(Math.abs(current-saved.targetVolume)>this.tolerance){
+ /** Restore volume if a previous process crashed while ducked. */
+ recoverOnStartup():Promise<RestoreResult>{
+  return this.enqueue(async()=>{
+   if(this.device.available===false){
     this.clearPersisted();
-    return {restored:false,reason:'user_adjusted'};
+    return {restored:false,reason:'not_ducked'};
    }
-   await this.device.setVolume(saved.originalVolume);
-   this.clearPersisted();
-   return {restored:true,volume:saved.originalVolume};
-  }catch{
-   return {restored:false,reason:'device_error'};
-  }
+   const persisted=this.readPersisted();
+   if(!persisted)return {restored:false,reason:'not_ducked'};
+   try{
+    const current=clampVolume(await this.device.getVolume());
+    const muted=this.device.isMuted?await this.device.isMuted():false;
+    this.clearPersisted();
+    this.active=undefined;
+    if(muted||Math.abs(current-persisted.targetVolume)>this.tolerance){
+     return {restored:false,reason:'user_modified',volume:current};
+    }
+    await this.device.setVolume(persisted.originalVolume);
+    return {restored:true,reason:'restored',volume:persisted.originalVolume};
+   }catch{
+    return {restored:false,reason:'device_error'};
+   }
+  });
  }
 
- async duck(options:{enabled:boolean;hasSystemAudioPermission:boolean}):Promise<DuckResult>{
-  if(!options.enabled)return {ducked:false,reason:'disabled'};
-  if(options.hasSystemAudioPermission)return {ducked:false,reason:'has_system_audio_permission'};
-  if(this.active)return {ducked:false,reason:'already_ducked'};
-  try{
-   if(await this.device.isHeadphoneConnected()){
-    return {ducked:false,reason:'headphones_connected'};
-   }
-   const originalVolume=clampVolume(await this.device.getVolume());
-   if(originalVolume<=this.minVolume){
-    return {ducked:false,reason:'already_quiet'};
-   }
-   const targetVolume=clampVolume(Math.min(originalVolume-1,Math.max(5,originalVolume*this.ratio)));
-   const state:PersistedDuckingState={
-    originalVolume,
-    targetVolume,
-    duckedAt:Date.now(),
-    pid:process.pid
-   };
-   // Persist original volume BEFORE changing system volume so crash recovery always has it.
-   this.writePersisted(state);
+ /** Temporarily lower speaker volume while the user is speaking. */
+ duck():Promise<DuckResult>{
+  return this.enqueue(async()=>{
+   if(!this.enabled)return {ducked:false,reason:'disabled'};
+   if(this.device.available===false)return {ducked:false,reason:'unsupported_platform'};
+   if(this.active||this.readPersisted())return {ducked:false,reason:'already_ducked'};
    try{
-    await this.device.setVolume(targetVolume);
+    if(this.device.isMuted&&(await this.device.isMuted())){
+     return {ducked:false,reason:'already_muted'};
+    }
+    if(await this.device.isHeadphonesActive()){
+     return {ducked:false,reason:'headphones_active'};
+    }
+    const originalVolume=clampVolume(await this.device.getVolume());
+    const requestedTarget=clampVolume(Math.max(this.minVolume,Math.round(originalVolume*this.duckRatio)));
+    if(originalVolume<=this.minVolume||requestedTarget>=originalVolume){
+     return {ducked:false,reason:'volume_already_low',originalVolume};
+    }
+    const pendingState:PersistedDuckState={originalVolume,targetVolume:requestedTarget,duckedAt:Date.now()};
+    this.writePersisted(pendingState);
+    await this.device.setVolume(requestedTarget);
+    let effectiveTarget=requestedTarget;
+    try{
+     effectiveTarget=clampVolume(await this.device.getVolume());
+    }catch{}
+    const settledState:PersistedDuckState={originalVolume,targetVolume:effectiveTarget,duckedAt:pendingState.duckedAt};
+    this.writePersisted(settledState);
+    this.active=settledState;
+    return {ducked:true,reason:'ducked',originalVolume,targetVolume:effectiveTarget};
    }catch{
     this.clearPersisted();
+    this.active=undefined;
     return {ducked:false,reason:'device_error'};
    }
-   this.active=state;
-   return {ducked:true,originalVolume,targetVolume};
-  }catch{
-   return {ducked:false,reason:'device_error'};
-  }
+  });
  }
 
- async restore():Promise<RestoreResult>{
-  const state=this.active??this.readPersisted();
-  this.active=undefined;
-  if(!state)return {restored:false,reason:'not_ducked'};
-  try{
-   const current=clampVolume(await this.device.getVolume());
-   // Respect user manual volume adjustment made while ducked.
-   if(Math.abs(current-state.targetVolume)>this.tolerance){
-    this.clearPersisted();
-    return {restored:false,reason:'user_adjusted'};
-   }
-   await this.device.setVolume(state.originalVolume);
+ /** Restore volume after user finishes speaking, unless the user manually adjusted it. */
+ restore():Promise<RestoreResult>{
+  return this.enqueue(async()=>{
+   const state=this.active??this.readPersisted();
+   if(!state)return {restored:false,reason:'not_ducked'};
+   this.active=undefined;
    this.clearPersisted();
-   return {restored:true,volume:state.originalVolume};
-  }catch{
-   return {restored:false,reason:'device_error'};
-  }
+   if(this.device.available===false)return {restored:false,reason:'not_ducked'};
+   try{
+    if(this.device.isMuted&&(await this.device.isMuted())){
+     return {restored:false,reason:'user_modified'};
+    }
+    const current=clampVolume(await this.device.getVolume());
+    if(Math.abs(current-state.targetVolume)>this.tolerance){
+     return {restored:false,reason:'user_modified',volume:current};
+    }
+    await this.device.setVolume(state.originalVolume);
+    return {restored:true,reason:'restored',volume:state.originalVolume};
+   }catch{
+    return {restored:false,reason:'device_error'};
+   }
+  });
  }
 }
 
-const HEADPHONE_OUTPUT_PATTERN=/headphone|airpods|earbuds|headset|bluetooth|earphone|耳机|蓝牙/i;
+const HEADPHONE_OUTPUT_PATTERN=/headphone|airpods|earbuds|headset|bluetooth|beats|bose|sony\s+wh|wf-/iu;
 
-/** macOS system audio adapter using osascript and CoreAudio device metadata. */
-export function createMacSystemAudioDevice():SystemAudioDevice{
+export function createMacSystemAudioDevice(options?:{cacheTtlMs?:number;now?:()=>number}):SystemAudioDevice{
+ const cacheTtlMs=options?.cacheTtlMs??HEADPHONE_CACHE_TTL_MS;
+ const now=options?.now??(()=>performance.now());
+ let cachedHeadphones:{value:boolean;expiresAt:number}|undefined;
+
  return {
-  async getVolume(){
-   const {stdout}=await execFileAsync('osascript',['-e','output volume of (get volume settings)']);
-   const value=Number.parseInt(stdout.trim(),10);
-   if(!Number.isFinite(value))throw Error('audio_volume_unreadable');
-   return clampVolume(value);
+  available:true,
+  async getVolume():Promise<number>{
+   const {stdout}=await execFileAsync('osascript',['-e','output volume of (get volume settings)'],{timeout:OSASCRIPT_TIMEOUT_MS});
+   const parsed=Number.parseInt(stdout.trim(),10);
+   if(!Number.isFinite(parsed))throw new Error('invalid_mac_volume');
+   return clampVolume(parsed);
   },
-  async setVolume(volume:number){
+  async isMuted():Promise<boolean>{
+   const {stdout}=await execFileAsync('osascript',['-e','output muted of (get volume settings)'],{timeout:OSASCRIPT_TIMEOUT_MS});
+   return stdout.trim().toLowerCase()==='true';
+  },
+  async setVolume(volume:number):Promise<void>{
    const safe=clampVolume(volume);
-   await execFileAsync('osascript',['-e',`set volume output volume ${safe}`]);
+   await execFileAsync('osascript',['-e',`set volume output volume ${safe}`],{timeout:OSASCRIPT_TIMEOUT_MS});
   },
-  async isHeadphoneConnected(){
+  async isHeadphonesActive():Promise<boolean>{
+   const currentNow=now();
+   if(cachedHeadphones&&currentNow<cachedHeadphones.expiresAt){
+    return cachedHeadphones.value;
+   }
    try{
-    const {stdout}=await execFileAsync('system_profiler',['SPAudioDataType','-json']);
-    const data=JSON.parse(stdout);
-    const items:any[]=data?.SPAudioDataType?.[0]?._items??[];
-    const defaultOutput=items.find(item=>item?.coreaudio_default_audio_output_device==='spaudio_yes');
-    if(!defaultOutput)return false;
-    const descriptor=`${defaultOutput._name??''} ${defaultOutput.coreaudio_device_transport??''}`;
-    return HEADPHONE_OUTPUT_PATTERN.test(descriptor);
+    const {stdout}=await execFileAsync('system_profiler',['SPAudioDataType','-json'],{timeout:PROFILER_TIMEOUT_MS});
+    const parsed=JSON.parse(stdout) as {SPAudioDataType?:Array<{_items?:Array<Record<string,unknown>>}>};
+    const items=parsed.SPAudioDataType?.flatMap(entry=>entry._items??[])??[];
+    const defaultOutput=items.find(item=>
+     item.coreaudio_default_audio_output_device==='spaudio_yes'||
+     item.coreaudio_default_audio_system_device==='spaudio_yes'
+    );
+    let result=false;
+    if(defaultOutput){
+     const name=String(defaultOutput._name??'');
+     const transport=String(defaultOutput.coreaudio_device_transport??'');
+     result=HEADPHONE_OUTPUT_PATTERN.test(name)||/bluetooth/iu.test(transport);
+    }
+    cachedHeadphones={value:result,expiresAt:currentNow+cacheTtlMs};
+    return result;
    }catch{
-    return false;
+    // Fail-closed: if audio device inspection fails, assume headphones to avoid wrongly ducking them.
+    return true;
    }
   }
+ };
+}
+
+export function createPlatformSystemAudioDevice():SystemAudioDevice{
+ if(process.platform==='darwin')return createMacSystemAudioDevice();
+ return {
+  available:false,
+  async getVolume(){return 0;},
+  async isMuted(){return false;},
+  async setVolume(){},
+  async isHeadphonesActive(){return false;}
  };
 }

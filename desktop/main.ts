@@ -1,4 +1,6 @@
 import {scheduleVoiceStartup} from './voice-startup.js';
+import {AudioDuckingController,createPlatformSystemAudioDevice} from './voice-audio-ducking.js';
+import {SystemAudioReferenceChannel} from './voice-system-audio.js';
 import {installPointAssistPanel} from './point-assist-panel.js';
 import {ScreenAssist} from './screen-assist.js';
 import {installPointAsk} from './point-ask.js';
@@ -172,9 +174,17 @@ if(locked){
    process.execPath,
    join(app.isPackaged?join(process.resourcesPath,'app.asar.unpacked'):app.getAppPath(),'build','agent-cli.cjs'),
   ];
+  const voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'));
+  const voiceSystemAudio=new SystemAudioReferenceChannel({enabled:false,transcribe:async()=>''});
+  void voiceAudioDucking.recoverOnStartup().catch(()=>{});
+  const cleanupVoiceAudio=()=>{void voiceAudioDucking.restore().catch(()=>{});voiceSystemAudio.dispose();};
+  powerMonitor.on('suspend',cleanupVoiceAudio);
+  powerMonitor.on('lock-screen',cleanupVoiceAudio);
+  powerMonitor.on('shutdown',cleanupVoiceAudio);
+  app.once('before-quit',cleanupVoiceAudio);
   if(packagedMac){
    assist=new ScreenAssist(connectedRequest);
-   floating=installPointAssistPanel({root,controller:assist,call:connectedRequest,main:()=>window,api:()=>api,screenInChat:roomId=>{
+   floating=installPointAssistPanel({root,controller:assist,call:connectedRequest,audioDucking:voiceAudioDucking,systemAudio:voiceSystemAudio,main:()=>window,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
