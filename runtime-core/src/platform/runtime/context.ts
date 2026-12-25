@@ -2,6 +2,7 @@ import { captureHarnessProcessOwner, execFile, withHarnessProcessOwner } from '.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import type { Tool, ToolExecutionContext } from '../../types.js';
+import type { AimpListener } from '../mcp/aimp-message.js';
 import type { McpClientConnection } from '../mcp/transport.js';
 import { callMcpToolWithTasks, type McpTaskObserver } from '../mcp/tasks.js';
 import { loadCustomAgents, type CustomAgentDef } from '../../ai/agents/loader.js';
@@ -100,6 +101,7 @@ export interface PlatformRuntimeHealth {
 }
 
 export interface CreatePlatformRuntimeContextOptions {
+  onAimpMessage?: AimpListener;
   kteamMcpAllowed?: (name: string) => boolean;
   kteamDisableLsp?: boolean;
   kteamCuaSession?: string;
@@ -240,6 +242,7 @@ export async function createPlatformRuntimeContext(
       observer: (context, connection) => activityHooks?.observer(context, connection) ?? Promise.resolve(undefined) },
     options.assertCurrent,
     options.kteamCuaSession,
+    options.onAimpMessage,
   ).then((tools) => {
     publishMcpTools(tools);
     healthStore.set(options.cwd, health.snapshot());
@@ -387,6 +390,7 @@ async function connectWorkspaceMcpServers(
   activity?: Parameters<PlatformRuntimeContext['setMcpActivityHooks']>[0],
   assertCurrent?: () => Promise<void>,
   cuaSession?: string,
+  onAimpMessage?: AimpListener,
 ): Promise<Tool[]> {
   const tools: Tool[] = [];
   const processOwner = captureHarnessProcessOwner();
@@ -421,7 +425,7 @@ async function connectWorkspaceMcpServers(
       const { taskWindowConnection } = await import('../computer-use/macos-task-session.js');
       const cuaManager = new CuaConnectionManager(async () => {
         await assertCurrent?.();
-        const conn = await createMcpClientConnection(server.name, frozenSnapshot);
+        const conn = await createMcpClientConnection(server.name, frozenSnapshot, { onAimpMessage });
         registerDisposable(conn);
         const callToolTimeoutMs = frozenSnapshot.timeout?.call ?? globalCallToolTimeoutMs;
         try {
@@ -479,7 +483,7 @@ async function connectWorkspaceMcpServers(
         connect: () => withHarnessProcessOwner(processOwner, async () => {
           const launchServer = await resolveBuiltinSlideRendererConfig(frozenSnapshot, { platform });
           await assertCurrent?.();
-          const connectResult = await tryConnect(server.name, launchServer);
+          const connectResult = await tryConnect(server.name, launchServer, { onAimpMessage });
           if (connectResult.status === 'disabled') {
             healthEntry.status = 'degraded';
             healthEntry.detail = connectResult.error.message;
@@ -543,7 +547,7 @@ async function connectWorkspaceMcpServers(
     try {
       const launchServer = await resolveBuiltinSlideRendererConfig(server, { platform });
       await assertCurrent?.();
-      const connectResult = await tryConnect(server.name, launchServer);
+      const connectResult = await tryConnect(server.name, launchServer, { onAimpMessage });
       if (connectResult.status === 'disabled') {
         capabilityHealth.push({
           kind: 'mcp',
