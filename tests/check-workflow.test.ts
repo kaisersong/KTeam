@@ -10,16 +10,30 @@ const read=(file:string)=>readFileSync(join(root,file),'utf8');
 const yaml=createRequire(import.meta.url)('js-yaml') as {load:(text:string)=>any};
 
 const SELF_HOSTED_MAC=['self-hosted','macOS','ARM64','kmm-push'] as const;
-const RUNS_ON="${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"kmm-push\"]') || matrix.os }}";
+const RUNS_ON="${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository || contains(github.event.pull_request.labels.*.name, 'kmm-approved')))) && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"kmm-push\"]') || matrix.os }}";
+const REPOSITORY='kaisersong/KTeam';
 
-function resolveRunsOn(runsOn:string,os:string,eventName:string){
+type RouteInput={
+ os:string;
+ eventName:string;
+ headRepo?:string|null;
+ labels?:readonly string[];
+};
+
+function resolveRunsOn(runsOn:string,input:RouteInput){
  assert.equal(runsOn,RUNS_ON);
  // GitHub && / || return operand values; fromJSON turns the label list into the runs-on array.
- const trustedMac=os==='macos-15'&&(eventName==='push'||eventName==='workflow_dispatch');
- return trustedMac?[...SELF_HOSTED_MAC]:os;
+ const sameRepo=input.headRepo===REPOSITORY;
+ const approved=Boolean(input.labels?.includes('kmm-approved'));
+ const trustedMac=input.os==='macos-15'&&(
+  input.eventName==='push'
+  ||input.eventName==='workflow_dispatch'
+  ||(input.eventName==='pull_request'&&(sameRepo||approved))
+ );
+ return trustedMac?[...SELF_HOSTED_MAC]:input.os;
 }
 
-test('macOS check jobs keep macos-15 matrix labels and route only trusted events to the self-hosted runner',()=>{
+test('macOS check jobs keep macos-15 matrix labels and route trusted events plus approved pull requests to the self-hosted runner',()=>{
  const workflow=yaml.load(read('.github/workflows/check.yml'));
  const core=workflow.jobs.core;
  assert.equal(core['runs-on'],RUNS_ON);
@@ -28,20 +42,43 @@ test('macOS check jobs keep macos-15 matrix labels and route only trusted events
  for(const entry of macEntries)assert.equal(entry.arch,'arm64');
  assert.match(read('.github/workflows/check.yml'),/name: test-report-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.node \}\}-\$\{\{ strategy\.job-index \}\}/);
  assert.match(read('scripts/aggregate-test-reports.mjs'),/verifyReports\(reports,revision\)/);
- assert.equal(workflow.on.pull_request,null);
+ assert.deepEqual(workflow.on.pull_request.types,['opened','synchronize','reopened','labeled','unlabeled']);
  assert.ok(workflow.on.push);
  assert.equal(workflow.on.workflow_dispatch,null);
  assert.ok(workflow.on.workflow_call);
+ assert.match(RUNS_ON,/github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+ assert.match(RUNS_ON,/contains\(github\.event\.pull_request\.labels\.\*\.name, 'kmm-approved'\)/);
 
- const events=['push','workflow_dispatch','pull_request','pull_request_target','workflow_call'];
  const systems=[...new Set(core.strategy.matrix.include.map((entry:{os:string})=>entry.os))] as string[];
+ const cases:Array<RouteInput&{selfHosted:boolean}>=[
+  {os:'macos-15',eventName:'push',selfHosted:true},
+  {os:'macos-15',eventName:'workflow_dispatch',selfHosted:true},
+  {os:'macos-15',eventName:'workflow_call',selfHosted:false},
+  {os:'macos-15',eventName:'pull_request_target',headRepo:REPOSITORY,selfHosted:false},
+  {os:'macos-15',eventName:'pull_request',headRepo:REPOSITORY,selfHosted:true},
+  {os:'macos-15',eventName:'pull_request',headRepo:REPOSITORY,labels:['kmm-approved'],selfHosted:true},
+  {os:'macos-15',eventName:'pull_request',headRepo:'contributor/KTeam',selfHosted:false},
+  {os:'macos-15',eventName:'pull_request',headRepo:'contributor/KTeam',labels:['bug'],selfHosted:false},
+  {os:'macos-15',eventName:'pull_request',headRepo:'contributor/KTeam',labels:['kmm-approved'],selfHosted:true},
+  {os:'macos-15',eventName:'pull_request',headRepo:null,selfHosted:false},
+  {os:'macos-15',eventName:'pull_request',headRepo:null,labels:['kmm-approved'],selfHosted:true},
+ ];
  for(const os of systems){
-  for(const eventName of events){
-   const resolved=resolveRunsOn(core['runs-on'],os,eventName);
-   if(os==='macos-15'&&(eventName==='push'||eventName==='workflow_dispatch'))assert.deepEqual(resolved,[...SELF_HOSTED_MAC],`${os} ${eventName}`);
+  for(const eventName of ['push','workflow_dispatch','pull_request','pull_request_target','workflow_call']){
+   const resolved=resolveRunsOn(core['runs-on'],{os,eventName,headRepo:eventName==='pull_request'?REPOSITORY:undefined});
+   const expectSelfHosted=os==='macos-15'&&(eventName==='push'||eventName==='workflow_dispatch'||eventName==='pull_request');
+   if(expectSelfHosted)assert.deepEqual(resolved,[...SELF_HOSTED_MAC],`${os} ${eventName}`);
    else assert.equal(resolved,os,`${os} ${eventName}`);
-   if(eventName==='pull_request'||eventName==='pull_request_target')assert.equal(Array.isArray(resolved),false,`${os} ${eventName}`);
   }
+ }
+ for(const entry of cases){
+  const resolved=resolveRunsOn(core['runs-on'],entry);
+  if(entry.selfHosted)assert.deepEqual(resolved,[...SELF_HOSTED_MAC],JSON.stringify(entry));
+  else assert.equal(resolved,entry.os,JSON.stringify(entry));
+ }
+ for(const os of systems.filter(name=>name!=='macos-15')){
+  assert.equal(resolveRunsOn(core['runs-on'],{os,eventName:'pull_request',headRepo:REPOSITORY}),os);
+  assert.equal(resolveRunsOn(core['runs-on'],{os,eventName:'pull_request',headRepo:'contributor/KTeam',labels:['kmm-approved']}),os);
  }
 });
 

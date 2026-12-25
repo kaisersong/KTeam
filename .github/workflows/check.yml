@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled/unlabeled retrigger so a maintainer can grant or revoke kmm-approved
+    # on a fork PR and have macOS jobs pick up the new runner on the next run.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -34,10 +37,12 @@ jobs:
 
     # Trusted main push, workflow_dispatch, and release workflow_call (event_name is
     # still push or workflow_dispatch) send macOS matrix jobs to the self-hosted
-    # Apple Silicon runner. pull_request, including forks of this public repository,
-    # stays on GitHub-hosted macos-15. matrix.os remains macos-15 so artifact names
-    # and scripts/aggregate-test-reports.mjs stay unchanged.
-    runs-on: ${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["self-hosted", "macOS", "ARM64", "kmm-push"]') || matrix.os }}
+    # Apple Silicon runner. Same-repository pull_request jobs do the same.
+    # Fork pull_request jobs stay on GitHub-hosted macos-15 unless a maintainer
+    # applies the kmm-approved label. Only users with triage or write access can
+    # label a pull request on this repository. matrix.os remains macos-15 so
+    # artifact names and scripts/aggregate-test-reports.mjs stay unchanged.
+    runs-on: ${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository || contains(github.event.pull_request.labels.*.name, 'kmm-approved')))) && fromJSON('["self-hosted", "macOS", "ARM64", "kmm-push"]') || matrix.os }}
     # A hung test process must not hold a runner for the 6h default.
     # Windows check itself can run past 50 minutes on a slow runner after the
     # suite has already passed. The job limit must outlast setup, Arm64
