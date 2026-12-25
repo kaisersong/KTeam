@@ -1,3 +1,4 @@
+import {respondToDistillation} from './helpers/memory-distillation.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {createServer,type ServerResponse} from 'node:http';import {mkdirSync,writeFileSync} from 'node:fs';import {join,resolve} from 'node:path';
 import {realUpstreams} from './helpers/real-upstreams.js';import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {TeamAutomation} from '../src/service/automation.js';import {saveBotProfile} from '../src/service/bot-profile.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {intentHash} from '../src/protocol/aimp.js';
@@ -7,7 +8,7 @@ function answer(res:ServerResponse,text:string){res.writeHead(200,{'content-type
 test('ordinary messages steer a recovered real HTTP runtime during streamed answers, with one authoritative work and no lost followups',async()=>{
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'config'),workspace=join(f.root,'workspace');for(const dir of [root,configRoot,workspace])mkdirSync(dir);
  const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;const responses:ServerResponse[]=[],requests:any[]=[],errors:string[]=[];let decisions=0;
- const server=createServer(async(req,res)=>{try{let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw),user=body.messages.filter((m:any)=>m.role==='user').at(-1),prompt=JSON.parse(user.content);
+ const server=createServer(async(req,res)=>{try{let raw='';for await(const chunk of req)raw+=chunk;if(respondToDistillation(raw,res))return;const body=JSON.parse(raw),user=body.messages.filter((m:any)=>m.role==='user').at(-1),prompt=JSON.parse(user.content);
   if(prompt.facts?.kind==='message_handling_decision'){decisions++;assert(prompt.choices.some((c:any)=>c.id==='append_0'),'recovered turns must advertise actual steering');answer(res,JSON.stringify({chosen:'append_0'}));return;}
   requests.push(body);responses.push(res);
  }catch(error){errors.push(String(error));answer(res,'fixture failed');}});

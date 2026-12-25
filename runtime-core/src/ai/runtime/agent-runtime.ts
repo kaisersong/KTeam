@@ -266,18 +266,18 @@ export class AgentRuntime {
       this.session.repairIncompleteToolCalls({preserveToolBatch:!!resumeBatch});
 
       if(!resumeBatch){
-      if (typeof input === 'string') {
-        this.session.appendUserText(input);
-        if (this.memoryStore?.writeRawMessage) {
-          const sessionKey = this.promptSnapshot?.id?.slice(0, 16) ?? 'cli';
-          this.memoryStore.writeRawMessage(sessionKey, 'user', input).catch((err) => {
+        if (typeof input === 'string') this.session.appendUserText(input);
+        else this.session.appendUserBlocks(input);
+
+        const raw = invocationContext?.rawMemory;
+        const content = raw?.content ?? (typeof input === 'string' ? input
+          : input.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'));
+        if (content && this.memoryStore?.writeRawMessage) {
+          const sessionKey = raw?.sessionId ?? this.promptSnapshot?.id?.slice(0, 16) ?? 'cli';
+          this.memoryStore.writeRawMessage(sessionKey, 'user', content, raw?.source ?? 'human').catch((err) => {
             logger.warn('writeRawMessage failed', { error: err instanceof Error ? err.message : String(err) });
           });
         }
-      } else {
-        this.session.appendUserBlocks(input);
-      }
-
       }
       let iteration = 0;
       let emptyRetries = 0;

@@ -1,3 +1,4 @@
+import {respondToDistillation} from './helpers/memory-distillation.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -46,7 +47,7 @@ test('desktop observes verified partial results before the final answer, preserv
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;
  let release=()=>{},requests=0,answer='两项检查已完成。';const prompts:string[]=[];
  const provider=createServer(async(req,res)=>{
-  let raw='';for await(const chunk of req)raw+=chunk;
+  let raw='';for await(const chunk of req)raw+=chunk;if(respondToDistillation(raw,res))return;
   prompts.push(raw);requests++;
   await new Promise<void>(done=>{release=done;res.once('close',done);});
   if(res.destroyed)return;

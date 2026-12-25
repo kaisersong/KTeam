@@ -2,13 +2,13 @@ import Database from 'better-sqlite3';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as crypto from 'node:crypto';
-import type { MemoryStore, MemoryRecord, MemoryType, MemoryCompactionRequest, MemoryCompactionResult } from './store.js';
+import type { MemorySource, MemoryStore, MemoryRecord, MemoryType, MemoryCompactionRequest, MemoryCompactionResult } from './store.js';
 import type { ModelAdapter, Message } from '../../types.js';
 import { getConfigDir } from '../../utils/config.js';
 import { runMigrations } from './migrations.js';
 import { EmbeddingClient, type EmbeddingConfig } from './embedding.js';
 import { hybridSearch } from './retrieval.js';
-import { compactL0toL1, compactL1toL2, compactL2toL3 } from './compaction.js';
+import { eventLabel, compactL0toL1, compactL1toL2, compactL2toL3 } from './compaction.js';
 import { createLogger } from '../../utils/logger.js';
 
 // Timer/embedding callbacks run while the terminal cursor may be in the editor.
@@ -264,16 +264,16 @@ export class LayeredMemoryStore implements MemoryStore {
     };
   }
 
-  writeRawMessage(sessionId: string, role: string, content: string): Promise<void> {
-    return this.trackWrite(() => this.writeRawMessageSegmented(sessionId, role, content));
+  writeRawMessage(sessionId: string, role: string, content: string, source: MemorySource = 'human'): Promise<void> {
+    return this.trackWrite(() => this.writeRawMessageSegmented(sessionId, role, content, source));
   }
 
-  private async writeRawMessageSegmented(sessionId: string, role: string, content: string): Promise<void> {
+  private async writeRawMessageSegmented(sessionId: string, role: string, content: string, source: MemorySource): Promise<void> {
     const id = crypto.randomUUID();
     const segmented = await segmentChineseAsync(content);
     this.db.prepare(
-      `INSERT INTO memory_l0_raw (id, session_id, role, content, segmented_content) VALUES (?, ?, ?, ?, ?)`
-    ).run(id, sessionId, role, content, segmented);
+      `INSERT INTO memory_l0_raw (id, session_id, role, content, segmented_content, source) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(id, sessionId, role, content, segmented, source);
   }
 
   async compact(request: MemoryCompactionRequest): Promise<MemoryCompactionResult> {
@@ -366,13 +366,13 @@ export class LayeredMemoryStore implements MemoryStore {
     switch (layer) {
       case 0: {
         const rows = this.db.prepare(
-          'SELECT id, role, content, session_id, created_at FROM memory_l0_raw ORDER BY created_at DESC LIMIT ? OFFSET ?'
+          'SELECT id, role, source, content, session_id, created_at FROM memory_l0_raw ORDER BY created_at DESC LIMIT ? OFFSET ?'
         ).all(limit, offset) as any[];
         return rows.map(r => ({
           id: String(r.id),
           content: r.content,
           createdAt: r.created_at,
-          meta: { role: r.role, sessionId: r.session_id },
+          meta: { role: r.role, source: r.source, sessionId: r.session_id },
         }));
       }
       case 1: {
@@ -430,7 +430,7 @@ export class LayeredMemoryStore implements MemoryStore {
       `SELECT e.id, e.summary, e.tags, e.created_at, r.role
        FROM memory_l1_extracted e
        LEFT JOIN memory_l0_raw r ON e.id = r.id
-       WHERE e.mem_type = 'user' OR r.role = 'user' OR e.mem_type IS NULL
+       WHERE e.event_only=0 AND (e.mem_type = 'user' OR r.role = 'user' OR e.mem_type IS NULL)
        ORDER BY e.created_at DESC LIMIT ?`
     ).all(limit) as any[];
     return rows.map(r => ({
@@ -552,12 +552,13 @@ export class LayeredMemoryStore implements MemoryStore {
       }
     }
 
+    const content = r.layer === 0 && r.metadata.source !== 'human' ? eventLabel + r.content : r.content;
     return {
       id: r.id,
       scope: meta?.scope || 'global',
       cwd: meta?.cwd,
-      title: r.content.slice(0, 80),
-      summary: r.content,
+      title: content.slice(0, 80),
+      summary: content,
       tags: meta?.tags || [],
       type: meta?.mem_type,
       provenance: parseMemoryProvenance(meta?.provenance_json),
