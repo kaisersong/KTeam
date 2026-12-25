@@ -11,7 +11,7 @@ import { Plugins } from "../service/plugins.js";
 import { modelCatalog } from "../runtime/native.js";
 import { BotCapabilities } from "../service/bot-capabilities.js";
 import { mobileApprovalOperationId } from "../protocol/mobile-approval-operation.js";
-import { projectInbox } from "../service/inbox.js";
+import { inboxChangeItems, projectInbox } from "../service/inbox.js";
 import { routineExecutionMode } from "../protocol/routine-execution.js";
 import type { MobileRoomWindow } from "../protocol/mobile-room-window.js";
 import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
@@ -717,34 +717,7 @@ export class MobileFacade {
       }
       case "inbox.change": {
         const current = d.inboxSource();
-        return d.inboxState.change(
-          i,
-          Object.entries(current).flatMap(([k, rows]) =>
-            Array.isArray(rows) &&
-            [
-              "questions",
-              "approvals",
-              "proposals",
-              "creations",
-              "jobs",
-            ].includes(k)
-              ? rows.map((item: any) =>
-                  d.inboxState.project(
-                    (
-                      {
-                        questions: "question",
-                        approvals: "approval",
-                        proposals: "proposal",
-                        creations: "creation",
-                        jobs: "job",
-                      } as any
-                    )[k],
-                    item,
-                  ),
-                )
-              : [],
-          ),
-        );
+        return d.inboxState.change(i, inboxChangeItems(d.inboxState, current));
       }
       default:
         throw new KTeamError("mobile_method_forbidden", 403);

@@ -3,7 +3,7 @@ import {KTeamError,record,fields,text} from '../errors.js';
 import type {TeamStore} from './team-store.js';
 import type {InboxReceipt} from '../protocol/inbox.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const contentFields=['id','hash','intentHash','revision','roomId','botId','state','status','reason','title','question','expiresAt','operation','priority','nextStep','sourceRoomId','sourceChanged'];
+const contentFields=['id','hash','intentHash','revision','roomId','botId','state','status','reason','title','question','expiresAt','operation','priority','nextStep','sourceRoomId','sourceChanged','from','act','preview','receivedAt','attentionLevel','serverName'];
 /** Local presentation receipts only. Canonical tasks, approvals, messages and outbox facts stay untouched. */
 export class InboxState {
  constructor(private store:TeamStore){}
@@ -31,10 +31,16 @@ export class InboxState {
   });
  }
 }
+/** Collections projected on GET /v1/inbox. `peer_mail` is inbound peer mail shown as L1 notice only. */
+export const inboxCollections=[['questions','question'],['approvals','approval'],['proposals','proposal'],['creations','creation'],['jobs','job'],['peerMails','peer_mail']] as const;
+/** Current projected receipts for an inbox.change batch; shared by desktop host and mobile facade. */
+export function inboxChangeItems(state:InboxState,source:Record<string,any>){
+ return inboxCollections.flatMap(([field,kind])=>Array.isArray(source[field])?source[field].map((item:any)=>state.project(kind,item)):[]);
+}
 export function projectInbox(state:InboxState,source:Record<string,any>){
  const result:any={...source};let unreadCount=0;
- for(const [field,kind] of [['questions','question'],['approvals','approval'],['proposals','proposal'],['creations','creation'],['jobs','job']]){
-  result[field!]=(source[field!]??[]).map((item:any)=>state.project(kind!,item)).filter((item:any)=>!item.inbox.deleted);unreadCount+=result[field!].filter((item:any)=>!item.inbox.read).length;
+ for(const [field,kind] of inboxCollections){
+  result[field]=(source[field]??[]).map((item:any)=>state.project(kind,item)).filter((item:any)=>!item.inbox.deleted);unreadCount+=result[field].filter((item:any)=>!item.inbox.read).length;
  }
  return {...result,unreadCount,activeApprovalCount:(source.approvals??[]).filter((a:any)=>a.status==='pending'&&a.expiresAt>Date.now()).reduce((n:number,a:any)=>n+(a.pendingOperationCount??1),0),reconciliationCount:(source.jobs??[]).filter((j:any)=>j.state==='unknown'||j.needsReview).length};
 }
