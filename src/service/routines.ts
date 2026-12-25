@@ -281,6 +281,19 @@ export class Routines {
   if(job.trigger!=='routine')return;
   await this.guard(job);job.routine.admittedAt=this.now();this.store.save(job);
  }
+ async recordDeliveredResult(job:any){
+  if(!routineWork(job)||job.state!=='delivered'||!job.routine?.id)return;
+  const last=job.results?.at(-1);if(!last?.messageId)return;
+  let text='';
+  try{text=String(((await this.upstream.conversationMessage(job.roomId,last.messageId)) as any).message?.text??'');}catch{return;}
+  const previous=this.store.jobs().filter(item=>item.id!==job.id&&item.routine?.id===job.routine.id&&item.state==='delivered'&&item.results?.length).sort((a,b)=>Date.parse(b.finishedAt??'')-Date.parse(a.finishedAt??'')||b.id.localeCompare(a.id))[0];
+  let unchanged=false;
+  if(previous?.results?.at(-1)?.messageId){
+   try{const prior=String(((await this.upstream.conversationMessage(previous.roomId,previous.results.at(-1).messageId)) as any).message?.text??'');unchanged=prior.length>0&&prior===text;}catch{unchanged=false;}
+  }
+  job.routine={...job.routine,unchanged,resultDigest:hash(text)};
+  this.store.save(job);
+ }
 
  async wake(){
   const now=this.now();
