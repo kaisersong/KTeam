@@ -30,7 +30,8 @@ import {MobileFacade} from '../mobile/facade.js';
 import {RewardMemory} from './reward-memory.js';
 import {GroupMembers} from './group-members.js';
 import {groupTopicRootOf,listGroupTopics} from './group-topics.js';
-import {InboxState,projectInbox} from './inbox.js';
+import {InboxState,inboxChangeItems,projectInbox} from './inbox.js';
+import {PeerInbox} from './peer-inbox.js';
 import {StatusBoard} from './status-board.js';
 import {MailConnectors} from './mail-connectors.js';
 import https from 'node:https';
@@ -137,6 +138,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const upstream = new Upstreams(options.upstream,changes.upstreamWrite);
   const owner = acquireOwner(options.root);
   const teamStore = new TeamStore(options.root,changes.notify);
+  const peerInbox = new PeerInbox(teamStore.root);
   const collaboration = new CollaborationService(upstream,teamStore);
   initializeSpace(teamStore);
   const localAgents=new LocalAgents(options.root,teamStore,upstream);
@@ -173,7 +175,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const projectReview=new ProjectReview(upstream,teamStore,businessFollowups);
   const workFacts=new WorkFacts(upstream,teamStore,(room,link)=>projectReview.evidenceCurrent(room,link));
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
-  const inboxSource=()=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId))});
+  const inboxSource=()=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems()});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{
         const input=validateL0(value);
         const dispatchId='codex-dispatch:'+input.id;
@@ -624,7 +626,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         throw new KTeamError('route_not_found',404);
       }
       if(url.pathname==='/v1/inbox'&&req.method==='GET')return send(res,200,projectInbox(inboxState,inboxSource()));
-      if(url.pathname==='/v1/inbox/change'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('inbox_client_forbidden',403);const input=record(await body(req));const current=input.collection==='attention'?(await automation.assistant.workbench(true)).items:Object.entries(inboxSource()).flatMap(([key,rows])=>Array.isArray(rows)&&['questions','approvals','proposals','creations','jobs'].includes(key)?rows.map(item=>inboxState.project(({questions:'question',approvals:'approval',proposals:'proposal',creations:'creation',jobs:'job'} as Record<string,string>)[key]!,item)):[]);return send(res,200,inboxState.change(input,current));}
+      if(url.pathname==='/v1/inbox/change'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('inbox_client_forbidden',403);const input=record(await body(req));const current=input.collection==='attention'?(await automation.assistant.workbench(true)).items:inboxChangeItems(inboxState,inboxSource());return send(res,200,inboxState.change(input,current));}
       if(url.pathname==='/v1/creations/resume'&&req.method==='POST'){const result=await coordinator.resumeCreation(await body(req),{requestSource:'user'});return send(res,200,{...result,roomId:result.roomId??result.room?.roomId});}
       if(url.pathname==='/v1/bootstrap'&&req.method==='POST')return send(res,200,{ok:true,...await coordinator.bootstrap({requestSource:'user'})});
       if(url.pathname==='/v1/direct'&&req.method==='POST'){const input=record(await body(req));if(Object.keys(input).some(k=>k!=='botId')||typeof input.botId!=='string')throw new KTeamError('invalid_input');return send(res,200,{ok:true,...await coordinator.direct(input.botId,{requestSource:'user'})});}
@@ -867,7 +869,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     pendingOutcomeRecovery=businessFollowups.reconcileOutcomes();
     dailyWork.start();
     void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
-  } catch (error) { clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();teamStore.close(); owner.release(); throw error; }
+  } catch (error) { clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
   let closePromise: Promise<void> | undefined;
   const host={ epoch: owner.epoch, instanceId, path,
     close() {
@@ -884,6 +886,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));
         clearInterval(sharedPendingCleanup);
         sharedClient.close();
+        peerInbox.close();
         teamStore.close();
         owner.release();
       })();

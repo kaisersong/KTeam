@@ -22,19 +22,28 @@ test('AIMP treats sender, body and claimed fences as untrusted',()=>{
  assert.equal(normalizeAimpMessage('bridge',{...message,fenced_body:safe.fencedBody})?.fencedBody,safe.fencedBody);
 });
 
-test('AIMP rejects malformed input, isolates failures and bounds both dedup keys',async()=>{
- const events:AimpPeerMessage[]=[];
- const receive=createAimpReceiver('bridge',async event=>{events.push(event);if(events.length===1)throw Error('consumer failed');});
+test('AIMP rejects malformed input, retries a failed consumer and bounds both dedup keys',async()=>{
+ const events:AimpPeerMessage[]=[];let fail=true;
+ const receive=createAimpReceiver('bridge',async event=>{events.push(event);if(fail){fail=false;throw Error('consumer failed');}});
  for(const params of [null,[],{}, {...message,body:{}},{...message,from:' '},{...message,event_id:null},{...message,replay:'false'},{...message,body:'x'.repeat(65537)}])await receive(params);
  assert.equal(events.length,0);
+ // A failed consumer is not marked as seen, so the same delivery can be retried.
  await receive(message);
+ assert.equal(events.length,1);
+ await receive(message);
+ assert.equal(events.length,2);
+ await receive({...message,replay:true});
  await receive({...message,event_id:'other',replay:true});
  await receive({...message,envelope_id:'other'});
- assert.equal(events.length,1);
- for(let i=0;i<500;i++)await receive({...message,event_id:String(i),envelope_id:undefined});
- await receive({...message,replay:true});
+ assert.equal(events.length,2);
+ // Both keys share one bounded cache; an evicted delivery is treated as unseen.
+ for(let i=0;i<500;i++)if(i!==1)await receive({...message,event_id:String(i),envelope_id:'m'+i});
+ assert.equal(events.length,501);
+ await receive({...message,event_id:'499',envelope_id:'m499'});
+ assert.equal(events.length,501);
+ await receive({...message,event_id:'0',envelope_id:'m0'});
  assert.equal(events.length,502);
- assert.equal(events.at(-1)?.replay,true);
+ assert.equal(events.at(-1)?.replay,false);
 });
 
 for(const type of ['http','sse'])test('MCP '+type+' notifications coexist with tool responses',{timeout:15000},async t=>{
