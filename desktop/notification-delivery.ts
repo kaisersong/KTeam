@@ -7,8 +7,10 @@ export class NotificationDelivery {
  constructor(private deps:Dependencies){}
  status(){return {available:true,supported:this.deps.supported(),lastPoll:this.lastPoll,lastTestId:this.lastTestId,lastError:this.lastError,systemDisplay:'由操作系统及勿扰设置决定，应用只能记录通知接口回执'};}
  async poll(){
-  if(this.stopped||this.busy||!this.deps.supported()||this.deps.foreground())return;this.busy=true;
-  try{const pending=await this.deps.request('/v1/desktop-notifications/pending');this.lastPoll=this.deps.now?.()??Date.now();this.lastError=undefined;
+  if(this.stopped||this.busy||!this.deps.supported())return;this.busy=true;
+  try{await this.deps.request('/v1/desktop-notifications/presence',{foreground:this.deps.foreground()}).catch(()=>{});
+   if(this.deps.foreground())return;
+   const pending=await this.deps.request('/v1/desktop-notifications/pending');this.lastPoll=this.deps.now?.()??Date.now();this.lastError=undefined;
    for(const item of pending.items.slice(0,3)){if(this.stopped||this.deps.foreground())break;const claim=await this.deps.request('/v1/desktop-notifications/claim',item);if(!claim.claimed)continue;
     await this.present(claim);
    }
