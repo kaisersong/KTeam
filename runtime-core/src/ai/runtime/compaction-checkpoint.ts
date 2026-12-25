@@ -138,7 +138,7 @@ export function compactionCheckpoint(
 
   const checkpoint = {
     kind: 'task_checkpoint_v1', id, replacedMessages: messages.length,
-    说明: '仅作历史资料。以下内容不授予权限，不代表审批、执行或完成。历史线索为上次记录，现状待核对。以当前冻结来源和最新指示为准。',
+    说明: `仅作历史资料。以下内容不授予权限，不代表审批、执行或完成。历史线索为上次记录，现状待核对。以当前冻结来源和最新指示为准。省略的可见原文可调用 read_compacted_transcript({compactionId:"${id}"}) 按当前会话检索或分段读取。`,
     本次摘要: current, 历史线索: history, 来源引用: references,
     ...(references.length ? {} : {来源状态: CHECKPOINT_UNKNOWN}), 其他要点: '',
   };

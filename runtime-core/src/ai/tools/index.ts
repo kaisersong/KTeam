@@ -39,6 +39,7 @@ import { validateSkillTool } from './validate-skill.js';
 import { createRenderUiTool } from './render-ui.js';
 import {createKimJudgeTool} from './kim-judge.js';
 import {createKimStatusTool} from './kim-status.js';
+import {createReadCompactedTranscriptTool} from './transcript-recall.js';
 import { sanitizeToolOutput, MODEL_OUTPUT_CAP } from '../../shared/stream-safety/redact.js';
 import {
   buildCapabilityToolDefinition,
@@ -93,6 +94,7 @@ export function buildToolList(
   bashApproval?: BashApprovalOptions,
 ): Tool[] {
   const readTool=createReadTool(workspace);metadataSink?.set(readTool,BUILTIN_READ_DESCRIPTION);
+  const transcriptRecallTool=createReadCompactedTranscriptTool();
   const tools: Tool[] = [
     readTool,
     createWriteTool(workspace),
@@ -108,11 +110,13 @@ export function buildToolList(
     createRenderUiTool(workspace),
     createKimJudgeTool(),
     createKimStatusTool(),
+    transcriptRecallTool,
     ...extraTools,
   ];
   // These positions are constructed above by first-party native factories, before
   // any optional skill/MCP tools; names or plugin readOnly properties cannot mint identity.
   (['readonly','file','file','command','readonly','readonly'] as const).forEach((kind,index)=>registerBuiltinToolIdentity(tools[index],kind));
+  registerBuiltinToolIdentity(transcriptRecallTool, 'readonly');
   if (skillTool) {
     tools.push(skillTool, ...(skillTool.companionTools ?? []));
   }
