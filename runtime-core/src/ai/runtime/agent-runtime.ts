@@ -264,6 +264,7 @@ export class AgentRuntime {
       if(k3PublicResume&&(prepareCompoundRootIntentStageView(this.session).active||this.session.getProtectedObservationClosure()))rejectBatch('tool_batch_profile_unavailable');
       if(resumeBatch){const last=this.session.getMessages().at(-1);if(last?.role!=='assistant'||JSON.stringify(last.content.filter(block=>block.type==='tool_use'))!==JSON.stringify(resumeBatch.calls))rejectBatch('tool_batch_history_changed');}
       this.session.repairIncompleteToolCalls({preserveToolBatch:!!resumeBatch});
+      this.session.tryCommitSoftCompactionAtTurnBoundary();
 
       if(!resumeBatch){
         if (typeof input === 'string') this.session.appendUserText(input);
@@ -288,6 +289,7 @@ export class AgentRuntime {
       const maxIterations = this.maxIterations;
       const emitIterationLimit = (limit: number, currentIteration: number) => {
         onEvent({ type: 'max_iterations_reached', runId: run.runId, maxIterations: limit, currentIteration });
+        this.scheduleSoftCompactionAfterTurn();
         onEvent({ type: 'run_completed', runId: run.runId });
       };
       while (true) {
@@ -605,6 +607,7 @@ export class AgentRuntime {
             continue;
           }
           this.emitVerificationGuardIfNeeded(input, verificationToolCalls, codeMutatingToolSeen, run.runId, onEvent);
+          this.scheduleSoftCompactionAfterTurn();
           onEvent({ type: 'run_completed', runId: run.runId });
           return;
         }
@@ -951,6 +954,16 @@ export class AgentRuntime {
       reason: decision.reason,
       action: decision.action,
     });
+  }
+
+  private scheduleSoftCompactionAfterTurn(): void {
+    try {
+      this.session.scheduleSoftCompactionAfterTurn({
+        contextWindow: this.contextLimit,
+        pendingApproval: this.session.getToolBatch()?.state === 'waiting_approval',
+        summarize: (messages, signal) => this.compactRunner.run(messages, { signal, requireCompleteResponse: true }),
+      });
+    } catch { /* Background soft compaction cannot break a completed turn. */ }
   }
 
   private async injectMemoryAfterCompact(): Promise<void> {
