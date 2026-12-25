@@ -2,10 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {rmSync} from 'node:fs';
+import {mkdirSync,rmSync} from 'node:fs';
 import {privateTempDir} from './helpers/private-temp.js';
 import {createAimpReceiver,normalizeAimpMessage} from '../runtime-core/src/platform/mcp/aimp-message.js';
-import {PeerInbox,PeerInboxWorker,PEER_MAIL_TITLE,peerMailPreview} from '../src/service/peer-inbox.js';
+import {PeerInbox,PeerInboxWorker,PEER_MAIL_TITLE,peerMailAttentionKey,peerMailPreview} from '../src/service/peer-inbox.js';
+import {attentionLevel} from '../src/service/attention-level.js';
+import {admitAttention} from '../src/service/attention-gate.js';
+import {listAttentionInbox} from '../src/service/attention-inbox.js';
 import {InboxState,inboxChangeItems,projectInbox} from '../src/service/inbox.js';
 import {TeamStore} from '../src/service/team-store.js';
 
@@ -164,5 +167,78 @@ test('a failed durable claim is not marked as seen, so a replay can still be acc
   assert.equal(writes.length,1);
   assert.equal(inbox.listInboxItems()[0]?.title,'收到外部来信');
   await worker.close();
+ }finally{await worker.close();inbox.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('stored peer mail hands exactly one L1 notice to the unified attention inbox',async()=>{
+ const root=privateTempDir(join(tmpdir(),'kteam-peer-attention-'));
+ let inbox=new PeerInbox(root);
+ const writes:string[]=[];
+ const worker=new PeerInboxWorker({store:inbox,sessionId:'session-a',writeMemory:async body=>{writes.push(body);}});
+ try{
+  await worker.accept(event(1));
+  await until(()=>inbox.listInboxItems()[0]?.status==='accepted');
+  const row=inbox.listInboxItems()[0]!;
+  let items=listAttentionInbox(Date.now(),root);
+  assert.equal(items.length,1,'one durable row becomes one attention-inbox item');
+  const item=items[0]!;
+  assert.equal(item.key,peerMailAttentionKey(row.id));
+  assert.equal(item.title,'收到外部来信');
+  assert.deepEqual(item.fact,{kind:'progress'});
+  assert.equal(attentionLevel(item.fact),'L1');
+  // The shared gate admits it as ordinary L1 progress and defers it while typing.
+  const at=Date.now();
+  assert.deepEqual(admitAttention(item.fact,{now:at}),{level:'L1',decision:'admit'});
+  assert.deepEqual(admitAttention(item.fact,{now:at,typing:true}),{level:'L1',decision:'defer',reason:'typing'});
+  assert.deepEqual(admitAttention(item.fact,{now:at,quiet:true}),{level:'L1',decision:'defer',reason:'quiet'});
+  // Inbound peer mail is never a question, approval, block or accepted delivery.
+  assert.notEqual(attentionLevel(item.fact),'L2');
+  assert.deepEqual(Object.keys(item.fact),['kind'],'peer mail carries no approval, question, block or acceptance flag');
+  // Duplicate delivery, restart and re-claim never add a second notice.
+  await worker.accept(event(1));
+  await worker.close();
+  inbox.close();inbox=new PeerInbox(root);
+  assert.equal(inbox.claim(event(1),'session-a').created,false);
+  assert.equal(listAttentionInbox(Date.now(),root).length,1);
+  // A deferred row is handed off once at store time and its drain reuses that notice.
+  const deferred=inbox.claim(event(2),'session-a',{deferred:true});
+  assert.equal(deferred.row.status,'deferred');
+  assert.equal(listAttentionInbox(Date.now(),root).length,2);
+  const drain=new PeerInboxWorker({store:inbox,sessionId:'session-a',writeMemory:async body=>{writes.push(body);}});
+  drain.drain();
+  await until(()=>inbox.get(deferred.row.id)?.status==='accepted');
+  assert.equal(listAttentionInbox(Date.now(),root).length,2,'a deferred drain never adds a second notice');
+  await drain.close();
+  assert.equal(writes.length,2,'a retried hand-off never rewrites peer memory');
+ }finally{await worker.close();inbox.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('a failed attention hand-off stays retryable and duplicates no notice or peer memory',async()=>{
+ const root=privateTempDir(join(tmpdir(),'kteam-peer-attention-retry-'));
+ let clock=Date.now();const now=()=>clock;
+ // A directory where the attention inbox file belongs makes the hand-off write fail.
+ const blocking=join(root,'attention-inbox.json');
+ mkdirSync(blocking,{recursive:true});
+ const inbox=new PeerInbox(root,now);
+ let writes=0;
+ const worker=new PeerInboxWorker({store:inbox,sessionId:'session-a',now,writeMemory:async()=>{writes++;}});
+ try{
+  await worker.accept(event(1));
+  await until(()=>inbox.listInboxItems().find(item=>item.eventId==='e1')?.status==='failed');
+  const failed=inbox.listInboxItems().find(item=>item.eventId==='e1')!;
+  assert.equal(failed.memoryWritten,true,'the peer memory write is not undone by a failed hand-off');
+  assert.equal(failed.attentionCreated,false,'a failed hand-off is not recorded as done');
+  assert.deepEqual(listAttentionInbox(clock,root),[]);
+  rmSync(blocking,{recursive:true,force:true});
+  clock+=61_000;worker.drain();
+  await until(()=>inbox.listInboxItems().find(item=>item.eventId==='e1')?.status==='accepted');
+  assert.equal(writes,1,'the retry reuses the recorded peer memory write');
+  const items=listAttentionInbox(clock,root);
+  assert.equal(items.length,1);
+  assert.equal(items[0]!.title,'收到外部来信');
+  assert.equal(attentionLevel(items[0]!.fact),'L1');
+  // Another delivery of the same message cannot add a third write.
+  await worker.accept(event(1));clock+=61_000;worker.drain();
+  assert.equal(writes,1);assert.equal(listAttentionInbox(clock,root).length,1);
  }finally{await worker.close();inbox.close();rmSync(root,{recursive:true,force:true});}
 });

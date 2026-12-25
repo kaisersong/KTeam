@@ -3,12 +3,16 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import type {AimpListener,AimpPeerMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
+import {attentionLevel,type AttentionFact,type AttentionLevel} from './attention-level.js';
+import {enqueueAttentionInbox} from './attention-inbox.js';
 
 export const PEER_MAIL_TITLE='收到外部来信';
-export const PEER_MAIL_ATTENTION_LEVEL='L1';
+/** Plain progress fact for inbound peer mail: L1, never a question, approval, block or acceptance. */
+export const PEER_MAIL_ATTENTION_FACT:AttentionFact={kind:'progress'};
+export const PEER_MAIL_ATTENTION_LEVEL:AttentionLevel=attentionLevel(PEER_MAIL_ATTENTION_FACT);
 export type PeerInboxStatus='pending'|'deferred'|'failed'|'accepted';
 export interface PeerInboxRow {id:string;envelopeId:string|null;eventId:string|null;serverName:string;sessionId:string|null;fromAgent:string;toAgent:string;act:string;threadId:string|null;fencedBody:string;receivedAt:string|null;replay:boolean;status:PeerInboxStatus;attempts:number;memoryWrittenAt:number|null;attentionCreatedAt:number|null;nextAttemptAt:number;lastError:string|null;createdAt:number;updatedAt:number}
-export interface PeerMailItem {id:string;kind:'peer_mail';title:string;attentionLevel:'L1';from:string;to:string;act:string;serverName:string;threadId?:string;envelopeId?:string;eventId?:string;preview:string;status:PeerInboxStatus;replay:boolean;receivedAt?:string;createdAt:string;updatedAt:string;memoryWritten:boolean;attentionCreated:boolean;attempts:number}
+export interface PeerMailItem {id:string;kind:'peer_mail';title:string;attentionLevel:AttentionLevel;from:string;to:string;act:string;serverName:string;threadId?:string;envelopeId?:string;eventId?:string;preview:string;status:PeerInboxStatus;replay:boolean;receivedAt?:string;createdAt:string;updatedAt:string;memoryWritten:boolean;attentionCreated:boolean;attempts:number}
 
 function mapRow(row:any):PeerInboxRow{
  return {
@@ -32,6 +36,22 @@ export function peerMailPreview(fencedBody:string,max=280){
  const text=inner.replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&quot;','"').replaceAll('&apos;',"'").replaceAll('&amp;','&').replace(/\s+/g,' ').trim();
  return text.length>max?text.slice(0,max-1)+'…':text;
 }
+/** Stable attention-inbox key for one durable row, so a retry or a restart cannot add a second notice. */
+export function peerMailAttentionKey(rowId:string){return rowId.startsWith('peer-mail:')?rowId:'peer-mail:'+rowId;}
+/**
+ * Durable hand-off of one stored row into the unified attention inbox. The notice carries
+ * only the shared L1 progress fact, so it stays an ordinary L1 notice: no question,
+ * approval, block or acceptance, and no authority from the sender.
+ */
+export function enqueuePeerMailAttention(row:PeerInboxRow,at:number,root:string){
+ return enqueueAttentionInbox({
+  key:peerMailAttentionKey(row.id),
+  fact:PEER_MAIL_ATTENTION_FACT,
+  title:PEER_MAIL_TITLE,
+  body:`来自 ${row.fromAgent} 的外部来信（${row.act}），内容已写入收件箱，请打开 KTeam 核对。`,
+  at,
+ },root);
+}
 /** Rebuild the runtime event from a durable row so a retry never depends on process memory. */
 export function peerEventFromRow(row:PeerInboxRow):AimpPeerMessage{
  return {
@@ -42,8 +62,9 @@ export function peerEventFromRow(row:PeerInboxRow):AimpPeerMessage{
 }
 /**
  * Durable inbound peer mail. Dedup by envelope_id or event_id survives restarts, and
- * each accepted message becomes exactly one local L1 inbox notice. The store never
- * sends, approves, starts a turn or writes outside the private host root.
+ * each accepted message becomes exactly one local L1 inbox notice, handed to the
+ * unified attention inbox so desktop delivery only happens through the shared gate.
+ * The store never sends, approves, starts a turn or writes outside the private host root.
  */
 export class PeerInbox {
  private db:DatabaseSync;
@@ -97,8 +118,16 @@ export class PeerInbox {
    throw error;
   }
   if(existing)return existing;
-  return {row:this.get(id)!,created:true};
+  const row=this.get(id)!;
+  // A stored row, deferred or not, is handed to the unified attention inbox right away.
+  // The hand-off stays unrecorded here: the worker completes the same notice and records
+  // attention_created_at only after the whole attention step succeeded, so a failure
+  // leaves the row retryable instead of looking done.
+  try{this.handOffAttention(row);}catch{/* retried by the worker while attention_created_at is null */}
+  return {row,created:true};
  }
+ /** Writes the single L1 notice of one stored row into the unified attention inbox. Idempotent per row id. */
+ handOffAttention(row:PeerInboxRow){return enqueuePeerMailAttention(row,this.now(),this.root);}
  get(id:string):PeerInboxRow|undefined{const row=this.db.prepare('SELECT * FROM peer_inbox WHERE id=?').get(id);return row?mapRow(row):undefined;}
  markPending(id:string){const now=this.now();this.db.prepare("UPDATE peer_inbox SET status='pending',updated_at=? WHERE id=? AND status<>'accepted'").run(now,id);}
  markDeferred(id:string){const now=this.now();this.db.prepare("UPDATE peer_inbox SET status='deferred',next_attempt_at=0,updated_at=? WHERE id=? AND status<>'accepted'").run(now,id);}
@@ -214,7 +243,7 @@ export class PeerInboxWorker {
    catch{this.deps.onEvent?.({type:'memory_write_deferred'});return;}
   }
   if(current.attentionCreatedAt===null){
-   try{await this.deps.onPeerMessage?.(peerEventFromRow(current));}
+   try{this.deps.store.handOffAttention(current);await this.deps.onPeerMessage?.(peerEventFromRow(current));}
    catch(error){try{this.deps.store.markFailed(current.id,error);}catch{/* stays pending */}return;}
    try{this.deps.store.markAttentionCreated(current.id);}catch{return;}
   }
