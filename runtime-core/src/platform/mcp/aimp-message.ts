@@ -51,20 +51,34 @@ export function normalizeAimpMessage(serverName: string, params: unknown) {
 export type AimpPeerMessage = NonNullable<ReturnType<typeof normalizeAimpMessage>>;
 export type AimpListener = (event: AimpPeerMessage) => void | Promise<void>;
 
-export function createAimpReceiver(serverName: string, emit: AimpListener) {
-  const recent = new Set<string>();
+export function createAimpReceiver(serverName: string, emit: AimpListener, capacity = 500) {
+  // Short-lived in-connection cache only. A message is remembered after the consumer
+  // accepted it (including the durable claim), so a failed consumer stays retryable.
+  const seen = new Set<string>();
+  const inFlight = new Set<string>();
+  const keysFor = (event: AimpPeerMessage) => [event.envelopeId && 'envelope:' + event.envelopeId, event.eventId && 'event:' + event.eventId].filter((key): key is string => !!key);
+  const remember = (keys: string[]) => {
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (seen.size > capacity) seen.delete(seen.values().next().value!);
+    }
+  };
   return async (params: unknown) => {
     try {
       const event = normalizeAimpMessage(serverName, params);
       if (!event) return;
-      const keys = [event.envelopeId && 'envelope:' + event.envelopeId, event.eventId && 'event:' + event.eventId];
-      if (keys.some(key => key && recent.has(key))) return;
-      for (const key of keys) {
-        if (!key) continue;
-        recent.add(key);
-        if (recent.size > 500) recent.delete(recent.values().next().value!);
+      const keys = keysFor(event);
+      if (keys.some(key => seen.has(key) || inFlight.has(key))) return;
+      for (const key of keys) inFlight.add(key);
+      let accepted = false;
+      try {
+        await emit(event);
+        accepted = true;
+      } finally {
+        for (const key of keys) inFlight.delete(key);
+        if (accepted) remember(keys);
       }
-      await emit(event);
     } catch {
       // A bad notification or failed consumer must not interrupt SDK dispatch.
     }

@@ -1,4 +1,5 @@
 import type {AimpListener} from '../../runtime-core/src/platform/mcp/aimp-message.js';
+import {PeerInbox,PeerInboxWorker} from '../service/peer-inbox.js';
 import type {RoutineSessionScope} from '../protocol/routine-execution.js';
 import {discussionToolAllowed} from './discussion-tools.js';
 import {MailConnectors} from '../service/mail-connectors.js';
@@ -17,15 +18,16 @@ export interface HarnessRuntimeOwner {rawMemory?:{sessionId:string;source:TurnSo
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
 // never a writable Room transcript or an authoritative project/task store.
-export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpListener;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
+export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpListener;peerInbox?:PeerInbox;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
  const {core,scope,cwd}=input;
  const {identity,directory}=harnessLocation(scope,cwd);
  const memoryDirectory=harnessMemoryDirectory(scope,cwd,scope.managedWorkspace);
  const releaseSession=acquireHarnessStorage(directory);
  let releaseMemory:(()=>void)|undefined;
  const releaseStorage=()=>{try{releaseMemory?.();}finally{releaseSession();}};
- let peerQueue=Promise.resolve();
  let platform:any,factory:any,memory:any,session:any,store:any;const connectedMail=new MailConnectors();
+ let peerInbox:PeerInbox|undefined,peerWorker:PeerInboxWorker|undefined;const ownsPeerInbox=!input.peerInbox;
+ const closePeer=async()=>{await peerWorker?.close();if(ownsPeerInbox)peerInbox?.close();};
  try{
   await input.assertCurrent();
   if(memoryDirectory!==directory)releaseMemory=acquireHarnessStorage(memoryDirectory);
@@ -46,19 +48,17 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
   const kteamCuaSession=process.platform==='darwin'&&integration.cua.enabled&&!input.discussionOnly&&typeof ownerId==='string'&&ownerId
    ?'kt-'+key([directory,scope.profileRevision,ownerId]).slice(0,28):undefined;
   const sessionId='kteam_'+identity;
-  // Passive inbox only. Never append to an active turn or change its memory source.
-  let pendingPeers=0;
-  const onAimpMessage:AimpListener=event=>{
-   if(pendingPeers>=500)return;
-   pendingPeers++;
-   peerQueue=peerQueue.then(async()=>{
-    await input.assertCurrent();
-    input.processOwner?.signal.throwIfAborted();
-    try{await memory.writeRawMessage?.(sessionId,'user',event.fencedBody,'peer');}
-    catch{input.onEvent?.({type:'memory_write_deferred'});}
-    await input.onPeerMessage?.(event);
-   }).catch(()=>{}).finally(()=>{pendingPeers--;});
-  };
+  // Passive inbox only. Never append to an active turn, change its memory source,
+  // start a turn or grant approval. The durable row is the single L1 inbox item and
+  // the dedup record; capacity pressure defers instead of dropping.
+  peerInbox=input.peerInbox??new PeerInbox(scope.root);
+  peerWorker=new PeerInboxWorker({store:peerInbox,sessionId,
+   writeMemory:async fencedBody=>{await memory.writeRawMessage?.(sessionId,'user',fencedBody,'peer');},
+   onPeerMessage:input.onPeerMessage,
+   assertCurrent:async()=>{await input.assertCurrent();input.processOwner?.signal.throwIfAborted();},
+   onEvent:event=>input.onEvent?.(event),
+  });
+  const onAimpMessage:AimpListener=event=>peerWorker!.accept(event);
   platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
   if(input.toolPolicy?.restricted&&input.toolPolicy.scope.files.mode!=='inherit'){platform.sandboxPolicy=input.toolPolicy.sandbox;platform.sandboxEnforcer=core.createSandboxEnforcer(platform.sandboxPolicy);}
   else if(input.defaultWorkspaceRoot)platform.sandboxPolicy.expandAllowedPaths([input.defaultWorkspaceRoot]);
@@ -142,6 +142,8 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
    }
   });persistence=write;return write;};
   await persist();
+  // A previous process may have deferred messages or left a retryable failure.
+  peerWorker.drain();
   const joined=new Set<string>();
   const collect=()=>[...factory.listChildren().filter((a:any)=>a.id!=='main').map((a:any)=>({id:a.id,turn:a.turn,state:a.status,active:a.executionActive||a.status==='pending',result:a.lastResult,error:a.error})),...platform.listBackgroundJobs(sessionId).filter((j:any)=>!backgroundBefore.has(j.jobId)).map((j:any)=>({id:j.jobId,state:j.status,active:['queued','running'].includes(j.status),result:j.summary,error:j.errorMessage}))];
   const settleChildren=async()=>{if(!collect().some((r:any)=>!joined.has(key(r))))return [];for(;;){await input.assertCurrent();const rows=collect();if(!rows.some((r:any)=>r.active)){const pending=rows.filter((r:any)=>!joined.has(key(r)));for(const row of pending)joined.add(key(row));return pending;}await new Promise(r=>setTimeout(r,1000));}};
@@ -149,11 +151,11 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
   let closing:Promise<void>|undefined;
   return {rawMemory,toolApprovalPort:input.toolApprovalPort,registry,session,settleChildren,distill,spillDir:join(directory,'spill'),runOwned:<T>(work:()=>T):T=>core.withHarnessProcessOwner(input.processOwner,work),memoryStore:memory,promptSnapshot,system,persist,onEvent:event=>input.onEvent?.(event),close(){return closing??=Promise.resolve().then(async()=>{
    const resourceErrors:unknown[]=[];
-   for(const run of [()=>factory.dispose(),()=>factory.waitForDisposedResources(),()=>platform.dispose(),()=>peerQueue,()=>memory.close?.(),()=>connectedMail.close()]){try{await run();}catch(error){resourceErrors.push(error);}}
+   for(const run of [()=>factory.dispose(),()=>factory.waitForDisposedResources(),()=>platform.dispose(),()=>closePeer(),()=>memory.close?.(),()=>connectedMail.close()]){try{await run();}catch(error){resourceErrors.push(error);}}
    let checkpointError:unknown;try{session.repairIncompleteToolCalls({preserveToolBatch:!!session.getToolBatch()});await persist();}catch(error){checkpointError=error;}
    // A checkpoint failure does not mean a process is still running. Always release a fully drained scope.
    if(resourceErrors.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}
    releaseStorage();if(checkpointError)throw checkpointError;
   });}};
- }catch(error){const failures:unknown[]=[];for(const cleanup of [()=>factory?.dispose(),()=>factory?.waitForDisposedResources(),()=>platform?.dispose(),()=>peerQueue,()=>memory?.close?.(),()=>connectedMail.close()]){try{await cleanup();}catch(e){failures.push(e);}}if(failures.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}releaseStorage();throw error;}
+ }catch(error){const failures:unknown[]=[];for(const cleanup of [()=>factory?.dispose(),()=>factory?.waitForDisposedResources(),()=>platform?.dispose(),()=>closePeer(),()=>memory?.close?.(),()=>connectedMail.close()]){try{await cleanup();}catch(e){failures.push(e);}}if(failures.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}releaseStorage();throw error;}
 }

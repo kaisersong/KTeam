@@ -189,6 +189,34 @@ test('owner inbox facts pass through the same quiet, typing, foreground and rate
  }finally{await f.end();}
 });
 
+test('peer mail reaches the desktop as one L1 notice through the shared gate and never becomes an approval',async()=>{
+ const f=await setup();
+ try{
+  await f.automation.tick();
+  f.enable();
+  const [{PeerInbox},{normalizeAimpMessage}]=await Promise.all([import('../src/service/peer-inbox.js'),import('../runtime-core/src/platform/mcp/aimp-message.js')]);
+  const inbox=new PeerInbox(f.root);
+  try{
+   const event=normalizeAimpMessage('bridge',{event_id:'peer-notify-1',envelope_id:'peer-notify-m1',from:'peer-a',to:'bot-a',act:'inform',body:'合成外部来信'})!;
+   const claimed=inbox.claim(event,'session-a');
+   assert.equal(claimed.created,true);
+   const key=String(claimed.row.id);
+   assert.equal((await f.notifications.pending()).items.some((item:any)=>item.key===key),true,'stored peer mail is pending through the shared attention gate');
+   f.notifications.setPresence({typing:true});
+   assert.equal((await f.notifications.pending()).items.some((item:any)=>item.key===key),false,'L1 peer mail defers while typing');
+   f.notifications.setPresence({typing:false});
+   const item=(await f.notifications.pending()).items.find((item:any)=>item.key===key);
+   assert.ok(item);
+   const claim:any=await f.notifications.claim(item);
+   assert.equal(claim.claimed,true);
+   assert.equal(claim.title,'收到外部来信');
+   assert.deepEqual(f.approvals.list(),[],'peer mail never becomes an approval');
+   assert.equal(inbox.claim(event,'session-a').created,false);
+   assert.equal((await f.notifications.pending()).items.some((item:any)=>item.key===key),false,'a delivered notice is never queued again');
+  }finally{inbox.close();}
+ }finally{await f.end();}
+});
+
 test('an accepted delivery is classified L2 on the production review path and can be claimed after the two-second window',async()=>{
  const f=await setup();
  try{
