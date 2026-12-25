@@ -1100,6 +1100,7 @@ export class TeamAutomation {
    }
    if(job.delivery==='suppressed'&&!job.results?.length){job.state='noop';job.reason=job.deliveryReason;job.finishedAt=new Date().toISOString();this.store.save(job);return;}
    job.state='delivered';job.needsReview=!!continuation?.readonly;job.finishedAt=new Date().toISOString();this.store.save(job);
+   if(routineWork(job))await this.routines.recordDeliveredResult(job);
   }catch(error){
    if(error instanceof KTeamError&&['work_waiting_for_members','work_waiting_for_approval'].includes(error.code)&&!signal.aborted&&this.handoffs?.wantsPause(job)){heartbeat?.stop();try{await this.handoffs.park(job);return;}catch(parkError){error=parkError;}}
    this.invalidateHandoffChildren(job.id);

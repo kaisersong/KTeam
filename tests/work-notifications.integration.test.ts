@@ -1,11 +1,11 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {join,resolve} from 'node:path';import {mkdirSync} from 'node:fs';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {TeamAutomation} from '../src/service/automation.js';import {ToolApprovals} from '../src/service/tool-approvals.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {saveBotProfile} from '../src/service/bot-profile.js';import {WorkNotifications,saveNotificationPreferences} from '../src/service/work-notifications.js';import {defaultNotificationPreferences,notificationQuiet} from '../src/protocol/notification-preferences.js';import {KTeamError} from '../src/errors.js';import {startHost} from '../src/service/server.js';import {initConfig} from '../src/service/config.js';import {hostRequest} from '../src/service/client.js';import {NotificationDelivery} from '../desktop/notification-delivery.js';import {EventEmitter} from 'node:events';
 const user={requestSource:'user'},models={catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({model:'fixture',fingerprint:'fixture'})};
-async function setup(mode='completed'){
+async function setup(mode='completed',reply?:()=>string){
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await realUpstreams(),root=join(f.root,'host'),config=join(f.root,'config'),workspace=join(f.root,'workspace');mkdirSync(root,{mode:0o700});mkdirSync(config);mkdirSync(workspace);const previous=process.env.KTEAM_MODEL_CONFIG_DIR;process.env.KTEAM_MODEL_CONFIG_DIR=config;const store=new TeamStore(root),approvals=new ToolApprovals(store);let automation:TeamAutomation|undefined;
  try{const coordinator=new TeamCoordinator(f.upstream,store,1,models),member=await coordinator.createMember({name:'通知员',modelId:'fixture',requestId:'notification-member'},user);await saveBotProfile(f.upstream,store,{botId:member.bot.id,expectedRevision:0,description:'合成资料核对',instructions:'仅使用合成资料',participation:'auto',workspace,followup:false});const roomId=(await coordinator.createGroup({title:'合成通知团队',memberAgentIds:[member.bot.id],requestId:'notification-team'},user)).room.roomId;
  const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_44444444444444444444444444444444',room_id:roomId,thread_id:'notification',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'@通知员 请核对合成资料并提交结果。'});store.enqueue('notification-root',roomId,String(origin.messageId));let calls=0;
- automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;if(mode==='blocked')throw new KTeamError('model_quota_exhausted',429);if(mode==='question')await input.tools!.find(tool=>tool.definition.name==='ask_user')!.execute({question:'合成私聊问题 PRIVATE_QUESTION_51',options:['仅看合成资料']},{});if(mode==='approval'||mode==='network-approval'){const job=store.job('notification-root'),task=job.task,binding=store.binding(member.bot.id)!;const network=mode==='network-approval';await approvals.ask({roomId,displayRoomId:member.roomId,botId:member.bot.id,jobId:job.id},network?'bash':'write',network?{command:'curl --max-time 6 https://example.test/synthetic-path?token=SYNTHETIC_SECRET'}:{file_path:join(workspace,'fictional.txt')},input.signal,async()=>{await f.upstream.aimp(roomId,'execution-check',{logicalAgentId:member.bot.id,taskRef:task.taskRef,epoch:task.epoch,bindingRevision:binding.revision,hostFence:1});});}return {text:'合成资料已核对，已提交答复供本人验收。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:1,outputTokens:1}};},coordinator,undefined,undefined,approvals);
+ automation=new TeamAutomation(f.upstream,store,1,async input=>{await input.onRequest?.();calls++;if(mode==='blocked')throw new KTeamError('model_quota_exhausted',429);if(mode==='question')await input.tools!.find(tool=>tool.definition.name==='ask_user')!.execute({question:'合成私聊问题 PRIVATE_QUESTION_51',options:['仅看合成资料']},{});if(mode==='approval'||mode==='network-approval'){const job=store.job('notification-root'),task=job.task,binding=store.binding(member.bot.id)!;const network=mode==='network-approval';await approvals.ask({roomId,displayRoomId:member.roomId,botId:member.bot.id,jobId:job.id},network?'bash':'write',network?{command:'curl --max-time 6 https://example.test/synthetic-path?token=SYNTHETIC_SECRET'}:{file_path:join(workspace,'fictional.txt')},input.signal,async()=>{await f.upstream.aimp(roomId,'execution-check',{logicalAgentId:member.bot.id,taskRef:task.taskRef,epoch:task.epoch,bindingRevision:binding.revision,hostFence:1});});}return {text:reply?.()??'合成资料已核对，已提交答复供本人验收。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:1,outputTokens:1}};},coordinator,undefined,undefined,approvals);
  let now=Date.now();const notifications=new WorkNotifications(f.upstream,store,coordinator,()=>automation!.privateChats!.questions(),()=>approvals.list(),async job=>{await automation!.routines.guard(job);await automation!.handoffs?.guard(job);await automation!.privateChats?.validatePeer(job);},()=>now,()=>approvals.recent(undefined,200));
  return {...f,root,store,member,roomId,automation,approvals,notifications,calls:()=>calls,advance:(ms:number)=>now+=ms,enable:()=>saveNotificationPreferences(store,{expectedRevision:0,enabled:true}),async end(){approvals.close();await automation!.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}};
  }catch(error){approvals.close();await automation?.close();store.close();if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();throw error;}
@@ -186,5 +186,91 @@ test('owner inbox facts pass through the same quiet, typing, foreground and rate
    const leftover=(await f.notifications.pending()).items[0];
    if(leftover)await assert.rejects(f.notifications.claim(leftover),/notification_rate_limited/);
   }
+ }finally{await f.end();}
+});
+
+test('an accepted delivery is classified L2 on the production review path and can be claimed after the two-second window',async()=>{
+ const f=await setup();
+ try{
+  await f.automation.tick();
+  f.enable();
+  const delivered=f.store.job('notification-root');
+  assert.equal(delivered.state,'delivered');
+  const taskRef=delivered.results[0].taskRef;
+  const task=((await f.upstream.aimp(f.roomId,'tasks')).tasks as any[]).find((item:any)=>item.taskRef===taskRef);
+  const {createHash}=await import('node:crypto');
+  const reviewed=await f.upstream.aimp(f.roomId,'event',{id:'msg_'+createHash('sha256').update(String(taskRef)+String(task.revision)+'pass').digest('hex').slice(0,32),roomId:f.roomId,threadId:task.threadId,taskRef:task.taskRef,targetEvent:{id:task.headId,hash:task.headHash},act:'review',body:'用户验收通过。',payload:{kind:'task.review@1',must_understand:true,decision:'pass',findings:[],trust_root:'human://kteam.local/user.local'}});
+  assert.notEqual((reviewed as any).ok,false);
+  assert.equal(((await f.upstream.aimp(f.roomId,'tasks')).tasks as any[]).find((item:any)=>item.taskRef===taskRef).state,'accepted');
+  const first=await f.notifications.pending();
+  assert.equal(first.items.length,0);
+  assert.equal(first.deferred,true);
+  f.advance(2000);
+  const ready=(await f.notifications.pending()).items;
+  assert.equal(ready.length,1);
+  assert.match(ready[0].key,/^completed:/);
+  const claim:any=await f.notifications.claim(ready[0]);
+  assert.equal(claim.claimed,true);
+  assert.equal(claim.body,'交付已通过验收');
+ }finally{await f.end();}
+});
+
+test('three L2 facts inside the two-second window merge into one summary notification and do not reappear',async()=>{
+ const f=await setup('blocked');
+ try{
+  await f.automation.tick();
+  f.enable();
+  const {enqueueAttentionInbox}=await import('../src/service/attention-inbox.js');
+  enqueueAttentionInbox({key:'activity:batch-input',fact:{kind:'input_required',question:true},title:'需要回复',body:'有一条问题需要你回复',at:Date.now()},f.root);
+  enqueueAttentionInbox({key:'activity:batch-blocked',fact:{kind:'blocked',blocked:true},title:'工作受阻',body:'工作有未完成或结果待核对的事项',at:Date.now()},f.root);
+  assert.equal((await f.notifications.pending()).items.length,0);
+  f.advance(2000);
+  const ready=(await f.notifications.pending()).items;
+  assert.equal(ready.length,1);
+  assert.match(ready[0].key,/^l2-batch:/);
+  const shown:string[]=[];
+  const delivery=new NotificationDelivery({request:async(route,value)=>route.endsWith('/presence')?{ok:true}:route.endsWith('/pending')?f.notifications.pending():route.endsWith('/claim')?f.notifications.claim(value):route.endsWith('/receipt')?f.notifications.acknowledge(value):f.notifications.locate(value),supported:()=>true,foreground:()=>false,create:options=>{shown.push(options.body);const notice=new EventEmitter() as any;notice.show=()=>queueMicrotask(()=>notice.emit('show'));return notice;},navigate:async()=>{}});
+  await delivery.poll();
+  assert.equal(shown.length,1);
+  assert.match(shown[0]!,/有 3 项需要你处理/);
+  await delivery.poll();
+  assert.equal(shown.length,1);
+  assert.equal((await f.notifications.pending()).items.length,0);
+  assert.equal((await f.notifications.claim(ready[0]) as any).claimed,false);
+  delivery.close();
+ }finally{await f.end();}
+});
+
+test('unchanged routine completions stay L0 on the production path while a changed result still notifies',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ let text='例行核对结果保持不变。';
+ const f=await setup('completed',()=>text);
+ try{
+  await f.automation.tick();
+  const {routine}=await f.automation.routines.save({roomId:f.roomId,botId:f.member.bot.id,name:'核对合成资料',prompt:'阅读本会话资料并提交结果。',schedule:{kind:'interval',startAt:Date.now()+60000,minutes:15},timeZone:'Asia/Shanghai',maxRuns:3,endAt:null,enabled:false,expectedRevision:0,requestId:'routine-unchanged',overlap:'skip'});
+  const first=await f.automation.routines.trial({roomId:f.roomId,id:routine.id,expectedRevision:routine.revision,requestId:'routine-first'});
+  await f.automation.tick();
+  assert.equal(f.store.job(first.jobId).state,'delivered');
+  assert.equal(f.store.job(first.jobId).routine?.unchanged,false);
+  f.enable();
+  const originReady=(await f.notifications.pending()).items.find((item:any)=>item.key.startsWith('completed:notification-root'));
+  if(originReady)await f.notifications.claim(originReady);
+  const firstReady=(await f.notifications.pending()).items.find((item:any)=>item.key.startsWith('completed:'+first.jobId));
+  assert.ok(firstReady);
+  await f.notifications.claim(firstReady);
+  const second=await f.automation.routines.trial({roomId:f.roomId,id:routine.id,expectedRevision:routine.revision,requestId:'routine-second'});
+  await f.automation.tick();
+  assert.equal(f.store.job(second.jobId).state,'delivered');
+  assert.equal(f.store.job(second.jobId).routine?.unchanged,true);
+  assert.equal((await f.notifications.pending()).items.some((item:any)=>item.key.startsWith('completed:'+second.jobId)),false);
+  text='例行核对结果已经变化。';
+  const third=await f.automation.routines.trial({roomId:f.roomId,id:routine.id,expectedRevision:routine.revision,requestId:'routine-third'});
+  await f.automation.tick();
+  assert.equal(f.store.job(third.jobId).state,'delivered');
+  assert.equal(f.store.job(third.jobId).routine?.unchanged,false);
+  const changed=(await f.notifications.pending()).items.find((item:any)=>item.key.startsWith('completed:'+third.jobId));
+  assert.ok(changed);
+  const claim:any=await f.notifications.claim(changed);
+  assert.equal(claim.claimed,true);
  }finally{await f.end();}
 });
