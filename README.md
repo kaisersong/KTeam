@@ -10,33 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.17.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.0](#whats-new-in-0170) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.17.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.1](#whats-new-in-0171) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.17.0
+## What's new in 0.17.1
 
-### Safer, faster voice control on Mac
+### Approval cards mark hidden and direction-control characters
 
-Voice transcripts and window-control snapshots are redacted for credentials before they are sent to a model. There is no switch to turn this off. Local copies stay available for authorization, target checks and write-back verification.
+Desktop approval cards highlight zero-width characters, bidirectional controls and unusual control characters in the summary, parameters, paths and mail fields. When any of those characters are present, the card asks you to check them before approving. This is display only: the execution parameters, approval hash and stored records stay unchanged. Literal text such as `\u202E` is left as written.
 
-While you speak, KTeam can prepare a few short, read-only commands such as opening the sidebar or switching to a named app. Negations, writes and dangerous actions are not prepared. Moving the mouse stops the current takeover. A personal word list stays on this computer, is limited to 100 entries, and is not written to logs.
+### Memory writes keep their source
 
-Computer sound can be kept in a short in-memory buffer for follow-up questions only. It is not saved to disk and cannot trigger actions. If system-audio capture is unavailable, KTeam can briefly lower speaker volume while listening, then restore it. Headphones skip that ducking. You can turn ducking off in voice settings.
+Raw memory records whether a message came from you, a routine, or another bot. Only your own statements can become lasting preferences, rules or a persona. Routine and peer messages can still keep event facts. An assistant reply inherits the source of the turn that started it. Existing records migrate as your own source.
 
-Plain-text choices among named candidates can use a faster local route. If that route is unavailable, KTeam falls back once to the member’s usual model. Clicks still go through the existing confirmation and replay checks.
-
-The voice bar shows the current action, a stop button while work is running, and a short reason when it stops. Filler words are ignored, and a short pause no longer splits one command into two.
-
-### Interrupt work, group topics, and local agents
-
-While a conversation is running, Send becomes Stop. The work area shows elapsed time and expandable reasoning, and streamed replies render as Markdown.
-
-A group can hold several topics. New topics keep the same members and their own history. You can switch or delete a topic; deleting the current topic returns to the root topic.
-
-KTeam can bind a local Kiro CLI after login and a real call succeed. Whole-response JSON that only looks like a tool call is rejected instead of being executed.
-
-[Full 0.17.0 release notes](release-notes/0.17.0.md)
+[Full 0.17.1 release notes](release-notes/0.17.1.md)
 
 ## Voice control on Mac
 
@@ -297,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.17.0** — [Safer, faster voice control, interrupt, group topics and local agents](release-notes/0.17.0.md)
 - **0.16.2** — [Voice control that follows the front window, and a safer runtime](release-notes/0.16.2.md)
 - **0.16.1** — [Saved chats on a cold start, manual Continue and the first live-screen frame](release-notes/0.16.1.md)
 - **0.16.0** — [Local models for Mac voice control and step-by-step checks](release-notes/0.16.0.md)
