@@ -32,7 +32,12 @@ jobs:
           - {os: windows-11-arm, arch: arm64, node: '24.24.0', shard: '1/2'}
           - {os: windows-11-arm, arch: arm64, node: '24.24.0', shard: '2/2'}
 
-    runs-on: ${{ matrix.os }}
+    # Trusted main push, workflow_dispatch, and release workflow_call (event_name is
+    # still push or workflow_dispatch) send macOS matrix jobs to the self-hosted
+    # Apple Silicon runner. pull_request, including forks of this public repository,
+    # stays on GitHub-hosted macos-15. matrix.os remains macos-15 so artifact names
+    # and scripts/aggregate-test-reports.mjs stay unchanged.
+    runs-on: ${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["self-hosted", "macOS", "ARM64", "kmm-push"]') || matrix.os }}
     # A hung test process must not hold a runner for the 6h default.
     # Windows check itself can run past 50 minutes on a slow runner after the
     # suite has already passed. The job limit must outlast setup, Arm64
