@@ -968,9 +968,10 @@ export class ToolRegistry {
     // Keep cancellation outside failure normalization, and do not start a new operation.
     context?.signal?.throwIfAborted();
     if (this.disposed) return stop('Error: tool registry is disposed', 'invalidated');
+    let dispatched = false;
     const normalizeFailure = async (e: unknown): Promise<string> => {
       if (name === 'bash' && context?.toolInvocationId) context.runtimeFactSink?.emit({invocationId:context.toolInvocationId,toolName:'bash',factKind:'command_result',exitCode:null});
-      const uncertainReason = isWriteToolPermission(permission)
+      const uncertainReason = dispatched && isWriteToolPermission(permission)
         ? classifyPostDispatchUncertainError(e, Boolean(context?.signal?.aborted))
         : undefined;
       const uncertainInfo = uncertainReason ? createOutcomeUncertainInfo(name, uncertainReason) : undefined;
@@ -1077,6 +1078,7 @@ export class ToolRegistry {
           await assertNativeRegistryCheckpointCurrent(this);
           ctx?.signal?.throwIfAborted();
           assertInvocationCurrent();
+          dispatched = true;
           context?.onToolDispatched?.({ toolName: name, permission });
           const processToken=processAuthorizationFreeze(processAuthorizationCreate(null));
           const processRow:OriginalProcessAuthorization={active:true,failed:false,failure:undefined,current(){

@@ -284,3 +284,54 @@ test('read-only tool or deterministic validation/business error does NOT mark ou
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('pre-dispatch preparation error with timeout/disconnect wording does NOT mark outcome_uncertain', async () => {
+  const core = await sharedRuntime();
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'kteam-uncertain-predispatch-')));
+  try {
+    const pm = new core.PermissionManager({ mode: 'auto' });
+    let executed = 0;
+    const registry = new core.ToolRegistry({
+      permissionManager: pm,
+      assertContextAdmission: () => {
+        throw new Error('ECONNRESET: pre-dispatch admission check timed out');
+      },
+    });
+    registry.registerTool({
+      permission: 'write',
+      definition: {
+        name: 'mcp_write_precheck',
+        description: 'write tool blocked in pre-dispatch preparation',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      async execute() {
+        executed++;
+        return 'ok';
+      },
+    });
+
+    const session = new core.AgentSessionState(cwd);
+    const runtime = new core.AgentRuntime({
+      adapter: makeOneShotToolAdapter('mcp_write_precheck', {}),
+      registry,
+      session,
+      systemPrompt: 'test',
+      controller: new core.AgentRunController(),
+    });
+    const events: any[] = [];
+    await runtime.run('write', (ev: any) => events.push(ev));
+
+    assert.equal(executed, 0);
+    const tr = lastToolResult(session);
+    assert.ok(tr);
+    assert.equal(tr.outcome_uncertain, undefined);
+    assert.equal(tr.reason, undefined);
+    assert.ok(!String(tr.content).includes('[OUTCOME_UNCERTAIN]'));
+    assert.ok(String(tr.content).includes('ECONNRESET'));
+    const finished = events.find(e => e.type === 'tool_finished');
+    assert.ok(finished);
+    assert.equal(finished.outcomeUncertain, undefined);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
