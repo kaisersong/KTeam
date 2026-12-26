@@ -2,7 +2,7 @@ import type {VoicePacket} from '../../../src/protocol/assist-voice.js';
 import {controlStepLimit,dangerousVoiceControl,type PartialControlResult} from '../../../src/protocol/voice-control.js';
 import type {AssistText} from '../../../src/protocol/screen-assist.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,stripLeadingFillers,voiceStitchGapMs} from '../../../src/protocol/voice-utterance.js';
-import {encodeMonoWav,PauseDetector,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
+import {encodeMonoWav,PauseDetector,PlaybackMeter,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
 
 export type VoiceBarState={
  phase:'listening'|'checking'|'speaking'|'drafting'|'acting'|'preview'|'ready'|'interrupted'|'unanswered';
@@ -12,7 +12,7 @@ type Input={action:'audio';packet:VoicePacket;tentative?:true}|{action:'draft';s
  {action:'interrupt'|'accept'|'hold';sequence:number};
 type Transcript={text?:string};
 type Options={
- signal:AbortSignal;streaming:boolean;control?:boolean;
+ signal:AbortSignal;streaming:boolean;control?:boolean;hearComputer?:boolean;
  awaitingConfirmation?:boolean|(()=>boolean);
  onSpeechStart?():void;onSpeechQuiet?():void;onSpeechEnd?(silentMs:number,kind?:SpeechEndpoint):void;
  onTranscript?:(segment:number,text:string,final:boolean)=>void;
@@ -147,11 +147,12 @@ function encode(frames:Int16Array[],wave:boolean){
 
 /** Audio keeps flowing while a provisional draft is in flight. Each lane has
  * its own handoff so a slow model can never hold up the next microphone frame. */
-export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
+export function voiceBarTurns({signal,streaming,control=false,hearComputer=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
  const confirming=()=>typeof awaitingConfirmation==='function'?awaitingConfirmation():awaitingConfirmation;
  // Preserve the 100 ms preview cadence while speaking. Use shorter packets
  // only during the decision window. The 200 ms catch-up cap still applies.
  const packetFrames=control?10:5;
+ const playback=control&&hearComputer?new PlaybackMeter():undefined;
  let detector=new PauseDetector(650),current:Turn|undefined,running=!signal.aborted;
  // When the microphone picks up a possible correction, freeze future
  // dispatch first. The final ASR result decides which turn survives.
@@ -459,7 +460,10 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
   if(!held&&current?.continuing&&!current.ended&&!navigationHint(hint)&&hint!=='halt')
    hint='continuation';
   const priorQuiet=detector.silentMs;
-  const started=detector.started,ended=detector.push(pcm,replacing,control,hint);
+  const started=detector.started;
+  const activity=playback?.measure(pcm,started);
+  const ended=detector.push(activity??pcm,replacing,control,hint);
+  activity?.fill(0);
   if(!detector.started){
    if(pending){
     pending.quiet+=20;
