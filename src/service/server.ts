@@ -1,3 +1,4 @@
+import {AimpNotices} from './aimp-notices.js';
 import {AimpNetwork} from './aimp-network.js';
 import {blockCodes} from '../protocol/block-codes.js';
 import {toolLifecycle} from './tool-lifecycle.js';
@@ -159,6 +160,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const businessFollowups=new BusinessFollowups(conversations,upstream,teamStore);
   let pendingOutcomeRecovery:Promise<void>|undefined;
   const aimpNetwork=new AimpNetwork(options.root);
+  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite);
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles,Date.now,aimpNetwork);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
@@ -177,7 +179,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const projectReview=new ProjectReview(upstream,teamStore,businessFollowups);
   const workFacts=new WorkFacts(upstream,teamStore,(room,link)=>projectReview.evidenceCurrent(room,link));
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
-  const inboxSource=()=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems()});
+  const inboxSource=(includeNetwork=false)=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems(200,includeNetwork?aimpNetwork.noticeScope():undefined)});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{
         const input=validateL0(value);
         const dispatchId='codex-dispatch:'+input.id;
@@ -325,7 +327,14 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(url.pathname==='/v1/aimp-network'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         if(req.method==='GET')return send(res,200,await aimpNetwork.run());
-        if(req.method==='POST')return send(res,200,await aimpNetwork.run(await body(req)));
+        if(req.method==='POST'){
+          const before=aimpNetwork.noticeScope(),value=await aimpNetwork.run(await body(req));
+          if(before!==aimpNetwork.noticeScope()){
+            changes.upstreamWrite();
+            void aimpNotices.scan().catch(()=>{});
+          }
+          return send(res,200,value);
+        }
       }
       if(url.pathname==='/v1/shared-groups/settings'||url.pathname==='/v1/shared-groups/client'){
         if(client.id!=='kteam-main')throw new KTeamError('shared_admin_forbidden',403);
@@ -637,8 +646,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(req.method==='POST'){fields(record(await body(req)),[]);return send(res,200,await statusBoard.refresh());}
         throw new KTeamError('route_not_found',404);
       }
-      if(url.pathname==='/v1/inbox'&&req.method==='GET')return send(res,200,projectInbox(inboxState,inboxSource()));
-      if(url.pathname==='/v1/inbox/change'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('inbox_client_forbidden',403);const input=record(await body(req));const current=input.collection==='attention'?(await automation.assistant.workbench(true)).items:inboxChangeItems(inboxState,inboxSource());return send(res,200,inboxState.change(input,current));}
+      if(url.pathname==='/v1/inbox'&&req.method==='GET')return send(res,200,projectInbox(inboxState,inboxSource(client.id==='kteam-main')));
+      if(url.pathname==='/v1/inbox/change'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('inbox_client_forbidden',403);const input=record(await body(req));const current=input.collection==='attention'?(await automation.assistant.workbench(true)).items:inboxChangeItems(inboxState,inboxSource(true));return send(res,200,inboxState.change(input,current));}
       if(url.pathname==='/v1/creations/resume'&&req.method==='POST'){const result=await coordinator.resumeCreation(await body(req),{requestSource:'user'});return send(res,200,{...result,roomId:result.roomId??result.room?.roomId});}
       if(url.pathname==='/v1/bootstrap'&&req.method==='POST')return send(res,200,{ok:true,...await coordinator.bootstrap({requestSource:'user'})});
       if(url.pathname==='/v1/direct'&&req.method==='POST'){const input=record(await body(req));if(Object.keys(input).some(k=>k!=='botId')||typeof input.botId!=='string')throw new KTeamError('invalid_input');return send(res,200,{ok:true,...await coordinator.direct(input.botId,{requestSource:'user'})});}
@@ -880,13 +889,15 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     automation.start();
     pendingOutcomeRecovery=businessFollowups.reconcileOutcomes();
     dailyWork.start();
+    aimpNotices.start();
     void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
-  } catch (error) { clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
+  } catch (error) { await aimpNotices.close();clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
   let closePromise: Promise<void> | undefined;
   const host={ epoch: owner.epoch, instanceId, path,
     close() {
       if (!closePromise) closePromise = (async () => {
         hostClosing=true;changes.close();
+        await aimpNotices.close();
         await sharedListenerTail;
         await mobileGateway.close();
         await sharedListener?.close();

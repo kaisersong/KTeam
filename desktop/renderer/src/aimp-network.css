@@ -33,3 +33,11 @@
 .aimp-letter>div:last-child{margin-top:8px;user-select:text;white-space:pre-wrap}
 .aimp-letter .aimp-text{margin:0}
 .aimp-messages textarea{width:100%;resize:vertical;background:var(--settings-surface,#fff);color:inherit;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;margin:10px 0}
+.aimp-reminder{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:12px 16px;border:1px solid var(--line);border-left:3px solid var(--green);background:var(--surface-panel,var(--rail));border-radius:12px;margin-bottom:8px;font-size:13px}
+.aimp-reminder>div{min-width:0;overflow-wrap:anywhere}
+.aimp-reminder strong{color:var(--green);margin-right:6px}
+.aimp-reminder p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:6px 0}
+.aimp-reminder small,.aimp-reminder span{font-size:12px;color:var(--muted)}
+.aimp-reminder button{flex-shrink:0;color:var(--green);font-weight:600}
+.aimp-review p{margin:10px 0}
+.aimp-original{max-height:46vh;overflow:auto;white-space:pre-wrap;user-select:text;background:var(--surface-panel,var(--rail));padding:14px;line-height:1.7;border-radius:10px}

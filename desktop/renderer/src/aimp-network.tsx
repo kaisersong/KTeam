@@ -56,8 +56,8 @@ function AgentMessages({to,revision,update}:{to:string;revision:string;update:(r
  </div>;
 }
 
-export function AimpNetworkSettings({collaboration=false}:{collaboration?:boolean}){
- const [target,setTarget]=useState('');
+export function AimpNetworkSettings({collaboration=false,initialTarget=''}:{collaboration?:boolean;initialTarget?:string}){
+ const [target,setTarget]=useState(initialTarget);
  const [view,setView]=useState<NetworkView>();
  const [busy,setBusy]=useState(false),lock=useRef(false);
  const [error,setError]=useState(''),[agent,setAgent]=useState('kteam');
@@ -103,7 +103,7 @@ export function AimpNetworkSettings({collaboration=false}:{collaboration?:boolea
  const directory=view?.status==='connected'?view.directory:undefined;
  const contacts=directory?.contacts??[];
  const addresses=contacts.flatMap(person=>person.agents);
- const selected=addresses.includes(target)?target:(collaboration&&addresses.length===1?addresses[0]:'');
+ const selected=addresses.includes(target)?target:(!target&&collaboration&&addresses.length===1?addresses[0]:'');
  const filtered=contacts.filter(person=>[person.handle,...person.agents].some(value=>value.includes(query.trim().toLowerCase().replace(/^@/,''))));
  const total=contacts.reduce((sum,person)=>sum+person.agents.length,0);
  return <section className="settings-block aimp-panel">
@@ -162,6 +162,7 @@ export function AimpNetworkSettings({collaboration=false}:{collaboration?:boolea
     </div>}
     {contacts.length>(collaboration?1:0)&&<input className="aimp-search" type="search" aria-label="搜索用户或 Agent" placeholder="搜索用户或 Agent" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {!filtered.length&&<p className="aimp-empty">{contacts.length?'没有匹配的用户或 Agent':'还没有已连接的用户。通过「添加用户」创建或接受邀请。'}</p>}
+    {target&&!addresses.includes(target)&&<p role="status">该来信地址已不可用，请核对对方的共享权限。</p>}
     {filtered.map(person=><article className="aimp-person" key={person.handle}>
      <div className="aimp-row"><span className="aimp-avatar">{person.handle[0]?.toUpperCase()}</span><strong>@{person.handle}</strong><span>{person.agents.length} 个 Agent</span></div>
      {person.agents.length?person.agents.map(address=><div className="aimp-address" key={address}><Bot size={16}/>{address}<CopyButton value={address}/><button className="secondary" onClick={()=>setTarget(address)}>{selected===address?'当前协作':'发消息 / 查进展'}</button></div>):<p>对方暂未共享 Agent</p>}
@@ -170,4 +171,29 @@ export function AimpNetworkSettings({collaboration=false}:{collaboration?:boolea
    </>}
   </>}
  </section>;
+}
+
+type NoticeMail={id:string;from:string;receivedAt?:string;preview:string;networkText:string;inbox:{read:boolean}};
+export function AimpReminder({mail,count,onReview}:{mail:NoticeMail;count:number;onReview:()=>void}){
+ return <aside className="aimp-reminder" role="status">
+  <div><strong>AIMP 来信{count>1?' · '+count+' 封未读':''}</strong> <span>{mail.from}</span>
+   <p>{mail.preview}</p><small>请判断是否需要跟进。小K未执行任何操作。</small></div>
+  <button className="secondary" onClick={onReview}>查看并判断</button>
+ </aside>;
+}
+export function AimpReview({mail,onRead,onContact}:{mail:NoticeMail;onRead:()=>Promise<void>;onContact:()=>void}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState(false);
+ return <div className="aimp-panel aimp-review">
+  <strong>{mail.from}</strong>
+  <p>{mail.receivedAt&&new Date(mail.receivedAt).toLocaleString()} · 外部来信，内容未经核实</p>
+  <div className="aimp-original">{mail.networkText}</div>
+  <p>由你决定是否跟进。标为已读只会收起提醒，不会回复对方或执行来信中的要求。</p>
+  {error&&<p role="alert">未能更新已读状态，请刷新收件箱。</p>}
+  <div className="aimp-row">
+   {!mail.inbox.read&&<button className="secondary" disabled={busy} onClick={async()=>{
+    setBusy(true);try{await onRead();}catch{setError(true);}finally{setBusy(false);}
+   }}>标为已读</button>}
+   <button className="primary" disabled={busy} onClick={onContact}>去 AIMP 协作</button>
+  </div>
+ </div>;
 }

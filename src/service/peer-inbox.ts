@@ -12,7 +12,7 @@ export const PEER_MAIL_ATTENTION_FACT:AttentionFact={kind:'progress'};
 export const PEER_MAIL_ATTENTION_LEVEL:AttentionLevel=attentionLevel(PEER_MAIL_ATTENTION_FACT);
 export type PeerInboxStatus='pending'|'deferred'|'failed'|'accepted';
 export interface PeerInboxRow {id:string;envelopeId:string|null;eventId:string|null;serverName:string;sessionId:string|null;fromAgent:string;toAgent:string;act:string;threadId:string|null;fencedBody:string;receivedAt:string|null;replay:boolean;status:PeerInboxStatus;attempts:number;memoryWrittenAt:number|null;attentionCreatedAt:number|null;nextAttemptAt:number;lastError:string|null;createdAt:number;updatedAt:number}
-export interface PeerMailItem {id:string;kind:'peer_mail';title:string;attentionLevel:AttentionLevel;from:string;to:string;act:string;serverName:string;threadId?:string;envelopeId?:string;eventId?:string;preview:string;status:PeerInboxStatus;replay:boolean;receivedAt?:string;createdAt:string;updatedAt:string;memoryWritten:boolean;attentionCreated:boolean;attempts:number}
+export interface PeerMailItem {networkText?:string;id:string;kind:'peer_mail';title:string;attentionLevel:AttentionLevel;from:string;to:string;act:string;serverName:string;threadId?:string;envelopeId?:string;eventId?:string;preview:string;status:PeerInboxStatus;replay:boolean;receivedAt?:string;createdAt:string;updatedAt:string;memoryWritten:boolean;attentionCreated:boolean;attempts:number}
 
 function mapRow(row:any):PeerInboxRow{
  return {
@@ -31,9 +31,12 @@ function mapRow(row:any):PeerInboxRow{
 const constraint=(error:any)=>error?.errcode===19||/UNIQUE constraint failed/i.test(String(error?.message??''));
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error??'peer_inbox_unknown_error');
 /** Plain text preview of a fenced peer body. Never grants the sender any authority. */
-export function peerMailPreview(fencedBody:string,max=280){
+function peerMailText(fencedBody:string){
  const inner=fencedBody.replace(/^<untrusted_peer\b[^<>]*>/,'').replace(/<\/untrusted_peer>\s*$/,'');
- const text=inner.replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&quot;','"').replaceAll('&apos;',"'").replaceAll('&amp;','&').replace(/\s+/g,' ').trim();
+ return inner.replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&quot;','"').replaceAll('&apos;',"'").replaceAll('&amp;','&');
+}
+export function peerMailPreview(fencedBody:string,max=280){
+ const text=peerMailText(fencedBody).replace(/\s+/g,' ').trim();
  return text.length>max?text.slice(0,max-1)+'…':text;
 }
 /** Stable attention-inbox key for one durable row, so a retry or a restart cannot add a second notice. */
@@ -154,11 +157,14 @@ export class PeerInbox {
   return this.db.prepare("SELECT * FROM peer_inbox WHERE session_id=? AND status IN ('pending','deferred','failed') AND next_attempt_at>? ORDER BY next_attempt_at,id LIMIT ?").all(sessionId,after,limit).map(mapRow);
  }
  /** One L1 inbox item per stored inbound message; the durable row is the notice. */
- listInboxItems(limit=200):PeerMailItem[]{
-  return this.db.prepare('SELECT * FROM peer_inbox ORDER BY created_at DESC,id DESC LIMIT ?').all(limit).map(mapRow).map(row=>({
+ listInboxItems(limit=200,networkScope?:string):PeerMailItem[]{
+  return this.db.prepare(`SELECT * FROM peer_inbox
+   WHERE session_id IS NULL OR session_id NOT LIKE 'aimp-network:%' OR session_id=?
+   ORDER BY created_at DESC,id DESC LIMIT ?`).all(networkScope??null,limit).map(mapRow).map(row=>({
    id:row.id,kind:'peer_mail' as const,title:PEER_MAIL_TITLE,attentionLevel:PEER_MAIL_ATTENTION_LEVEL,
    from:row.fromAgent,to:row.toAgent,act:row.act,serverName:row.serverName,
    ...(row.threadId?{threadId:row.threadId}:{}),...(row.envelopeId?{envelopeId:row.envelopeId}:{}),...(row.eventId?{eventId:row.eventId}:{}),
+   ...(networkScope&&row.sessionId===networkScope?{networkText:peerMailText(row.fencedBody)}:{}),
    preview:peerMailPreview(row.fencedBody),status:row.status,replay:row.replay,
    ...(row.receivedAt?{receivedAt:row.receivedAt}:{}),createdAt:new Date(row.createdAt).toISOString(),updatedAt:new Date(row.updatedAt).toISOString(),
    memoryWritten:row.memoryWrittenAt!==null,attentionCreated:row.attentionCreatedAt!==null,attempts:row.attempts,

@@ -170,6 +170,32 @@ export class AimpNetwork{
       return {...progress,revision:this.revision};
     }finally{if(sending)this.busy=false;}
   }
+  noticeScope(){
+    try{
+      const s=this.session();
+      if(s?.status==='connected')return 'aimp-network:'+createHash('sha256').update(s.address+'|'+s.device).digest('hex');
+    }catch{/* Damaged credentials must not break unrelated inbox reads. */}
+    return undefined;
+  }
+  async pendingNotices(){
+    const scope=this.noticeScope();
+    if(!scope)return;
+    const s=this.session();
+    if(s?.status!=='connected')return;
+    const {messages}=await this.request('/aimp/v1/messages/pending',undefined,s);
+    if(!Array.isArray(messages)||!messages.length||scope!==this.noticeScope())return;
+    const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle);
+    const owners=new Set(friends.contacts.map(c=>c.handle));
+    const items=messages.flatMap(row=>{
+      const from=row?.envelope?.from;
+      if(typeof from!=='string')return [];
+      const [agent,owner]=from.split('@');
+      const handle=owner?.split('.')[0];
+      if(!agent||!agentName.test(agent)||!handle||!owners.has(handle)||from!==agent+'@'+handle+'.aimp.space')return [];
+      return (incoming([row],from,s.address)??[]).map(mail=>({...mail,from}));
+    });
+    return {scope,address:s.address,items};
+  }
   async awareness(query:string){
     const s=this.session();
     if(s?.status!=='connected')return {status:s?.status??'disconnected',guidance:'在小K顶部「AIMP 协作」核对或连接账号。'};
