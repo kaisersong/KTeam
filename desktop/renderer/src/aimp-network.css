@@ -25,12 +25,6 @@
 .aimp-panel .aimp-avatar{background:var(--surface-panel,var(--rail));width:32px;height:32px;border-radius:50%;font-weight:600}
 .aimp-person :is(.aimp-address,p){margin:6px 0 0 42px}
 .aimp-address{gap:6px}
-.aimp-reminder{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:12px 16px;border:1px solid var(--line);border-left:3px solid var(--green);background:var(--surface-panel,var(--rail));border-radius:12px;margin-bottom:8px;font-size:13px}
-.aimp-reminder>div{min-width:0;overflow-wrap:anywhere}
-.aimp-reminder strong{color:var(--green);margin-right:6px}
-.aimp-reminder p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:6px 0}
-.aimp-reminder small,.aimp-reminder span{font-size:12px;color:var(--muted)}
-.aimp-reminder button{flex-shrink:0;color:var(--green);font-weight:600}
 .aimp-message .message-text{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .aimp-message[data-origin] .message-text{outline:2px solid var(--green);outline-offset:3px}
 .aimp-message .message-byline strong{overflow-wrap:anywhere}
