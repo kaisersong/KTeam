@@ -1,12 +1,14 @@
 import {setTimeout as wait} from 'node:timers/promises';
-import type {ConversationChoice,ConversationOffer,RecipientSearchResults,RecipientSearchRow} from './voice-conversation.js';
+import type {ConversationChoice,ConversationOffer,RecipientPanelResults,RecipientSearchResults,RecipientSearchRow} from './voice-conversation.js';
 
-type Evidence={snapshot:string;key:string;token:string;state:string;results?:RecipientSearchResults};
+type Evidence={snapshot:string;key:string;token:string;state:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;
+ results?:RecipientSearchResults|RecipientPanelResults};
 type Search={
  signal:AbortSignal;
  preview:boolean;
  choice?:ConversationChoice;
- read:(beforeAction:boolean)=>Promise<Evidence>;
+ read:(beforeAction:boolean,allowPanel:boolean)=>Promise<Evidence>;
+ focus?:(token:string)=>Promise<void>;
  enter:(token:string)=>Promise<void>;
  searchVerified:()=>void;
  choose:(token:string)=>Promise<void>;
@@ -18,22 +20,61 @@ const unknown=():never=>{throw Error('assist_effect_unknown');};
 
 // Never retry either dispatch. A query readback only permits inspecting
 // its result list, never another write or a simulated Enter key.
-export async function searchForRecipient({signal,preview,choice,read,enter,searchVerified,choose,receipt}:Search):Promise<Outcome>{
- const initial=await read(false);
+export async function searchForRecipient({signal,preview,choice,read,focus,enter,searchVerified,choose,receipt}:Search):Promise<Outcome>{
+ if(choice?.key.startsWith('panel:'))return 'searchUnverified';
+ const initial=await read(false,false);
+ if(initial.panel)return changed();
  const seen=new Set([initial.snapshot]);
- const fresh=async(beforeAction:boolean)=>{
-  const next=await read(beforeAction);
-  if(next.key!==initial.key||seen.has(next.snapshot))return changed();
+ let panelKey:string|undefined,awaitingQuery:string|undefined;
+ const fresh=async(beforeAction:boolean,allowPanel=false)=>{
+  const next=await read(beforeAction,allowPanel);
+  if(!next.snapshot||seen.has(next.snapshot))return changed();
+  // Only a verified origin and an issued focus or query can lead into
+  // a distinct search surface. Never re-enter or switch result panels.
+  if(next.panel){
+   if(!allowPanel||choice||!next.key)return changed();
+   // A newly visible clear button can shorten the focused field. Only
+   // accept its independently reconstructed empty layout on the first
+   // exact query readback. All subsequent comparisons use the new key.
+   if(panelKey!==undefined&&panelKey!==next.key&&
+      !(next.state==='matched'&&panelKey===awaitingQuery&&next.panelEmptyKey===panelKey))return changed();
+   panelKey=next.key;
+  }else if(panelKey!==undefined||next.key!==initial.key)return changed();
+  if(next.state==='matched')awaitingQuery=undefined;
   seen.add(next.snapshot);
   return next;
  };
  let found=initial;
  if(!choice){
   if(initial.state!=='empty')return 'searchOccupied';
-  const before=await fresh(true);
+  let before=await fresh(true);
   if(before.state!=='empty')return 'searchOccupied';
+  if(focus){
+   if(typeof before.focused!=='boolean'||initial.focused!==before.focused)return changed();
+   if(!before.focused){
+    await focus(before.token);
+    const until=performance.now()+700;
+    let ready:Evidence;
+    for(;;){
+     ready=await fresh(false,true);
+     if(ready.state!=='empty')return unknown();
+     if(ready.focused===true)break;
+     if(performance.now()>=until)return unknown();
+     await wait(55,undefined,{signal});
+    }
+    searchVerified();
+    before=await fresh(true,true);
+    if(before.key!==ready.key||before.panel!==ready.panel||before.state!=='empty'||before.focused!==true)return changed();
+   }
+  }
   await enter(before.token);
-  found=await fresh(false);
+  if(before.panel&&before.focused===true)awaitingQuery=before.key;
+  const until=performance.now()+800;
+  do{
+   found=await fresh(false,true);
+   if(!focus||found.state!=='empty'||found.focused!==true||performance.now()>=until)break;
+   await wait(65,undefined,{signal});
+  }while(true);
   if(found.state!=='matched')return unknown();
   searchVerified();
  }else if(initial.state!=='matched'||choice.key!==initial.results?.key)return changed();
@@ -44,7 +85,7 @@ export async function searchForRecipient({signal,preview,choice,read,enter,searc
  for(;;){
   if(performance.now()>=until)return 'searchUnverified';
   await wait(100,undefined,{signal});
-  const next=await fresh(false);
+  const next=await fresh(false,!choice);
   if(next.state!=='matched'||choice&&choice.key!==next.results?.key)return changed();
   if(next.results?.key!==found.results?.key)steady=performance.now();
   found=next;
@@ -52,6 +93,11 @@ export async function searchForRecipient({signal,preview,choice,read,enter,searc
  }
  const results=found.results!;
  const {items,key}=results;
+ if(found.panel||'displayOnly' in results){
+  if(choice||!found.panel||!('displayOnly' in results)||!results.displayOnly||!key.startsWith('panel:')||
+     items.length<2||items.length>9)return 'searchUnverified';
+  return {status:'choose',key,options:items.map(({box,group},i)=>({box,group,number:i+1}))};
+ }
  if(!choice){
   if(items.length>1)return {status:'choose',key,options:items.map(({box,group},i)=>({box,group,number:i+1}))};
   if(preview)return {status:'bound',choice:{key,number:1}};
@@ -59,7 +105,7 @@ export async function searchForRecipient({signal,preview,choice,read,enter,searc
  const index=(choice?.number??1)-1;
  if(preview||!items[index]||choice&&(!Number.isSafeInteger(choice.number)||choice.key!==key))return changed();
  const current=await fresh(true);
- if(current.state!=='matched'||current.results?.key!==key)return changed();
+ if(current.state!=='matched'||current.results?.key!==key||'displayOnly' in current.results)return changed();
  const picked=current.results.items[index]!;
  await choose(picked.token);
  const deadline=performance.now()+2000;

@@ -20,6 +20,7 @@ const refusal='没有匹配到唯一的选项，未操作。请重新说出要�
 
 export function describeOffer(offer:ConversationOffer){
  const labels=offer.options.map(row=>String(row.number)+(row.group?' '+row.group:'')).join('，');
+ if(offer.key.startsWith('panel:'))return '有同名会话，请在搜索结果中点选。'+labels;
  return '有同名会话，请说编号或分组。'+labels;
 }
 
@@ -63,6 +64,8 @@ export class VoiceDialogue{
    return {hint:'窗口已变化或选择已过期，请重新说出目标会话。'};
   const {offer,name,text,readOnly,choice}=p;
   if(offer){
+   // A passive label can explain ambiguity, but is never an action target.
+   if(offer.key.startsWith('panel:'))return {hint:'无法核对可点击的会话，请手动点选后再说。未写入或发送。'};
    if(/[？?]/u.test(speech))return {hint:refusal};
    const digit=ordinal.exec(label)?.[1];
    const group=label.replace(/^(?:选(?:择)?|就)/u,'').replace(/(?:里|里的|中的|的)?(?:那个|这个)$/u,'');

@@ -15,7 +15,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {connectDriver as connectTools,driver,guardTools,treeBudget} from './assist-connection.js';
 import {AssistDriver} from './assist-driver.js';
 import {searchForRecipient} from './voice-recipient-search.js';
-import {conversationComposer,conversationView,recipientSidebar,recipientSearch,recipientResults,recipientLocated,type ConversationChoice} from './voice-conversation.js';
+import {conversationComposer,conversationView,recipientSidebar,recipientSearch,recipientResults,recipientPanelField,recipientPanel,recipientLocated,type ConversationChoice} from './voice-conversation.js';
 import {guidanceBox} from './voice-controls.js';
 import {controlPlan} from '../src/protocol/voice-control.js';
 import {join} from 'node:path';
@@ -356,9 +356,35 @@ export async function recipientSearchEvidence(ref:Pick<WindowRef,'pid'|'window'>
   site.indices.has(i)?{...n,label:undefined,value:undefined}:n)}));
  if(tree.entrySnapshot!==snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref as WindowRef))return fail('assist_changed');
  const clean=tree.nodes as Item[];
- if(site.state==='empty'&&conversationView(clean,name).target.status!=='missing')return fail('assist_changed');
+ if((site.state==='empty'||site.state==='placeholder')&&conversationView(clean,name).target.status!=='missing')return fail('assist_changed');
  const results=site.state==='matched'?recipientResults(clean,name,{ref,snapshot}):undefined;
  return {origin:site.origin,key:site.key,snapshot,token:site.token,box:site.box,role:site.role,state:site.state,results};
+}
+
+// A detached results pane can have a new field at another location.
+// Inspect it only after a search action on the verified conversation.
+// There is no clipped-history exception or clickable contact in this tree.
+export async function recipientPanelEvidence(ref:Pick<WindowRef,'pid'|'window'>&Partial<WindowRef>,raw:Item,name:string){
+ const snapshot=receiptSnapshot(raw),nodes=raw.elements;
+ if(!snapshot||!Array.isArray(nodes)||nodes.length>2000||!nodes.every(record)||sensitiveText(name))return;
+ const binding={ref,snapshot};
+ if(!recipientPanelField(nodes,name,binding))return;
+ const tree=await readAssistTree(ref,async()=>raw);
+ if(tree.entrySnapshot!==snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref as WindowRef))return fail('assist_changed');
+ const clean=tree.nodes as Item[],field=recipientPanelField(clean,name,binding);
+ if(!field)return fail('assist_changed');
+ const results=field.state==='matched'?recipientPanel(clean,name,binding)?.results:undefined;
+ return {...field,snapshot,panel:true,results};
+}
+
+async function verifySearchField(ref:WindowRef,site:{state:string;role:string;box:AssistBox},name:string,signal:AbortSignal){
+ const {x,y,w,h}=site.box;
+ const proof=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle!)},signal,'searchEntry',
+  [site.role,...[x,y,w,h].map(String)]);
+ const expected=site.state==='empty'||site.state==='placeholder'?'':site.state==='matched'?name:undefined;
+ const state=expected!==undefined&&proof.entryDigest===entryDigest(expected)?expected?'matched':'empty':'occupied';
+ if(typeof proof.focused!=='boolean')return fail('assist_changed');
+ return {state,focused:proof.focused};
 }
 
 async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal){
@@ -2044,8 +2070,9 @@ export function createAssistCapture(){
    });
    return result.draft;
   },
-  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false,searchVerified?:()=>void){
+  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:(phase?:'focus'|'enter')=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false,searchVerified?:()=>void){
    const ref=controlled(id);
+   if(choice?.key.startsWith('panel:'))return 'searchUnverified' as const;
    if(ref.frontTitle===undefined)return fail('assist_changed');
    // Look up the visible row locally. Never pass the sidebar, message
    // previews, or the target token to the planner or to the renderer.
@@ -2065,23 +2092,25 @@ export function createAssistCapture(){
     };
     const search=async()=>{
      if(!searchVerified)return fail('assist_control_blocked');
-     const invoke=(step:Item)=>dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
+     const invoke=(step:Item,phase?:'focus'|'enter')=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
       arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
      const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
-      read:async dispatch=>{
+      read:async(dispatch,allowPanel)=>{
        const call=await guardTools(client,live);
        const raw=(await call('get_window_state',{pid:ref.pid,window_id:ref.window,tree_format:'elements',
         max_elements:2000,include_screenshot:false,timeout_ms:treeBudget})).data;
-       const site=await recipientSearchEvidence(ref,raw,name);
-       await checkSidebarOrigin(ref,site.origin,live);
-       const {x,y,w,h}=site.box;
-       const proof=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle!)},live,'fieldEntry',
-        [site.role,...[x,y,w,h].map(String)]);
+       const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
+       const site=panel??await recipientSearchEvidence(ref,raw,name);
+       if('origin' in site)await checkSidebarOrigin(ref,site.origin,live);
+       if(dispatch&&site.state!=='matched'&&!call.searchInput)return fail('assist_control_blocked');
        await checkpoint(call,dispatch);
-       const expected=site.state==='empty'?'':name;
-       return proof.entryDigest===entryDigest(expected)?site:{...site,state:'occupied'};
+       const proof=await verifySearchField(ref,site,name,live);
+       await watch.check();
+       check(live);
+       return {...site,...proof};
       },
-      enter:async token=>{await invoke({tool:'set_value',args:{element_token:token,value:name}});},
+      focus:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}},'focus');},
+      enter:async token=>{await invoke({tool:'type_text',args:{element_token:token,text:name,delivery_mode:'foreground'}},'enter');},
       choose:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}});},
       receipt:async(row,duplicate)=>{
        const call=await guardTools(client,live);
@@ -2108,15 +2137,16 @@ export function createAssistCapture(){
        }
        if(!searchVerified||phase!=='lookup')throw error;
        const site=await recipientSearchEvidence(ref,raw,name);
-       if(site.state!=='empty')throw error;
+       if(site.state!=='empty'&&site.state!=='placeholder')throw error;
        return {target:{status:'missing' as const},snapshot:site.snapshot,candidate:undefined,opened:false,
         offer:undefined,bound:undefined,title:ref.frontTitle,bounds:raw.window_bounds};
       });
      if('origin' in tree)await checkSidebarOrigin(ref,tree.origin,live);
      const confirmed=tree.candidate?await verifyConversationTitle(ref,name,tree.candidate,live):tree.opened;
      if(tree.title!==ref.frontTitle||!tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
-     const searchSite=searchVerified&&!choice&&phase!=='receipt'&&raw&&Array.isArray(raw.elements)&&
+     let searchSite=searchVerified&&!choice&&phase!=='receipt'&&raw&&Array.isArray(raw.elements)&&
       tree.target&&recipientSearch(raw.elements,name,tree.snapshot);
+     if(searchSite&&searchSite.state==='placeholder')searchSite={...searchSite,...await verifySearchField(ref,searchSite,name,live)};
      await checkpoint(call,phase==='dispatch');
      return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound??(confirmed&&'active' in tree?tree.active:undefined),
       snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed,searchSite};

@@ -474,6 +474,59 @@ enum AssistCapture {
         return Data(SHA256.hash(data:Data(text.utf8))).base64EncodedString()
     }
 
+    // In embedded documents the centre hit can be a presentation group.
+    // Resolve only the exact field inside the original focused window.
+    // Never collect labels or values while inspecting the ancestor path.
+    private static func searchElement(_ window:AXUIElement,_ role:String,_ frame:CGRect,
+                                      _ deadline:TimeInterval) -> AXUIElement? {
+        var pending = [(window,0)], remaining = 512
+        var match:AXUIElement?
+        let containers = [kAXWindowRole,kAXGroupRole,kAXScrollAreaRole,"AXWebArea","AXSplitGroup","AXToolbar"]
+        while let (node,depth) = pending.popLast() {
+            remaining -= 1
+            guard remaining >= 0, depth <= 20,
+                  let data = fields(node,[kAXRoleAttribute,kAXSubroleAttribute,kAXPositionAttribute,
+                                          kAXSizeAttribute,"AXHidden"],deadline),
+                  let kind = data[kAXRoleAttribute] as? String else { return nil }
+            if data["AXHidden"] as? Bool == true { continue }
+            guard let bounds = bounds(data), bounds.contains(frame) else { continue }
+            if kind == role, bounds == frame,
+               kind == "AXSearchField" || (kind == kAXTextFieldRole && data[kAXSubroleAttribute] as? String == "AXSearchField") {
+                guard match == nil else { return nil }
+                match = node
+                continue
+            }
+            if !containers.contains(kind) { continue }
+            guard let children = fields(node,[kAXChildrenAttribute],deadline) else { return nil }
+            if children[kAXChildrenAttribute] == nil { continue }
+            guard let list = children[kAXChildrenAttribute] as? [AXUIElement],
+                  list.count + pending.count <= remaining else { return nil }
+            pending.append(contentsOf:list.map { ($0,depth+1) })
+        }
+        return match
+    }
+
+    // Only the search-specific probe may recognize a placeholder echoed
+    // as AXValue. A real query can itself equal the placeholder. Never
+    // infer an empty control from that equality without a zero text count.
+    static func searchDigest(_ data:[String:Any]) -> String? {
+        guard let length = data[kAXNumberOfCharactersAttribute] as? Int, (0...500).contains(length) else { return nil }
+        let text = data[kAXValueAttribute] as? String
+        if length == 0 {
+            guard data[kAXValueAttribute] == nil || text == "" ||
+                    (text != nil && text == data["AXPlaceholderValue"] as? String),
+                  (data[kAXChildrenAttribute] == nil || (data[kAXChildrenAttribute] as? [Any])?.isEmpty == true) else { return nil }
+            if let text, !text.isEmpty {
+                var range = CFRange()
+                guard let value = data[kAXSelectedTextRangeAttribute], CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID(),
+                      AXValueGetValue(value as! AXValue,.cfRange,&range), range.location == 0, range.length == 0 else { return nil }
+            }
+            return Data(SHA256.hash(data:Data())).base64EncodedString()
+        }
+        guard let text, text.utf16.count == length else { return nil }
+        return Data(SHA256.hash(data:Data(text.utf8))).base64EncodedString()
+    }
+
     // A caption is only supporting evidence for the already identified
     // conversation pane. Never search other text or return its contents.
     static func matchesConversationTitle(_ hit:[String:Any],pid:pid_t,owner:pid_t,sameWindow:Bool,
@@ -512,14 +565,14 @@ enum AssistCapture {
     // The driver exposes AXPress on some editors but omits AXFocused.
     // Focus checks never read the value, selected range or clipboard.
     private static func fieldProof(pid:pid_t,id:CGWindowID,role:String?,frame:CGRect,entry:Bool,
-                                   titleDigest:String? = nil, conversation:Bool = false) -> [String:Any] {
+                                   titleDigest:String? = nil, conversation:Bool = false, search:Bool = false) -> [String:Any] {
         guard AXIsProcessTrusted() else { return ["permission":false] }
         guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id),
               let x = row["x"] as? CGFloat, let y = row["y"] as? CGFloat,
               let w = row["width"] as? CGFloat, let h = row["height"] as? CGFloat else { return ["windows":[]] }
         let area = CGRect(x:x,y:y,width:w,height:h)
         let app = AXUIElementCreateApplication(pid)
-        let deadline = ProcessInfo.processInfo.systemUptime + (conversation ? 0.32 : 0.12)
+        let deadline = ProcessInfo.processInfo.systemUptime + (conversation || search ? 0.32 : 0.12)
         var owner:pid_t = 0
         guard role == nil || area.contains(frame), let state = fields(app,[kAXFocusedWindowAttribute,kAXFocusedUIElementAttribute],deadline),
               let raw = state[kAXFocusedWindowAttribute], CFGetTypeID(raw as CFTypeRef) == AXUIElementGetTypeID()
@@ -590,6 +643,9 @@ enum AssistCapture {
             }
             guard stable, let previous else { return ["windows":[]] }
             element = previous
+        } else if search {
+            guard entry, let role, let target = searchElement(window,role,frame,deadline) else { return ["windows":[]] }
+            element = target
         } else if entry {
             guard let role, let target = entryElement(app,role,frame,deadline) else { return ["windows":[]] }
             element = target
@@ -612,7 +668,17 @@ enum AssistCapture {
             return ["windows":[]]
         }
         if entry && !matches { return ["windows":[]] }
-        let digest = entry ? entryDigest(element,deadline) : nil
+        let digest:String?
+        if search {
+            guard entry, field[kAXEnabledAttribute] as? Bool == true,
+                  fieldRole == "AXSearchField" || (fieldRole == kAXTextFieldRole && field[kAXSubroleAttribute] as? String == "AXSearchField"),
+                  let data = fields(element,[kAXValueAttribute,kAXNumberOfCharactersAttribute,kAXSelectedTextRangeAttribute,
+                                             kAXChildrenAttribute,"AXPlaceholderValue"],deadline),
+                  let verified = searchDigest(data) else { return ["windows":[]] }
+            digest = verified
+        } else {
+            digest = entry ? entryDigest(element,deadline) : nil
+        }
         guard var fresh = freshWindow() else { return ["windows":[]] }
         if entry {
             fresh["entryDigest"] = digest
@@ -703,13 +769,14 @@ enum AssistCapture {
                   let id = CGWindowID(arguments[2]), id > 0 else { return ["failed":true] }
             return fieldProof(pid:pid,id:id,role:nil,frame:.null,entry:false)
         }
-        if arguments.first == "fieldFocus" || arguments.first == "fieldEntry" || arguments.first == "conversationEntry" {
+        if arguments.first == "fieldFocus" || arguments.first == "fieldEntry" || arguments.first == "conversationEntry" || arguments.first == "searchEntry" {
             guard arguments.count == 8, let pid = pid_t(arguments[1]), pid > 0, let id = CGWindowID(arguments[2]), id > 0,
                   [kAXTextAreaRole,kAXTextFieldRole,"AXSearchField"].contains(arguments[3]),
                   let x = Double(arguments[4]), let y = Double(arguments[5]), let w = Double(arguments[6]), let h = Double(arguments[7]),
                   [x,y,w,h].allSatisfy({ $0.isFinite }), w >= 4, h >= 4 else { return ["failed":true] }
             return fieldProof(pid:pid,id:id,role:arguments[3],frame:CGRect(x:x,y:y,width:w,height:h),
-                              entry:arguments.first != "fieldFocus",conversation:arguments.first == "conversationEntry")
+                              entry:arguments.first != "fieldFocus",conversation:arguments.first == "conversationEntry",
+                              search:arguments.first == "searchEntry")
         }
         if arguments.first == "controlCheck" {
             guard arguments.count == 3, !IsSecureEventInputEnabled(),

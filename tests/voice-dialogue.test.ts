@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {VoiceComputer} from '../desktop/voice-computer.js';
-import {VoiceDialogue} from '../desktop/voice-dialogue.js';
+import {VoiceDialogue,describeOffer} from '../desktop/voice-dialogue.js';
 import {VoiceControlSession} from '../src/service/voice-control.js';
 import {spokenMessage} from '../src/service/spoken-message.js';
 import {matchPrewarmWhitelist} from '../desktop/voice-partial-prewarm.js';
@@ -81,6 +81,22 @@ test('跨应用先启动或激活，再用语音选择同名会话和补充正�
    assert.deepEqual(events,['switch','show','open','write']);
   }finally{computer.close();}
  }
+});
+
+test('仅有文字标签的重名结果只显示编号，不将选择或后续口述当作写入授权',()=>{
+ const dialog=new VoiceDialogue();
+ const panel={...offer,key:'panel:result'};
+ assert.match(describeOffer(panel),/点选。1 同事，2 外部好友/);
+ assert.match(describeOffer(offer),/请说编号或分组/);
+ try{
+  for(const text of ['第二个','同事那个','正文是明天见','确认发送','取消']){
+   dialog.stage({name:'乐闻',text:'下午见',offer:panel},'w',1);dialog.accept(1);
+   const reply=dialog.take(text,'w',2);
+   assert.ok(reply&&'hint' in reply);
+   assert.match(reply.hint,text==='取消'?/已取消/:/手动点选/);
+   assert.equal(dialog.take('同事那个','w',3),undefined);
+  }
+ }finally{dialog.clear();}
 });
 
 test('换窗、过期、疑问编号、同组重名、取消和另一个意图都不能接续成正文',()=>{

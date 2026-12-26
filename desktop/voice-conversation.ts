@@ -406,29 +406,44 @@ function recipientOrigin(tree:Tree,pane:Detail,name:string){
  return {origin:{name:flat.label,box,editor},indices,body};
 }
 
+const searchName=(name:string)=>validName(name)&&/^[\p{L}\p{N}][\p{L}\p{N} ·_-]{0,39}$/u.test(name);
+const searchRole=(field:Node)=>field.role==='AXSearchField'||field.role==='AXTextField'&&field.subrole==='AXSearchField';
+const searchLabel=/^(?:搜索|查找|搜寻|search|find)(?:\s*(?:联系人|会话|消息|同事|contacts|messages|chats))?[.。…]*$/iu;
+function searchFieldEvidence(tree:Tree,field:Node,name:string,snapshot:string){
+ if(!searchRole(field)||!visible(field)||field.enabled!==true||!press(field)||navigates(field)||field.read_only===true||
+    field.readonly===true||field.is_read_only===true||field.editable===false||field.is_editable===false||
+    field.focusable===false||field.is_secure===true||field.secure===true)return;
+ const meta=[field.placeholder,...[field.title,field.description,field.help,field.label].filter(v=>v!==field.value)]
+  .filter(v=>v!=null&&v!=='');
+ if(!meta.length||!meta.every(v=>typeof v==='string'&&searchLabel.test(v.trim())))return;
+ const box=frame(field),token=targetToken(tree,field);
+ if(!box||!token||token!==snapshot+':'+field.element_index||box.w<80||box.h<16||box.h>64||!exposed(tree,field,box))return;
+ // Some drivers echo the placeholder as AXValue. This ambiguous state
+ // never authorizes entry without an independent native empty-value proof.
+ const state=field.value==null||field.value===''?'empty':field.value===field.placeholder?'placeholder':
+  field.value===name?'matched':'occupied';
+ return {state,box,token,role:String(field.role)};
+}
+
 // Only an explicit search field in the top chrome of the same verified
 // conversation split is eligible. Nested web content, history and generic
 // text fields must never receive a recipient's name.
 export function recipientSearch(nodes:readonly Node[],name:string,snapshot:string){
  const tree=index(nodes);
- if(!tree||!validName(name)||!/^[\p{L}\p{N}][\p{L}\p{N} ·_-]{0,39}$/u.test(name))return;
+ if(!tree||!searchName(name))return;
  const window=frame(tree.window);
  if(!window)return;
  const fields=nodes.filter(n=>{
-  if(!visible(n)||!(n.role==='AXSearchField'||n.role==='AXTextField'&&n.subrole==='AXSearchField'))return false;
+  if(!visible(n)||!searchRole(n))return false;
   const parent=nodes[n.parent_index as number];
   return parent===tree.window||parent?.role==='AXWebArea'&&parent.parent_index===tree.window.element_index;
  });
  const field=fields[0];
- if(fields.length!==1||!field||field.enabled!==true||!press(field)||linked(field)||field.read_only===true||
-    field.readonly===true||field.is_read_only===true||field.editable===false||field.is_editable===false||
-    field.focusable===false||field.is_secure===true||field.secure===true)return;
- const meta=[field.placeholder,field.title,field.description,field.help,field.label].filter(v=>v!=null&&v!==''&&v!==field.value);
- const label=/^(?:搜索|查找|搜寻|search|find)(?:\s*(?:联系人|会话|消息|同事|contacts|messages|chats))?[.。…]*$/iu;
- if(!meta.length||!meta.every(v=>typeof v==='string'&&label.test(v.trim())))return;
- const box=frame(field),token=targetToken(tree,field);
- if(!box||!token||token!==snapshot+':'+field.element_index||box.y-window.y>Math.min(96,window.h*0.16)||
-    box.w<80||box.w>window.w*0.6||box.h<16||box.h>64||!exposed(tree,field,box))return;
+ if(fields.length!==1||!field)return;
+ const evidence=searchFieldEvidence(tree,field,name,snapshot);
+ if(!evidence)return;
+ const {box}=evidence;
+ if(box.y-window.y>Math.min(96,window.h*0.16)||box.w>window.w*0.6)return;
  const parent=nodes[field.parent_index as number]!;
  const panels=tree.children(parent).flatMap(list=>{
   if(!lists.has(String(list.role))||!visible(list))return [];
@@ -445,8 +460,7 @@ export function recipientSearch(nodes:readonly Node[],name:string,snapshot:strin
  const source=recipientOrigin(tree,pane,name);
  if(!source)return;
  const {origin,indices,body}=source;
- const state=field.value==null||field.value===''?'empty':field.value===name?'matched':'occupied';
- return {origin,indices,state,box,token,role:String(field.role),root:parent.element_index,history:pane.history!.element_index,
+ return {origin,indices,...evidence,root:parent.element_index,history:pane.history!.element_index,
   key:hash([name,origin,body,site(tree.window),site(field),field.identifier,site(parent),field.placeholder])};
 }
 
@@ -455,6 +469,138 @@ export type RecipientSearchResults={key:string;items:RecipientSearchRow[]};
 const searchGroup=/^(?:同事|同事联系人|外部好友|外部联系人|好友|最近联系人|最近会话|联系人|常用联系人|组织成员|成员|Colleagues|External (?:friends|contacts)|Contacts|Recent contacts|Members)$/iu;
 const windowScope=({pid,window,stamp,bundle,frontTitle,document,x,y,width,height}:WindowBinding)=>
  [pid,window,stamp,bundle,frontTitle,document,x,y,width,height];
+
+export type RecipientPanelResults={key:string;displayOnly:true;items:{group:string;box:Box}[]};
+
+// A query can reveal a trailing button inside the old search field. Derive
+// its exact former width only from an isolated button and coincident icon.
+// This does not grant a press on either and never skips a native readback.
+function trailingButton(tree:Tree,peers:Node[],box:Box){
+ const right=box.x+box.w;
+ const buttons=peers.filter(n=>{
+  const b=frame(n);
+  return n.role==='AXButton'&&b&&b.x>=right&&b.x-right<=box.h/2&&
+   b.h===b.w&&b.h>=8&&b.h<=box.h&&Math.abs(b.y+b.h/2-box.y-box.h/2)<=1;
+ });
+ const button=buttons[0];
+ if(buttons.length!==1||!button||!press(button)||button.enabled!==true||navigates(button))return;
+ const children=tree.children(button),icon=children[0],b=frame(button)!,image=icon&&frame(icon);
+ if(children.length!==1||!icon||icon.role!=='AXImage'||!passiveActions(icon)||navigates(icon)||
+    !image||image.x!==b.x||image.y!==b.y||image.w!==b.w||image.h!==b.h||
+    tree.children(icon).length||!exposed(tree,icon,b)||!exposed(tree,button,b))return;
+ const segment={x:right,y:box.y,w:b.x+b.w-right,h:box.h};
+ if(segment.w>box.h||peers.some(n=>n!==button&&frame(n)&&intersects(segment,frame(n)!)))return;
+ return b;
+}
+
+// An independent results panel can replace the entire conversation split.
+// The caller must first establish the source and verify native field focus
+// and contents. These checks alone do not authorize typing in the new pane.
+function panelSite(nodes:readonly Node[],name:string,{ref,snapshot}:Binding){
+ const tree=index(nodes);
+ const {x,y,width,height}=ref;
+ if(!tree||!searchName(name)||!snapshot||!ref.stamp||!ref.bundle||ref.frontTitle===undefined||
+    x===undefined||y===undefined||width===undefined||height===undefined)return;
+ const window=frame(tree.window);
+ if(!window||window.x!==x||window.y!==y||window.w!==width||window.h!==height)return;
+ const fields=nodes.filter(n=>searchRole(n)&&visible(n));
+ const field=fields[0];
+ if(fields.length!==1||!field||nodes.some(n=>n!==field&&visible(n)&&
+    (n.role==='AXTextArea'||n.role==='AXTextField'||lists.has(String(n.role)))))return;
+ const panel=nodes[field.parent_index as number],root=panel&&nodes[panel.parent_index as number];
+ if(panel?.role!=='AXGroup'||!root||root.role!=='AXWebArea'||root.parent_index!==tree.window.element_index||
+    navigates(panel))return;
+ const area=frame(panel),evidence=searchFieldEvidence(tree,field,name,snapshot);
+ if(!area||!evidence||!inside(window,area)||area.w<width/3||area.h<height/3)return;
+ const {box}=evidence;
+ if(box.w<area.w/2||box.y-area.y>2*box.h)return;
+ const peers=tree.children(panel);
+ // Independently named peer scopes separate contact results from ordinary
+ // full-text matches. The labels must come from the controls themselves.
+ const scope=(pattern:RegExp)=>{
+  const buttons=peers.filter(n=>n.role==='AXButton'&&typeof n.label==='string'&&pattern.test(n.label));
+  const button=buttons[0];
+  if(buttons.length!==1||!button||button.enabled!==true||!press(button)||navigates(button))return;
+  const b=frame(button),text=firstName(tree,button),caption=text&&frame(text);
+  if(!b||b.y<box.y+box.h-1||b.y>box.y+2*box.h||!text||!staticText(text)||text.label!==button.label||
+     !caption||!inside(b,caption)||!exposed(tree,button,b))return;
+  return b;
+ };
+ const contacts=scope(/^(?:联系人|通讯录|Contacts|People)$/iu);
+ const messages=scope(/^(?:聊天记录|消息|会话|Messages|Chat history|Chats)$/iu);
+ if(!contacts||!messages||contacts.y>=messages.y+messages.h||messages.y>=contacts.y+contacts.h)return;
+ const floor=Math.max(contacts.y+contacts.h,messages.y+messages.h);
+ const identity=(rect:Box,button?:Box)=>hash([windowScope(ref),name,site(tree.window),site(root),site(panel),
+  field.role,field.subrole,rect,field.identifier,field.placeholder,contacts,messages,button]);
+ const button=trailingButton(tree,peers,box);
+ const key=identity(box,button);
+ const panelEmptyKey=button&&evidence.state==='matched'?
+  identity({...box,w:button.x+button.w-box.x}):undefined;
+ return {tree,peers,floor,bounds:{x,y,width,height},field:{...evidence,key,panelEmptyKey}};
+}
+
+export function recipientPanelField(nodes:readonly Node[],name:string,binding:Binding){
+ return panelSite(nodes,name,binding)?.field;
+}
+
+// Flat web panels can expose no pressable result, just a section caption
+// and a series of avatars with two aligned text lines. Only the first line
+// can be a contact. Neither its AX token nor a synthetic click point leaves
+// this path, even when a single matching name is visible.
+export function recipientPanel(nodes:readonly Node[],name:string,binding:Binding){
+ const siteInfo=panelSite(nodes,name,binding);
+ if(!siteInfo||siteInfo.field.state!=='matched')return;
+ const {tree,peers,floor,bounds,field}=siteInfo;
+ const items:RecipientPanelResults['items']=[];
+ const groups=new Set<string>();
+ const layout:unknown[]=[];
+ const images=peers.filter(n=>n.role==='AXImage'&&frame(n));
+ for(const text of peers){
+  if(text.label!==name&&text.value!==name)continue;
+  const title=frame(text);
+  if(!title||title.y<floor)continue;
+  const avatars=images.filter(n=>{
+   const b=frame(n)!;
+   const gap=title.x-b.x-b.w;
+   return gap>=0&&gap<=title.h&&Math.abs(b.y-title.y)<=title.h/3&&b.h>=title.h*1.75&&Math.abs(b.w-b.h)<=title.h/2;
+  });
+  const avatar=avatars[0];
+  if(!avatar)continue;
+  const icon=frame(avatar)!;
+  // Any later left-aligned heading, including an unknown heading, ends
+  // a contact section. Never borrow a category from above a history hit.
+  const headings=peers.filter(n=>{
+   const b=frame(n);
+   return b&&(n.role==='AXStaticText'||n.role==='AXHeading')&&b.y>=floor&&
+    b.y+b.h<=icon.y&&Math.abs(b.x-icon.x)<=title.h/3;
+  }).sort((a,b)=>frame(b)!.y-frame(a)!.y);
+  const heading=headings[0];
+  if(!heading||typeof heading.label!=='string'||!searchGroup.test(heading.label))continue;
+  const group=heading.label;
+  if(avatars.length!==1||!visible(avatar)||!passiveActions(avatar)||navigates(avatar)||
+     !staticText(heading)||!staticText(text)||text.label!==name||groups.has(group)||groups.size>=9)return;
+  const details=peers.filter(n=>{
+   const b=frame(n);
+   return b&&n.role==='AXStaticText'&&Math.abs(b.x-title.x)<=title.h/3&&
+    b.y>=title.y+title.h-1&&b.y+b.h<=icon.y+icon.h+1;
+  });
+  const detail=details[0];
+  if(details.length!==1||!detail||!staticText(detail))return;
+  for(const n of [heading,avatar,text,detail]){
+   if(n.editable===true||n.is_editable===true||n.focusable===true||n.is_secure===true||n.secure===true||
+      tree.children(n).length||!exposed(tree,n,frame(n)!))return;
+  }
+  const box=guidanceBox(title,bounds);
+  if(!box)return;
+  groups.add(group);
+  items.push({group,box});
+  layout.push([site(heading),site(avatar),site(text),site(detail),group]);
+ }
+ if(items.length<2)return;
+ items.sort((a,b)=>a.box.y-b.box.y||a.box.x-b.box.x);
+ const results:RecipientPanelResults={displayOnly:true,items,key:'panel:'+hash([field.key,layout,items])};
+ return {...field,results};
+}
 
 // Match only literal, complete contact names in categorized result lists.
 // A message snippet, clickable description or substring can never be a hit.

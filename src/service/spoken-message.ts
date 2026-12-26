@@ -35,6 +35,16 @@ function recipient(raw:string){
  return name;
 }
 
+// ASR sometimes puts one comma before a service role. Only join a
+// functional title in the recipient slot before the message verb. Two
+// names, a quoted literal, an app and the following dictation stay intact.
+const servicePause=/^(\p{Script=Han}{2,16}(?:传输|中转|整理|归档|收集|管理|查询|提醒|通知|统计|汇总|推送|播报|翻译|问答)) *[，,] *(助手|小助手|助理|机器人|服务号)$/u;
+function pausedService(raw:string){
+ const parts=servicePause.exec(raw.trim());
+ if(!parts||!recipient(parts[1]!)||/别|勿|不|没|未|暂停|停止|全体|全部|全员|群组|再发|另给|同时|改成|改为|说错|改口/u.test(parts[1]!))return;
+ return recipient(parts[1]!+parts[2]!);
+}
+
 function literal(raw:string){
  const match=quoted.exec(raw);
  if(match)return match.slice(1).find(v=>v!==undefined);
@@ -91,7 +101,7 @@ function parseDraft(parts:NonNullable<ReturnType<typeof messageParts>>):MessageD
   if(qualified)target=qualified[2];
  }
  if(target&&!current.test(target)){
-  const name=recipient(target);
+  const name=recipient(target)??(match[1]?pausedService(target):undefined);
   if(!name)return;
   draft.name=name;
  }

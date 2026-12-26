@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {searchForRecipient} from '../desktop/voice-recipient-search.js';
+
+const results={key:'panel:bound',displayOnly:true as const,items:['同事','外部好友'].map((group,i)=>
+ ({group,box:{x:0.2,y:0.3+i/10,w:0.3,h:0.05}}))};
+type Row={state?:string;key?:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;snapshot?:string;results?:typeof results};
+const empty={state:'empty',focused:false};
+const focused={...empty,focused:true};
+const panel={...focused,panel:true,key:'new-field'};
+const matched={...panel,state:'matched',results};
+function attempt(rows:Row[],opts:{choice?:{key:string;number:number};preview?:boolean;fail?:string}={}){
+ let reads=0;
+ const events:string[]=[];
+ const log=(stage:string,token:string)=>{
+  events.push(stage+':'+token);
+  if(stage===opts.fail)throw Error('assist_effect_unknown');
+ };
+ const run=searchForRecipient({
+  signal:new AbortController().signal,preview:opts.preview??true,choice:opts.choice,
+  async read(dispatch,allowPanel){
+   const row=rows[Math.min(reads++,rows.length-1)]!;
+   if(row.panel)assert.ok(allowPanel);
+   return {key:'source',state:'empty',snapshot:String(reads),token:(dispatch?'fresh-':'old-')+reads,...row};
+  },
+  async focus(token){log('focus',token);},async enter(token){log('enter',token);},
+  searchVerified(){events.push('verified');},
+  async choose(){assert.fail('静态姓名不是可点击行');},
+  async receipt(){return assert.fail('没有点击不得申请会话回执');}
+ });
+ return {run,events,reads:()=>reads};
+}
+
+test('查询聚焦后或输入后可单向进入独立面板，结果仅作消歧且不能取得写入权限',async()=>{
+ for(const mode of ['focus','enter','focused']){
+  const rows=mode==='focus'?[empty,empty,panel,panel,panel,matched]:
+   mode==='enter'?[empty,empty,focused,focused,matched]:[focused,focused,matched];
+  const {run,events}=attempt(rows,{preview:mode!=='enter'});
+  const answer=await run;
+  assert.deepEqual(answer,{status:'choose',key:results.key,options:results.items.map((item,i)=>({...item,number:i+1}))});
+  assert.deepEqual(events,mode==='focused'?['enter:fresh-2','verified']:['focus:fresh-2','verified','enter:fresh-4','verified']);
+ }
+ const next=attempt([],{choice:{key:results.key,number:1}});
+ assert.equal(await next.run,'searchUnverified');
+ assert.equal(next.reads(),0);
+});
+
+test('未独立核空的占位、旧查询、聚焦漂移和面板替换均不能触发输入',async()=>{
+ for(const state of ['placeholder','occupied','matched']){
+  const {run,events}=attempt([empty,{...empty,state}]);
+  assert.equal(await run,'searchOccupied');
+  assert.deepEqual(events,[]);
+ }
+ for(const rows of [[empty,focused],[empty,empty,{...panel,state:'occupied'}],[empty,empty,focused,panel],
+  [empty,empty,panel,focused],[empty,empty,panel,{...panel,key:'changed'}],
+  [empty,empty,panel,{...panel,snapshot:'3'}],[empty,empty,focused,empty]]){
+  const {run,events}=attempt(rows);
+  await assert.rejects(run,/assist_changed|assist_effect_unknown/);
+  assert.ok(!events.some(e=>e.startsWith('enter:')));
+ }
+});
+
+test('聚焦或查询派发后读回异常不重试，不从独立面板退回到原会话继续输入',async()=>{
+ for(const fail of ['focus','enter','repeat','revert','other','occupied']){
+  const last=fail==='repeat'?{...matched,snapshot:'5'}:fail==='revert'?focused:
+   fail==='other'?{...matched,key:'other'}:{...matched,state:'occupied'};
+  const {run,events}=attempt([empty,empty,panel,panel,matched,last],{fail});
+  await assert.rejects(run,/assist_changed|assist_effect_unknown/);
+  assert.deepEqual(events,fail==='focus'?['focus:fresh-2']:fail==='enter'?
+   ['focus:fresh-2','verified','enter:fresh-4']:['focus:fresh-2','verified','enter:fresh-4','verified']);
+ }
+});
+
+test('清空图标占位只允许首次精确读回时缩短同一个已聚焦搜索框',async()=>{
+ const shorter={...matched,key:'shorter',panelEmptyKey:panel.key};
+ const run=(...tail:Row[])=>attempt([empty,empty,panel,panel,...tail]).run;
+ assert.equal((await run(shorter) as {status:string}).status,'choose');
+ for(const tail of [[{...shorter,panelEmptyKey:'foreign'}],[{...shorter,state:'empty'}],[matched,shorter],
+  [shorter,{...shorter,key:'smaller',panelEmptyKey:shorter.key}]])await assert.rejects(run(...tail),/assist_changed/);
+});
