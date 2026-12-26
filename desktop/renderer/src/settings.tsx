@@ -2,7 +2,7 @@ import {MacPersonalSettings} from './mac-personal-settings';
 import {IMessageSettings} from './imessage-connector';
 import {SettingsTabs} from './settings-shared';
 import {buildDetails,buildTooltip} from './build-info';
-import {SharedGroupsSettings} from './shared-groups';
+import {AimpNetworkSettings} from './aimp-network';
 import {MobileSettings} from './mobile-settings';
 import {TelegramConnectorSettings} from './telegram-connector';
 import {GitHubConnectorSettings} from './github-connector';
@@ -18,7 +18,7 @@ import {NotificationSettings} from './notification-settings';
 import {PointAskSettings} from './point-ask-settings';
 import {settingsAutosave} from './autosave-api';
 import React,{useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Check,ChevronDown,Cpu,FolderOpen,Info,LoaderCircle,Palette,RefreshCw,Search,Server,Settings,Shield,SlidersHorizontal,Smartphone,Users} from 'lucide-react';
+import {ArrowLeft,ArrowRight,Check,ChevronDown,Cpu,FolderOpen,Info,LoaderCircle,Palette,RefreshCw,Search,Server,Settings,Shield,SlidersHorizontal,Smartphone,Network,Users} from 'lucide-react';
 import {api,explain,type Bot} from './api';
 import type {AppPreferences} from '../../../src/service/app-preferences';
 import {ensureBuiltinAgent,ensureLocalAgent} from './local-agents';
@@ -40,7 +40,7 @@ function useResource<T=any>(method:'spaceSettings'|'appPreferences'|'status'|'mo
 function Loading(){return <p className="settings-loading" role="status"><LoaderCircle size={17} className="spinner"/>正在读取…</p>;}
 function Failure({error,retry}:{error:string;retry:()=>void}){return <div className="settings-error" role="alert"><p>{error}</p><button className="secondary" onClick={retry}><RefreshCw size={14}/>重新读取</button></div>;}
 function Section({title,description,children}:{title:string;description?:string;children:React.ReactNode}){return <section className="settings-block"><h2>{title}</h2>{description&&<p className="settings-description">{description}</p>}{children}</section>;}
-const sections=[['general','通用设置',SlidersHorizontal],['permissions','授权管理',Shield],['mobile','手机连接',Smartphone],['shared-groups','跨机器共享群',Users],['models','模型设置',Cpu],['decision','决策与主动性',Settings],['connectors','连接器',Users],['tools','工具管理',Search],['memory','记忆',Info],['voice','语音',SlidersHorizontal],['appearance','外观设置',Palette],['data','数据与关于',Info]] as const;
+const sections=[['general','通用设置',SlidersHorizontal],['permissions','授权管理',Shield],['mobile','手机连接',Smartphone],['aimp-network','AIMP Network',Network],['models','模型设置',Cpu],['decision','决策与主动性',Settings],['connectors','连接器',Users],['tools','工具管理',Search],['memory','记忆',Info],['voice','语音',SlidersHorizontal],['appearance','外观设置',Palette],['data','数据与关于',Info]] as const;
 type Page=typeof sections[number][0];
 
 export function SettingsWorkspace({request,initialPage='general',initialTool,initialConnector,needsAssistant,preferences,onPreferences,onModelsSaved,onClose,onCreate,onBot,onOpenConversation,bots}:{request?:number;initialPage?:Page;initialTool?:ToolsTab;initialConnector?:'enterprise'|'mail';needsAssistant?:boolean;onModelsSaved?:()=>Promise<void>;preferences?:AppPreferences;onPreferences:(value:AppPreferences)=>void;onClose:()=>void;onCreate:()=>void;onBot:(bot:Bot)=>void;onOpenConversation:(roomId:string)=>Promise<void>;bots:Bot[]}){
@@ -55,7 +55,7 @@ export function SettingsWorkspace({request,initialPage='general',initialTool,ini
  return <div className="settings-workspace"><aside className="settings-nav"><button className="settings-back" onClick={onClose}><ArrowLeft size={17}/>返回会话</button><h1>设置</h1><nav aria-label="设置分类">{sections.map(([id,label,Icon])=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>setPage(id)}><Icon size={18}/><span>{label}</span></button>)}</nav><p>KTeam<span>你的本地 AI 工作空间</span></p></aside><div className="settings-content" key={page} tabIndex={-1}>
  {page==='general'&&<><ProfileSettings preferences={preferences} onSaved={onPreferences}/><PreferencesPanel kind="general" preferences={preferences} onSaved={onPreferences}/><SpaceSettingsPanel/><NotificationSettings/><Services/></>}
  {page==='mobile'&&<MobileSettings/>}
- {page==='shared-groups'&&<SharedGroupsSettings/>}
+ {page==='aimp-network'&&<AimpNetworkSettings/>}
  {page==='models'&&<ModelsPanel needsAssistant={needsAssistant} onSaved={onModelsSaved} onFinished={onClose}/>}
  {page==='decision'&&<DecisionPanel/>}
  {page==='connectors'&&<ConnectorSettings initialConnector={initialConnector} bots={bots.filter(bot=>bot.directoryMember)} onBot={onBot} onCreate={onCreate} onOpenConversation={onOpenConversation}/>}

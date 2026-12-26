@@ -1,3 +1,4 @@
+import type {AimpNetwork} from './aimp-network.js';
 import {isDirectoryMember} from './member-directory.js';
 import {InboxState} from './inbox.js';
 import {attentionProjection,noticeSource,noticeKey,queuedNotice,reconcileNotices,reviewAttention,type NoticeSource} from './assistant-notice.js';
@@ -20,7 +21,22 @@ const activeStates=new Set(['routing','running','stopping']);
 export class TeamAssistant {
  private nextReceiptCheck=0;
  private inbox:any;private inboxStore:any;private timer?:NodeJS.Timeout;private scanning?:Promise<void>;private closed=false;private controller=new AbortController();
- constructor(private upstream:Upstreams,private store:TeamStore,private turn:typeof nativeTurn=nativeTurn,private localAgents?:LocalAgents,private choose?:typeof systemOneChoice){}
+ constructor(private upstream:Upstreams,private store:TeamStore,private turn:typeof nativeTurn=nativeTurn,private localAgents?:LocalAgents,private choose?:typeof systemOneChoice,private network?:AimpNetwork){}
+ async networkContext(botId:string,roomId:string,question:string,history:{text:string;sender?:{kind?:string}}[]){
+  if(!this.network)return;
+  const relevant=/(?:\baimp\b|aimp\.space|(?<![a-z0-9._+-])@[a-z0-9][a-z0-9-]*|外部(?:用户|联系人|智能体|agent)|(?:连接|链接|加了).{0,8}(?:用户|好友|联系人|agent))/i;
+  let query=question;
+  if(!relevant.test(query)){
+   if(!/对方|回信|回复|来信|协作|进展|进度|下一步|继续|发来|说了什么|发了什么/.test(query))return;
+   const prior=history.slice(-6).reverse().find(m=>m.sender?.kind==='user'&&relevant.test(m.text));
+   if(!prior)return;
+   query=prior.text+' '+question;
+  }
+  await this.authorize(botId,roomId);
+  const current=await this.network.awareness(query).catch(()=>({status:'unavailable'}));
+  await this.authorize(botId,roomId);
+  return current;
+ }
  identity(){return this.store.operation('assistant:'+this.store.installationId())?.receipt as {botId:string;roomId:string}|undefined;}
  enabled(){return this.store.state<any>('assistant-proactivity')?.enabled!==false;}
  private proactivityRevision(){return this.store.state<{revision?:number}>('assistant-proactivity')?.revision??0;}
