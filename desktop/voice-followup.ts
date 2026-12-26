@@ -43,6 +43,7 @@ export function pickOffer(surface:VoiceSurface,noun:string){
 }
 export class VoiceFollowup{
  private pending?:Pending;
+ private epoch=0;
  private progress?:Progress;
  private timer?:NodeJS.Timeout;
  constructor(private now=()=>performance.now()){}
@@ -52,7 +53,7 @@ export class VoiceFollowup{
   if(key!==this.progress?.key)this.progress=undefined;
  }
  clear(){clearTimeout(this.timer);this.pending=undefined;}
- reset(){this.clear();this.progress=undefined;}
+ reset(){this.epoch++;this.clear();this.progress=undefined;}
  stage(goal:Goal,key:string,sequence:number){
   this.reset();
   this.pending={goal,key,sequence,expiry:this.now()+30000,accepted:false};
@@ -67,6 +68,7 @@ export class VoiceFollowup{
   if(pending?.accepted&&pending.sequence+1===sequence&&pending.key===key&&pending.expiry>this.now())return pending.goal;
  }
  begin(key:string,text:string,surface:VoiceSurface){
+  this.epoch++;
   const plan=spokenNavigation(text,surface.controls);
   this.progress=plan&&!plan.notice&&plan.targets.length>1&&plan.targets.every(t=>!dangerousVoiceControl.test(t.label))?
    {plan,key,done:0,expires:this.now()+90000}:undefined;
@@ -77,13 +79,16 @@ export class VoiceFollowup{
   const p=this.progress;
   this.progress=undefined;
   if(!p||this.now()>=p.expires)return;
+  const epoch=++this.epoch;
   const expected=navigationStep(p.plan,p.done+1,surface.controls);
   if(expected.action!=='click'||expected.id!==id)return;
   return ()=>{
+   if(epoch!==this.epoch)return;
+   this.epoch++;
    if(p.done+1<p.plan.targets.length&&this.now()<p.expires)this.progress={...p,done:p.done+1};
   };
  }
- pause(){this.clear();if(!this.progress?.done)this.progress=undefined;}
+ pause(){this.epoch++;this.clear();if(!this.progress?.done)this.progress=undefined;}
  resume(key:string|undefined){
   const p=this.progress;
   if(!p||!key||key!==p.key||!p.done||this.now()>=p.expires){this.reset();return;}

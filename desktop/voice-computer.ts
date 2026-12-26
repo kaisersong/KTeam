@@ -545,6 +545,9 @@ export class VoiceComputer{
    if(!progress)this.followup.reset();
    const pick=prior?.kind==='pick'?prior:undefined;
    const number=pick?ordinal(speech):undefined;
+   // A bare ordinal has no meaning after the choice has expired or
+   // the foreground window has changed. Never let a model reassign it.
+   const staleNumber=!!input.claimReply&&!pick&&!reply&&ordinal(speech)!==undefined;
    const selectedNumber=number!==undefined&&!!pick;
    const localContinuation=selectedNumber||!!progress;
    let certify:(()=>void)|undefined;
@@ -555,8 +558,9 @@ export class VoiceComputer{
     if(!input.claimReply||await input.claimReply()!==input.question)throw failure('assist_invalid');
     guard();
    };
-   if(local&&(reply||send||edit||resume||selectedNumber)){
+   if(local&&(reply||send||edit||resume||selectedNumber||staleNumber)){
     await claim();
+    if(staleNumber)return answer('没有可用的编号，请重新说出目标。');
     if(send&&!followDraft)return answer('没有可核对的待发内容，未发送。');
     if(edit&&!revised)return answer('没听清要改哪一处，保留了原文，未发送。');
     if(resume&&!progress)return answer('没有可安全接续的步骤，请重新说出目标。');

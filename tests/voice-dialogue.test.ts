@@ -160,6 +160,7 @@ test('改口只修改上次独立回读的草稿，显式发送只消费一次�
    if(mode==='lost')await assert.rejects(say('发送'),/assist_effect_unknown/);
    else await say('发送');
    assert.match(await say('发送'),/未发送/);
+   assert.match(await say('第二个。'),/没有可用的编号/);
    assert.equal(lines.filter(s=>s==='send').length,mode==='success'||mode==='lost'?1:0);
   }finally{computer.close();}
  }
@@ -200,8 +201,12 @@ test('只允许同窗接续独立核验过的导航，未知派发、到期、�
  for(const key of ['next','expired','changed']){
   follow.begin('app','请先展开工具栏然后再收起工具栏',start);
   const confirm=follow.dispatch(start,1);
+  follow.pause();
+  confirm!();
   assert.equal(follow.resume('app'),undefined);
-  confirm!();follow.pause();
+  follow.begin('app','请先展开工具栏然后再收起工具栏',start);
+  const receipt=follow.dispatch(start,1);
+  receipt!();follow.pause();
   if(key==='expired')time+=91000;
   if(key==='changed')follow.bind('other');
   assert.equal(follow.resume('app')?.done,key==='next'?1:undefined);
