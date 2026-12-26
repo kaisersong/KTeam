@@ -447,19 +447,13 @@ async function verifySearchField(ref:WindowRef,site:{state:string;role:string;bo
  return {state,focused:proof.focused};
 }
 
-// Both native hits belong to one foreground identity. Each must agree
-// on two independent reads before the digest can be used.
-async function conversationProof(ref:WindowRef,name:string,title:AssistBox,editor:AssistBox,signal:AbortSignal,reader:VoiceWindowProof){
- if(ref.frontTitle===undefined)return fail('assist_changed');
- const box=(b:AssistBox)=>[b.x,b.y,b.w,b.h].map(String);
- const row=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle)},signal,
-  'conversationPair',[...box(title),createHash('sha256').update(name).digest('hex'),'AXTextArea',...box(editor)],reader);
- if(row.conversationTitle!==true||typeof row.entryDigest!=='string')return fail('assist_changed');
- return row;
-}
-
+// Keep the two independent native hit sequences contiguous. Alternating
+// positions can repeatedly return the previous web element at both sites.
 async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal,reader:VoiceWindowProof){
- const row=await conversationProof(ref,origin.name,origin.box,origin.editor,signal,reader);
+ if(ref.frontTitle===undefined||!await verifyConversationTitle(ref,origin.name,origin.box,signal,reader))return fail('assist_changed');
+ const {x,y,w,h}=origin.editor;
+ const row=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle)},signal,
+  'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader);
  if(row.entryDigest!==entryDigest(''))return fail('assist_entry_not_empty');
 }
 
@@ -2082,6 +2076,7 @@ export function createAssistCapture(){
    const ref=controlled(id);
    if(ref.frontTitle===undefined||!controlPlan.safeParse({action:'setText',id:1,text}).success||sensitiveText(text))return fail('assist_control_blocked');
    if(send&&(!prior||prior.text!==text)||prior&&prior.name!==name)return fail('assist_control_blocked');
+   const surface={identity:voiceWindowIdentity(ref.app,ref.frontTitle)};
    let reader:VoiceWindowProof;
    const result=await controlDriver.run(ref,signalFor(signal),async live=>{
     reader=new VoiceWindowProof(pointProgram(),ref,live);
@@ -2109,8 +2104,9 @@ export function createAssistCapture(){
      const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,
       choice:delivered&&choice?.key.startsWith('active:')?undefined:choice});
      if(!site)return;
-     if(!site.token.startsWith(snapshot+':'))return fail('assist_changed');
-     const proof=await conversationProof(ref,site.name,site.title,site.editor,live,reader);
+     if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live,reader))return fail('assist_changed');
+     const {x,y,w,h}=site.editor;
+     const proof=await editorProof(ref,surface,live,'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader);
      if(phase==='dispatch'){
       await revalidate();
       if((await call('get_recording_state',{})).data.enabled!==false)return fail();

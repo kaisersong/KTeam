@@ -586,7 +586,6 @@ enum AssistCapture {
     static func stableConversationHit(until deadline:TimeInterval,
                                         now:()->TimeInterval = { ProcessInfo.processInfo.systemUptime },
                                         wait:(TimeInterval)->Void = { Thread.sleep(forTimeInterval:$0) },
-                                        prepare:()->Bool? = { true },
                                         read:()->Bool?) -> Bool {
         var prior = false
         for attempt in 0..<8 {
@@ -597,65 +596,34 @@ enum AssistCapture {
                 guard now() + delay < deadline else { return false }
                 wait(delay)
             }
-            guard now() < deadline, let ready = prepare(), now() < deadline,
-                  let matched = ready ? read() : false, now() <= deadline else { return false }
+            guard now() < deadline, let matched = read(), now() <= deadline else { return false }
             if prior && matched { return true }
             prior = matched
         }
         return false
     }
 
-    private struct ConversationPair {
-        let title:CGRect
-        let editor:CGRect
-        let digest:String
-
-        init?(_ args:[String]) {
-            func frame(_ start:Int) -> CGRect? {
-                guard let x = Double(args[start]), let y = Double(args[start+1]),
-                      let w = Double(args[start+2]), let h = Double(args[start+3]),
-                      [x,y,w,h,x+w,y+h].allSatisfy({ Float($0).isFinite }), w > 0, h > 0 else { return nil }
-                return CGRect(x:x,y:y,width:w,height:h)
-            }
-            guard args.count == 13, args[0] == "conversationPair", args.allSatisfy({ $0.utf8.count <= 64 }),
-                  args[8] == kAXTextAreaRole, let title = frame(3), let editor = frame(9),
-                  editor.width >= 4, editor.height >= 4, title.maxY <= editor.minY,
-                  args[7].utf8.count == 64,
-                  args[7].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-            self.title = title
-            self.editor = editor
-            digest = args[7]
-        }
-    }
-
     // The driver exposes AXPress on some editors but omits AXFocused.
     // Focus checks never read the value, selected range or clipboard.
     private static func fieldProof(pid:pid_t,id:CGWindowID,role:String?,frame:CGRect,entry:Bool,
-                                   titleDigest:String? = nil, conversation:Bool = false, search:Bool = false,
-                                   pair:ConversationPair? = nil, original:NSDictionary? = nil) -> [String:Any] {
+                                   titleDigest:String? = nil, conversation:Bool = false, search:Bool = false) -> [String:Any] {
         guard AXIsProcessTrusted() else { return ["permission":false] }
         guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id),
-              pair == nil || original?.isEqual(to:row) == true,
               let x = row["x"] as? CGFloat, let y = row["y"] as? CGFloat,
               let w = row["width"] as? CGFloat, let h = row["height"] as? CGFloat else { return ["windows":[]] }
         let area = CGRect(x:x,y:y,width:w,height:h)
         let app = AXUIElementCreateApplication(pid)
         let deadline = ProcessInfo.processInfo.systemUptime + (conversation || search ? 0.32 : 0.12)
         var owner:pid_t = 0
-        func focusedWindow(_ state:[String:Any]) -> AXUIElement? {
-            guard let raw = state[kAXFocusedWindowAttribute], CFGetTypeID(raw as CFTypeRef) == AXUIElementGetTypeID()
-                else { return nil }
-            let window = raw as! AXUIElement
-            guard AXUIElementGetPid(window,&owner) == .success, owner == pid,
-                  let info = fields(window,[kAXRoleAttribute,kAXSubroleAttribute,kAXMinimizedAttribute,kAXModalAttribute,
-                                            kAXPositionAttribute,kAXSizeAttribute],deadline),
-                  info[kAXRoleAttribute] as? String == kAXWindowRole, info[kAXSubroleAttribute] as? String == kAXStandardWindowSubrole,
-                  info[kAXMinimizedAttribute] as? Bool == false, info[kAXModalAttribute] as? Bool == false, bounds(info) == area
-                  else { return nil }
-            return window
-        }
         guard role == nil || area.contains(frame), let state = fields(app,[kAXFocusedWindowAttribute,kAXFocusedUIElementAttribute],deadline),
-              let window = focusedWindow(state)
+              let raw = state[kAXFocusedWindowAttribute], CFGetTypeID(raw as CFTypeRef) == AXUIElementGetTypeID()
+              else { return ["windows":[]] }
+        let window = raw as! AXUIElement
+        guard AXUIElementGetPid(window,&owner) == .success, owner == pid,
+              let info = fields(window,[kAXRoleAttribute,kAXSubroleAttribute,kAXMinimizedAttribute,kAXModalAttribute,
+                                        kAXPositionAttribute,kAXSizeAttribute],deadline),
+              info[kAXRoleAttribute] as? String == kAXWindowRole, info[kAXSubroleAttribute] as? String == kAXStandardWindowSubrole,
+              info[kAXMinimizedAttribute] as? Bool == false, info[kAXModalAttribute] as? Bool == false, bounds(info) == area
               else { return ["windows":[]] }
         func freshWindow() -> [String:Any]? {
             guard !IsSecureEventInputEnabled(), foreground(pid:pid,id:id),
@@ -663,26 +631,23 @@ enum AssistCapture {
             fresh["frontmost"] = true
             return fresh
         }
-        func titleHit(_ system:AXUIElement,_ title:CGRect,_ digest:String,_ until:TimeInterval) -> Bool? {
-            var hit:AXUIElement?
-            guard AXUIElementCopyElementAtPosition(system,Float(title.midX),Float(title.midY),&hit) == .success,
-                  let hit, AXUIElementGetPid(hit,&owner) == .success, owner == pid,
-                  let data = fields(hit,[kAXRoleAttribute,kAXSubroleAttribute,kAXWindowAttribute,
-                      kAXPositionAttribute,kAXSizeAttribute,kAXEnabledAttribute,kAXURLAttribute,"AXHidden","AXVisible"],until),
-                  let host = data[kAXWindowAttribute], !IsSecureEventInputEnabled() else { return nil }
-            return matchesConversationTitle(data,pid:pid,owner:owner,sameWindow:CFEqual(host as CFTypeRef,window),
-                                            frame:title,digest:digest) {
-                fields(hit,[kAXValueAttribute],until)?[kAXValueAttribute] as? String
-            }
-        }
         if let digest = titleDigest {
             let system = AXUIElementCreateSystemWide()
             guard role == kAXStaticTextRole, !entry,
                   AXUIElementSetMessagingTimeout(system,0.04) == .success else { return ["windows":[]] }
             let until = ProcessInfo.processInfo.systemUptime + 0.21
             let stable = stableConversationHit(until:until) {
-                guard AXIsProcessTrusted(), freshWindow() != nil else { return nil }
-                return titleHit(system,frame,digest,until)
+                var hit:AXUIElement?
+                guard AXIsProcessTrusted(), freshWindow() != nil,
+                      AXUIElementCopyElementAtPosition(system,Float(frame.midX),Float(frame.midY),&hit) == .success,
+                      let hit, AXUIElementGetPid(hit,&owner) == .success, owner == pid,
+                      let data = fields(hit,[kAXRoleAttribute,kAXSubroleAttribute,kAXWindowAttribute,
+                          kAXPositionAttribute,kAXSizeAttribute,kAXEnabledAttribute,kAXURLAttribute,"AXHidden","AXVisible"],until),
+                      let host = data[kAXWindowAttribute], !IsSecureEventInputEnabled() else { return nil }
+                return matchesConversationTitle(data,pid:pid,owner:owner,sameWindow:CFEqual(host as CFTypeRef,window),
+                                                frame:frame,digest:digest) {
+                    fields(hit,[kAXValueAttribute],until)?[kAXValueAttribute] as? String
+                }
             }
             guard stable, var fresh = freshWindow() else { return ["windows":[]] }
             fresh["conversationTitle"] = true
@@ -703,22 +668,8 @@ enum AssistCapture {
             guard entry, role == kAXTextAreaRole, AXUIElementSetMessagingTimeout(system,0.04) == .success
                 else { return ["windows":[]] }
             var previous:AXUIElement?
-            // Each sample proves both targets in one freshly bound window.
-            // No editor value is read until two complete samples agree.
-            let stable = stableConversationHit(until:deadline,prepare:{
+            let stable = stableConversationHit(until:deadline) {
                 guard AXIsProcessTrusted(), freshWindow() != nil else { return nil }
-                guard let pair else { return true }
-                guard area.contains(pair.title), pair.editor == frame,
-                      let focus = fields(app,[kAXFocusedWindowAttribute],deadline),
-                      let current = focusedWindow(focus), CFEqual(current,window),
-                      let matches = titleHit(system,pair.title,pair.digest,deadline) else { return nil }
-                if !matches {
-                    previous = nil
-                    return false
-                }
-                guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), foreground(pid:pid,id:id) else { return nil }
-                return true
-            }) {
                 guard let hit = entryElement(system,kAXTextAreaRole,frame,deadline) else {
                     previous = nil
                     return false
@@ -731,8 +682,7 @@ enum AssistCapture {
                 previous = hit
                 return true
             }
-            guard stable, let previous, pair == nil || (AXIsProcessTrusted() && freshWindow() != nil)
-                else { return ["windows":[]] }
+            guard stable, let previous else { return ["windows":[]] }
             element = previous
         } else if search {
             guard entry, let role, let target = searchElement(window,role,frame,deadline) else { return ["windows":[]] }
@@ -769,10 +719,6 @@ enum AssistCapture {
             digest = entry ? entryDigest(element,deadline) : nil
         }
         guard var fresh = freshWindow() else { return ["windows":[]] }
-        if pair != nil {
-            guard digest != nil, AXIsProcessTrusted() else { return ["windows":[]] }
-            fresh["conversationTitle"] = true
-        }
         if entry {
             fresh["entryDigest"] = digest
             fresh["focused"] = field[kAXFocusedAttribute] as? Bool == true &&
@@ -900,27 +846,19 @@ enum AssistCapture {
                       original?.isEqual(bound) ?? true else { return nil }
                 source = bound
             } else {
-                guard verified, record.count == 2, args.count >= 3, args[1] == String(pid), args[2] == String(id),
+                guard verified, record.count == 2, args.count == 8,
+                      args[1] == String(pid), args[2] == String(id),
+                      command == "conversationTitle" || command == "conversationEntry" && args[3] == kAXTextAreaRole ||
+                        command == "searchEntry" && [kAXTextFieldRole,"AXSearchField"].contains(args[3]),
                       exactShape(line,keys:record.count,args:args.count) else { return nil }
-                if command == "conversationPair" {
-                    guard ConversationPair(args) != nil else { return nil }
-                } else {
-                    guard args.count == 8,
-                          command == "conversationTitle" || command == "conversationEntry" && args[3] == kAXTextAreaRole ||
-                            command == "searchEntry" && [kAXTextFieldRole,"AXSearchField"].contains(args[3]) else { return nil }
-                }
                 source = nil
             }
-            let value = read(args,command == "conversationPair" ? original : source)
+            let value = read(args,source)
             if let source {
                 original = source
                 verified = value["source"] as? String == "verified"
             } else if let windows = value["windows"] as? [[String:Any]], !windows.isEmpty {
                 guard windows.count == 1, var row = windows.first else { return nil }
-                if command == "conversationPair" {
-                    guard row["frontmost"] as? Bool == true, row["conversationTitle"] as? Bool == true,
-                          let digest = row["entryDigest"] as? String, Data(base64Encoded:digest)?.count == 32 else { return nil }
-                }
                 for key in ["frontmost","conversationTitle","entryDigest","focused"] { row.removeValue(forKey:key) }
                 guard original?.isEqual(to:row) == true else { return nil }
             }
@@ -952,12 +890,7 @@ enum AssistCapture {
                           var reply = session.reply(line,read:{ args,source in
                               // NSWorkspace refreshes application state between run-loop turns.
                               RunLoop.current.run(until:Date(timeIntervalSinceNow:0.001))
-                              if let source {
-                                  if args == ["controlSource"] { return controlSource(source) }
-                                  guard let pair = ConversationPair(args) else { return ["failed":true] }
-                                  return fieldProof(pid:pid,id:id,role:kAXTextAreaRole,frame:pair.editor,entry:true,
-                                                    conversation:true,pair:pair,original:source)
-                              }
+                              if let source { return controlSource(source) }
                               return run(args)
                           }), getppid() == parent else { exit(1) }
                     line.resetBytes(in:line.indices)
