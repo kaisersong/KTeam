@@ -1,0 +1,37 @@
+.ontology-settings {font-size:13px;overflow-wrap:anywhere;container-type:inline-size}
+.ontology-settings h2,.ontology-tools,.ontology-check,.ontology-row summary {display:flex;align-items:center;gap:10px}
+.ontology-tools {flex-wrap:wrap;margin:14px 0}
+.ontology-tools .settings-search,.ontology-tools>select {min-width:140px;max-width:100%;flex:1}
+.ontology-tools button {flex-shrink:0}
+.ontology-main {border:none;margin:0;padding:0;min-width:0}
+.ontology-editor,.ontology-compare {padding:16px;background:var(--rail);border-radius:10px;margin:14px 0}
+.ontology-editor h3 {margin:0 0 6px}
+.ontology-editor textarea {font-family:inherit}
+.ontology-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
+.ontology-grid .integration-field {margin:8px 0}
+.ontology-check input[type=checkbox] {min-height:0;width:15px;height:15px}
+.ontology-row {padding:14px 0;border-top:1px solid var(--line)}
+.ontology-row:first-child {border-top:none}
+.ontology-row summary {cursor:pointer;flex-wrap:wrap;list-style:none}
+.ontology-row summary::-webkit-details-marker {display:none}
+.ontology-row summary::before {content:'';width:6px;height:6px;transform:rotate(-45deg);border-right:1px solid var(--muted);border-bottom:1px solid var(--muted)}
+.ontology-row[open] summary::before {transform:rotate(45deg)}
+.ontology-row small {margin-left:auto;color:var(--muted);font-size:12px}
+.ontology-row p {line-height:1.7;margin:10px 0;white-space:pre-wrap}
+.ontology-row em {color:var(--danger,#9c522f);font-style:normal;font-size:12px;font-weight:600}
+.ontology-row dl {display:grid;grid-template-columns:auto 1fr;gap:6px 20px;line-height:1.6}
+.ontology-row dt {color:var(--muted)}
+.ontology-row dd {margin:0;min-width:0}
+.ontology-main .settings-tabbar button {padding-inline:10px}
+@container (max-width:480px) {
+ .ontology-grid {grid-template-columns:1fr}
+ .ontology-main .settings-tabbar {flex-wrap:wrap;gap:0}
+ .ontology-main .settings-tabbar button {padding-inline:4px;gap:4px}
+ .ontology-tools .settings-search {flex-basis:100%}
+}
+.ontology-options {max-height:172px;overflow-y:auto;margin:6px 0}
+.ontology-options label {padding:8px 0;cursor:pointer}
+.ontology-groups .text-link {max-width:100%;white-space:normal;text-align:left}
+.ontology-examples blockquote {margin:8px 0;padding:5px 12px;border-left:2px solid var(--line);line-height:1.6}
+.ontology-examples p {margin:3px 0;white-space:pre-wrap}
+.ontology-examples small {color:var(--muted);font-size:11px}

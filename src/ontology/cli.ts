@@ -1,0 +1,51 @@
+import {KTeamError, record} from '../errors.js';
+import {parseJson} from '../protocol/json.js';
+import {hostRequest} from '../service/client.js';
+
+const help = `kteam ontology <操作> [业务域] [--stdin]
+  domains                         列出本机业务域
+  create sales                    创建业务域（小写字母、数字和连字符）
+  list sales                      查看候选、审核队列和当前口径
+  document sales --stdin          从文档提取候选，传 sourceId 和 text
+  groups sales                    查看可选的多人工作群
+  scan sales --stdin              按 from、to、groupIds 和 meetings 读取云之家
+  ossie sales --stdin             导入 semantic_model、ontology、mapping 三个 YAML 字符串
+  draft sales --stdin             传 term、kind、definition，可附 evidence 和 metric
+  submit sales --stdin            提交审核，传 id 和 revision
+  publish sales --stdin           发布，另传 reason，指标须有 validFrom 和 validUntil
+  reject|deprecate sales --stdin  驳回或停用，传 id、revision 和 reason
+  search|context sales --stdin    正式知识查询，传 query，可按 asOf 毫秒查询
+  trace sales --stdin             按 id 查看来源、版本和审核记录
+  work sales                      查看当前工作，传 id 可筛选已关联的定义
+  link-work sales --stdin         按 id、知识 expectedVersion、roomId、workId 和工作 version 关联口径
+  audit sales                     最近的操作记录与反馈
+  grant sales --stdin             传 propose 布尔值，返回仅显示一次的访问令牌
+  revoke sales --stdin            按授权 id 撤销
+  mcp                             以 KTEAM_ONTOLOGY_TOKEN 启动独立 stdio 服务
+
+--stdin 从标准输入读取 JSON 对象，无须传入操作名或业务域。
+例  echo '{"query":"活跃客户","budget":4096}' | kteam ontology context sales --stdin
+`;
+
+export async function ontologyCli(root:string, args:string[]) {
+  const [action,domain,mode] = args;
+  if (!action || ['help','-h','--help'].includes(action)) { process.stdout.write(help); return; }
+  if (action==='mcp' && args.length===1) {
+    const {serveOntology} = await import('./mcp.js');
+    return serveOntology(root);
+  }
+  if (args.length>3 || (mode!==undefined && mode!=='--stdin') || (action==='domains'?!!domain:!domain))
+    throw new KTeamError('invalid_arguments');
+  let input:Record<string,unknown> = {};
+  if (mode==='--stdin') {
+    let data = '';
+    for await (const chunk of process.stdin.setEncoding('utf8')) {
+      data += chunk;
+      if (Buffer.byteLength(data)>262144) throw new KTeamError('message_too_large');
+    }
+    input = record(parseJson(data));
+    if ('action' in input || 'domain' in input) throw new KTeamError('invalid_arguments');
+  }
+  const result = await hostRequest(root,'kteam-main','/v1/ontology',{action,domain,...input});
+  process.stdout.write(JSON.stringify(result.result,null,2)+'\n');
+}

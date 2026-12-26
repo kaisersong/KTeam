@@ -1,0 +1,82 @@
+export type Observation = {
+  kind: 'message' | 'meeting' | 'document';
+  sourceId: string;
+  scope: string;
+  occurredAt: number;
+  text: string;
+  actor?: string;
+  version?: string;
+};
+
+export type Signal = {
+  term: string;
+  excerpt: string;
+  kind: 'Concept' | 'Rule' | 'Metric' | 'Page';
+  relation: 'mentions' | 'defines' | 'discusses' | 'decision_hint' | 'commitment_hint';
+  confidence: number;
+};
+
+export type Metric = {
+  formula: string;
+  grain: string;
+  timeBasis: string;
+  filters: string;
+  unit: string;
+  owner: string;
+};
+
+export type Candidate = Signal & {
+  id: string;
+  source: 'meeting' | 'message' | 'document' | 'manual' | 'ossie';
+  sourceId: string;
+  occurredAt: number;
+  version: string;
+  count: number;
+  conflict: boolean;
+  sources: string[];
+  examples?: {source:string; occurredAt:number; excerpt:string; relation:string}[];
+};
+
+export type ScanSummary = {
+  messages: number;
+  meetings: number;
+  minutes: number;
+  links: number;
+  evidence: number;
+};
+
+export type Definition = {
+  id: string;
+  concept: string;
+  term: string;
+  kind: Signal['kind'];
+  definition: string;
+  metric?: Metric;
+  evidence?: string;
+  author: string;
+  status: 'draft' | 'review' | 'published' | 'certified' | 'rejected' | 'deprecated';
+  revision: number;
+  version: number;
+  recordedAt: number;
+  validFrom?: number;
+  validUntil?: number;
+  reason?: string;
+  steward?: string;
+  replaces?: string;
+};
+
+export type PackItem = {
+  id: string;
+  kind: Definition['kind'];
+  term: string;
+  definition: string;
+  metric?: Metric;
+  status: Definition['status'];
+  version: number;
+  validFrom: number;
+  validUntil?: number;
+  recordedAt: number;
+  source: {approval: string; steward: string};
+  conflict: boolean;
+  stale: boolean;
+};

@@ -1,3 +1,5 @@
+import type {Definition,Candidate,PackItem,ScanSummary} from '../../../src/ontology/types';
+import type {OntologyChange,OntologyScan} from '../../semantic-api';
 import type {AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
 import type {FollowupList,FollowupWrite,FollowupResponse} from '../../../src/protocol/business-followup';
 import type {PointAskSettings,PointPermission,PointShortcutChange} from '../../point-shortcut';
@@ -24,6 +26,11 @@ export interface Message {mentions?:string[];introductionSuggestions?:string[];i
 import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/protocol/screen-assist';
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
+ ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
+ ontologyDomains():Promise<{domains:string[]}>;
+ ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean}>;
+ previewOntology(input:OntologyScan):Promise<{candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ changeOntology(input:OntologyChange):Promise<{ok:true}>;
  openVoiceAssist?(roomId?:string):Promise<{ok:boolean;code?:string}>;
  assistVisible?(visible:boolean):void;
  mainMicrophone?(token?:string):Promise<string|undefined>;
@@ -298,6 +305,17 @@ Object.assign(reasons,{
  daily_plan_changed:'每日工作方案已更新，请重新核对当前方案。',
  daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
  daily_source_unavailable:'这个事项的原始来源暂不可用。',
+ ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
+ ontology_domain_missing:'找不到这个领域，请刷新领域列表。',
+ ontology_access_denied:'没有权限或来源已失效，请重新读取并核对。',
+ ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',
+ ontology_invalid_input:'请核对领域标识、定义和生效区间。新版本的生效日期不能早于上一版。',
+ ontology_metric_incomplete:'请补全指标的公式、粒度、时间口径、过滤条件、单位和负责人。',
+ ontology_scan_busy:'已有预览进行中，请稍后重试。',
+ ontology_range_invalid:'请选择不超过 120 天的日期范围，并核对群 ID 和会议选项。',
+ ontology_group_unverified:'无法确认工作群，请填写最近会话中的群 ID，不能使用私聊 ID。',
+ ontology_source_changed:'读取期间帐号或来源已变化，请重新核对并预览。',
+ ontology_source_unavailable:'暂时无法读取云之家，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
  daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
  daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',

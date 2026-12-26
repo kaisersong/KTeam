@@ -1,3 +1,4 @@
+import {OntologyHost} from '../ontology/host.js';
 import {AimpNotices} from './aimp-notices.js';
 import {AimpNetwork} from './aimp-network.js';
 import {blockCodes} from '../protocol/block-codes.js';
@@ -178,6 +179,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const inboxState=new InboxState(teamStore);
   const projectReview=new ProjectReview(upstream,teamStore,businessFollowups);
   const workFacts=new WorkFacts(upstream,teamStore,(room,link)=>projectReview.evidenceCurrent(room,link));
+  const ontology=new OntologyHost(options.root,enterpriseConnectors,workFacts);
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
   const inboxSource=(includeNetwork=false)=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems(200,includeNetwork?aimpNetwork.noticeScope():undefined)});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{
@@ -289,6 +291,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       // Even a local browser with a stolen URL gets no access; there is no CORS surface.
       if (req.headers.origin !== undefined) throw new KTeamError('browser_origin_forbidden', 403);
       const incomingUrl=new URL(req.url??'/','http://kteam.local');
+      if(incomingUrl.pathname==='/v1/ontology/tools' && req.method==='POST'){
+        if(req.headers['x-kteam-api-version']!==String(API_VERSION)||req.headers['x-kteam-schema-version']!==String(SCHEMA_VERSION))throw new KTeamError('client_upgrade_required',409);
+        return send(res,200,{ok:true,result:ontology.tool(req.headers.authorization,await body(req,16384))});
+      }
       if(incomingUrl.pathname.startsWith('/v1/agent/')){
         if(req.headers['x-kteam-api-version']!==String(API_VERSION)||req.headers['x-kteam-schema-version']!==String(SCHEMA_VERSION))throw new KTeamError('client_upgrade_required',409);
         const route=incomingUrl.pathname.slice('/v1/agent/'.length);
@@ -320,6 +326,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
+      if(url.pathname==='/v1/ontology' && req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
+        return send(res,200,{ok:true,result:await ontology.admin(await body(req))});
+      }
       if(url.pathname==='/v1/aimp-network/conversation'&&req.method==='GET'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         const incoming=peerInbox.listInboxItems(200,aimpNetwork.noticeScope()).flatMap(mail=>
@@ -910,7 +920,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await sharedListener?.close();
         await dailyWork.close();
         await pendingOutcomeRecovery;
-        screenAssist.close();voiceDuplex.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        screenAssist.close();voiceDuplex.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));

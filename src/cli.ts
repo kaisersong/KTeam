@@ -10,6 +10,7 @@ import { discoveredServiceUrls } from './service/service-endpoints.js';
 
 const help = `KTeam 0.1 开发版 — 组建你的 AI 团队，让工作主动向前。
 
+kteam ontology help                 业务知识、口径审核、来源追溯和 MCP
 kteam init                          初始化专用目录与两个客户端凭据
 kteam start                         前台启动共享 host（关闭客户端不影响 host）
 kteam stop                         停止本机共享 host，保留待处理工作
@@ -42,6 +43,10 @@ async function main() {
   const root = dataRoot();
   const print = (value: unknown) => process.stdout.write(JSON.stringify(value, null, 2) + '\n');
   if (['help','--help','-h'].includes(command)) { process.stdout.write(help + '\n'); return; }
+  if (command==='ontology') {
+    const {ontologyCli} = await import('./ontology/cli.js');
+    return ontologyCli(root,rest);
+  }
   const input = args(rest);
   if (command === 'init') {
     // No fixed default port: use KTEAM_*_URL, else the ports KTeam's desktop recorded in its discovery file.
