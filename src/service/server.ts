@@ -320,6 +320,13 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
+      if(url.pathname==='/v1/aimp-network/conversation'&&req.method==='GET'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        const incoming=peerInbox.listInboxItems(200,aimpNetwork.noticeScope()).flatMap(mail=>
+          mail.networkText&&!inboxState.project('peer_mail',mail).inbox.deleted
+           ?[{id:mail.id,address:mail.from,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText}]:[]);
+        return send(res,200,{...aimpNetwork.conversation(),incoming});
+      }
       if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         return send(res,200,await aimpNetwork.message(await body(req)));

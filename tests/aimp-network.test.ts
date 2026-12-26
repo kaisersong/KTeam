@@ -107,6 +107,11 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  assert.equal(lost.last?.status,'unknown');
  await assert.rejects(host.message(send),/aimp_stale/);
  host=new AimpNetwork(root,endpoint);
+ const history=host.conversation();
+ assert.equal(history.outgoing.length,1);
+ assert.equal(history.outgoing[0]?.body,send.body);
+ assert.equal(history.outgoing[0]?.status,'unknown');
+ assert.doesNotMatch(JSON.stringify(history),/test-device|PRIVATE KEY|devcode_|@empty|contacts/);
  const progress=await host.message({action:'read',revision:(await host.run()).revision,to:send.to});
  assert.equal(progress.last?.status,'unknown');
  assert.deepEqual(progress.incoming?.map(m=>m.id),['visible']);
@@ -151,5 +156,6 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const denied=await host.run();
  assert.ok(denied.status==='connected'&&denied.issue==='unauthorized'&&!denied.directory);
  await host.run({revision:denied.revision,action:'forget'});
+ assert.deepEqual(host.conversation().outgoing,[]);
  assert.equal(existsSync(file),false);
 });

@@ -41,3 +41,11 @@
 .aimp-reminder button{flex-shrink:0;color:var(--green);font-weight:600}
 .aimp-review p{margin:10px 0}
 .aimp-original{max-height:46vh;overflow:auto;white-space:pre-wrap;user-select:text;background:var(--surface-panel,var(--rail));padding:14px;line-height:1.7;border-radius:10px}
+.aimp-panel.aimp-conversation>.aimp-row{position:sticky;top:0;background:var(--settings-surface,#fff);padding:6px 0;z-index:1}
+.aimp-conversation .aimp-letter{border:1px solid var(--line)}
+.aimp-conversation .aimp-outgoing{background:var(--surface-panel,var(--rail))}
+.aimp-conversation .aimp-letter[data-origin]{border-left:3px solid var(--green)}
+.aimp-conversation .aimp-text{margin:0}
+.aimp-conversation .aimp-empty{margin-top:16px}
+.aimp-conversation .aimp-messages input{width:100%}
+.aimp-conversation .aimp-messages{position:sticky;top:50px;z-index:1}

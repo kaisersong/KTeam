@@ -63,6 +63,8 @@ test('桌面宿主与真实私网 HTTPS、Broker：配对、聊天、断线缓�
   host=await launch();
   const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
   const network=await api.aimpNetwork();
+  assert.deepEqual(await api.aimpConversation(),{revision:network.revision,incoming:[],outgoing:[]});
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network/conversation'),/aimp_admin_forbidden/);
   assert.equal(network.status,'disconnected');
   await assert.rejects(api.changeAimpNetwork({action:'forget',revision:'old'}),/aimp_stale/);
   for(const input of [undefined,{action:'forget',revision:network.revision}]){

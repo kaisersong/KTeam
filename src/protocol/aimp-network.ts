@@ -25,3 +25,13 @@ export type AimpMessageRequest={revision:string;to:string}&(
  | {action:'read'}
  | {action:'send';body:string;thread?:string}
 );
+
+export type AimpLetter={
+ id:string;
+ address:string;
+ at:string;
+ thread?:string;
+ body:string;
+ status?:NonNullable<AimpProgress['last']>['status'];
+};
+export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};

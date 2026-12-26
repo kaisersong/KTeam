@@ -1,4 +1,4 @@
-import {AimpNetworkSettings,AimpReminder,AimpReview} from './aimp-network';
+import {AimpConversation,AimpReminder,AimpReview} from './aimp-conversation';
 import {startDesktopSync} from './desktop-sync';
 import {VoiceCall} from './voice-call';
 import {VoiceAssistEntry} from './voice-assist-entry';
@@ -819,7 +819,7 @@ function App(){
    .catch(error=>setError(explain(error)));
  }}/>}
  {modal==='aimp-review'&&<Modal title="是否需要跟进？" className="aimp-dialog" onClose={()=>setModal(undefined)}>{reviewing?<AimpReview mail={reviewing} onRead={async()=>{await readInbox(reviewing);setModal(undefined);}} onContact={()=>setModal('aimp-contact')}/>:<p>请重新打开收件箱核对来信。</p>}</Modal>}
- {(modal==='aimp-contact'||modal==='aimp-collaboration'&&room?.kind==='assistant')&&<Modal title="AIMP 协作" className="aimp-dialog" onClose={()=>setModal(undefined)}><div className="settings-content"><AimpNetworkSettings collaboration initialTarget={modal==='aimp-contact'?reviewing?.from:undefined}/></div></Modal>}
+ {(modal==='aimp-contact'||modal==='aimp-collaboration'&&room?.kind==='assistant')&&<Modal title="AIMP 协作" className="aimp-dialog" onClose={()=>setModal(undefined)}><div className="settings-content"><AimpConversation initialId={modal==='aimp-contact'?reviewId:undefined} inboxVersion={networkMail.map((mail:any)=>mail.id).join(',')}/></div></Modal>}
  {modal==='assistant-today'&&<Modal title="简报" onClose={()=>setModal(undefined)}><AssistantDailyToday onPlan={customizeDailyPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={(target,text)=>{
   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));
   select(target);
