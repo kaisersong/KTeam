@@ -1047,3 +1047,36 @@ test('已打开但无行标识的会话只按可独立复核的当前历史接�
  line.label=line.value='另一条历史回复';
  assert.equal(conversationComposer(nodes,contact,undefined,{ref,snapshot:rotate(),choice}),undefined);
 });
+
+test('系统菜单和状态项独立于聊天记录，不能承载消息、伪造回执或遮挡窗口',()=>{
+ const text='已记录。';
+ const make=()=>{
+  const f=draftFixture();
+  f.second.row.selected=true;
+  f.editor.value=text;
+  const site=conversationComposer(f.nodes,contact,text)!;
+  const stamp=()=>draftEvidence(f.nodes,site,'snapshot',text)?.stamp;
+  const baseline=stamp();
+  assert.ok(baseline);
+  const menu=f.add(undefined,'AXMenuBar',-20,-28,1600,28,{depth:0,actions:['AXCancel']});
+  const item=f.add(menu,'AXMenuBarItem',10,-28,44,28,{depth:1,actions:['AXPress','AXPick']});
+  const extra=f.add(undefined,'AXMenuBarItem',1450,-26,35,22,{depth:1,subrole:'AXMenuExtra',actions:['AXPress']});
+  return {...f,stamp,baseline,menu,item,extra};
+ };
+ const ok=make();
+ assert.deepEqual(ok.stamp(),ok.baseline);
+ ok.item.label=text;
+ assert.deepEqual(ok.stamp(),ok.baseline);
+ for(const change of [
+  f=>{f.extra.subrole=undefined;}, f=>{f.extra.selected=true;}, f=>{f.extra.depth=0;},
+  f=>{f.extra.attachment_count=1;}, f=>{f.item.parent_index=f.editor.element_index;},
+  f=>{f.item.parent_index=undefined;}, f=>{f.item.frame={x:15,y:10,w:60,h:22};},
+  f=>{f.menu.frame={x:0,y:-10,w:1600,h:28};}, f=>{f.menu.role='AXGroup';},
+  f=>{f.add(f.item,'AXMenu',20,-20,200,100);},
+  f=>{f.add(f.history,'AXStaticText',401,603,130,14,{label:text,value:text});},
+  f=>{f.add(undefined,'AXMenuBar',0,-28,1600,28,{depth:0});}
+ ] as ((f:ReturnType<typeof make>)=>void)[]){
+  const f=make();change(f);
+  assert.equal(f.stamp(),undefined);
+ }
+});

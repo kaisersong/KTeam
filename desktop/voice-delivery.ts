@@ -47,6 +47,28 @@ const captions=(n:Node)=>[n.label,n.value,n.title,n.description,n.help,n.value_d
 const attachment=(n:Node)=>!!(n.filename||n.file_url||n.attachment||n.is_attachment||n.attachment_count||
  Array.isArray(n.attachments)&&n.attachments.length||/AX(?:Attachment|File|FileUpload)/u.test(String(n.role)));
 const uncertain=/发(?:送|出)失败|发送中|正在发送|等待发送|待发(?:送)?|未发送|未发出|未送达|未投递|无法发送|发送(?:超时|错误|异常|不成功)|重试|重发|重新发送|再次发送|投递失败|send(?:ing)? failed|failed to (?:send|deliver)|not (?:sent|delivered)|undelivered|could not send|try again|\b(?:retry|resend|sending|pending|failed)\b/iu;
+// macOS appends the system menu after the window, sometimes followed by
+// individual status items without a parent. They are not message rows.
+// Accept only a flat, closed menu wholly outside the content window.
+function menuTail(nodes:Node[],start:number){
+ const valid=(b:Frame|undefined):b is Frame=>!!b&&[b.x,b.y,b.w,b.h,b.x+b.w,b.y+b.h].every(Number.isFinite)&&b.w>0&&b.h>0;
+ const win=nodes[0]!.frame as Frame,menu=nodes[start]!.frame as Frame;
+ if(!valid(win)||!valid(menu)||menu.y+menu.h>win.y||nodes.length-start>128)return false;
+ for(let i=start;i<nodes.length;i++){
+  const n=nodes[i],b=n?.frame as Frame;
+  if(!n||n.element_index!==i||!valid(b)||!plain(n)||attachment(n)||n.selected===true||n.expanded===true||
+     !Array.isArray(n.actions)||n.actions.some(a=>!['AXCancel','AXPress','AXPick'].includes(a)))return false;
+  if(i===start){
+   if(n.role!=='AXMenuBar'||n.depth!==0||n.parent_index!=null)return false;
+   continue;
+  }
+  if(n.role!=='AXMenuBarItem'||n.depth!==1||b.x<menu.x||b.y<menu.y||
+     b.x+b.w>menu.x+menu.w||b.y+b.h>menu.y+menu.h)return false;
+  if(n.parent_index!==start&&(n.parent_index!=null||n.subrole!=='AXMenuExtra'))return false;
+ }
+ return true;
+}
+
 // A delivery stamp is valid only for a complete, bounded AX tree. Use the
 // same canonical indices as conversationComposer. Never infer parentage
 // from proximity or silently skip an out-of-order child.
@@ -59,6 +81,10 @@ function indexEvidence(nodes:Node[]){
   if(i===0){
    if(n.role!=='AXWindow'||parent!=null)return;
    depth.push(0);continue;
+  }
+  if(n.role==='AXMenuBar'){
+   if(!menuTail(nodes,i))return;
+   break;
   }
   if(n.role==='AXWindow'||typeof parent!=='number'||!Number.isSafeInteger(parent)||parent<0||parent>=i||depth[parent]!>=64)return;
   depth.push(depth[parent]!+1);
