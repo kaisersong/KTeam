@@ -1,3 +1,4 @@
+import {PermissionRow} from './aimp-permission';
 import {useEffect,useRef,useState} from 'react';
 import {Bot,Check,Copy,ExternalLink,Link2,Network,RefreshCw,UserPlus} from 'lucide-react';
 import type {NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
@@ -61,7 +62,7 @@ export function AimpNetworkSettings(){
  const total=contacts.reduce((sum,person)=>sum+person.agents.length,0);
  return <section className="settings-block aimp-panel">
   <div className="aimp-row"><h2>AIMP Network</h2><button className="secondary" disabled={busy} onClick={()=>void run()}><RefreshCw size={14}/>刷新</button></div>
-  <p className="settings-description">连接 AIMP 账号，查看已连接的用户和他们向你共享的 Agent。</p>
+  <p className="settings-description">新连接默认 L1 仅沟通。L2 可提交提案和交付，L3 可申请执行，仍需逐次审批。两个方向单独确认。</p>
   {error&&<p className="settings-error" role="alert">{error}</p>}
   {!view&&busy&&<p role="status">正在读取连接状态…</p>}
   {view?.status==='disconnected'&&<div className="aimp-card">
@@ -113,11 +114,13 @@ export function AimpNetworkSettings(){
        <Check size={14}/>{grant?'连接并共享 '+view.address.split('@')[0]:'仅连接'}</button>)}</>:<span>等待对方确认</span>}
      </div>)}
     </div>}
+    {contacts.some(c=>c.grants?.some(g=>g.mine&&g.request?.status==='pending'))&&<p role="status">有新的权限申请，请核对下方申请人和用途。</p>}
     {contacts.length>0&&<input className="aimp-search" type="search" aria-label="搜索用户或 Agent" placeholder="搜索用户或 Agent" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {!filtered.length&&<p className="aimp-empty">{contacts.length?'没有匹配的用户或 Agent':'还没有已连接的用户。通过「添加用户」创建或接受邀请。'}</p>}
     {filtered.map(person=><article className="aimp-person" key={person.handle}>
      <div className="aimp-row"><span className="aimp-avatar">{person.handle[0]?.toUpperCase()}</span><strong>@{person.handle}</strong><span>{person.agents.length} 个 Agent</span></div>
      {person.agents.length?person.agents.map(address=><div className="aimp-address" key={address}><Bot size={16}/>{address}<CopyButton value={address}/></div>):<p>对方暂未共享 Agent</p>}
+     {person.grants?.map(g=><PermissionRow key={g.address+g.request?.id+g.request?.status+g.tier} grant={g} busy={busy} change={change=>void run({action:'permission',change})}/>)}
     </article>)}
    </>}
   </>}
