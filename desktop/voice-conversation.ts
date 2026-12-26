@@ -150,6 +150,14 @@ function leadingIcons(peers:Node[],caption:Box){
   return gap>=0&&gap<=caption.h&&Math.abs(b.y+b.h/2-caption.y-caption.h/2)<=caption.h/3;
  });
 }
+// A count beside a chat title may establish the layout when leaving
+// a group. It is neither a second title nor evidence for a writable field.
+function adjacentCount(tree:Tree,title:Box,text:Node,panel?:Node){
+ if(!staticText(text)||typeof text.label!=='string'||!/^\([1-9]\d{0,5}\)$/u.test(text.label.normalize('NFKC')))return false;
+ const b=frame(text)!;
+ return b.x>=title.x+title.w&&b.x-title.x-title.w<=title.h&&b.h<=title.h&&b.w<=title.h*4&&
+  Math.abs(b.y+b.h/2-title.y-title.h/2)<=title.h/5&&exposed(tree,text,b,panel,true);
+}
 function statusLine(tree:Tree,peers:Node[],title:Box,status:Node,bottom:number,panel?:Node){
  const caption=frame(status)!;
  if(!staticText(status)||caption.h>title.h*0.8||caption.y<title.y+title.h||caption.y+caption.h>bottom)return false;
@@ -179,7 +187,8 @@ function flatHeader(tree:Tree,peers:Node[],body:Node,area:Box,panel?:Node,hasSen
  const [title,status]=titles;
  if(titles.length>2||!title||!staticText(title))return;
  const b=frame(title)!;
- if(leadingIcons(peers,b).length||status&&!statusLine(tree,peers,b,status,history.y,panel))return;
+ if(leadingIcons(peers,b).length||status&&!statusLine(tree,peers,b,status,history.y,panel)&&
+    (hasSend||!adjacentCount(tree,b,status,panel)))return;
  if(b.y+b.h>history.y||b.y-area.y>b.h*2||b.x>area.x+area.w/3||editor.h<b.h)return;
  const tools=siblings.some(n=>{
   if(n.role!=='AXLink'&&n.role!=='AXButton')return false;
@@ -197,11 +206,21 @@ function detail(tree:Tree,list:Node):Detail|undefined{
  const sidebar=frame(list),window=frame(tree.window),parent=tree.nodes[list.parent_index as number];
  if(!sidebar||!window||!parent)return;
  const peers=tree.children(parent);
- const panes=peers.filter(n=>{
+ const candidates=peers.filter(n=>{
   if(!panelRoles.has(String(n.role))||!visible(n))return false;
   const b=frame(n);
-  return b&&inside(window,b)&&b.x>=sidebar.x+sidebar.w-1&&b.w>=sidebar.w/2&&
-   Math.min(b.y+b.h,sidebar.y+sidebar.h)-Math.max(b.y,sidebar.y)>=sidebar.h/2;
+  return b&&inside(window,b)&&b.x>=sidebar.x+sidebar.w-1&&b.w>=sidebar.w/2;
+ });
+ // A sectioned sidebar may begin well below the history. The enclosing
+ // document must span the list, while the aligned history need only be
+ // inside it and intersect it. flatHeader independently proves all bands.
+ const panes=candidates.filter(n=>{
+  const b=frame(n)!;
+  const overlap=Math.min(b.y+b.h,sidebar.y+sidebar.h)-Math.max(b.y,sidebar.y);
+  return overlap>=sidebar.h/2||n.role==='AXGroup'&&overlap>0&&candidates.some(p=>{
+   const a=frame(p)!;
+   return p.role==='AXWebArea'&&inside(a,b)&&a.y<=sidebar.y&&a.y+a.h>=sidebar.y+sidebar.h-1;
+  });
  });
  if(panes.length===1){
   const panel=panes[0]!,area=frame(panel)!;

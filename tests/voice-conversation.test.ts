@@ -607,3 +607,17 @@ test('预读唯一会话只有独立行身份和可核对选中状态时可跨�
  await assert.rejects(conversationEvidence(ref,read,contact,choice),/assist_changed/);
  assert.equal(conversationComposer(nodes,contact,body,binding),undefined);
 });
+
+test('分段侧栏从群聊进入其他会话，紧邻人数仅用于辨认布局，不授权写入',()=>{
+ const {main,nodes,list,add,header,history}=flatFixture();
+ list.frame={x:72,y:435,w:304,h:465};
+ history.frame={x:386,y:149,w:1118,h:490};
+ header.label=header.value='测试小组';
+ const count=add(main,'AXStaticText',440,107,32,19,{label:'(12)',value:'(12)'});
+ assert.equal(conversationTarget(nodes,contact).status,'unique');
+ assert.equal(conversationComposer(nodes),undefined);
+ count.label=count.value='别的标题';
+ assert.notEqual(conversationTarget(nodes,contact).status,'unique');
+ count.label=count.value='(12)';count.actions=['AXPress'];
+ assert.notEqual(conversationTarget(nodes,contact).status,'unique');
+});
