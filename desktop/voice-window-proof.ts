@@ -18,17 +18,23 @@ function request(seq:number,args:string[],pid:number,window:number,binding?:Buff
   if(!record(target)||target.pid!==pid||target.window!==window)throw invalid();
   return {seq,args:words,binding:target};
  }
- if(binding!==undefined||words.length!==8||words[1]!==String(pid)||words[2]!==String(window)||
+ const pair=command==='conversationPair';
+ if(binding!==undefined||words.length!==(pair?13:8)||words[1]!==String(pid)||words[2]!==String(window)||
     !words.every(s=>typeof s==='string'&&s.length<=64))throw invalid();
- const title=command==='conversationTitle';
+ const title=command==='conversationTitle'||pair;
  if(!(title&&/^[a-f0-9]{64}$/u.test(words[7]!)||
       command==='conversationEntry'&&words[3]==='AXTextArea'||
       command==='searchEntry'&&(words[3]==='AXTextField'||words[3]==='AXSearchField')))throw invalid();
- const rect=title?words.slice(3,7):words.slice(4);
- if(!rect.every(v=>/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(v)&&Number.isFinite(Number(v))))throw invalid();
- const [x,y,w,h]=rect.map(Number) as [number,number,number,number];
- if(![x,y,w,h,x+w,y+h].every(n=>Number.isFinite(Math.fround(n)))||
-    (title?w<=0||h<=0:w<4||h<4))throw invalid();
+ const rect=(start:number,caption:boolean)=>{
+  const values=words.slice(start,start+4);
+  if(!values.every(v=>/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(v)&&Number.isFinite(Number(v))))throw invalid();
+  const [x,y,w,h]=values.map(Number) as [number,number,number,number];
+  if(![x,y,w,h,x+w,y+h].every(n=>Number.isFinite(Math.fround(n)))||
+     (caption?w<=0||h<=0:w<4||h<4))throw invalid();
+  return {x,y,w,h};
+ };
+ const first=rect(title?3:4,title);
+ if(pair&&(words[8]!=='AXTextArea'||first.y+first.h>rect(9,false).y))throw invalid();
  return {seq,args:words};
 }
 
@@ -82,6 +88,8 @@ export class VoiceWindowProof{
    }else if(value.permission!==false&&value.sensitive!==true){
     const rows=value.windows;
     if(!Array.isArray(rows)||rows.length>1||rows.some(w=>!record(w)||w.pid!==this.pid||w.window!==this.window))throw invalid();
+    if(pending.command==='conversationPair'&&rows.some(w=>w.frontmost!==true||w.conversationTitle!==true||
+       typeof w.entryDigest!=='string'||!/^[A-Za-z0-9+/]{43}=$/u.test(w.entryDigest)))throw invalid();
    }
    clearTimeout(pending.timer);
    this.pending=undefined;

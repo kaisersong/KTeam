@@ -391,16 +391,23 @@ export function searchLauncher(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pid'
  if(x>0&&x<w&&y>0&&y<h&&b.h*h/ref.height>=8)return {x,y};
 }
 
-// During a web pane transition the old launcher can outlive its
-// composer. This incomplete frame is never a target or a receipt.
-export function searchTransition(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pid'|'window'|'frontTitle'>,raw:Item,box:AssistBox){
+// Text-only reads may omit window_bounds. An unfinished transition
+// authorizes only a guarded resample, never a target, query or receipt.
+// A new panel is independently bound to the original window below.
+export function searchTransition(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pid'|'window'|'frontTitle'>,raw:Item,name:string){
+ const nodes=raw.elements;
  if(raw.pid!==ref.pid||raw.window_id!==ref.window||raw.window_title!==ref.frontTitle||raw.truncated!==false||
-    raw.degraded||!sameFrame(raw.window_bounds,ref)||!receiptSnapshot(raw)||!Array.isArray(raw.elements)||
-    !raw.elements.every(record)||raw.elements.some(n=>n.is_password||/AX(?:TextArea|SecureTextField|Sheet|Dialog|Popover)/u.test(String(n.role))))return false;
- const fields=raw.elements.filter(n=>n.subrole==='AXSearchField'||n.role==='AXSearchField');
+    raw.degraded||raw.degraded_reason||raw.observations_truncated||raw.window_bounds!=null&&!sameFrame(raw.window_bounds,ref)||
+    !Array.isArray(nodes)||nodes.length>2000||!nodes.every(record)||
+    nodes.some(n=>n.is_password||/AX(?:TextArea|SecureTextField|Sheet|Dialog|SystemDialog|Popover|Drawer)/u.test(String(n.role)+' '+String(n.subrole))))return false;
+ const snapshot=receiptSnapshot(raw);
+ if(!snapshot||recipientPanelField(nodes,name,{ref,snapshot}))return false;
+ const fields=nodes.filter(n=>n.subrole==='AXSearchField'||n.role==='AXSearchField');
  const field=fields[0],b=field?.frame;
- return fields.length===1&&field?.role==='AXTextField'&&field.enabled===true&&(!field.value||field.value===field.placeholder)&&
-  record(b)&&b.x===box.x&&b.y===box.y&&b.w===box.w&&b.h===box.h;
+ return fields.length===0||fields.length===1&&field?.role==='AXTextField'&&field.enabled===true&&
+  (!field.value||field.value===field.placeholder)&&record(b)&&
+  typeof b.w==='number'&&typeof b.h==='number'&&typeof b.x==='number'&&typeof b.y==='number'&&
+  b.w>0&&b.h>0&&b.x>=ref.x&&b.y>=ref.y&&b.x+b.w<=ref.x+ref.width&&b.y+b.h<=ref.y+ref.height;
 }
 
 // A detached results pane can have a new field at another location.
@@ -429,11 +436,19 @@ async function verifySearchField(ref:WindowRef,site:{state:string;role:string;bo
  return {state,focused:proof.focused};
 }
 
-async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal,reader:VoiceWindowProof){
- if(ref.frontTitle===undefined||!await verifyConversationTitle(ref,origin.name,origin.box,signal,reader))return fail('assist_changed');
- const {x,y,w,h}=origin.editor;
+// Both native hits belong to one foreground identity. Each must agree
+// on two independent reads before the digest can be used.
+async function conversationProof(ref:WindowRef,name:string,title:AssistBox,editor:AssistBox,signal:AbortSignal,reader:VoiceWindowProof){
+ if(ref.frontTitle===undefined)return fail('assist_changed');
+ const box=(b:AssistBox)=>[b.x,b.y,b.w,b.h].map(String);
  const row=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle)},signal,
-  'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader);
+  'conversationPair',[...box(title),createHash('sha256').update(name).digest('hex'),'AXTextArea',...box(editor)],reader);
+ if(row.conversationTitle!==true||typeof row.entryDigest!=='string')return fail('assist_changed');
+ return row;
+}
+
+async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal,reader:VoiceWindowProof){
+ const row=await conversationProof(ref,origin.name,origin.box,origin.editor,signal,reader);
  if(row.entryDigest!==entryDigest(''))return fail('assist_entry_not_empty');
 }
 
@@ -1114,6 +1129,25 @@ export function verifiedEntryObservation(ref:Pick<WindowRef,'app'|'x'|'y'|'width
  if(!token)return false;
  const rows=tree.nodes.filter((node):node is Item=>record(node)&&node.element_token===token);
  return rows.length===1&&token===tree.entrySnapshot+':'+rows[0]!.element_index&&rows[0]!.value===action.text;
+}
+
+// An optional post-write observation can only replace the transport
+// read. The caller must still verify the tree, target, text and native
+// identity, and reject a draft which changed after this observation.
+export function conversationObservation(response:Item,ref:Pick<WindowRef,'pid'|'window'|'frontTitle'|'x'|'y'|'width'|'height'>,previous:string[]){
+ const packet=response.observation;
+ if(response.ok!==true||response.executed!==1||response.failed_step!=null||
+    response.total!==undefined&&response.total!==1||response.error||response.isError||
+    response.observe!=null||response.window_state!=null||response.screenshot_file_path||
+    !record(packet)||packet.ok!==true||packet.tool!=='get_window_state'||!record(packet.state)||
+    packet.error||packet.isError||packet.elements!=null||packet.screenshot_file_path)return;
+ const raw=packet.state;
+ if(raw.pid!==ref.pid||raw.window_id!==ref.window||raw.window_title!==ref.frontTitle||
+    raw.elements_complete!==true||raw.truncated!==false||raw.degraded||raw.degraded_reason||
+    raw.observations_truncated||raw.screenshot||raw.window_bounds!=null&&!sameFrame(raw.window_bounds,ref)||
+    !Array.isArray(raw.elements)||!raw.elements.every(record)||raw.elements.length!==raw.total_element_count)return;
+ const snapshot=receiptSnapshot(raw);
+ if(snapshot&&!previous.includes(snapshot))return raw;
 }
 
 // The same issuing connection can observe an approved final text entry
@@ -2037,7 +2071,6 @@ export function createAssistCapture(){
    const ref=controlled(id);
    if(ref.frontTitle===undefined||!controlPlan.safeParse({action:'setText',id:1,text}).success||sensitiveText(text))return fail('assist_control_blocked');
    if(send&&(!prior||prior.text!==text)||prior&&prior.name!==name)return fail('assist_control_blocked');
-   const surface={identity:voiceWindowIdentity(ref.app,ref.frontTitle)};
    let reader:VoiceWindowProof;
    const result=await controlDriver.run(ref,signalFor(signal),async live=>{
     reader=new VoiceWindowProof(pointProgram(),ref,live);
@@ -2046,10 +2079,10 @@ export function createAssistCapture(){
    },async ({client,command,version},live)=>{
     // No image or planner. The receipt-only projection for opening a
     // conversation must never supply a writable editor.
-    const read=async(phase:'initial'|'dispatch'|'receipt')=>{
-     const call=await guardTools(client,live);
+    const read=async(phase:'initial'|'dispatch'|'receipt',observed?:Item,checked?:Awaited<ReturnType<typeof guardTools>>)=>{
+     const call=checked??await guardTools(client,live);
      let raw:Item|undefined;
-     const tree=await readAssistTree(ref,async args=>raw=(await call('get_window_state',args)).data).catch(async error=>{
+     const tree=await readAssistTree(ref,async args=>raw=observed??(await call('get_window_state',args)).data).catch(async error=>{
       if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
       // A different, independently identified conversation can only
       // decline this write. Navigation must collect its own snapshots.
@@ -2065,9 +2098,8 @@ export function createAssistCapture(){
      const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,
       choice:delivered&&choice?.key.startsWith('active:')?undefined:choice});
      if(!site)return;
-     if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live,reader))return fail('assist_changed');
-     const {x,y,w,h}=site.editor;
-     const proof=await editorProof(ref,surface,live,'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader);
+     if(!site.token.startsWith(snapshot+':'))return fail('assist_changed');
+     const proof=await conversationProof(ref,site.name,site.title,site.editor,live,reader);
      if(phase==='dispatch'){
       await revalidate();
       if((await call('get_recording_state',{})).data.enabled!==false)return fail();
@@ -2078,7 +2110,7 @@ export function createAssistCapture(){
      check(live);
      const evidence=phase==='receipt'||prior?draftEvidence(tree.nodes as Item[],site,snapshot,
       phase==='receipt'?text:prior!.text,choice,send&&phase==='receipt'):undefined;
-     return {site,evidence,snapshot,fast:send?call.fastClick:call.fastEntry,key:JSON.stringify([site.name,site.title,site.editor]),digest:proof.entryDigest};
+     return {site,evidence,snapshot,inline:!send&&call.fastEntry&&call.fullObservation,fast:send?call.fastClick:call.fastEntry,key:JSON.stringify([site.name,site.title,site.editor]),digest:proof.entryDigest};
     };
     const first=await read('initial');
     if(!first){
@@ -2098,13 +2130,19 @@ export function createAssistCapture(){
     // The next read proves the value or delivery on this same window.
     // Avoid the generic settle delay only on drivers advertising support.
     if(current.fast)Object.assign(step.args,{post_action_wait:'none'});
-    await dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
-     arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
+    const observe=current.inline?{since:null,tree_format:'elements',include_screenshot:false,max_elements:2000,timeout_ms:treeBudget}:undefined;
+    const dispatch=dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
+     arguments:{pid:ref.pid,window_id:ref.window,steps:[step],...(observe?{observe}:{})}},{signal:live,timeout:observe?treeBudget+5000:5000}));
+    // Refresh the tool catalog while waiting for the driver. Permission,
+    // recording and binary checks still start only after the ACK.
+    const [ack,checked]=await together(dispatch,guardTools(client,live,dispatch));
     // Never replay a click. An empty editor alone cannot prove delivery.
     if(send){
      const end=performance.now()+3500;
+     let next:typeof checked|undefined=checked;
      do{
-      const after=await read('receipt');
+      const after=await read('receipt',undefined,next);
+      next=undefined;
       if(after&&after.key===current.key&&after.snapshot!==current.snapshot&&after.snapshot!==first.snapshot&&
          after.digest===entryDigest('')&&after.evidence&&sentEvidence(prior!.stamp,after.evidence.stamp))
        return {frame:undefined,draft:{name:after.site.name,delivered:true as const,send:undefined,stamp:undefined}};
@@ -2112,7 +2150,9 @@ export function createAssistCapture(){
      }while(performance.now()<end);
      return fail('assist_effect_unknown');
     }
-    const after=await read('receipt');
+    const receipt=observe?conversationObservation(ack,ref,[first.snapshot,current.snapshot]):undefined;
+    let after=await read('receipt',receipt,checked);
+    if(receipt&&!after)after=await read('receipt');
     if(!after||after.key!==current.key||after.snapshot===current.snapshot||after.snapshot===first.snapshot||
        after.digest!==entryDigest(text))return fail('assist_effect_unknown');
     return {frame:undefined,draft:{name:after.site.name,delivered:undefined,stamp:after.evidence?.stamp,send:after.site.send&&guidanceBox(after.site.send,ref)}};
@@ -2144,8 +2184,8 @@ export function createAssistCapture(){
     const search=async()=>{
      if(!searchVerified)return fail('assist_control_blocked');
      let fastClick=false,web=false;
-     let launcher:{x:number;y:number;token:string;box:AssistBox}|undefined;
-     let opening:AssistBox|undefined;
+     let launcher:{x:number;y:number;token:string}|undefined;
+     let opening=false;
      const invoke=(step:Item,phase?:'focus'|'enter')=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
       arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
      const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
@@ -2160,12 +2200,12 @@ export function createAssistCapture(){
        let raw=await sample();
        if(opening&&allowPanel&&!dispatch){
         const until=performance.now()+500;
-        while(searchTransition(ref,raw,opening)&&performance.now()<until){
+        while(searchTransition(ref,raw,name)&&performance.now()<until){
          await checkpoint(call,false);
          await delay(45,undefined,{signal:live});
          raw=await sample();
         }
-        opening=undefined;
+        opening=false;
        }
        const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
        const site=panel??await recipientSearchEvidence(ref,raw,name);
@@ -2181,7 +2221,7 @@ export function createAssistCapture(){
         if(!('embedded' in site)||!site.embedded||proof.focused||proof.state!=='empty')return fail('assist_changed');
         const hit=searchLauncher(ref,raw,site);
         if(!hit)return fail('assist_changed');
-        launcher={...hit,box:site.box,token:site.token};
+        launcher={...hit,token:site.token};
        }
        return {...site,...proof};
       },
@@ -2189,7 +2229,7 @@ export function createAssistCapture(){
        if(web&&launcher?.token!==token)return fail('assist_changed');
        const point=launcher;
        launcher=undefined;
-       opening=point?.box;
+       opening=!!point;
        const target=point?{x:point.x,y:point.y}:{element_token:token};
        await invoke({tool:'click',args:{...target,delivery_mode:'background',
         ...(fastClick?{post_action_wait:'none'}:{})}},'focus');

@@ -53,6 +53,25 @@ do {
     precondition(!stable([nil,true,true],count:1))
     precondition(!stable([true,true],count:2,cost:0.1))
     precondition(!stable([false,true,true],count:1,cost:0.195))
+    func paired(_ samples:[(Bool?,Bool?)],editorReads:[Int]) -> Bool {
+        var attempt = -1, reads:[Int] = [], clock:TimeInterval = 0
+        let accepted = AssistCapture.stableConversationHit(until:0.32,now:{ clock },wait:{ clock += $0 },
+            prepare:{
+                attempt += 1
+                return attempt < samples.count ? samples[attempt].0 : nil
+            }) {
+                reads.append(attempt)
+                return samples[attempt].1
+            }
+        precondition(reads == editorReads)
+        return accepted
+    }
+    precondition(paired([(true,true),(true,true)],editorReads:[0,1]))
+    precondition(!paired([(true,true),(nil,true),(true,true)],editorReads:[0]))
+    precondition(!paired([(true,true),(true,nil),(true,true)],editorReads:[0,1]))
+    precondition(!paired([(true,true),(false,true),(true,true)],editorReads:[0,2]))
+    precondition(!paired([(true,true),(true,false),(true,true)],editorReads:[0,1,2]))
+    precondition(paired([(false,true),(true,false),(true,true),(true,true)],editorReads:[1,2,3]))
     let request = ["conversationTitle","42","12","-75","121.5","60","20",digest]
     for (i,invalid) in [(1,"0"),(2,"0"),(3,"nan"),(4,"-inf"),(5,"-1"),(6,"0"),(7,"示例标题"),
                         (7,digest.uppercased()),(7,String(digest.dropLast()))] {
@@ -68,6 +87,7 @@ do {
         "x":-52.5,"y":0,"width":900,"height":600,"title":"示例: \"a,b\" \\ 标题"]
     let title = ["conversationTitle","42","12","60","30","80","20",String(repeating:"a",count:64)]
     let entry = ["conversationEntry","42","12","AXTextArea","60","460","720","90"]
+    let pair = ["conversationPair"] + Array(title.dropFirst()) + Array(entry.dropFirst(3))
     let search = ["searchEntry","42","12","AXTextField","30","23","100","22"]
     func json(_ record:[String:Any]) -> Data {
         try! JSONSerialization.data(withJSONObject:record)
@@ -82,6 +102,8 @@ do {
         precondition(copy.reply(line) { _,_ in fatalError("unexpected proof read") } == nil)
     }
     reject(request(1,title))
+    reject(request(1,pair))
+    precondition(AssistCapture.run(pair)["failed"] as? Bool == true)
     reject(source(true))
     reject(source("1"))
     reject(source(2))
@@ -104,7 +126,7 @@ do {
         let result = session.reply(line) { args,original in
             reads += 1
             precondition(expected == args)
-            if args == ["controlSource"] { precondition(original?.isEqual(to:binding) == true) }
+            if args == ["controlSource"] || args == pair { precondition(original?.isEqual(to:binding) == true) }
             else { precondition(original == nil) }
             return value
         }!
@@ -113,6 +135,14 @@ do {
         precondition((row["value"] as? NSDictionary)?.isEqual(to:value) == true)
     }
     accept(source(1),1,["source":"verified"],["controlSource"])
+    for (index,value) in [(1,"43"),(2,"13"),(3,"nan"),(4,"Inf"),(5,"0"),(6,"-1"),(7,"example"),
+                          (7,String(repeating:"A",count:64)),(8,"AXTextField"),(9,"nan"),(10,"49"),(11,"3"),(12,"0")] {
+        var bad = pair
+        bad[index] = value
+        reject(request(2,bad))
+    }
+    reject(request(2,pair + ["extra"]))
+    reject(request(2,Array(pair.dropLast())))
     reject(source(1))
     reject(source(3))
     var other = binding
@@ -136,13 +166,26 @@ do {
     var live = binding
     live["frontmost"] = true
     live["conversationTitle"] = true
+    var proved = live
+    proved["entryDigest"] = Data(repeating:0,count:32).base64EncodedString()
+    for key in ["entryDigest","conversationTitle","frontmost"] {
+        var incomplete = proved, copy = session
+        incomplete.removeValue(forKey:key)
+        precondition(copy.reply(request(2,pair)) { _,_ in ["windows":[incomplete]] } == nil)
+    }
+    var mismatched = proved
+    mismatched["stamp"] = "2.3-replaced"
+    var copy = session
+    precondition(copy.reply(request(2,pair)) { _,_ in ["windows":[mismatched]] } == nil)
     accept(request(2,title),2,["windows":[live]],title)
     accept(request(3,entry),3,["windows":[]],entry)
     accept(request(4,search),4,["permission":false],search)
     accept(source(5),5,["source":"secureInput"],["controlSource"])
     reject(request(6,title))
     accept(source(6),6,["source":"verified"],["controlSource"])
-    precondition(session.reply(request(7,entry)) { _,_ in ["failed":true] }?.failed == true)
+    accept(request(7,pair),7,["windows":[proved]],pair)
+    accept(request(8,pair),8,["windows":[]],pair)
+    precondition(session.reply(request(9,entry)) { _,_ in ["failed":true] }?.failed == true)
     var withDocument = binding
     withDocument["document"] = "proof"
     var fileSession = Proofs(pid:42,id:12)
@@ -313,6 +356,15 @@ do {
     precondition(resolve([external,actual],{ _,_,_ in true }) != 21)
     precondition(resolve([indicator,external,actual],{ _,_,_ in true }) != 21)
     precondition(resolve([indicator,placed(13,26,area)],{ _,_,_ in true }) != 26)
+    func disappearing(_ fresh:[[String:Any]]) -> CGWindowID? {
+        AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+            isIndicator:{ _,_,_ in false },resample:{ fresh })
+    }
+    precondition(disappearing([strip,actual,otherWindow]) == 21)
+    for blocked in [[indicator,actual],[duplicate,actual],[actual,indicator],[otherWindow,actual],
+                    [external,actual],[placed(12,21,area.offsetBy(dx:1,dy:0))],[front],[]] {
+        precondition(disappearing(blocked) == nil)
+    }
     // A short AX failure can recover. Losing focus during the read,
     // changed metadata or a mismatched binding never permits activation.
     let verified:[String:Any] = ["pid":pid_t(12),"window":CGWindowID(21),"title":"A","stamp":"old","width":CGFloat(960)]

@@ -87,9 +87,13 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
   await wait(100,undefined,{signal});
   const next=await fresh(false,!choice);
   if(next.state!=='matched'||choice&&choice.key!==next.results?.key)return changed();
-  if(next.results?.key!==found.results?.key)steady=performance.now();
+  const stable=next.results?.key===found.results?.key;
+  if(!stable)steady=performance.now();
   found=next;
-  if(next.results&&performance.now()-steady>=(choice?0:360))break;
+  // Two matching, independently observed layouts suffice for a
+  // display-only hint. Actionable rows still need the full settle time.
+  if(next.results&&(performance.now()-steady>=(choice?0:360)||
+     stable&&next.panel&&'displayOnly' in next.results&&next.results.displayOnly))break;
  }
  const results=found.results!;
  const {items,key}=results;

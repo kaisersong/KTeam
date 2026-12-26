@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
+import {conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -773,6 +773,23 @@ function recipientFixture(){
  return {...f,ref,name,search,props,item,scan};
 }
 
+test('写入后的完整观察必须是本次单一派发产生的新快照，旧树、投影和其他会话不能替代读回',async()=>{
+ const f=recipientFixture();
+ const raw={...f.scan(),window_bounds:{...f.ref}};
+ const packet={ok:true,tool:'get_window_state',state:raw};
+ const ack={ok:true,executed:1,total:1,observation:packet};
+ const observed=conversationObservation(ack,f.ref,['old']);
+ assert.equal(observed,raw);
+ assert.equal((await readAssistTree(f.ref,async()=>observed!)).entrySnapshot,raw.snapshot_id);
+ assert.equal(conversationObservation(ack,f.ref,['old',raw.snapshot_id]),undefined);
+ for(const change of [{ok:false},{executed:2},{failed_step:1},{observe:packet},{observation:{...packet,tool:'click'}}])
+  assert.equal(conversationObservation({...ack,...change},f.ref,[]),undefined);
+ for(const change of [{window_id:19},{pid:21},{truncated:true},{elements_complete:false},{since:'old'},{tree_diff:{}},
+  {elements:[null]},{window_bounds:{...f.ref,x:100}},{window_title:'另一个窗口'},{total_element_count:1}]){
+  assert.equal(conversationObservation({...ack,observation:{...packet,state:{...raw,...change}}},f.ref,[]),undefined);
+ }
+});
+
 test('嵌入式搜索入口只使用同一已核验窗口快照，缩放、原点、遮挡及旧令牌独立检查',async()=>{
  const f=recipientFixture();
  const packet={...f.scan(),window_bounds:{...f.ref},screenshot_frame_valid:true,screenshot_mime_type:'image/png',
@@ -789,18 +806,20 @@ test('嵌入式搜索入口只使用同一已核验窗口快照，缩放、原�
  assert.equal(searchLauncher(f.ref,packet,first),undefined);
 });
 
-test('搜索面板切换过程中只认识旧空白入口残帧，其他窗口、已有内容和安全控件不能作为残帧',async()=>{
+test('搜索面板切换过程中只补读未完成的空白帧，其他窗口、已有内容和安全控件不能作为残帧',async()=>{
  const f=recipientFixture();
  const before={...f.scan(),window_bounds:{...f.ref}};
  const {box}=await recipientSearchEvidence(f.ref,before,f.name);
- assert.equal(searchTransition(f.ref,before,box),false);
+ assert.equal(searchTransition(f.ref,before,f.name),false);
  const source={...f.search,element_index:0};
  const mid={...before,elements:[source],element_count:1,total_element_count:1,returned_element_count:1};
- assert.equal(searchTransition(f.ref,mid,box),true);
+ assert.equal(searchTransition(f.ref,mid,f.name),true);
+ assert.equal(searchTransition(f.ref,{...mid,window_bounds:undefined},f.name),true);
+ assert.equal(searchTransition(f.ref,{...mid,window_bounds:{...f.ref,x:100}},f.name),false);
  for(const change of [{window_id:50},{window_title:'其他会话'},{truncated:true},
   {elements:[{...source,role:'AXSecureTextField'}]},{elements:[{...source,is_password:true}]},
-  {elements:[{...source,value:'已有值'}]},{elements:[{...source,frame:{...box,x:box.x+1}}]}]){
-  assert.equal(searchTransition(f.ref,{...mid,...change},box),false);
+  {elements:[{...source,value:'已有值'}]},{elements:[{...source,frame:{...box,x:-1}}]}]){
+  assert.equal(searchTransition(f.ref,{...mid,...change},f.name),false);
  }
 });
 
