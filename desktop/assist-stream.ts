@@ -2,7 +2,7 @@ import {spawn,type ChildProcessByStdio} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import type {Readable,Writable} from 'node:stream';
 import {isWindowVideo,maxVideoBytes} from '../src/protocol/window-video.js';
-import {navigationInverse} from './voice-controls.js';
+import {navigationInverse,type choiceReceiptTarget} from './voice-controls.js';
 import {dangerousVoiceControl} from '../src/protocol/voice-control.js';
 
 export type StreamWindow={
@@ -21,6 +21,7 @@ type WindowFrame={
 };
 type Reply={header:Record<string,unknown>;pixels:Buffer;video:Buffer};
 type ButtonBox={x:number;y:number;w:number;h:number;label:string};
+type ChoiceTarget=NonNullable<ReturnType<typeof choiceReceiptTarget>>;
 type ButtonTarget=ButtonBox&{inverse:string};
 type SectionTarget=ButtonBox&{expanded:boolean};
 const invalid=()=>Error('assist_changed');
@@ -160,7 +161,7 @@ export class WindowStream{
   child.once('close',()=>clearTimeout(deadline));
   child.stdin.end();
  }
- private async request(command:'check'|'frame'|'approval'|'wait'|'video'|'prewarm'|'pin'|'exp'|'pnl'|'prove'|'web'|'roi',signal:AbortSignal,argument?:string){
+ private async request(command:'check'|'frame'|'approval'|'wait'|'video'|'prewarm'|'pin'|'exp'|'pnl'|'tab'|'prove'|'web'|'roi',signal:AbortSignal,argument?:string){
   if(signal.aborted)throw Error('assist_cancelled');
   if(this.reject)throw invalid();
   const image=command==='frame'||command==='video'||command==='approval';
@@ -201,13 +202,13 @@ export class WindowStream{
          h.document!==undefined&&typeof h.document!=='string')throw invalid();
       if(this.ref.frontTitle!==undefined&&(h.frontmost!==true||this.ref.frontTitle!==h.title||this.ref.document!==h.document))throw invalid();
       if(this.binding&&(this.binding.title!==h.title||this.binding.document!==h.document))throw invalid();
-      if((command==='wait'||command==='pin'||command==='exp'||command==='pnl'||command==='prove'||command==='web'||h.revision!==undefined)&&!isRevision(h.revision))throw invalid();
+      if((command==='wait'||command==='pin'||command==='exp'||command==='pnl'||command==='tab'||command==='prove'||command==='web'||h.revision!==undefined)&&!isRevision(h.revision))throw invalid();
       if(command==='roi'){
        if(!isRevision(h.revision)||typeof h.frontmost!=='boolean'||typeof h.webReader!=='boolean'||
           h.regionRevision!==undefined&&!isRevision(h.regionRevision)||
           Object.keys(h).some(k=>k!=='regionRevision'&&k!=='webReader'&&!proofFields.has(k)))throw invalid();
       }else if(h.regionRevision!==undefined)throw invalid();
-      if(command==='pin'||command==='exp'||command==='pnl'||command==='prove'||command==='web'){
+      if(command==='pin'||command==='exp'||command==='pnl'||command==='tab'||command==='prove'||command==='web'){
        const key=command==='web'?'webInverse':command==='prove'?'proven':'pinned';
        if(typeof h[key]!=='boolean'||h.frontmost!==undefined&&typeof h.frontmost!=='boolean'||
           Object.keys(h).some(k=>k!==key&&!proofFields.has(k)))throw invalid();
@@ -269,11 +270,27 @@ export class WindowStream{
  pinLauncher(target:SectionTarget,signal:AbortSignal){
   return this.bindButton(target,signal,'pnl');
  }
- private async bindButton(target:ButtonTarget|SectionTarget,signal:AbortSignal,kind:'pin'|'exp'|'pnl'):Promise<boolean>{
+ pinChoice(target:ChoiceTarget,signal:AbortSignal){
+  return this.bindButton(target,signal,'tab');
+ }
+ private async bindButton(target:ButtonTarget|SectionTarget|ChoiceTarget,signal:AbortSignal,kind:'pin'|'exp'|'pnl'|'tab'):Promise<boolean>{
   const sequence=++this.pinSequence;
   this.pinned=undefined;
   if(!this.binding?.active)throw invalid();
-  const payload=encodeButton(target,this.ref,kind!=='pin');
+  let payload:string;
+  if(kind==='tab'){
+   if(!target||!('choice' in target)||Reflect.ownKeys(target).length!==6||!target.choice||Reflect.ownKeys(target.choice).length!==5)throw invalid();
+   const {x,y,w,h,label,choice}=target,{role,index,prior,count,order}=choice;
+   encodeButton({x,y,w,h,label,expanded:false},this.ref,true);
+   if(role!=='AXRadioButton'&&role!=='AXTab'||![index,prior,count].every(Number.isSafeInteger)||
+      count<2||count>16||index<0||index>=count||prior<0||prior>=count||index===prior||
+      typeof order!=='string'||Buffer.from(order,'base64').length!==32||Buffer.from(order,'base64').toString('base64')!==order)throw invalid();
+   payload=Buffer.from(JSON.stringify({x,y,w,h,label,choice:{role,index,prior,count,order}})).toString('base64');
+   if(payload.length>1024)throw invalid();
+  }else{
+   if(!target||typeof target!=='object'||'choice' in target)throw invalid();
+   payload=encodeButton(target,this.ref,kind!=='pin');
+  }
   if(kind==='pnl'&&(!('expanded' in target)||target.expanded!==false||!/^\p{L}[\p{L}\p{M}]{1,23}$/u.test(target.label)))throw invalid();
   const {header}=await this.request(kind,signal,payload);
   if(signal.aborted)throw Error('assist_cancelled');

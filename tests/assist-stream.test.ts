@@ -33,7 +33,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',comman
  const pixels=image?Buffer.from([30,20,10,255,90,80,70,mode==='alpha'?254:255]):Buffer.alloc(0);
  if(video&&++number>=(patch.changeAt??Infinity))pixels[4]++;
  const cached=requested&&(patch.forge||require('node:crypto').createHash('sha256').update(pixels).digest('base64')===command.slice(6));
- const pin=command.startsWith('pin ')||command.startsWith('exp ')||command.startsWith('pnl '),prove=command==='prove';
+ const pin=command.startsWith('pin ')||command.startsWith('exp ')||command.startsWith('pnl ')||command.startsWith('tab '),prove=command==='prove';
  const frame=video&&!cached&&!patch.videoUnavailable?Buffer.from(patch.hex??'${packet.toString("hex")}','hex'):Buffer.alloc(0);
  const header={...${JSON.stringify(ref)},title:${JSON.stringify(title)},
   ...(image?{pixelWidth:2,pixelHeight:1,bytes:8}:{}),
@@ -388,6 +388,22 @@ test('仅绑定且已启动的窗口流可核验可逆按钮，等待和检查�
  const encoded=Buffer.from(JSON.stringify(button)).toString('base64');
  assert.deepEqual(readFileSync(log,'utf8').trimEnd().split('\n').map(line=>line.replace(/^\d+ /u,'')),
   ['check','pin '+encoded,'wait 2','check','prove']);
+});
+
+test('同组选项只读定位拒绝伪造序号、换组和重放，定位失败不能继续认领',posix,async t=>{
+ const {stream}=fixture(t)('button');
+ const choice={role:'AXRadioButton',index:1,prior:0,count:3,order:Buffer.alloc(32).toString('base64')};
+ const target={x:-180.5,y:48,w:44,h:44,label:'季度',choice};
+ await assert.rejects(stream.pinChoice(target,signal),/assist_changed/);
+ await stream.check(signal);
+ assert.ok(await stream.pinChoice(target,signal));
+ assert.ok(await stream.prove(signal));
+ await assert.rejects(stream.prove(signal),/assist_changed/);
+ for(const change of [{order:'x'},{prior:1},{index:-1},{index:3},{count:17},{role:'AXButton'},{extra:true}]){
+  await stream.pinChoice(target,signal);
+  await assert.rejects(stream.pinChoice({...target,choice:{...choice,...change}},signal),/assist_changed/);
+  await assert.rejects(stream.prove(signal),/assist_changed/);
+ }
 });
 
 test('原生面板仅接受具名入口和初始折叠布尔值，更换失败和重复读取均不能沿用旧绑定',posix,async t=>{

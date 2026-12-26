@@ -509,6 +509,20 @@ if #available(macOS 14.2,*) {
     precondition(AssistStream.headingWindow("document","translated title",focused:false) == nil)
     precondition(AssistStream.headingWindow("","translated title",focused:true) == nil)
     precondition(AssistStream.headingWindow("document","",focused:true) == nil)
+    do {
+        func group(_ active:Int,_ drift:CGFloat=0,_ stale:Bool=false) -> [AssistStream.SelectionSite] {
+            (0...2).map { i in
+                let chosen = i == active
+                let box = CGRect(x:CGFloat(i)*80+drift,y:chosen ? 10 : 14,width:76,height:chosen ? 34 : 30)
+                return AssistStream.SelectionSite(frame:box,selected:chosen || stale && i == 0)
+            }
+        }
+        let before = group(0)
+        precondition(AssistStream.SelectionSite.exchanged(before,group(1,0.5),from:0,to:1))
+        for invalid in [before,group(2),group(1,1),group(1,0,true),Array(group(1).dropLast())] {
+            precondition(!AssistStream.SelectionSite.exchanged(before,invalid,from:0,to:1))
+        }
+    }
     let sectionBudget = AssistStream.buttonBudget(section:true)
     precondition(sectionBudget > 0.065 && sectionBudget <= 0.125)
     func center(_ responses:[HeadingRead.Hit<Int>],_ expectedHits:Int,_ expectedBindings:Int,

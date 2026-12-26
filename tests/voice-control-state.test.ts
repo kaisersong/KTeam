@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readAssistTree,sectionReadAfterAck,verifyOpeningPanel} from '../desktop/assist-capture.js';
-import {canVerifyLocally,describeAction,sectionReceiptTarget,verifiedLocalTarget,verifyAction,voiceSurface} from '../desktop/voice-controls.js';
+import {canVerifyLocally,choiceReceiptTarget,verifiedChoiceExchange,describeAction,sectionReceiptTarget,verifiedLocalTarget,verifyAction,voiceSurface} from '../desktop/voice-controls.js';
 
 const click={action:'click',id:1} as const;
 const bounds={x:0,y:0,width:720,height:540};
@@ -239,6 +239,11 @@ test('单选项与页签允许选中样式整体交换，拒绝单点位移、�
  };
  for(const role of ['AXRadioButton','AXTab']){
   const start=view(role,false),end=view(role,true);
+  assert.ok(canVerifyLocally(start,target));
+  assert.partialDeepStrictEqual(choiceReceiptTarget(start,target),{label:'年度',choice:{role,index:1,prior:0,count:4}});
+  assert.equal(choiceReceiptTarget(end,target),undefined);
+  assert.equal(verifiedChoiceExchange(start,target,start),undefined);
+  assert.equal(verifiedChoiceExchange(start,target,end),2);
   assert.equal(verifiedLocalTarget(start,target,end),2);
   assert.ok(verifyAction(start,target,end));
   assert.ok(verifyAction(end,click,start));
@@ -272,6 +277,7 @@ test('单选项与页签允许选中样式整体交换，拒绝单点位移、�
    }}
   ] satisfies ((nodes:Record<string,unknown>[])=>void)[]){
    const invalid=view(role,true,edit);
+   assert.equal(verifiedChoiceExchange(start,target,invalid),undefined);
    assert.equal(verifyAction(start,target,invalid),false,String(edit));
   }
  }

@@ -9,7 +9,7 @@ import {AssistGuide} from './assist-guide.js';
 import type {Guide} from './voice-guidance.js';
 import {WindowOCR,WindowStream,type HardwareVideoFrame,type VideoEncodingCache} from './assist-stream.js';
 import {watchVoiceInput,type InputWatch,type PanelBounds} from './voice-takeover.js';
-import {actionStep,bindFocusedEditor,needsEditorFocus,sameDirectEntry,directEntrySite,focusSite,webPanelTarget,samePanelLauncher,disclosureControl,localGuideTarget,canVerifyEntry,canVerifyLocally,quickNavigationTarget,verifiedEntryTarget,matchesReceiptTarget,navigationInverse,navigationReceiptTarget,sectionReceiptTarget,verifiedLocalTarget,describeAction,voiceSurface,voiceWindowIdentity,type VoiceAction,type VoiceSurface} from './voice-controls.js';
+import {actionStep,bindFocusedEditor,needsEditorFocus,sameDirectEntry,directEntrySite,focusSite,webPanelTarget,samePanelLauncher,disclosureControl,localGuideTarget,canVerifyEntry,canVerifyLocally,quickNavigationTarget,verifiedEntryTarget,matchesReceiptTarget,navigationInverse,navigationReceiptTarget,sectionReceiptTarget,choiceReceiptTarget,verifiedChoiceExchange,verifiedLocalTarget,describeAction,voiceSurface,voiceWindowIdentity,type VoiceAction,type VoiceSurface} from './voice-controls.js';
 import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {connectDriver as connectTools,driver,guardTools,treeBudget} from './assist-connection.js';
@@ -608,6 +608,16 @@ export class ControlStream{
  // A miss is a timing hint and a list of snapshot IDs to reject. No tree,
  // image, input capability or positive result survives the first check.
  private panelMiss?:{plan:string;id:number;sample:PanelMiss};
+ private choiceMiss?:{plan:string;id:number;seen:Set<string>};
+ rememberChoice(plan:VoiceSurface,action:VoiceAction,source:string){
+  this.choiceMiss={plan:plan.revision,id:action.id,seen:new Set([source])};
+  return this.choiceMiss.seen;
+ }
+ takeChoice(plan:VoiceSurface,action:VoiceAction){
+  const miss=this.choiceMiss;
+  this.choiceMiss=undefined;
+  return miss&&miss.plan===plan.revision&&miss.id===action.id?miss.seen:undefined;
+ }
  missed(plan:VoiceSurface,action:VoiceAction,sample:PanelMiss){
   if(action.action==='click')this.panelMiss={plan:plan.revision,id:action.id,sample};
  }
@@ -619,6 +629,7 @@ export class ControlStream{
  dispatched(revision:string|undefined,animated:boolean){
   this.endStartup();
   this.panelMiss=undefined;
+  this.choiceMiss=undefined;
   this.pending=revision;
   this.animated=animated;
  }
@@ -627,6 +638,11 @@ export class ControlStream{
   catch(error){this.fallback(error,signal);return false;}
  }
  private firstSection=true;
+ async pinChoice(target:Parameters<WindowStream['pinChoice']>[0],signal:AbortSignal){
+  if(!this.stream||!this.webReader||this.frontmost!==true||this.title===undefined)return false;
+  try{return await this.stream.pinChoice(target,signal);}
+  catch(error){this.fallback(error,signal);return false;}
+ }
  async pinSection(target:Parameters<WindowStream['pinSection']>[0],signal:AbortSignal,revision:string){
   const pipe=this.stream,first=this.firstSection;
   if(!pipe||!this.webReader||this.frontmost!==true||this.title===undefined)return false;
@@ -1185,7 +1201,7 @@ async function independentReceipt(ref:WindowRef,stream:ControlStream,signal:Abor
  before:VoiceSurface,action:VoiceAction,treeText:AssistTreeText,metric:ReceiptMetric|undefined,
  ready:Promise<Awaited<ReturnType<typeof guardTools>>|undefined>,
  repaint:Promise<unknown>=Promise.resolve(),isolated?:()=>Promise<Item|undefined>|undefined,
- remember?:(revision?:string)=>void,path?:ReturnType<typeof receiptPath>,entrySnapshot?:string,panel?:{snapshot:string;plan:VoiceSurface;timing:PanelTiming;native:boolean}){
+ remember?:(revision?:string)=>void,path?:ReturnType<typeof receiptPath>,entrySnapshot?:string,panel?:{snapshot:string;plan:VoiceSurface;timing:PanelTiming;native:boolean},choices?:Set<string>){
  let projection=false,walk:PanelWalk|undefined;
  const [tree]=await together(ready.then(call=>measure(metric,'axRead',async()=>{
   const pending=isolated?.();
@@ -1211,6 +1227,15 @@ async function independentReceipt(ref:WindowRef,stream:ControlStream,signal:Abor
  }
  const {surface,tokens}=voiceSurface(ref.app,tree.title,ref,tree.nodes,Buffer.alloc(0),tree.observations);
  if(surface.identity!==before.identity)fail('assist_changed');
+ if(choices){
+  // ACK and paint may overlap the tree walk. A stale, partial or unrelated
+  // snapshot cannot witness both sides of a unique selection exchange.
+  if(projection||!current.revision||!tree.entrySnapshot||choices.has(tree.entrySnapshot)||
+     tree.bounds!=null&&!sameFrame(tree.bounds,ref))return false;
+  choices.add(tree.entrySnapshot);
+  const id=verifiedChoiceExchange(before,action,surface);
+  return id!==undefined&&panelToken(tree,tokens.get(id));
+ }
  if(panel){
   if(projection||!current.revision||!tree.entrySnapshot||tree.entrySnapshot===panel.snapshot||
      tree.bounds!=null&&!sameFrame(tree.bounds,ref))return false;
@@ -1389,6 +1414,9 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
    const launcher=!candidate&&!section&&review&&'inspect' in review&&review.receipt&&stream?.webReader&&
     stream.frontmost===true&&shot?.revision!==undefined?nativePanelTarget(review.before,review.intent,ref):undefined;
    const pinnedLauncher=launcher&&stream&&await stream.pinLauncher(launcher,signal);
+   const choice=!candidate&&!section&&!launcher&&review&&'inspect' in review&&review.receipt&&shot?.revision!==undefined?
+    choiceReceiptTarget(review.before,review.intent):undefined;
+   const pinnedChoice=choice&&stream&&await stream.pinChoice(choice,signal);
    const last=await guard((get,active)=>images.review(checkedFrame,active,!!review&&'inspect' in review,async()=>{
     const tree=await get();
     if(tree.title!==title)fail('assist_changed');
@@ -1458,7 +1486,12 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
      const launcherBound=!!pinnedLauncher&&revision!==undefined&&stream?.webReader===true&&stream.frontmost===true&&
       !!last.entrySnapshot&&action.action==='click'&&review.intent.action==='click'&&review.intent.id===action.id&&
       surface.axRevision===review.before.axRevision&&nativePanelTarget(review.before,action,ref,surface)!==undefined;
-     const pinned=sectionBound||bound!==undefined&&revision!==undefined&&matchesReceiptTarget(bound,surface,action,ref);
+     const choiceSnapshot=choice&&revision!==undefined&&action.action==='click'&&review.intent.action==='click'&&review.intent.id===action.id&&
+      surface.axRevision===review.before.axRevision&&surface.identity===review.before.identity&&
+      (last.bounds==null||sameFrame(last.bounds,ref))&&JSON.stringify(choiceReceiptTarget(surface,action))===JSON.stringify(choice)?
+      last.entrySnapshot:undefined;
+     const choiceBound=!!pinnedChoice&&!!choiceSnapshot&&stream?.webReader&&stream.frontmost===true;
+     const pinned=choiceBound||sectionBound||bound!==undefined&&revision!==undefined&&matchesReceiptTarget(bound,surface,action,ref);
      const reversible=!pinned&&review.receipt&&stream&&revision!==undefined&&candidate&&call.fullObservation&&
       step.tool==='click'&&matchesReceiptTarget(candidate,surface,action,ref);
      // A replacement stamp is confined to the post-ACK toolbar proof.
@@ -1530,6 +1563,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
       return result;
      }));
      if(submitted)stream?.dispatched(revision,surface.controls.some(c=>c.id===action.id&&c.role==='AXButton'));
+     const choices=submitted&&choiceSnapshot?stream?.rememberChoice(review.before,action,choiceSnapshot):undefined;
      if(review.directEntry&&action.action==='setText'){
       // The ACK is never evidence of a write. Verify the same foreground
       // editor after dispatch, even when the driver omits AXValue.
@@ -1636,7 +1670,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
       const [{proven,sentAt}]=await together(proof,guardTools(client,signal,ack));
       if(proven){
        const state=await measure(metric,'receiptCheck',()=>stream.check(signal,title));
-       if(state.revision===undefined||sectionBound&&(stream.frontmost!==true||!stream.webReader))return;
+       if(state.revision===undefined||(sectionBound||choiceBound)&&(stream.frontmost!==true||!stream.webReader))return;
        metric?.('nativeProven',1);
        await review.watch?.check();
        check(signal);
@@ -1685,7 +1719,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
        {snapshot:last.entrySnapshot,plan:review.before,native:launcherBound,timing:{start:started,seen:new Set<PanelStage>()}}:undefined;
       if(panel?.native)metric?.('nativePinned',1);
       const gate:Promise<unknown>=wake?receiptReadStart(ack,wake,path,stream.frontmost):
-       panel?panelReadStart(ack,redraw,signal):entrySnapshot?ack:together(ack,redraw);
+       panel?panelReadStart(ack,redraw,signal):entrySnapshot||choiceSnapshot?ack:together(ack,redraw);
       const bind=async()=>{
        const [window,current]=await measure(metric,'receiptCheck',()=>together(stream.check(signal,title),driver(signal)));
        if(current.command!==command||current.version!==version)fail('assist_changed');
@@ -1714,7 +1748,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
          return isolated(ref.pid,ref.window,signal,path?.depth);
         });
        },
-       value=>{observed=value;},path,entrySnapshot,panel);
+       value=>{observed=value;},path,entrySnapshot,panel,choices);
       // As soon as the driver acknowledges the click we can recheck its
       // privileges while the isolated reader finishes. Keep the final
       // version comparison after both reads, never before the reply.
@@ -2195,7 +2229,7 @@ export function createAssistCapture(){
     }
     const repaint=measure(metric,'repaintWait',()=>stream.afterDispatch(active,true));
     const verified=await independentReceipt(ref,stream,active,before,action,treeText,metric,
-     guardTools(client,active),repaint);
+     guardTools(client,active),repaint,undefined,undefined,undefined,undefined,undefined,stream.takeChoice(before,action));
     return {frame:undefined,verified};
    });
    return result.verified;
