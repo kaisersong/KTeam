@@ -49,6 +49,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  controlMacPersonal:(input:unknown)=>options.nativeActions?.controlMacPersonal?.(input)??Promise.reject(Error('mac_personal_unavailable')),
  imessageSettings:()=>options.nativeActions?.imessageSettings?.()??Promise.reject(Error('imessage_unavailable')),
  controlIMessage:(input:unknown)=>options.nativeActions?.controlIMessage?.(input)??Promise.reject(Error('imessage_unavailable')),
+ aimpMessage:(input:unknown)=>call('/v1/aimp-network/message',input),
  aimpNetwork:()=>call('/v1/aimp-network'),
  changeAimpNetwork:(input:unknown)=>call('/v1/aimp-network',input),
  sharedGroupSettings:()=>call('/v1/shared-groups/settings'),

@@ -1,4 +1,4 @@
-import type {NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
+import type {AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
 import type {FollowupList,FollowupWrite,FollowupResponse} from '../../../src/protocol/business-followup';
 import type {PointAskSettings,PointPermission,PointShortcutChange} from '../../point-shortcut';
 import type {CodexModelView} from '../../../src/service/codex-model-settings';
@@ -40,6 +40,7 @@ export interface KTeamAPI {
  onPointAskSettingsChanged?:(listener:()=>void)=>()=>void;
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  imessageSettings():Promise<IMessageView>;controlIMessage(input:unknown):Promise<IMessageView>;
+ aimpMessage(input:AimpMessageRequest):Promise<AimpProgress&{revision:string}>;
  aimpNetwork():Promise<NetworkView>;changeAimpNetwork(input:NetworkAction&{revision:string}):Promise<NetworkView>;
  sharedGroupSettings():Promise<any>;changeSharedGroupSettings(input:unknown):Promise<any>;sharedGroupClient(input:unknown):Promise<any>;
  mobileSettings():Promise<any>;changeMobileSettings(input:any):Promise<any>;

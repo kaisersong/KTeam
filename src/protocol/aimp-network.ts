@@ -13,3 +13,15 @@ export type NetworkAction =
   | {action:'poll'|'forget'|'invite'}
   | {action:'accept'; invite:string; share:boolean}
   | {action:'confirm'; handle:string; share:boolean};
+
+export type AimpProgress={
+  to:string;
+  canReply:boolean;
+  last?:{id?:string;at:string;status:'waiting'|'delivered'|'held_for_review'|'expired'|'unknown'|'rejected'};
+  incoming?:{id:string;at:string;thread?:string;body:string}[];
+  limited?:boolean;
+};
+export type AimpMessageRequest={revision:string;to:string}&(
+ | {action:'read'}
+ | {action:'send';body:string;thread?:string}
+);

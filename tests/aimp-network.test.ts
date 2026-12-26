@@ -12,6 +12,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const root=privateTempDir(join(tmpdir(),'kteam-network-'));
  const file=join(root,'aimp-network.json');
  const secret='devcode_'+'a'.repeat(48), token='frd_'+'1'.repeat(48);
+ let sends=0;
  let raw=Buffer.alloc(0),fingerprint='',polls=0,invites=0,revoked=false;
  const signed=new Set<string>();
  const server=createServer(async(req,res)=>{
@@ -39,6 +40,22 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],nonce,createHash('sha256').update(body).digest('hex')].join('|');
   assert.ok(verify(null,Buffer.from(payload),key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
   if(req.url==='/aimp/v1/friends/invites'){invites++;return reply({invite_token:token});}
+  if(req.url==='/aimp/v1/messages'){
+   sends++;
+   const {payload,sig,...projection}=input;
+   assert.equal(payload.body,'项目进度？');
+   assert.equal(payload.act,'chat');
+   assert.equal(input.to,'dev@alice.aimp.space');
+   assert.equal(payload.from,'agent://me.aimp.space/desk');
+   assert.ok(verify(null,Buffer.from('AIMP-RELAY/1/envelope\0'+JSON.stringify(projection,Object.keys(projection).sort())),key,Buffer.from(sig,'base64')));
+   res.destroy();return;
+  }
+  if(req.url==='/aimp/v1/messages/pending'){
+   const envelope={from:'dev@alice.aimp.space',to:'desk@me.aimp.space',expires_at:new Date(Date.now()+60000).toISOString(),
+    payload:{from:'agent://alice.aimp.space/dev',to:['agent://me.aimp.space/desk'],ts:new Date().toISOString(),body:'external private text'}};
+   const row={id:'visible',status:'waiting',envelope};
+   return reply({messages:[row,row,{...row,id:'held',status:'held_for_review'},{...row,id:'foreign',envelope:{...envelope,to:'other@me.aimp.space'}}]});
+  }
   assert.equal(req.url,'/aimp/v1/friends');
   if(revoked)return reply({},401);
   const agent={agent_id:'dev',owner_handle:'alice',address:'dev@alice.aimp.space'};
@@ -78,6 +95,21 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  await assert.rejects(host.run(issue),/aimp_stale/);
  assert.equal(invites,1);
  await assert.rejects(host.run({revision:(await host.run()).revision,action:'accept',invite:'https://example.org/invite/'+token,share:false}),/aimp_invalid_invite/);
+ const send={action:'send',revision:(await host.run()).revision,to:'dev@alice.aimp.space',body:'项目进度？'};
+ await assert.rejects(host.message({...send,to:'private@alice.aimp.space'}),/aimp_contact_changed/);
+ await assert.rejects(host.message({...send,from:'other@me.aimp.space'}),/unknown_field/);
+ const lost=await host.message(send);
+ assert.equal(lost.last?.status,'unknown');
+ await assert.rejects(host.message(send),/aimp_stale/);
+ host=new AimpNetwork(root,endpoint);
+ const progress=await host.message({action:'read',revision:(await host.run()).revision,to:send.to});
+ assert.equal(progress.last?.status,'unknown');
+ assert.deepEqual(progress.incoming?.map(m=>m.id),['visible']);
+ const context=JSON.stringify(await host.awareness('AIMP @alice'));
+ assert.match(context,/dev@alice/);
+ assert.doesNotMatch(context,/external private text|test-device|PRIVATE KEY|devcode_/);
+ assert.doesNotMatch(JSON.stringify(await host.awareness('@unknown')),/dev@alice/);
+ assert.equal(sends,1);
  revoked=true;
  const denied=await host.run();
  assert.ok(denied.status==='connected'&&denied.issue==='unauthorized'&&!denied.directory);

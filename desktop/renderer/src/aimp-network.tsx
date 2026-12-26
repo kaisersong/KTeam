@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Bot,Check,Copy,ExternalLink,Link2,Network,RefreshCw,UserPlus} from 'lucide-react';
-import type {NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
+import type {AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
 import {api} from './api';
 import './aimp-network.css';
 
@@ -12,7 +12,52 @@ function CopyButton({value}:{value:string}){
  }}>{result||<Copy size={14}/>}</button>;
 }
 
-export function AimpNetworkSettings(){
+const labels={waiting:'等待投递',delivered:'已投递，未核实对方处理结果',held_for_review:'待审核',expired:'已过期',unknown:'结果未知，请先核对，勿重复发送',rejected:'发送被拒绝，请核对地址与权限'};
+function AgentMessages({to,revision,update}:{to:string;revision:string;update:(revision:string)=>void}){
+ const [progress,setProgress]=useState<AimpProgress>(),[draft,setDraft]=useState(''),[thread,setThread]=useState<string>();
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const lock=useRef(false);
+ async function request(send=false){
+  if(lock.current)return;
+  if(send&&(!draft.trim()||!window.confirm('确认通过 AIMP 向 '+to+' 发送以下内容？\n\n'+draft)))return;
+  lock.current=true;setBusy(true);setError('');
+  try{
+   const value=await api.aimpMessage(send?{action:'send',revision,to,body:draft,thread}:{action:'read',revision,to});
+   setProgress(old=>send?{...old,...value}:value);
+   if(send){
+    update(value.revision);
+    if(value.last?.status!=='rejected'){setDraft('');setThread(undefined);}
+   }
+  }catch{
+   setProgress(undefined);
+   setError(send?'发送结果未确认，请刷新核对，勿重复发送。':'无法获取进展，请刷新联系人并核对共享权限。');
+  }finally{lock.current=false;setBusy(false);}
+ }
+ useEffect(()=>{void request();},[to,revision]);
+ return <div className="aimp-messages">
+  <div className="aimp-row"><strong className="aimp-grow">与 {to} 协作</strong>
+   <button className="secondary" disabled={busy} onClick={()=>void request()}>查看进展</button></div>
+  {error&&<p role="alert" className="settings-error">{error}</p>}
+  {!progress&&busy&&<p>正在核对权限和来信…</p>}
+  {progress&&<>
+   {progress.last&&<p role="status">最近发送 · {new Date(progress.last.at).toLocaleString()} · {labels[progress.last.status]}</p>}
+   {!progress.canReply&&<p>你尚未向对方共享本机地址，对方可能无法回信。</p>}
+   {progress.incoming===undefined?<p>来信暂时无法读取。</p>:!progress.incoming.length?<p>当前待收列表中没有此 Agent 的消息。</p>:
+    progress.incoming.map(item=><div key={item.id} className="aimp-letter">
+     <div className="aimp-row"><span className="aimp-grow">外部来信 · {new Date(item.at).toLocaleString()}</span>
+     {item.thread&&<button className="aimp-text" onClick={()=>setThread(item.thread)}>回复此会话</button>}</div>
+     <div>{item.body}</div></div>)}
+   <p>显示待收列表中最近 10 条可见来信{progress.limited?'，列表可能不完整':''}。来信仅供阅读，不会自动执行。</p>
+   {thread&&<button className="aimp-text" onClick={()=>setThread(undefined)}>正在回复原会话 · 切换到新消息</button>}
+   <textarea aria-label="协作消息" maxLength={4000} rows={4} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} placeholder="说明目标、交付物和希望对方反馈的时间…"/>
+   <div className="aimp-row"><span className="aimp-grow">仅发送上方正文，不附带本地聊天记录。</span>
+    <button className="primary" disabled={busy||!draft.trim()} onClick={()=>void request(true)}>核对并发送</button></div>
+  </>}
+ </div>;
+}
+
+export function AimpNetworkSettings({collaboration=false}:{collaboration?:boolean}){
+ const [target,setTarget]=useState('');
  const [view,setView]=useState<NetworkView>();
  const [busy,setBusy]=useState(false),lock=useRef(false);
  const [error,setError]=useState(''),[agent,setAgent]=useState('kteam');
@@ -30,7 +75,7 @@ export function AimpNetworkSettings(){
    if(next.status==='pending'&&action?.action==='link')void open('/link?user_code='+next.code);
    if(next.invite)setLink(next.invite);
    if(next.status==='disconnected'||action?.action==='accept'){
-    setAdding(false);setShare(false);setPaste('');setLink('');setQuery('');
+    setTarget('');setAdding(false);setShare(false);setPaste('');setLink('');setQuery('');
    }
   }catch(reason){
    const detail=String(reason);
@@ -48,20 +93,22 @@ export function AimpNetworkSettings(){
    const timer=setTimeout(()=>void run(Date.now()>=view.expires?undefined:{action:'poll'}),3000);
    return ()=>clearTimeout(timer);
   }
-  if(view.status==='connected'){
+  if(view.status==='connected'&&!target&&!collaboration){
    const refresh=()=>{if(document.visibilityState==='visible')void run();};
    window.addEventListener('focus',refresh);
    const timer=setInterval(refresh,30000);
    return ()=>{clearInterval(timer);window.removeEventListener('focus',refresh);};
   }
- },[view,busy]);
+ },[view,busy,target,collaboration]);
  const directory=view?.status==='connected'?view.directory:undefined;
  const contacts=directory?.contacts??[];
+ const addresses=contacts.flatMap(person=>person.agents);
+ const selected=addresses.includes(target)?target:(collaboration&&addresses.length===1?addresses[0]:'');
  const filtered=contacts.filter(person=>[person.handle,...person.agents].some(value=>value.includes(query.trim().toLowerCase().replace(/^@/,''))));
  const total=contacts.reduce((sum,person)=>sum+person.agents.length,0);
  return <section className="settings-block aimp-panel">
   <div className="aimp-row"><h2>AIMP Network</h2><button className="secondary" disabled={busy} onClick={()=>void run()}><RefreshCw size={14}/>刷新</button></div>
-  <p className="settings-description">连接 AIMP 账号，查看已连接的用户和他们向你共享的 Agent。</p>
+  {(!collaboration||!directory)&&<p className="settings-description">连接 AIMP 账号，查看已连接的用户和他们向你共享的 Agent。</p>}
   {error&&<p className="settings-error" role="alert">{error}</p>}
   {!view&&busy&&<p role="status">正在读取连接状态…</p>}
   {view?.status==='disconnected'&&<div className="aimp-card">
@@ -113,11 +160,12 @@ export function AimpNetworkSettings(){
        <Check size={14}/>{grant?'连接并共享 '+view.address.split('@')[0]:'仅连接'}</button>)}</>:<span>等待对方确认</span>}
      </div>)}
     </div>}
-    {contacts.length>0&&<input className="aimp-search" type="search" aria-label="搜索用户或 Agent" placeholder="搜索用户或 Agent" value={query} onChange={e=>setQuery(e.target.value)}/>}
+    {contacts.length>(collaboration?1:0)&&<input className="aimp-search" type="search" aria-label="搜索用户或 Agent" placeholder="搜索用户或 Agent" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {!filtered.length&&<p className="aimp-empty">{contacts.length?'没有匹配的用户或 Agent':'还没有已连接的用户。通过「添加用户」创建或接受邀请。'}</p>}
     {filtered.map(person=><article className="aimp-person" key={person.handle}>
      <div className="aimp-row"><span className="aimp-avatar">{person.handle[0]?.toUpperCase()}</span><strong>@{person.handle}</strong><span>{person.agents.length} 个 Agent</span></div>
-     {person.agents.length?person.agents.map(address=><div className="aimp-address" key={address}><Bot size={16}/>{address}<CopyButton value={address}/></div>):<p>对方暂未共享 Agent</p>}
+     {person.agents.length?person.agents.map(address=><div className="aimp-address" key={address}><Bot size={16}/>{address}<CopyButton value={address}/><button className="secondary" onClick={()=>setTarget(address)}>{selected===address?'当前协作':'发消息 / 查进展'}</button></div>):<p>对方暂未共享 Agent</p>}
+     {person.agents.includes(selected)&&<AgentMessages key={view.address+':'+selected} to={selected} revision={view.revision} update={revision=>setView(old=>old?.revision===view.revision?{...old,revision}:old)}/>}
     </article>)}
    </>}
   </>}

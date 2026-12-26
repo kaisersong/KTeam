@@ -2,7 +2,8 @@ import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'no
 import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {fields, KTeamError, record, text} from '../errors.js';
-import type {NetworkDirectory, NetworkView} from '../protocol/aimp-network.js';
+import {delivery,envelope,incoming} from './aimp-message.js';
+import type {AimpProgress, NetworkDirectory, NetworkView} from '../protocol/aimp-network.js';
 import {writeFileAtomicallySync} from '../runtime/connector-files.js';
 
 const relay='https://relay.aimp.space';
@@ -11,8 +12,9 @@ const handleName=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const tokenPattern=/^frd_[a-f0-9]{48}$/;
 type Session={key:string; fingerprint:string} & (
   | {status:'pending'; secret:string; code:string; expires:number; paused:boolean}
-  | {status:'connected'; device:string; address:string; handle:string}
+  | {status:'connected'; device:string; address:string; handle:string;sent?:{to:string;last:NonNullable<AimpProgress['last']>}[]}
 );
+type Connected=Extract<Session,{status:'connected'}>;
 function signature(key:string,domain:string,payload:string){
   return sign(null,Buffer.from('AIMP-RELAY/1/'+domain+'\0'+payload),key).toString('base64');
 }
@@ -117,11 +119,83 @@ export class AimpNetwork{
       !address.endsWith('@'+handle+'.aimp.space')||address.split('@').length!==2)throw new KTeamError('aimp_invalid_response');
     return {status:'connected',key:s.key,fingerprint:s.fingerprint,handle,address,device:text(data.device_id,'device')};
   }
+  private session():Session|undefined{
+    return existsSync(this.file)?JSON.parse(readFileSync(this.file,'utf8')):undefined;
+  }
+  private async progress(s:Connected,to:string,friends:Record<string,unknown>,send?:string,thread?:string):Promise<AimpProgress>{
+    const contact=directory(friends,s.handle).contacts.find(c=>c.agents.includes(to));
+    if(!contact)throw new KTeamError('aimp_contact_changed',409);
+    const peer=(friends.friends as Record<string,unknown>[]).find(row=>row.handle===contact.handle);
+    const canReply=Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
+    let last=s.sent?.find(item=>item.to===to)?.last;
+    if(send!==undefined){
+      const at=new Date().toISOString();
+      const message=envelope(s,to,send,at,thread);
+      const others=(s.sent??[]).filter(item=>item.to!==to).slice(-99);
+      last={at,status:'unknown'};
+      // Persist uncertainty before external I/O. Never retry a lost send on read or restart.
+      this.save({...s,sent:[...others,{to,last}]});
+      try{
+        const receipt=await this.request('/aimp/v1/messages',message,s);
+        last={at,id:checked(receipt.id,/^[a-zA-Z0-9_-]{1,128}$/),status:delivery(receipt.status)};
+      }catch(error){
+        if(error instanceof KTeamError&&[400,401,403,404,422].includes(error.status)&&(error.code==='aimp_request_failed'||error.code==='aimp_unauthorized'))last={at,status:'rejected'};
+      }
+      this.save({...s,sent:[...others,{to,last}]});
+      return {to,last,canReply};
+    }
+    const id=last?.id;
+    const [status,mail]=await Promise.all([
+      id?this.request('/aimp/v1/messages/'+encodeURIComponent(id)+'/status?recipient='+encodeURIComponent(to),undefined,s).catch(()=>undefined):undefined,
+      this.request('/aimp/v1/messages/pending',undefined,s).catch(()=>undefined)
+    ]);
+    if(last&&id)last={...last,status:status?.id===id&&status.sender_address===s.address?delivery(status.status):'unknown'};
+    return {to,last,canReply,incoming:incoming(mail?.messages,to,s.address),limited:Array.isArray(mail?.messages)&&mail.messages.length>=100};
+  }
+  async message(input:unknown):Promise<AimpProgress&{revision:string}>{
+    const args=record(input);
+    fields(args,['revision','action','to',...(args.action==='send'?['body','thread']:[])]);
+    if(args.action!=='read'&&args.action!=='send')throw new KTeamError('aimp_invalid_action');
+    if(this.busy||this.revision!==args.revision)throw new KTeamError('aimp_stale',409);
+    const s=this.session();
+    if(s?.status!=='connected')throw new KTeamError('aimp_disconnected',409);
+    const thread=args.thread===undefined?undefined:checked(args.thread,/^[a-zA-Z0-9_-]{1,128}$/);
+    const to=text(args.to,'address'),body=args.action==='send'?text(args.body,'body',4000):undefined;
+    const sending=args.action==='send';
+    if(sending)this.busy=true;
+    try{
+      const friends=await this.request('/aimp/v1/friends',undefined,s);
+      const progress=await this.progress(s,to,friends,body,thread);
+      if(!sending&&args.revision!==this.revision)throw new KTeamError('aimp_stale',409);
+      return {...progress,revision:this.revision};
+    }finally{if(sending)this.busy=false;}
+  }
+  async awareness(query:string){
+    const s=this.session();
+    if(s?.status!=='connected')return {status:s?.status??'disconnected',guidance:'在小K顶部「AIMP 协作」核对或连接账号。'};
+    const revision=this.revision;
+    const friends=await this.request('/aimp/v1/friends',undefined,s);
+    const {contacts,pending}=directory(friends,s.handle);
+    const terms=query.toLowerCase().split(/[^a-z0-9_-]+/);
+    const matches=contacts.filter(c=>terms.includes(c.handle)||c.agents.some(a=>terms.includes(a.split('@')[0]!)));
+    const handles=Array.from(query.toLowerCase().matchAll(/@([a-z0-9][a-z0-9-]*)/g),hit=>hit[1]);
+    const list=handles.length?contacts.filter(c=>handles.includes(c.handle)):matches.length?matches:contacts;
+    const targets=list.flatMap(c=>c.agents);
+    const selected=targets.find(a=>query.toLowerCase().includes(a))??(targets.length===1?targets[0]:undefined);
+    let progress;
+    if(selected){
+      const data=await this.progress(s,selected,friends);
+      progress={to:selected,canReply:data.canReply,last:data.last,visibleIncoming:data.incoming?.length,limited:data.limited};
+    }
+    if(this.revision!==revision)throw new KTeamError('aimp_stale',409);
+    return {status:'connected',address:s.address,total:contacts.length,contacts:list.slice(0,20).map(c=>({...c,agents:c.agents.slice(0,12)})),pending:pending.filter(p=>!handles.length||handles.includes(p.handle)).slice(0,10),progress,
+      guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K顶部「AIMP 协作」选择地址、输入正文并确认发送。canReply 为 false 时本机未向对方共享此地址，需先检查回信权限。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
+  }
   async run(input?:unknown):Promise<NetworkView>{
     if(this.busy)throw new KTeamError('aimp_busy',409);
     this.busy=true;
     try{
-      let s:Session|undefined=existsSync(this.file)?JSON.parse(readFileSync(this.file,'utf8')):undefined;
+      let s=this.session();
       if(s?.status==='pending'&&s.expires<=Date.now())s=undefined;
       let invite:string|undefined;
       if(input!==undefined){

@@ -25,3 +25,11 @@
 .aimp-panel .aimp-avatar{background:var(--surface-panel,var(--rail));width:32px;height:32px;border-radius:50%;font-weight:600}
 .aimp-person :is(.aimp-address,p){margin:6px 0 0 42px}
 .aimp-address{gap:6px}
+.modal.aimp-dialog{width:min(760px,92vw);max-width:92vw}
+.aimp-dialog .settings-content{padding:12px 4px;max-height:72vh}
+.aimp-panel .aimp-messages{padding:16px;margin-top:12px;background:var(--surface-panel,var(--rail));border-radius:10px}
+.aimp-panel .aimp-messages p{margin:10px 0}
+.aimp-panel .aimp-letter{background:var(--settings-surface,#fff);border-radius:8px;padding:14px;line-height:1.7;margin:12px 0}
+.aimp-letter>div:last-child{margin-top:8px;user-select:text;white-space:pre-wrap}
+.aimp-letter .aimp-text{margin:0}
+.aimp-messages textarea{width:100%;resize:vertical;background:var(--settings-surface,#fff);color:inherit;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;margin:10px 0}

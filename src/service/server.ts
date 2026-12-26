@@ -158,7 +158,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const businessFollowups=new BusinessFollowups(conversations,upstream,teamStore);
   let pendingOutcomeRecovery:Promise<void>|undefined;
-  const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles);
+  const aimpNetwork=new AimpNetwork(options.root);
+  const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles,Date.now,aimpNetwork);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const businessAdvice=new BusinessAdvice(businessFollowups,teamStore,automation.assistant);
@@ -220,7 +221,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     now:Date.now,
   });
   const mobileDevices=new MobileDevices(teamStore);
-  const aimpNetwork=new AimpNetwork(options.root);
+
   const sharedDevices=new SharedDevices(teamStore);
   const sharedArtifacts=new SharedArtifactWork(teamStore,sharedDevices,conversations,upstream);
   const sharedGateway=new SharedGateway(sharedDevices,upstream,sharedArtifacts);
@@ -317,6 +318,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
+      if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        return send(res,200,await aimpNetwork.message(await body(req)));
+      }
       if(url.pathname==='/v1/aimp-network'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         if(req.method==='GET')return send(res,200,await aimpNetwork.run());
