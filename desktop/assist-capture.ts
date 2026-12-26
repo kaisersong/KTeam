@@ -25,6 +25,17 @@ import type {AssistBox} from '../src/protocol/screen-assist.js';
 export type AssistFrame={png:Buffer;width:number;height:number};
 export type VideoSink=((frame:HardwareVideoFrame&{stableHash:string;identity:string;axRevision:string;moving?:true;choiceReady?:true;source:AssistFrame})=>void)&
  {encoding?:VideoEncodingCache;ready?:()=>boolean};
+// Reserve only the sink present at speech onset. The audio stream can
+// acquire its clip while this read waits for the driver. Check readiness
+// before capture and again before delivery, never adopt a later clip.
+export function bindVideoRead(sink:VideoSink|undefined,current:()=>boolean){
+ if(!sink)return;
+ const ready=()=>current()&&sink.ready?.()!==false;
+ return Object.assign((frame:Parameters<VideoSink>[0])=>{
+  if(ready())sink(frame);
+ },{encoding:sink.encoding,ready});
+}
+
 export function videoChoiceHint(frontmost:boolean|undefined,controls:VoiceSurface['controls']):{choiceReady?:true}{
  return frontmost===true&&hasVoiceChoices(controls)?{choiceReady:true}:{};
 }
@@ -2419,15 +2430,12 @@ export function createAssistCapture(){
   async observe(id:string,signal:AbortSignal,settleDisclosure=false,prefetch=false,previous?:VoiceSurface,expectedIdentity?:string,beforeRead?:()=>Promise<void>,approval=false):Promise<{app:string;frame:AssistFrame;surface:VoiceSurface;capturedAt?:number;frameReadyAt?:number;native?:boolean;revision?:string}>{
    const ref=controlled(id),active=signalFor(signal);
    let surface:VoiceSurface|undefined;
-   const sink=videoSink?.ready?.()===false?undefined:videoSink,clip=videoClip;
-   const activeFeed=feed;
-   const ready=()=>!active.aborted&&videoSink===sink&&videoClip===clip&&refs.get(id)===ref&&feed===activeFeed&&sink?.ready?.()!==false;
-   const {frame,capturedAt,frameReadyAt,native,revision}=await readControl(id,ref,active,{settleDisclosure,beforeRead,approval,previous:sink?undefined:previous,
-    clip:prefetch?clip:undefined,expectedIdentity,observe:current=>{surface=current;},
-    video:sink&&activeFeed?.ref===ref?Object.assign((video:Parameters<VideoSink>[0])=>{
-     if(ready())sink(video);
-    },{encoding:sink.encoding,ready}):undefined,
-    unavailable:()=>{if(sink&&ready())videoUnavailable?.();}
+   const sink=videoSink,clip=videoClip,activeFeed=feed;
+   const video=activeFeed?.ref===ref?bindVideoRead(sink,()=>!active.aborted&&videoSink===sink&&videoClip===clip&&
+    refs.get(id)===ref&&feed===activeFeed):undefined;
+   const {frame,capturedAt,frameReadyAt,native,revision}=await readControl(id,ref,active,{settleDisclosure,beforeRead,approval,
+    previous:video?undefined:previous,video,clip:prefetch?clip:undefined,expectedIdentity,observe:current=>{surface=current;},
+    unavailable:()=>{if(video?.ready())videoUnavailable?.();}
    },prefetch);
    if(!surface||active.aborted||refs.get(id)!==ref){frame.png.fill(0);check(active);return fail('assist_changed');}
    return {app:ref.app,frame,surface:surface as VoiceSurface,capturedAt,frameReadyAt,native,revision};

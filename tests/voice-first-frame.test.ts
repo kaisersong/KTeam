@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {setImmediate as tick} from 'node:timers/promises';
-import {ControlStream} from '../desktop/assist-capture.js';
+import {bindVideoRead,ControlStream,type VideoSink} from '../desktop/assist-capture.js';
 import {WindowStream} from '../desktop/assist-stream.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {voiceSurface} from '../desktop/voice-controls.js';
@@ -285,4 +285,27 @@ test('首个实时片段到达时合并在途热读，只追加一次新观察�
   await tick();
   assert.ok(frames.filter((_,i)=>mode!=='unsafe'||i!==1).every(png=>png.every(value=>value===0)));
  }
+});
+
+
+test('收音开始时已有的看屏通道可在排队期间就绪，过期、换段与中止均不转交画面',()=>{
+ let live=true,ready=false,calls=0;
+ const original=Object.assign(()=>{calls++;},{ready:()=>ready});
+ const frame={} as Parameters<VideoSink>[0];
+ assert.equal(bindVideoRead(undefined,()=>true),undefined);
+ const send=bindVideoRead(original,()=>live)!;
+ assert.equal(send.ready(),false);
+ send(frame);
+ assert.equal(calls,0);
+ ready=true;
+ assert.equal(send.ready(),true);
+ send(frame);
+ assert.equal(calls,1);
+ ready=false;
+ send(frame);
+ live=false;
+ ready=true;
+ assert.equal(send.ready(),false);
+ send(frame);
+ assert.equal(calls,1);
 });

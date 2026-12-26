@@ -44,11 +44,23 @@ export function visualSelection(speech:string,controls:VoiceControl[]):VoiceFocu
 }
 
 export function resolveSelection(speech:string,controls:VoiceControl[]){
- if(/[,，]/u.test(speech)){
+ if(/[,，]/u.test(speech)||purposeBoundary(speech)){
   const focus=pausedPurposeFocus(speech,controls);
   return focus?{focus}:undefined;
  }
  return singleSelection(speech,controls);
+}
+
+// ASR can put a full stop after an unfinished selection verb. Only
+// recognize a single purpose clause with an explicit role on its right.
+// Never join two commands, split a name, or use this to authorize a click.
+function purposeBoundary(speech:string){
+ const clean=canonical(speech).replace(/[。.!]$/u,'');
+ const match=selectionPhrase.exec(clean);
+ if(!match?.[2]||match[2]==='按钮'||!match[1]||!/^([。.])\s*[^,.。!?]+$/u.test(match[1]))return;
+ const tail=match[1].slice(1).trim();
+ if(!purpose.test(tail))return;
+ return clean.replace(/[。.]/u,',');
 }
 
 // A comma may interrupt a single description. It must never join names,
@@ -57,8 +69,9 @@ export function resolveSelection(speech:string,controls:VoiceControl[]){
 // undefined leaves other requests alone. A recognized but unsafe request
 // returns false so it cannot fall through to an unrestricted visual plan.
 export function pausedPurposeFocus(speech:string,controls:VoiceControl[]){
- if(!/[,，]/u.test(speech)||!visualOperationRequested(speech))return;
- const text=canonical(speech).replace(/[。.!]+$/u,'');
+ const boundary=purposeBoundary(speech);
+ if(!boundary&&!/[,，]/u.test(speech)||!visualOperationRequested(speech))return;
+ const text=boundary??canonical(speech).replace(/[。.!]+$/u,'');
  const joined=text.replace(/\s*,\s*/gu,'');
  const whole=selectionPhrase.exec(joined);
  if(!whole?.[2]||whole[2]==='按钮'||!purpose.test(whole[1]!))return;
