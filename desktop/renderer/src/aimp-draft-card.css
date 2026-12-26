@@ -25,7 +25,8 @@
   display:inline-flex;justify-content:center;align-items:center;gap:5px;
   width:auto;padding:5px 10px;min-height:30px;font-size:12px;border-radius:8px;
 }
-.aimp-act-options button{border:1px solid var(--line);color:var(--text-secondary)}
+.aimp-act-options button{padding-inline:16px;border:1px solid var(--line);color:var(--text-secondary)}
+.aimp-act-options button[aria-pressed=true]{padding-inline:6px 7px}
 .aimp-act-options button:hover,.aimp-draft-card .aimp-act-options button[aria-pressed=true]{border-color:var(--green);color:var(--green)}
 .aimp-draft-card>small{margin-top:8px}
 .aimp-draft-card .aimp-consent,.aimp-access-card .aimp-consent{background:transparent;margin:0;padding:0}

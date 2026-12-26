@@ -110,6 +110,12 @@ try{
   await input.fill('请核对摘要');
   await shot('draft');
   assert.equal(await button('沟通').getAttribute('aria-pressed'),'true');
+  const optionWidths=()=>card.locator('.aimp-act-options button').evaluateAll(bs=>bs.map(b=>b.offsetWidth));
+  const widths=await optionWidths();
+  const atBottom=async()=>{
+   await page.locator('.jump-to-latest').waitFor({state:'detached'});
+   assert.ok(await page.locator('.message-scroll').evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=2));
+  };
   const tier=button(/当前权限 L1/);
   await tier.click();
   await button(/申请 L2/).click();
@@ -129,6 +135,7 @@ try{
   await button(/执行请求/).click();
   await button('提交 L3 申请').waitFor();
   await reason.fill('需要提交简报更新请求');
+  assert.deepEqual(await optionWidths(),widths);
   await shot('permission');
   await page.evaluate(()=>window.setHistory(true));
   await page.waitForFunction(()=>document.querySelector('.message-column').clientHeight>innerHeight);
@@ -136,23 +143,32 @@ try{
   assert.ok((await card.boundingBox()).y+(await card.boundingBox()).height>(await area.boundingBox()).y);
   await area.getByTitle('定位外发卡片').click();
   assert.ok((await card.boundingBox()).y+(await card.boundingBox()).height<=(await area.boundingBox()).y+1);
-  await page.evaluate(()=>window.setHistory(false));
+  await atBottom();
   await button('提交 L3 申请').click();
   assert.deepEqual((await actions()).map(call=>call.change),[{action:'request',peer:'design-team',agent:'studio',tier:'L3',reason:'需要提交简报更新请求'}]);
   assert.ok(!JSON.stringify(await actions()).includes('请核对摘要'));
   assert.equal(await input.inputValue(),'请核对摘要');
   await button('撤回申请').waitFor();
+  await atBottom();
   await input.press('Enter');
   assert.equal(await button('确认发送').count(),0);
   // The remote side can downgrade a grant without changing this client's account revision.
   const updateTier=tier=>page.evaluate(tier=>window.updateTier(tier),tier);
   const granted=card.locator('.aimp-tier').filter({hasText:'L3'});
+  await page.locator('.message-scroll').evaluate(el=>{el.scrollTop=0;});
+  await page.locator('.jump-to-latest').waitFor();
   await updateTier('L3');
   await granted.waitFor();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('.message-scroll').evaluate(el=>el.scrollTop),0);
+  await area.getByTitle('定位外发卡片').click();
+  await atBottom();
   await input.press('Enter');
   await button('确认发送').waitFor();
   await updateTier('L1');
   await button('提交 L3 申请').waitFor();
+  await atBottom();
+  await page.evaluate(()=>window.setHistory(false));
   assert.equal(await button('确认发送').count(),0);
   await updateTier('L3');
   await granted.waitFor();

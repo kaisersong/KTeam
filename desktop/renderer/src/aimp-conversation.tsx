@@ -95,7 +95,8 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   finally{lock.current=false;setBusy(false);}
  }
  function reveal(){
-  document.querySelector('.aimp-draft-card')?.scrollIntoView({block:'nearest'});
+  const scroll=document.querySelector('.aimp-draft-card')?.closest('.message-scroll');
+  if(scroll)scroll.scrollTop=scroll.scrollHeight;
  }
  function edit(){
   setReview(undefined);

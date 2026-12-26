@@ -1,5 +1,5 @@
 import {ArrowUpRight,Check,ChevronDown,Globe2,RefreshCw,Reply,ShieldCheck,X} from 'lucide-react';
-import {useEffect,useRef,useState} from 'react';
+import {useLayoutEffect,useRef,useState} from 'react';
 import type {AimpAct,AimpLetter,Grant,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
 import {PermissionRow} from './aimp-permission';
 import './aimp-draft-card.css';
@@ -21,10 +21,21 @@ export function AimpDraftCard({draft,grant,busy,checking,review,issue,onAct,onCh
  const insufficient=!!grant&&grant.tier<required;
  const pending=grant?.request?.status==='pending';
  const showPermissions=!review&&!!grant&&(insufficient||pending||details);
- useEffect(()=>{
-  const frame=requestAnimationFrame(()=>card.current?.scrollIntoView({block:'nearest'}));
-  return ()=>cancelAnimationFrame(frame);
- },[review,showPermissions,draft.act,issue]);
+ useLayoutEffect(()=>{
+  const row=card.current,scroll=row?.closest('.message-scroll');
+  if(!row||!scroll)return;
+  // The final card ends above the scroller's padding. Keep that padding in view
+  // while the card grows, unless the user has scrolled back into history.
+  scroll.scrollTop=scroll.scrollHeight;
+  let height=row.offsetHeight;
+  const observer=new ResizeObserver(()=>{
+   const growth=row.offsetHeight-height;
+   height=row.offsetHeight;
+   if(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=growth+2)scroll.scrollTop=scroll.scrollHeight;
+  });
+  observer.observe(row);
+  return ()=>observer.disconnect();
+ },[]);
  return <article ref={card} className="aimp-draft-card" aria-label={review?'确认外发':'外发草稿'}>
   <header>
    <div className="aimp-draft-symbol">{draft.reply?<Reply size={17}/>:<Globe2 size={17}/>}</div>
