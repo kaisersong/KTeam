@@ -193,3 +193,56 @@ test('快捷收听被拒绝或麦克风启动失败时展开提示，重试前�
   assert.equal(starts,2);
  });
 });
+
+test('接通超时仅请求停止一次，迟到的结束回执保留原因；重新开启后取消字幕选区恢复自动收回',async t=>{
+ await withClickDom(async dom=>{
+  const {VoiceDock}=await fixture(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const actions:string[]=[];
+  let receive!:(v:PhoneFrame)=>void,id='',selected=false;
+  const events=new EventTarget();
+  Object.assign(document,{addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events)});
+  Object.assign(window,{getSelection:()=>({isCollapsed:!selected}),pointAssist:{
+   onPhoneFrame:(fn:typeof receive)=>{receive=fn;return ()=>{};},
+   onEntry:()=>()=>{},onToggle:()=>()=>{},
+   phone:async(action:string,value:string)=>{actions.push(action);id=value;},
+  }});
+  function Panel(){
+   const [folded,setFolded]=useState(true);
+   const fold=useCallback((small:boolean)=>setFolded(small),[]);
+   return createElement(VoiceDock,{name:'小K',fold,folded});
+  }
+  const tick=async(ms:number)=>act(async()=>{t.mock.timers.tick(ms);});
+  const frame=async(changes:Partial<PhoneFrame>)=>act(async()=>receive({
+   id,stage:'live',turn:1,user:'你好',reply:'在呢',phase:'listening',level:0,muted:false,...changes,
+  }));
+  await dom.mount(createElement(Panel));
+  await dom.click('开启语音接收');
+  await tick(20000);
+  assert.match(dom.markup(),/接通超时/);
+  await frame({phase:'hearing'});
+  await frame({stage:'ended'});
+  assert.match(dom.markup(),/接通超时，语音已关闭/);
+  assert.deepEqual(actions,['listen','stop']);
+  await dom.click('收为头像');
+  await dom.click('开启语音接收');
+  await frame({phase:'speaking'});
+  await frame({});
+  selected=true;events.dispatchEvent(new Event('selectionchange'));
+  await tick(5000);
+  assert.match(dom.markup(),/在呢/);
+  selected=false;events.dispatchEvent(new Event('selectionchange'));
+  await tick(4499);
+  assert.match(dom.markup(),/在呢/);
+  await tick(1);
+  assert.match(dom.markup(),/data-listen="on"/);
+  await dom.click('关闭语音接收');
+  await tick(5500);
+  assert.match(dom.markup(),/还未确认音频已停止/);
+  await frame({stage:'ended'});
+  assert.match(dom.markup(),/data-listen="off"/);
+  await dom.click('展开小K语音浮窗');
+  assert.doesNotMatch(dom.markup(),/还未确认|接通超时/);
+  assert.deepEqual(actions,['listen','stop','listen','stop']);
+ });
+});

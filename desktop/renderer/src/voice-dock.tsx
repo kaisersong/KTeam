@@ -10,7 +10,7 @@ type Props={
  name:string;autoCall:boolean;autoListen?:boolean;folded?:boolean;fold?:(folded:boolean,phoneId?:string)=>void;assist?:()=>void;screen?:()=>void;settings:()=>void;
 };
 type Turn=Pick<PhoneFrame,'turn'|'user'|'reply'>;
-type Job={id:string;quick:boolean;since?:number;destination?:Destination;timer?:ReturnType<typeof setTimeout>};
+type Job={id:string;quick:boolean;since?:number;destination?:Destination|'timeout';timer?:ReturnType<typeof setTimeout>};
 type Destination='assist'|'screen'|'end';
 const labels={connecting:'正在接通',listening:'正在听',hearing:'在听你说',thinking:'正在思考',speaking:'正在回答',muted:'麦克风已静音',error:'通话已停止'};
 
@@ -66,6 +66,19 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
   if(destination==='screen')screen?.();
  },[assist,screen]);
  const leave=useRef(leaving);leave.current=leaving;
+ const command=useCallback((action:Exclude<PhoneAction,'start'|'listen'>,destination?:Job['destination'])=>{
+  const job=current.current;
+  if(!job||job.destination)return;
+  if(action==='stop'){
+   job.destination=destination??'end';
+   setStopping(true);
+   clearTimeout(job.timer);
+   job.timer=setTimeout(()=>{if(current.current===job)setIssue('还未确认音频已停止，请关闭浮窗。');},5500);
+  }
+  void panel.phone(action,job.id).catch(()=>{
+   if(current.current===job)setIssue('未能确认通话状态，请关闭浮窗。');
+  });
+ },[panel]);
  const start=useCallback((quick=false)=>{
   if(current.current)return;
   if(!quick)fold?.(false);
@@ -75,18 +88,19 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
   setFrame({id,stage:'connecting',turn:0,user:'',reply:'',phase:'connecting',level:0,muted:false});
   job.timer=setTimeout(()=>{
    if(current.current===job){
-    setIssue('接通超时，请关闭浮窗后重试。');
-    void panel.phone('stop',id).catch(()=>{});
+    setIssue('接通超时，正在关闭语音。');
+    command('stop','timeout');
    }
   },20000);
   void panel.phone(quick?'listen':'start',id).catch(()=>{
    if(current.current!==job)return;
    clearTimeout(job.timer);
    current.current=undefined;setFrame(undefined);setStopping(false);
-   if(job.destination==='end')fold?.(true);
+   if(job.destination==='timeout')setIssue('接通超时，请检查麦克风权限后重试。');
+   else if(job.destination==='end')fold?.(true);
    else if(!job.destination)setIssue('暂时无法接通小K，请检查成员设置或结束其他录音后重试。');
   });
- },[panel,fold]);
+ },[panel,fold,command]);
  useLayoutEffect(()=>panel.onPhoneFrame(next=>{
   const job=current.current;
   if(!job||job.id!==next.id)return;
@@ -94,8 +108,9 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
    clearTimeout(job.timer);
    current.current=undefined;setStopping(false);
    if(next.stage==='failed')setIssue(next.error||'通话中断，请重试。');
+   else if(job.destination==='timeout')setIssue('接通超时，语音已关闭。请检查麦克风权限后重试。');
    else if(job.destination&&job.destination!=='end'){leave.current(job.destination);return;}
-   else fold?.(true);
+   else{setIssue('');fold?.(true);}
   }else if(job.destination)return;
   else if(next.stage==='live'){
    clearTimeout(job.timer);
@@ -116,19 +131,6 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
   });
  },[panel,start,fold]);
  useEffect(()=>()=>clearTimeout(current.current?.timer),[]);
- function command(action:Exclude<PhoneAction,'start'|'listen'>,destination?:Destination){
-  const job=current.current;
-  if(!job||job.destination)return;
-  if(action==='stop'){
-   job.destination=destination??'end';
-   setStopping(true);
-   clearTimeout(job.timer);
-   job.timer=setTimeout(()=>{if(current.current===job)setIssue('还未确认音频已停止，请关闭浮窗。');},5500);
-  }
-  void panel.phone(action,job.id).catch(()=>{
-   if(current.current===job)setIssue('未能确认通话状态，请关闭浮窗。');
-  });
- }
  const mute=()=>command(frame?.muted?'unmute':'mute');
  useLayoutEffect(()=>panel.onToggle(()=>{
   if(current.current){if(live&&!current.current.quick)mute();else command('stop');}
@@ -143,10 +145,17 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
  useEffect(()=>{
   if(!listening||folded||!fold)return;
   const id=frame.id;
-  const timer=setTimeout(()=>{
-   if(current.current?.id===id&&!current.current.destination&&window.getSelection()?.isCollapsed!==false)fold(true,id);
-  },4500);
-  return ()=>clearTimeout(timer);
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const schedule=()=>{
+   clearTimeout(timer);
+   if(window.getSelection()?.isCollapsed===false)return;
+   timer=setTimeout(()=>{
+    if(current.current?.id===id&&!current.current.destination&&window.getSelection()?.isCollapsed!==false)fold(true,id);
+   },4500);
+  };
+  schedule();
+  document.addEventListener('selectionchange',schedule);
+  return ()=>{clearTimeout(timer);document.removeEventListener('selectionchange',schedule);};
  },[listening,folded,fold,frame?.id,frame?.turn,frame?.user,frame?.reply]);
  const phase=error?'error':stopping?'connecting':active?frame.phase:'idle';
  const status=stopping?'正在挂断':error?'通话已停止':active?labels[frame.phase]:frame?'通话已结束':'麦克风已关闭';
