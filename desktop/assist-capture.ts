@@ -12,7 +12,7 @@ import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {connectDriver as connectTools,driver,guardTools,treeBudget} from './assist-connection.js';
 import {AssistDriver} from './assist-driver.js';
-import {conversationComposer,conversationView,type ConversationChoice} from './voice-conversation.js';
+import {conversationComposer,conversationView,recipientSidebar,type ConversationChoice} from './voice-conversation.js';
 import {guidanceBox} from './voice-controls.js';
 import {controlPlan} from '../src/protocol/voice-control.js';
 import {join} from 'node:path';
@@ -315,6 +315,33 @@ export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>&Pa
  return {title:tree.title,bounds:tree.bounds,snapshot:tree.entrySnapshot,
   candidate:view.candidate,opened:view.opened,receiptOnly,offer:receiptOnly?undefined:view.offer,
   target:receiptOnly?undefined:view.target,bound:receiptOnly?undefined:view.bound};
+}
+
+// A scrolled-out line may remain in AX at the very edge of the old
+// history. Only a fresh, unique sidebar row can use this projection.
+// No editor token or message text may leave this read.
+export async function recipientSidebarEvidence(ref:Pick<WindowRef,'pid'|'window'>&Partial<WindowRef>,raw:Item,name:string){
+ const nodes=raw.elements;
+ if(!Array.isArray(nodes)||!nodes.every(record)||nodes.length>2000)return fail('assist_capture_sensitive');
+ const side=recipientSidebar(nodes,name);
+ if(!side||![...side.indices].some(i=>sensitiveText(nodes[i]?.label)))return fail('assist_capture_sensitive');
+ const tree=await readAssistTree(ref,async()=>({...raw,elements:nodes.map((n,i)=>
+  side.indices.has(i)?{...n,label:undefined,value:undefined}:n)}));
+ const snapshot=tree.entrySnapshot;
+ if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref as WindowRef))return fail('assist_changed');
+ const view=conversationView(tree.nodes as Item[],name,{ref,snapshot});
+ if(view.target.status!=='unique'||view.candidate||view.opened||!view.target.token.startsWith(snapshot+':'))
+  return fail('assist_capture_sensitive');
+ return {origin:side.origin,key:side.key,title:tree.title,bounds:tree.bounds,snapshot,target:view.target,
+  candidate:undefined,opened:false,offer:undefined,bound:undefined};
+}
+
+async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal){
+ if(ref.frontTitle===undefined||!await verifyConversationTitle(ref,origin.name,origin.box,signal))return fail('assist_changed');
+ const {x,y,w,h}=origin.editor;
+ const row=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle)},signal,
+  'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)]);
+ if(row.entryDigest!==entryDigest(''))return fail('assist_entry_not_empty');
 }
 
 async function verifyConversationTitle(ref:WindowRef,name:string,box:AssistBox,signal:AbortSignal){
@@ -1889,7 +1916,15 @@ export function createAssistCapture(){
     // conversation must never supply a writable editor.
     const read=async(phase:'initial'|'dispatch'|'receipt')=>{
      const call=await guardTools(client,live);
-     const tree=await readAssistTree(ref,async args=>(await call('get_window_state',args)).data);
+     let raw:Item|undefined;
+     const tree=await readAssistTree(ref,async args=>raw=(await call('get_window_state',args)).data).catch(async error=>{
+      if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
+      // A different, independently identified conversation can only
+      // decline this write. Navigation must collect its own snapshots.
+      await recipientSidebarEvidence(ref,raw,name);
+      return undefined;
+     });
+     if(!tree)return;
      const snapshot=tree.entrySnapshot;
      if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
      const site=conversationComposer(tree.nodes as Item[],name,phase==='receipt'?text:undefined,{ref,snapshot,choice});
@@ -1934,11 +1969,17 @@ export function createAssistCapture(){
     await verifyBoundSource(id,ref,live,report);
     return driver(live);
    },async ({client,command,version},live)=>{
-    const read=async(beforeClick=false)=>{
+    const read=async(phase:'lookup'|'dispatch'|'receipt')=>{
      const call=await guardTools(client,live);
-     const tree=await conversationEvidence(ref,async args=>(await call('get_window_state',args)).data,name,choice,preview);
+     let raw:Item|undefined;
+     const tree=await conversationEvidence(ref,async args=>raw=(await call('get_window_state',args)).data,name,choice,preview)
+      .catch(error=>{
+       if(!raw||choice||preview||phase==='receipt'||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
+       return recipientSidebarEvidence(ref,raw,name);
+      });
+     if('origin' in tree)await checkSidebarOrigin(ref,tree.origin,live);
      const confirmed=tree.candidate?await verifyConversationTitle(ref,name,tree.candidate,live):tree.opened;
-     if(beforeClick){
+     if(phase==='dispatch'){
       // The AX read can outlive a grant. Revalidate both the host and
       // the driver's permissions and recording state before dispatch.
       await revalidate();
@@ -1949,16 +1990,16 @@ export function createAssistCapture(){
         !tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
      await watch.check();
      check(live);
-     return {target:tree.target,offer:tree.offer,bound:tree.bound,snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed};
+     return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound,snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed};
     };
-    const first=await read();
+    const first=await read('lookup');
     if(first.offer)return {frame:undefined,status:first.offer};
     const target=first.target;
     if(preview&&first.bound)return {frame:undefined,status:{status:'bound' as const,choice:first.bound}};
     if(preview)return {frame:undefined,status:target?.status??('unavailable' as const)};
     if(target&&target.status!=='unique')return {frame:undefined,status:target.status};
-    const current=await read(true);
-    if(first.snapshot===current.snapshot)return fail('assist_changed');
+    const current=await read('dispatch');
+    if(first.snapshot===current.snapshot||first.originKey!==current.originKey)return fail('assist_changed');
     if(first.confirmed&&current.confirmed)return {frame:undefined,status:'already' as const};
     const fresh=current.target;
     if(!target||!fresh)return fail('assist_capture_sensitive');
@@ -1972,7 +2013,7 @@ export function createAssistCapture(){
     const deadline=performance.now()+2000;
     try{
      do{
-      const next=await read();
+      const next=await read('receipt');
       if(next.snapshot!==current.snapshot&&next.snapshot!==first.snapshot&&next.confirmed)
        return {frame:undefined,status:'opened' as const};
       await delay(60,undefined,{signal:live});

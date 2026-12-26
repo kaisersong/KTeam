@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {conversationComposer,conversationOpened,conversationTarget,conversationTitle} from '../desktop/voice-conversation.js';
-import {conversationEvidence,readAssistTree} from '../desktop/assist-capture.js';
+import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar} from '../desktop/voice-conversation.js';
+import {conversationEvidence,readAssistTree,recipientSidebarEvidence} from '../desktop/assist-capture.js';
 
 type Node=Record<string,unknown>;
 const contact='乐闻';
@@ -620,4 +620,126 @@ test('分段侧栏从群聊进入其他会话，紧邻人数仅用于辨认布�
  assert.notEqual(conversationTarget(nodes,contact).status,'unique');
  count.label=count.value='(12)';count.actions=['AXPress'];
  assert.notEqual(conversationTarget(nodes,contact).status,'unique');
+});
+
+function clippedHistory(){
+ const f=draftFixture();
+ const {nodes,history,header,editor,add}=f;
+ header.label=header.value='交流小组';
+ const line=nodes.find(n=>n.parent_index===history.element_index)!;
+ const caption={label:'请保护验证码',value:'请保护验证码',actions:['AXShowMenu','AXScrollToVisible']};
+ Object.assign(line,caption,{frame:{x:404,y:149,w:80,h:1}});
+ const peer=add(history,'AXStaticText',404,149,95,1,caption);
+ const end=add(history,'AXStaticText',404,699,95,1,caption);
+ const visible=add(history,'AXStaticText',404,260,95,16,caption);
+ delete editor.value;
+ return {...f,line,peer,end,visible};
+}
+
+test('离开上一会话的侧栏定位只标记历史框边缘的裁切残行，正文和编辑器仍受保护',()=>{
+ const {nodes,history,header,editor,line,peer,end,visible,second}=clippedHistory();
+ const result=recipientSidebar(nodes,contact)!;
+ assert.deepEqual(result.indices,new Set([line,peer,end].map(n=>n.element_index)));
+ assert.equal(result.indices.has(history.element_index as number),false);
+ assert.equal(result.indices.has(visible.element_index as number),false);
+ assert.deepEqual(result.origin,{name:header.label,box:header.frame,editor:editor.frame});
+ assert.match(result.key,/^[a-f0-9]{64}$/u);
+ assert.doesNotMatch(JSON.stringify(result),/验证码|snapshot|乐闻/u);
+ editor.value='';
+ assert.equal(recipientSidebar(nodes,contact)?.key,result.key);
+ const changed=structuredClone(nodes);
+ const other=changed[header.element_index as number]!;
+ other.label=other.value='另外一组';
+ assert.notEqual(recipientSidebar(changed,contact)?.key,result.key);
+ second.row.identifier='another';
+ assert.notEqual(recipientSidebar(nodes,contact)?.key,result.key);
+});
+
+test('不允许以裁切为由忽略链接、主动控件、可见文本、错位内容、拟写入的会话或非空草稿',()=>{
+ const changes:((s:ReturnType<typeof clippedHistory>)=>void)[]=[
+  s=>{s.header.label=s.header.value=contact;},s=>{s.second.row.selected=true;},
+  s=>{s.editor.value='已有草稿';},s=>{s.editor.enabled=false;},s=>{s.editor.is_password=true;},
+  s=>{s.history.hidden=true;},s=>{s.history.url='https://example.com';},
+  s=>{s.add(s.main,'AXButton',405,149,30,22);},s=>{s.add(s.main,'AXButton',85,445,20,20);},
+  s=>{s.add(s.main,'AXButton',405,780,20,20);},s=>{s.add(s.main,'AXButton',410,110,18,18);},
+ ];
+ for(const [i,change] of changes.entries()){
+  const f=clippedHistory();
+  change(f);
+  assert.equal(recipientSidebar(f.nodes,contact),undefined,'layout '+i);
+ }
+ for(const patch of [{role:'AXButton'},{actions:['AXPress']},{actions:['AXShowMenu','AXPress']},
+    {url:'https://example.org'},{editable:true},{value:'与标签不符'},{frame:{x:404,y:149,w:80,h:2}},
+    {frame:{x:404,y:151,w:80,h:1}},{frame:{x:403,y:149,w:1200,h:1}}]){
+  const f=clippedHistory();
+  for(const row of [f.line,f.end,f.peer])Object.assign(row,patch);
+  assert.equal(recipientSidebar(f.nodes,contact),undefined,JSON.stringify(patch));
+ }
+});
+
+test('侧栏证据仅允许另一会话裁切残行，不降低原敏感历史回执限制，不返回历史文字和编辑器令牌',async()=>{
+ const {nodes,history,visible,second,header,editor,line}=clippedHistory();
+ const ref={pid:12,window:52,frontTitle:'收件箱'};
+ const raw={pid:ref.pid,window_id:ref.window,window_title:ref.frontTitle,truncated:false,tree_format:'elements',
+  snapshot_id:'snapshot',elements_complete:false,elements:nodes,total_element_count:nodes.length,
+  element_count:nodes.length,returned_element_count:nodes.length};
+ const read=()=>recipientSidebarEvidence(ref,raw,contact);
+ // The extra visible line contains the same sensitive phrase as the clipped ones.
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ visible.value=visible.label='周末见';
+ const proof=await read();
+ assert.equal(proof.target.token,second.row.element_token);
+ assert.equal(proof.origin.name,header.label);
+ assert.deepEqual(proof.origin.editor,editor.frame);
+ assert.doesNotMatch(JSON.stringify(proof),/验证码|周末见|乐闻/u);
+ assert.ok(!JSON.stringify(proof).includes(String(editor.element_token)));
+ assert.equal(line.value,'请保护验证码');
+ line.value=line.label='受保护的验证码及链接 https://example.org/info';
+ assert.equal((await read()).target.status,'unique');
+ line.url='https://example.org/info';
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ delete line.url;
+ await assert.rejects(readAssistTree(ref,async()=>raw),/assist_capture_sensitive/);
+ await assert.rejects(conversationEvidence(ref,async()=>raw,contact),/assist_capture_sensitive/);
+ for(const n of [editor,history,header,second.row,line]){
+  n.help='验证码';
+  await assert.rejects(read(),/assist_capture_sensitive/);
+  delete n.help;
+ }
+ await assert.rejects(recipientSidebarEvidence(ref,{...raw,observations:[{label:'验证码'}]},contact),/assist_capture_sensitive/);
+ await assert.rejects(recipientSidebarEvidence(ref,{...raw,truncated:true},contact),/assist_capture/);
+ await assert.rejects(recipientSidebarEvidence(ref,{...raw,snapshot_id:'changed'},contact),/assist_capture/);
+});
+
+test('同一历史边缘的链接不遮挡重叠残行，但链接本身和下属文字始终受检查',async()=>{
+ const {nodes,history,visible,main,add}=clippedHistory();
+ visible.value=visible.label='周末见';
+ const link=add(history,'AXLink',404,149,110,1,{label:'联系',actions:['AXPress']});
+ const child=add(link,'AXStaticText',500,149,14,1,{label:'详情',value:'详情'});
+ const ref={pid:12,window:52,frontTitle:'收件箱'};
+ const read=()=>recipientSidebarEvidence(ref,{pid:ref.pid,window_id:ref.window,window_title:ref.frontTitle,
+  truncated:false,tree_format:'elements',snapshot_id:'snapshot',elements_complete:false,elements:nodes,
+  total_element_count:nodes.length,element_count:nodes.length,returned_element_count:nodes.length},contact);
+ const result=recipientSidebar(nodes,contact)!;
+ assert.equal(result.indices.has(link.element_index as number),false);
+ assert.equal(result.indices.has(child.element_index as number),false);
+ assert.equal((await read()).target.status,'unique');
+ for(const n of [link,child]){
+  n.help='验证码';
+  await assert.rejects(read(),/assist_capture_sensitive/);
+  delete n.help;
+ }
+ child.frame={x:422,y:149,w:14,h:1};
+ assert.equal(recipientSidebar(nodes,contact)?.indices.has(child.element_index as number),false);
+ child.label=child.value='验证码';
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ child.label=child.value='详情';
+ child.frame={x:422,y:149,w:14,h:2};
+ assert.equal(recipientSidebar(nodes,contact),undefined);
+ child.frame={x:500,y:149,w:14,h:1};
+ link.parent_index=main.element_index;
+ assert.equal(recipientSidebar(nodes,contact),undefined);
+ link.parent_index=history.element_index;
+ link.frame={x:404,y:149,w:110,h:2};
+ assert.equal(recipientSidebar(nodes,contact),undefined);
 });

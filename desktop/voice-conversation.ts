@@ -6,7 +6,7 @@ type Node=Record<string,unknown>;
 type Box={x:number;y:number;w:number;h:number};
 type Result={status:'unique';token:string;key:string}|{status:'missing'|'ambiguous'|'unavailable'};
 type Tree={nodes:readonly Node[];children:(parent:Node)=>Node[];window:Node};
-type Detail={panel:Node;flat?:Node};
+type Detail={panel:Node;flat?:Node;history?:Node};
 type Hit=Detail&{list:Node;row:Node};
 type Match=Hit&{tree:Tree;token:string;chosen?:true;bound?:ConversationChoice};
 export type ConversationChoice={key:string;number:number};
@@ -60,7 +60,7 @@ function index(nodes:readonly Node[]):Tree|undefined{
 }
 
 // Validate the entire path and the clipping bounds, including negative screen coordinates.
-function exposed(tree:Tree,node:Node,box:Box,backdrop?:Node,ignoreContents=false){
+function exposed(tree:Tree,node:Node,box:Box,backdrop?:Node,ignoreContents=false,clipped?:Set<Node>){
  const parents=new Set<Node>();
  for(let current:Node|undefined=node;current;current=tree.nodes[current.parent_index as number]){
   const rect=frame(current);
@@ -76,7 +76,7 @@ function exposed(tree:Tree,node:Node,box:Box,backdrop?:Node,ignoreContents=false
    retained.add(n.element_index);
    continue;
   }
-  if(parents.has(n)||n.hidden===true||n.visible===false)continue;
+  if(parents.has(n)||clipped?.has(n)||n.hidden===true||n.visible===false)continue;
   const rect=frame(n);
   // A rich editor may expose its own paragraphs after insertion. They
   // need not have an AXValue. Never accept an embedded control as text.
@@ -232,7 +232,7 @@ function detail(tree:Tree,list:Node):Detail|undefined{
  const panel=panes.find(n=>n.role==='AXWebArea'),body=panes.find(n=>n.role==='AXGroup');
  if(panes.length!==2||!panel||!body)return;
  const flat=flatHeader(tree,peers,body,frame(panel)!,panel);
- if(flat)return {panel,flat};
+ if(flat)return {panel,flat,history:body};
 }
 
 function validName(name:string){
@@ -345,6 +345,60 @@ function targetFor(target:Match):Result{
  const key=hash([site(tree.window),site(list),site(panel),items.indexOf(row),
   items.map(n=>[site(n),firstName(tree,n)?.label])]);
  return {status:'unique',token,key};
+}
+
+// Locate only the one-pixel remnants of scrolled-out text in a different
+// conversation. Neither the history container nor visible text may be
+// omitted from the safety scan. The caller must independently prove the
+// origin title and empty native editor before considering any navigation.
+export function recipientSidebar(nodes:readonly Node[],name:string){
+ const tree=index(nodes);
+ if(!tree)return;
+ const match=find(tree,name);
+ if(typeof match==='string'||'options' in match||match.row.selected===true)return;
+ const {panel,flat,history}=match;
+ if(!flat||!history||typeof flat.label!=='string'||!validName(flat.label)||
+    flat.label.normalize('NFKC')===name.normalize('NFKC')||linked(history))return;
+ const area=frame(panel)!,box=frame(flat)!,body=frame(history)!;
+ const parent=tree.nodes[history.parent_index as number]!;
+ const fields=tree.children(parent).filter(n=>n.role==='AXTextArea'&&visible(n)&&frame(n)&&inside(area,frame(n)!));
+ const field=fields[0];
+ if(fields.length!==1||!field||field.enabled!==true||!press(field)||navigates(field)||
+    field.is_secure===true||field.secure===true||field.value!=null&&field.value!==''||
+    tree.children(field).some(n=>n.value||n.label))return;
+ const editor=frame(field)!;
+ if(!exposed(tree,field,editor,panel,true))return;
+ // The same scroll clip can collapse several neighboring items onto
+ // one edge. Their shared geometry is not a cover. This applies only to
+ // siblings and their equally clipped descendants. All controls and
+ // descendant text remain subject to the full safety scan.
+ const edge=new Set(tree.children(history).filter(n=>{
+  const b=frame(n);
+  return b&&b.h<=1&&b.x>=body.x&&b.x+b.w<=body.x+body.w&&
+    (b.y===body.y||b.y+b.h===body.y+body.h);
+ }));
+ const coincident=new Set(edge);
+ for(const n of coincident){
+  const parentBox=frame(n)!;
+  for(const child of tree.children(n)){
+   const b=frame(child);
+   if(b&&b.h<=1&&b.y===parentBox.y&&inside(parentBox,b))coincident.add(child);
+  }
+ }
+ const indices=new Set<number>();
+ for(const n of edge){
+  // A URL in plain prose is not itself an actionable link. Never
+  // project a link role, URL attribute, press action or link descendant.
+  if(!passive(n)||n.editable===true||n.is_editable===true||n.focusable===true||n.is_secure===true||
+     n.secure===true||tree.children(n).length||n.description&&n.description!==n.label)continue;
+  if(!exposed(tree,n,frame(n)!,panel,true,coincident))return;
+  indices.add(n.element_index as number);
+ }
+ if(!indices.size)return;
+ const target=targetFor(match);
+ if(target.status!=='unique')return;
+ const origin={name:flat.label,box,editor};
+ return {indices,origin,key:hash([origin,body,target.key,match.row.identifier])};
 }
 
 function selectedDetail(target:Match){
