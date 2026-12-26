@@ -1,6 +1,7 @@
 import {remoteClockTicked,remoteTextMoved} from './voice-passive-text.js';
 import {isDeepStrictEqual} from 'node:util';
 import {createHash} from 'node:crypto';
+import {setTimeout as pause} from 'node:timers/promises';
 import {canVerifyLocally,describeAction,disclosureControl,focusSite,localGuideTarget,quickNavigationTarget,remoteCounterChanged,sameFocusSite,samePanelLauncher,webPanelTarget,type VoiceAction,type VoiceSurface} from './voice-controls.js';
 
 // Geometry and digests are never serialized to the planner.
@@ -87,6 +88,34 @@ export function canWaitForRepaint(before:VoiceSurface,action:VoiceAction,current
 export function canAwaitApprovedRevision(before:VoiceSurface,action:VoiceAction,current:VoiceSurface,renewed:boolean){
  return canWaitForRepaint(before,action,current)||
   !renewed&&sameBinding(before,action,current)&&disclosureControl(before,action)&&disclosureControl(current,action);
+}
+
+// Called only for the inverse of an independently verified quick step.
+// A background toolbar can finish painting after its AX state is settled.
+// Collect a new planning basis here, never transfer a manual approval or
+// an input token. The normal pre-dispatch checks still run on a fresh read.
+export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
+ read:()=>Promise<VoiceSurface>,signal:AbortSignal):Promise<VoiceSurface>{
+ signal.throwIfAborted();
+ if(action.action!=='click'||!backgroundBars.get(before)?.has(action.id)||!quickNavigationTarget(before,action))return before;
+ const seen=new Set([before]);
+ let previous:VoiceSurface|undefined,stable=0;
+ for(let i=0;i<5;i++){
+  if(i)await pause(60,undefined,{signal});
+  signal.throwIfAborted();
+  const current=await read();
+  signal.throwIfAborted();
+  if(seen.has(current)||!backgroundBars.get(current)?.has(action.id)||!sameBinding(before,action,current)||
+     !isDeepStrictEqual(before.controls,current.controls)||!isDeepStrictEqual(before.fields,current.fields)||
+     !quickNavigationTarget(current,action))throw Error('assist_changed');
+  seen.add(current);
+  // Count only new complete pictures. Even a change outside the button
+  // restarts this count. An intermediate highlight can last two frames.
+  stable=previous?.revision===current.revision&&sameControlRegion(previous,action,current)?stable+1:1;
+  if(stable===3)return current;
+  previous=current;
+ }
+ throw Error('assist_changed');
 }
 
 // The first frame of a visual choice or reversible disclosure may be transient. Bind

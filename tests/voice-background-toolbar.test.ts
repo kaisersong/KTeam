@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import sharp from 'sharp';
 import {AssistImageGuard,performWithRecheck,readAssistTree,resampleToolbar,toolbarReceipt,verifiedNavigationObservation} from '../desktop/assist-capture.js';
 import {actionStep,voiceSurface,type VoiceSurface} from '../desktop/voice-controls.js';
-import {choiceForConfirmation,recordControlRegions} from '../desktop/voice-region.js';
+import {choiceForConfirmation,recordControlRegions,settleQuickInverse} from '../desktop/voice-region.js';
 
 const ref={pid:123,window:45,app:'图册',x:0,y:0,width:320,height:180};
 const click={action:'click',id:1} as const;
@@ -18,10 +18,12 @@ const state=(token:string,label='隐藏目录栏',x=24)=>{
  return {pid:ref.pid,window_id:ref.window,window_title:'视图',snapshot_id:token,elements,total_element_count:3,
   tree_format:'elements',elements_complete:false,element_count:3,returned_element_count:3,truncated:false};
 };
-async function scene(token:string,r:number,front=false,label?:string){
- const tree=await readAssistTree(ref,async()=>state(token,label));
+async function scene(token:string,r:number,front=false,label?:string,x?:number,pixel?:number){
+ const tree=await readAssistTree(ref,async()=>state(token,label,x));
  const {width,height}=ref;
- const png=await sharp({create:{width,height,channels:3,background:{r,g:60,b:90}}}).png().toBuffer();
+ const data=Buffer.alloc(width*height*3,Buffer.from([r,60,90]));
+ if(pixel!==undefined)data[(155*width+300)*3]=pixel;
+ const png=await sharp(data,{raw:{width,height,channels:3}}).png().toBuffer();
  const {surface,tokens}=voiceSurface(ref.app,tree.title,ref,tree.nodes,png);
  const frame={width,height,png};
  await recordControlRegions(surface,frame,ref,signal);
@@ -29,6 +31,45 @@ async function scene(token:string,r:number,front=false,label?:string){
  png.fill(0);
  return {surface,tokens,tree};
 }
+
+test('后台快捷反向操作重绘后只采用连续三张完整新图，最终派发仍需独立检查且只用最新令牌',async()=>{
+ const plan=await scene('plan',10);
+ const queue=await Promise.all([11,11,30,30,30].map((r,i)=>scene('step'+i,r)));
+ let reads=0;
+ const basis=await settleQuickInverse(plan.surface,click,async()=>queue[reads++]!.surface,signal);
+ assert.equal(reads,5);
+ assert.equal(basis,queue[4]!.surface);
+ const final=await scene('fresh',30);
+ const sent:unknown[]=[];
+ await performWithRecheck(basis,click,signal,async inspect=>{
+  await inspect(final.surface,async action=>{sent.push(actionStep(final.surface,final.tokens,action).args.element_token);});
+  return {width:1,height:1,png:Buffer.alloc(3)};
+ });
+ assert.deepEqual(sent,['fresh:2']);
+ const moving=await Promise.all([1,1,2,2,3].map((pixel,i)=>scene('moving'+i,30,false,undefined,24,pixel)));
+ await assert.rejects(settleQuickInverse(plan.surface,click,async()=>moving.shift()!.surface,signal),/assist_changed/);
+ assert.equal(moving.length,0);
+});
+
+test('快捷反向重规划拒绝旧帧、前后台切换、改名、位移、候选漂移和接管，前台不重绑',async()=>{
+ const {surface:before}=await scene('plan',10);
+ const {surface:front}=await scene('front',20,true);
+ assert.equal(await settleQuickInverse(front,click,async()=>assert.fail('前台不重绑'),signal),front);
+ const drift=(await scene('drift',20)).surface;
+ drift.controls.push({...drift.controls[0]!,id:2});
+ for(const changed of [before,front,(await scene('other',20,false,'隐藏预览栏')).surface,
+  (await scene('moved',20,false,undefined,25)).surface,drift]){
+  await assert.rejects(settleQuickInverse(before,click,async()=>changed,signal),/assist_changed/);
+ }
+ const frame=(await scene('frame',20)).surface;
+ await assert.rejects(settleQuickInverse(before,click,async()=>frame,signal),/assist_changed/);
+ const controller=new AbortController();
+ await assert.rejects(settleQuickInverse(before,click,async()=>{
+  controller.abort();
+  return frame;
+ },controller.signal),/abort/i);
+ await assert.rejects(settleQuickInverse(before,click,async()=>{throw Error('assist_taken_over');},signal),/assist_taken_over/);
+});
 
 test('后台工具栏连续两帧停在过渡图时，首次确认等待稳定新图，派发仍只用新检查取得的令牌',async()=>{
  const {surface:plan}=await scene('plan',10);

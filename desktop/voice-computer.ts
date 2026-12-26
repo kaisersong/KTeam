@@ -5,7 +5,7 @@ import type {ConversationOffer} from './voice-conversation.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {cornerButtonIds,planningImage} from './voice-focus.js';
 import type {VoiceFocus} from '../src/protocol/voice-focus.js';
-import {canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion} from './voice-region.js';
+import {canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion,settleQuickInverse} from './voice-region.js';
 import {actionGuide,answerGuide,type Guide} from './voice-guidance.js';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -1109,21 +1109,34 @@ export class VoiceComputer{
      performance.now()-observation.capturedAt>=250&&section;
     const settleApproval=confirm&&!quick&&!justSettled&&
      (visualClick||staleDisclosure||quickNavigationTarget(surface,action)||webPanelTarget(surface,action));
+    // A confirmed inverse can be discovered before a background toolbar
+    // finishes painting. Bind the direct plan before dispatch, while there
+    // is no outstanding human approval or input token for this step.
+    const reverse=quick&&justSettled&&dispatched?.verifiedByReceipt===true&&
+     dispatched.dispatchGeneration===turn.generation;
+    const version=turn.generation;
     let compared=surface;
-    const basis=settleApproval?await choiceForConfirmation(surface,action,async()=>{
+    const refresh=async()=>{
      while(turn.held)await turn.held;
      guard();
+     if(reverse&&version!==turn.generation)throw failure('assist_changed');
      const start=performance.now();
      const latest=await review(compared,undefined,section);
      try{
+      if(reverse)await watch?.check();
       guard();
+      if(reverse&&(turn.held||version!==turn.generation))throw failure('assist_changed');
       input.metric?.('observe',performance.now()-start);
       compared=latest.surface;
       return compared;
      }finally{latest.frame.png.fill(0);}
-    },signal,visualClick||staleDisclosure):surface;
+    };
+    const basis=reverse?await settleQuickInverse(surface,action,refresh,signal):
+     settleApproval?await choiceForConfirmation(surface,action,refresh,signal,visualClick||staleDisclosure):surface;
     while(turn.held)await turn.held;
     guard();
+    if(reverse&&(version!==turn.generation||verifiedLocalTarget(dispatched.before,dispatched.action,basis)!==action.id||
+       !quickNavigationTarget(basis,action)||describeAction(basis,action).label!==label))throw failure('assist_changed');
     if(!direct)this.capture.guide?.(windowId,actionGuide(basis,action));
     if((confirm||visualClick)&&!quick&&!direct){
      turn.progress.message='等待确认';
@@ -1140,6 +1153,7 @@ export class VoiceComputer{
      while(turn.held)await turn.held;
      guard();
      const generation=turn.generation;
+     if(reverse&&version!==generation)throw failure('assist_changed');
      await input.revalidate();guard();
      if(generation!==turn.generation)continue;
      const held=new Error('assist_held');
