@@ -47,3 +47,5 @@
 .aimp-consent button{font-weight:550;font-size:12px}
 .aimp-consent button:not(.primary){color:var(--green)}
 .aimp-recipient{flex-wrap:wrap}
+.aimp-option{color:var(--muted);overflow-wrap:anywhere;white-space:normal;text-align:left}
+.composer-mentions.aimp-hint{padding:12px;color:var(--muted);font-size:13px}

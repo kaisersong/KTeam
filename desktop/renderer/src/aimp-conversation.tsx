@@ -1,3 +1,4 @@
+import {loadAimpDirectory} from './aimp-directory';
 import {PermissionRow} from './aimp-permission';
 import type {AimpAct,NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
 import {useEffect,useRef,useState} from 'react';
@@ -26,7 +27,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   permissionBusy.current=true;
   if(change){setBusy(true);setError('');}
   try{
-   const next=change&&network?await api.changeAimpNetwork({action:'permission',change,revision:network.revision}):await api.aimpNetwork();
+   const next=change&&network?await api.changeAimpNetwork({action:'permission',change,revision:network.revision}):await loadAimpDirectory();
    setNetwork(next);
    if(change)await refresh();
   }catch{
@@ -95,14 +96,16 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     else if(!result.canReply)setError('对方可能无法回信，请在设置中核对共享权限。');
    }
   }catch(reason){
-   setError(/aimp_contact_changed|aimp_disconnected|invalid_address/.test(String(reason))?'未发送，请核对收件地址与共享权限。':'发送结果未确认，请先核对，勿重复发送。');
+   setError(/aimp_stale|aimp_contact_changed|aimp_disconnected|invalid_address/.test(String(reason))?'未发送，请核对收件地址与共享权限。':'发送结果未确认，请先核对，勿重复发送。');
   }finally{await refresh();lock.current=false;setBusy(false);void loadAccess();}
  }
  const latest=new Map(view?.outgoing.map(m=>[m.address,m.id]));
- function start(reply?:AimpLetter){
-  if(draft||busy)return;
-  setError('');setDraft({act:'chat',address:reply?.address??'',body:'',reply});
-  requestAnimationFrame(()=>document.querySelector<HTMLElement>('.aimp-recipient input, .composer textarea')?.focus());
+ function start(address:string,body:string,revision:string,reply?:AimpLetter){
+  if(!active||draft||busy)return false;
+  if(network&&revision!==network.revision){setError('连接已变化，请刷新权限后重新选择。');void loadAccess();return false;}
+  setError('');setDraft({act:'chat',address,body,reply});
+  requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  return true;
  }
  function rows(items:{message:{createdAt?:string}}[]){
   const slots=Array.from({length:items.length+1},()=>[] as React.ReactNode[]);
@@ -120,14 +123,14 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
        {unread.includes(m.id)&&<button className="text-button" disabled={busy} onClick={async()=>{
         try{await read(m.id);}catch{setError('未能更新已读状态，请重试。');}
        }}>标为已读</button>}
-       <button className="text-button" disabled={busy||!!draft} onClick={()=>start(m)}>回复</button></>}
+       <button className="text-button" disabled={busy||!!draft} onClick={()=>start(m.address,'',network?.revision??view.revision,m)}>回复</button></>}
      </div>
     </div>
    </article>);
   }
   return slots;
  }
- function composer(shortcut?:'enter'|'modifier-enter'){
+ function composer(shortcut?:'enter'|'modifier-enter',restore?:(body:string)=>void){
   if(!active||!draft)return null;
   return <>
    {recipient&&<PermissionRow key={recipient.address+recipient.request?.id+recipient.request?.status+draft.act} grant={recipient} busy={busy} need={needs[draft.act]} change={change=>void loadAccess(change)}/>}
@@ -136,16 +139,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
      <option value="chat">沟通 · L1</option><option value="propose">任务提案 · L2</option><option value="deliver">交付 · L2</option><option value="request">执行请求 · L3</option>
     </select>
     <strong>AIMP {draft.reply?'回复':'发给'}</strong>
-    {draft.reply?<span>{draft.address}</span>:<input aria-label="收件地址" list="aimp-addresses" placeholder="输入对方 Agent 地址" disabled={busy} value={draft.address} onChange={e=>setDraft({...draft,address:e.target.value})}/>}
-    <datalist id="aimp-addresses">{grants.filter(g=>!g.mine).map(g=><option key={g.address} value={g.address}>{g.tier}</option>)}</datalist>
+    <span>{draft.address}</span>
     <button className="text-button" disabled={busy} onClick={()=>{void loadAccess();void refresh();}}>刷新权限</button>
-    <button className="text-button" disabled={busy} onClick={()=>setDraft(undefined)}>取消外发</button>
+    <button className="text-button" disabled={busy} onClick={()=>{if(!draft.reply)restore?.(draft.body);setDraft(undefined);}}>取消外发</button>
    </div>
    {!!draft.address.trim()&&!recipient&&<div className="pending-note">尚未核实收件地址，请检查对方是否已共享此 Agent。</div>}
    <Composer key="aimp" contextKey="aimp" sendShortcut={shortcut} value={draft.body} setValue={body=>setDraft({...draft,body})} onSend={()=>void send()} busy={busy||!view} attachmentsBusy={blocked||!draft.address.trim()} placeholder="写给外部 Agent，发送前将确认收件人和正文…"/>
   </>;
  }
- return {rows,composer,jump,start,disabled:!!draft||busy||!view,
+ return {rows,composer,jump,start,
   warning:active&&<>{grants.filter(g=>g.mine&&g.request?.status==='pending').map(g=><PermissionRow key={g.request?.id} grant={g} busy={busy} change={change=>void loadAccess(change)}/>)}{error&&<div role="alert" className="pending-note">{error}<button disabled={busy} onClick={()=>{setError('');void refresh();}}>刷新</button></div>}</>};
 }
 
