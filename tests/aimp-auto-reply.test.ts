@@ -23,7 +23,7 @@ function device(address:string){
 async function fixture(t:TestContext){
  const root=privateTempDir(join(tmpdir(),'kteam-receiver-'));
  const sender=device(address),recipient=device(self);
- const ctl={mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,drop:false,fail:false,now:Date.now(),
+ const ctl={mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...recipient,handle:'receiver',status:'connected',device:'local'}),{mode:0o600});
  const server=createServer(async(req,res)=>{
@@ -31,6 +31,7 @@ async function fixture(t:TestContext){
   const reply=(value:unknown,status=200)=>{res.writeHead(status);res.end(JSON.stringify(value));};
   if(req.url==='/aimp/v1/friends'){
    if(ctl.offline)return reply({},503);
+   if(ctl.broken){res.writeHead(200);res.end('{');return;}
    return reply({friends:[{status:'active',handle:'sender',my_exposed_agents:[{address:self,agent_id:'desk',tier:ctl.mine}],
     peer_exposed_agents:[{owner_handle:'sender',agent_id:'bot',address,tier:ctl.theirs}]}]});
   }
@@ -61,7 +62,7 @@ async function fixture(t:TestContext){
   const item={id,status:'waiting',envelope:envelope(sender,self,'test '+id,new Date(Date.now()+delta).toISOString(),'thread_'+id,act)};
   ctl.messages.push(item);return item;
  }
- const scan=async()=>{await listener.scan();await worker.drain();};
+ const scan=async()=>{ctl.now=Math.max(ctl.now,Date.now());await listener.scan();await worker.drain();};
  const status=(id:string)=>worker.status(box.listInboxItems(200,network.noticeScope()).find(m=>m.envelopeId===id)!.id);
  async function restart(crash?:'running'|'sending'){
   await listener.close();
@@ -137,4 +138,17 @@ test('unknown submission and interrupted execution require review, never automat
   await f.restart(state);await f.scan();assert.equal(f.status('lost'),'uncertain');
  }
  assert.equal(f.ctl.send,1);assert.equal(f.ctl.turns,1);
+});
+
+test('a truncated permission read keeps a computed answer for a later safe preflight',async t=>{
+ const f=await fixture(t);await f.policy(true);f.add('partial');
+ f.ctl.during=async()=>{f.ctl.broken=true;};
+ await f.scan();assert.equal(f.status('partial'),'ready');assert.equal(f.ctl.send,0);
+ f.ctl.broken=false;f.ctl.now+=61000;
+ await f.scan();assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,1);
+});
+
+test('a slightly fast sender waits for its signed time instead of losing the task',async t=>{
+ const f=await fixture(t);await f.policy(true);f.add('ahead','propose',30000);
+ await f.scan();assert.equal(f.status('ahead'),'queued');assert.equal(f.ctl.turns,0);
 });

@@ -32,8 +32,12 @@ export class AimpAutoReply{
   return state==='sending'?'ready':state as ViewState|undefined;
  }
  enqueue(mail:string,source:AutoSource){
+  // A peer clock can lead by up to one minute. Delay admission, never
+  // trust a future timestamp to extend the signed expiry.
+  const now=this.now(),sentAt=Date.parse((source.outer as {sent_at?:string})?.sent_at??'');
+  const due=sentAt>now&&sentAt<=now+60000?sentAt:now;
   const result=this.db.prepare(`INSERT OR IGNORE INTO proposals(mail,scope,peer,source,state,due)
-    VALUES(?,?,?,?,'queued',?)`).run(mail,source.scope,source.from,JSON.stringify(source),this.now());
+    VALUES(?,?,?,?,'queued',?)`).run(mail,source.scope,source.from,JSON.stringify(source),due);
   if(result.changes)this.changed();
  }
  drain(){
@@ -56,7 +60,7 @@ export class AimpAutoReply{
  private async process(work:Work){
   const {mail}=work;
   const signal=this.stop.signal;
-  let phase:'checking'|'running'|'sending'='checking';
+  let phase:'checking'|'running'='checking';
   try{
    const source:AutoSource=JSON.parse(work.source);
    let {answer,event}=work;
@@ -83,19 +87,18 @@ export class AimpAutoReply{
     if(signal.aborted||event!==id||!this.available())return false;
     const changed=this.db.prepare("UPDATE proposals SET state='sending' WHERE mail=? AND state='ready'").run(mail);
     if(changed.changes!==1)return false;
-    phase='sending';
     return true;
    });
    this.finish(mail,outcome);
   }catch(error){
    // Only a read-only preflight is safe to repeat. Never retry an ambiguous
    // model turn or POST, even after restart.
-   if(phase==='checking'&&error instanceof KTeamError&&
+   const sending=this.db.prepare('SELECT state FROM proposals WHERE mail=?').get(mail)?.state==='sending';
+   if(!sending&&phase==='checking'&&error instanceof KTeamError&&
       (error.code==='aimp_busy'||error.code==='aimp_unreachable'||error.status>=500||error.status===429)){
     const delay=Math.min(60000,10000*2**Math.min(work.attempts,3));
     this.db.prepare('UPDATE proposals SET attempts=attempts+1,due=? WHERE mail=?').run(this.now()+delay,mail);
    }else{
-    const sending=this.db.prepare('SELECT state FROM proposals WHERE mail=?').get(mail)?.state==='sending';
     this.finish(mail,sending||signal.aborted?'uncertain':'failed');
    }
   }

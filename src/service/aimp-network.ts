@@ -107,12 +107,19 @@ export class AimpNetwork{
     }
     const chunks:Buffer[]=[];
     let size=0;
-    for await(const chunk of response.body!){
-      size+=chunk.length;
-      if(size>2_000_000)throw new KTeamError('aimp_invalid_response');
-      chunks.push(Buffer.from(chunk));
+    // A pending page may contain 100 envelopes of up to 256 KiB each.
+    const limit=path==='/aimp/v1/messages/pending'?27*1024*1024:2_000_000;
+    try{
+      for await(const chunk of response.body!){
+        size+=chunk.length;
+        if(size>limit)throw new KTeamError('aimp_invalid_response');
+        chunks.push(Buffer.from(chunk));
+      }
+      return record(JSON.parse(Buffer.concat(chunks).toString()));
+    }catch(error){
+      if(error instanceof KTeamError)throw error;
+      throw new KTeamError('aimp_unreachable',503);
     }
-    return record(JSON.parse(Buffer.concat(chunks).toString()));
   }
   private async link(agent:unknown):Promise<Session>{
     const {publicKey,privateKey}=generateKeyPairSync('ed25519');
@@ -218,6 +225,8 @@ export class AimpNetwork{
     if(grant)return {session,grant};
   }
   async automaticProposal(source:AutoSource){
+    const expires=record(source.outer).expires_at;
+    if(typeof expires!=='string'||!(Date.parse(expires)>Date.now()))return;
     const authorized=this.automaticSession(source);
     if(!authorized)return;
     const {session,grant}=authorized;
