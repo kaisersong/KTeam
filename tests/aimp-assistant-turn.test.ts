@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test,type TestContext} from 'node:test';
+import {privateTempDir} from './helpers/private-temp.js';
+import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
+import {createAimpAssistantTurn,isAssistantAvailable} from '../src/service/aimp-assistant-turn.js';
+import type {LocalAgents} from '../src/service/local-agents.js';
+import {TeamStore} from '../src/service/team-store.js';
+
+const botId='private-assistant-1',roomId='private-room-1';
+async function fixture(t:TestContext){
+ const root=privateTempDir(join(tmpdir(),'kteam-aimp-turn-'));
+ const previous=process.env.KTEAM_MODEL_CONFIG_DIR;
+ process.env.KTEAM_MODEL_CONFIG_DIR=root;
+ const store=new TeamStore(root);
+ const calls:any[]=[];
+ const response={text:'任务 A1 合计 26',status:200,finish:'stop',before:()=>{}};
+ const server=createServer(async(req,res)=>{
+  let bytes='';
+  for await(const chunk of req)bytes+=chunk;
+  calls.push(JSON.parse(bytes));
+  response.before();
+  if(response.status!==200){res.writeHead(response.status);res.end('private diagnostic');return;}
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  const piece=(delta:object,finish_reason:string|null)=>'data: '+JSON.stringify({id:'turn',object:'chat.completion.chunk',model:'fixture-chat',choices:[{index:0,delta,finish_reason}]})+'\n\n';
+  res.end(piece({role:'assistant',content:response.text},null)+piece({},response.finish)+'data: [DONE]\n\n');
+ });
+ t.after(async()=>{
+  server.closeAllConnections();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+  store.close();
+  if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;
+  else process.env.KTEAM_MODEL_CONFIG_DIR=previous;
+  rmSync(root,{recursive:true,force:true});
+ });
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const core=await sharedRuntime(),config=await core.loadConfig();
+ config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(server.address() as {port:number}).port+'/v1'};
+ config.models.fixture={provider:'openai',model:'fixture-chat'};
+ config.defaultModelId='fixture';
+ writeFileSync(join(root,'config.json'),JSON.stringify(config),{mode:0o600});
+ const {fingerprint}=await modelIdentity('fixture');
+ store.saveOperation({id:'assistant:'+store.installationId(),status:'complete',receipt:{botId,roomId}},0);
+ const binding=store.bind({botId,modelId:'fixture',model:'fixture-chat',fingerprint,revision:1,kind:'xiaok-hosted'});
+ const settings=store.configure({roomId,goal:'私有房间目标',kind:'assistant',revision:0,maxRuns:3,dailyCalls:12,quiet:false,paused:false,mode:'auto'},0);
+ const guard={valid:true,checks:0};
+ const localAgents={turn:()=>assert.fail('must never run a CLI session')} as unknown as LocalAgents;
+ const run=createAimpAssistantTurn(store,localAgents,{async verifyDailyScope(){guard.checks++;if(!guard.valid)throw Error('private scope');}});
+ const ask=(body='请计算任务 A1 的 11 加 15',signal=AbortSignal.timeout(10_000))=>run(body,signal);
+ return {store,calls,response,binding,settings,guard,ask};
+}
+
+test('isolates AIMP text from private context, host clock, other turns and tools',async t=>{
+ const {store,calls,ask,response,guard}=await fixture(t);
+ assert.ok(isAssistantAvailable(store));
+ assert.equal(await ask(),'任务 A1 合计 26');
+ response.text='任务 B2 合计 13';
+ assert.equal(await ask('请计算任务 B2 的 6 加 7'),response.text);
+ assert.equal(calls.length,2);
+ for(const call of calls){
+  assert.equal(call.model,'fixture-chat');
+  assert.equal(call.tools?.length??0,0);
+  assert.deepEqual(call.messages.map((m:any)=>m.role),['system','user']);
+  assert.doesNotMatch(JSON.stringify(call),/私有房间目标|private-assistant|private-room|当前主机时间|用户时区/);
+ }
+ assert.match(JSON.stringify(calls[0]),/请计算任务 A1/);
+ assert.doesNotMatch(JSON.stringify(calls[1]),/A1|合计 26/);
+ assert.equal(store.operationsWithPrefix('request-attempt:').filter(v=>v.counted).length,2);
+ assert.ok(guard.checks>=6);
+});
+
+test('rejects disabled, unverified, changed, paused, unsafe and unsupported turns before dispatch',async t=>{
+ const {store,calls,ask,binding,settings,guard}=await fixture(t);
+ for(const [key,value] of [['assistant-proactivity',{enabled:false}],['all-work-paused',true],
+    ['source-changing:'+botId,true],['deleted-conversation:'+roomId,true],['harness-fence:'+botId,true]] as const){
+  store.setState(key,value);
+  assert.equal(isAssistantAvailable(store),false);
+  await assert.rejects(ask(),/aimp_assistant_unavailable/);
+  store.setState(key,null);
+ }
+ let revision=settings.revision;
+ for(const changed of [{paused:true},{quiet:true},{kind:'group' as const},{delivery:'external-agent' as const}]){
+  revision=store.configure({...settings,...changed},revision).revision;
+  await assert.rejects(ask());
+ }
+ store.configure(settings,revision);
+ store.bind({...binding,kind:'local-native',modelId:'local-agent:codex'});
+ assert.equal(isAssistantAvailable(store),false);
+ await assert.rejects(ask());
+ store.bind({...binding,fingerprint:'changed'});
+ await assert.rejects(ask());
+ store.bind(binding);
+ guard.valid=false;await assert.rejects(ask());guard.valid=true;
+ await assert.rejects(ask('',AbortSignal.abort()));
+ for(const text of [' ','x'.repeat(4001),'password=fixture','aimp_own_example'])await assert.rejects(ask(text));
+ assert.equal(calls.length,0);
+});
+
+test('suppresses unsafe, incomplete, stale and cancelled results without replay',async t=>{
+ const {store,calls,ask,response,binding}=await fixture(t);
+ for(const text of ['','<tool_call>execute</tool_call>','<think>hidden</think>','<kteam-proposal>test','Bearer fixture-secret','x'.repeat(4001)]){
+  response.text=text;
+  await assert.rejects(ask(),/aimp_assistant_unavailable/);
+ }
+ response.text='partial';response.finish='length';
+ await assert.rejects(ask());
+ response.finish='stop';
+ const stop=new AbortController();
+ response.before=()=>stop.abort();
+ await assert.rejects(ask('A1',stop.signal));
+ response.before=()=>store.bind({...binding,revision:2});
+ await assert.rejects(ask());
+ assert.equal(calls.length,9);
+});
+
+test('one provider attempt per proposal, with the assistant room budget enforced at the transport',async t=>{
+ const {store,settings,ask,calls,response}=await fixture(t);
+ store.configure({...settings,dailyCalls:2},settings.revision);
+ response.status=503;
+ await assert.rejects(ask(),{message:'aimp_assistant_unavailable'});
+ assert.equal(calls.length,1);
+ response.status=200;
+ assert.equal(await ask(),response.text);
+ await assert.rejects(ask(),{message:'aimp_assistant_unavailable'});
+ assert.equal(calls.length,2);
+});

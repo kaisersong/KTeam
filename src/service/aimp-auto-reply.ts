@@ -1,0 +1,107 @@
+import {DatabaseSync} from 'node:sqlite';
+import {join} from 'node:path';
+import type {AimpLetter} from '../protocol/aimp-network.js';
+import type {AimpNetwork,AutoSource} from './aimp-network.js';
+import {KTeamError} from '../errors.js';
+
+type ViewState=NonNullable<AimpLetter['autoStatus']>;
+type Work={mail:string;source:string;answer:string|null;event:string|null;attempts:number};
+type Turn=(body:string,signal:AbortSignal)=>Promise<string>;
+type Network=Pick<AimpNetwork,'automaticProposal'|'deliverAutomatically'>;
+
+// This journal belongs to the device receiver, not to any project or chat.
+// Keep the signed input until the last authorization check. Retain only
+// receipt metadata after completion, never a second copy of the conversation.
+export class AimpAutoReply{
+ private readonly db:DatabaseSync;
+ private readonly stop=new AbortController();
+ private active?:Promise<void>;
+ constructor(root:string,private network:Network,private turn:Turn,private available:()=>boolean,
+             private changed:()=>void,private now:()=>number=Date.now){
+  this.db=new DatabaseSync(join(root,'aimp-auto-reply.sqlite'));
+  this.db.exec(`PRAGMA busy_timeout=3000;
+   CREATE TABLE IF NOT EXISTS proposals(
+    mail TEXT PRIMARY KEY,scope TEXT NOT NULL,peer TEXT NOT NULL,event TEXT,
+    source TEXT,state TEXT NOT NULL,answer TEXT,attempts INTEGER NOT NULL DEFAULT 0,
+    due INTEGER NOT NULL,UNIQUE(scope,peer,event));
+   CREATE INDEX IF NOT EXISTS proposals_due ON proposals(state,due);
+   UPDATE proposals SET state='uncertain',source=NULL,answer=NULL WHERE state IN ('running','sending');`);
+ }
+ status(mail:string):ViewState|undefined{
+  const state=this.db.prepare('SELECT state FROM proposals WHERE mail=?').get(mail)?.state;
+  return state==='sending'?'ready':state as ViewState|undefined;
+ }
+ enqueue(mail:string,source:AutoSource){
+  const result=this.db.prepare(`INSERT OR IGNORE INTO proposals(mail,scope,peer,source,state,due)
+    VALUES(?,?,?,?,'queued',?)`).run(mail,source.scope,source.from,JSON.stringify(source),this.now());
+  if(result.changes)this.changed();
+ }
+ drain(){
+  if(this.stop.signal.aborted)return Promise.resolve();
+  return this.active??=this.processBatch().finally(()=>{this.active=undefined;});
+ }
+ private async processBatch(){
+  // One model call at a time. Polls and user interaction continue independently.
+  const rows=this.db.prepare(`SELECT mail,source,event,answer,attempts FROM proposals
+    WHERE state IN ('queued','ready') AND due<=? ORDER BY due,rowid LIMIT 8`).all(this.now()) as Work[];
+  for(const work of rows){
+   if(this.stop.signal.aborted)return;
+   await this.process(work);
+  }
+ }
+ private finish(mail:string,state:ViewState){
+  this.db.prepare('UPDATE proposals SET state=?,source=NULL,answer=NULL WHERE mail=?').run(state,mail);
+  this.changed();
+ }
+ private async process(work:Work){
+  const {mail}=work;
+  const signal=this.stop.signal;
+  let phase:'checking'|'running'|'sending'='checking';
+  try{
+   const source:AutoSource=JSON.parse(work.source);
+   let {answer,event}=work;
+   if(!answer){
+    const verified=await this.network.automaticProposal(source);
+    if(signal.aborted)return;
+    if(!verified||!this.available())return this.finish(mail,'blocked');
+    const {proposal}=verified;
+    event=proposal.eventId;
+    // A replay with another Relay id still has the same signed event id.
+    const claim=this.db.prepare(`UPDATE OR IGNORE proposals SET state='running',event=?
+      WHERE mail=? AND state='queued'`).run(event,mail);
+    if(!claim.changes)return this.finish(mail,'blocked');
+    phase='running';
+    this.changed();
+    answer=await this.turn(proposal.body,AbortSignal.any([signal,AbortSignal.timeout(120000)]));
+    if(!answer.trim()||answer.length>4000)return this.finish(mail,'failed');
+    this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0 WHERE mail=?").run(answer,mail);
+    phase='checking';
+    this.changed();
+   }
+   if(signal.aborted)return;
+   const outcome=await this.network.deliverAutomatically(source,answer,id=>{
+    if(signal.aborted||event!==id||!this.available())return false;
+    const changed=this.db.prepare("UPDATE proposals SET state='sending' WHERE mail=? AND state='ready'").run(mail);
+    if(changed.changes!==1)return false;
+    phase='sending';
+    return true;
+   });
+   this.finish(mail,outcome);
+  }catch(error){
+   // Only a read-only preflight is safe to repeat. Never retry an ambiguous
+   // model turn or POST, even after restart.
+   if(phase==='checking'&&error instanceof KTeamError&&
+      (error.code==='aimp_busy'||error.code==='aimp_unreachable'||error.status>=500||error.status===429)){
+    const delay=Math.min(60000,10000*2**Math.min(work.attempts,3));
+    this.db.prepare('UPDATE proposals SET attempts=attempts+1,due=? WHERE mail=?').run(this.now()+delay,mail);
+   }else{
+    const sending=this.db.prepare('SELECT state FROM proposals WHERE mail=?').get(mail)?.state==='sending';
+    this.finish(mail,sending||signal.aborted?'uncertain':'failed');
+   }
+  }
+ }
+ async close(){
+  this.stop.abort();
+  try{await this.active;}finally{this.db.close();}
+ }
+}

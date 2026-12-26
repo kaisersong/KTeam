@@ -1,3 +1,5 @@
+import {AimpAutoReply} from './aimp-auto-reply.js';
+import {createAimpAssistantTurn,isAssistantAvailable} from './aimp-assistant-turn.js';
 import {AimpNotices} from './aimp-notices.js';
 import {AimpNetwork} from './aimp-network.js';
 import {blockCodes} from '../protocol/block-codes.js';
@@ -160,8 +162,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const businessFollowups=new BusinessFollowups(conversations,upstream,teamStore);
   let pendingOutcomeRecovery:Promise<void>|undefined;
   const aimpNetwork=new AimpNetwork(options.root);
-  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite);
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles,Date.now,aimpNetwork);
+  const autoReply=new AimpAutoReply(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
+    ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
+  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite,autoReply);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const businessAdvice=new BusinessAdvice(businessFollowups,teamStore,automation.assistant);
@@ -324,7 +328,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         const incoming=peerInbox.listInboxItems(200,aimpNetwork.noticeScope()).flatMap(mail=>
           mail.networkText&&!inboxState.project('peer_mail',mail).inbox.deleted
-           ?[{id:mail.id,address:mail.from,act:mail.act,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText}]:[]);
+           ?[{id:mail.id,address:mail.from,act:mail.act,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText,autoStatus:mail.act==='propose'?autoReply.status(mail.id):undefined}]:[]);
         return send(res,200,{...aimpNetwork.conversation(),incoming});
       }
       if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){

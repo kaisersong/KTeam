@@ -6,7 +6,7 @@ import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
 import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
 import {aimpTimeline} from './aimp-timeline';
-import {aimpMailLabel,permissionError} from './aimp-feedback';
+import {aimpMailLabel,autoReplyRefreshMs,permissionError} from './aimp-feedback';
 import {api} from './api';
 import './aimp-network.css';
 
@@ -58,7 +58,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  },[active,!!draft,inboxVersion]);
  const generation=useRef(0),lock=useRef(false);
  const [receipts,setReceipts]=useState<Record<string,AimpLetter['status']>>({});
- async function refresh(){
+ async function refresh(background=false){
   const ticket=++generation.current;
   try{
    const next=await api.aimpConversation();
@@ -66,7 +66,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     setView(next);
    }
   }catch{
-   if(ticket===generation.current){setView(undefined);setReview(undefined);setError('暂时无法读取消息，请重试。');}
+   if(!background&&ticket===generation.current){setView(undefined);setReview(undefined);setError('暂时无法读取消息，请重试。');}
   }
  }
  useEffect(()=>{
@@ -74,6 +74,20 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   else {setView(undefined);setFocus('');setReview(undefined);}
   return ()=>{generation.current++;};
  },[active,inboxVersion]);
+ // Processing changes a proposal in place, without adding a new inbox ID.
+ const refreshMs=active&&view?autoReplyRefreshMs(view.incoming):0;
+ useEffect(()=>{
+  if(!refreshMs)return;
+  let reading=false;
+  const poll=()=>{
+   if(reading||document.visibilityState!=='visible'||lock.current)return;
+   reading=true;
+   void refresh(true).finally(()=>{reading=false;});
+  };
+  const timer=setInterval(poll,refreshMs);
+  document.addEventListener('visibilitychange',poll);
+  return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',poll);};
+ },[refreshMs]);
  useEffect(()=>{
   if(!active||!target||!view)return;
   const frame=requestAnimationFrame(()=>{

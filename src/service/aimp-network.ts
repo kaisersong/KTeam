@@ -1,3 +1,4 @@
+import {verifyProposal} from './aimp-verify-proposal.js';
 import {grants,permissionChange} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
@@ -11,9 +12,10 @@ const relay='https://relay.aimp.space';
 const agentName=/^[a-z0-9][a-z0-9_-]{0,62}$/;
 const handleName=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const tokenPattern=/^frd_[a-f0-9]{48}$/;
+type AutoGrant={address:string;since:number;id:string};
 type Session={key:string; fingerprint:string} & (
   | {status:'pending'; secret:string; code:string; expires:number; paused:boolean}
-  | {status:'connected'; device:string; address:string; handle:string;sent?:{to:string;body?:string;thread?:string;act?:AimpAct;last:NonNullable<AimpProgress['last']>}[]}
+  | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:{to:string;body?:string;thread?:string;act?:AimpAct;last:NonNullable<AimpProgress['last']>}[]}
 );
 type Connected=Extract<Session,{status:'connected'}>;
 function signature(key:string,domain:string,payload:string){
@@ -58,6 +60,13 @@ function directory(data:Record<string,unknown>,self:string):NetworkDirectory{
   result.contacts.sort((a,b)=>a.handle.localeCompare(b.handle));
   return result;
 }
+
+function bilateral(friends:NetworkDirectory,self:string,peer:string){
+  const contact=friends.contacts.find(c=>c.agents.includes(peer));
+  return [true,false].every(mine=>contact?.grants?.some(g=>g.mine===mine&&g.address===(mine?self:peer)&&(g.tier==='L2'||g.tier==='L3')));
+}
+
+export type AutoSource={scope:string;from:string;grant:string;outer:unknown};
 
 // Only this host owns the device credential. Contacts and grants remain relay-owned.
 export class AimpNetwork{
@@ -196,6 +205,47 @@ export class AimpNetwork{
     }catch{/* Damaged credentials must not break unrelated inbox reads. */}
     return undefined;
   }
+  hasAutoReply(){
+    const s=this.session();
+    return s?.status==='connected'&&!!s.autoReply?.length;
+  }
+  // Local authority is a separate opt-in, scoped to one device and one exact peer.
+  // A close/reopen cycle cannot revive an earlier in-flight proposal.
+  private automaticSession(source:AutoSource){
+    const session=this.session();
+    if(session?.status!=='connected'||source.scope!==this.noticeScope())return;
+    const grant=session.autoReply?.find(a=>a.address===source.from&&a.id===source.grant);
+    if(grant)return {session,grant};
+  }
+  async automaticProposal(source:AutoSource){
+    const authorized=this.automaticSession(source);
+    if(!authorized)return;
+    const {session,grant}=authorized;
+    const [keys,peers]=await Promise.all([
+      this.request('/aimp/v1/directory/resolve/'+encodeURIComponent(source.from)),
+      this.request('/aimp/v1/friends',undefined,session)
+    ]);
+    if(!this.automaticSession(source)||!bilateral(directory(peers,session.handle),session.address,source.from))return;
+    const proposal=verifyProposal(source.outer,keys,session.address,Date.now());
+    if(!proposal||proposal.from!==source.from||proposal.sentAt<grant.since)return;
+    return {proposal,peers};
+  }
+  async deliverAutomatically(source:AutoSource,answer:string,commit:(eventId:string)=>boolean){
+    const verified=await this.automaticProposal(source);
+    if(!verified)return 'blocked';
+    const finish=this.beginWrite();
+    try{
+      const current=this.automaticSession(source);
+      const {proposal,peers}=verified;
+      if(!current||proposal.expiresAt<=Date.now()||!commit(proposal.eventId))return 'blocked';
+      // Reuse the normal signed send and conversation history. A lost response
+      // after this point is uncertain and must never cause an automatic replay.
+      const {last}=await this.progress(current.session,source.from,peers,answer,proposal.thread,'deliver');
+      if(last?.status==='waiting'||last?.status==='delivered')return 'sent';
+      if(last?.status==='unknown'||last?.status==='held_for_review')return 'uncertain';
+      return 'failed';
+    }finally{finish();}
+  }
   async acknowledgeNotices(scope:string,ids:string[]){
     const s=this.session();
     if(!ids.length||s?.status!=='connected'||scope!==this.noticeScope())return;
@@ -219,7 +269,10 @@ export class AimpNetwork{
       return (incoming([row],from,s.address)??[]).map(mail=>{
         const p=row.envelope.payload;
         const complete=mail.body===p.body&&!p.inline_attachments&&!p.payload&&!p.task_ref&&!p.capability_token;
-        return {...mail,from,complete};
+        const grant=mail.act==='propose'&&complete&&mail.thread&&bilateral(friends,s.address,from)
+          ?s.autoReply?.find(a=>a.address===from&&Date.parse(row.envelope.sent_at)>=a.since):undefined;
+        const automatic=grant?{scope,from,grant:grant.id,outer:row.envelope as unknown}:undefined;
+        return {...mail,from,complete,automatic};
       });
     });
     return {scope,address:s.address,items};
@@ -266,8 +319,20 @@ export class AimpNetwork{
         const args=record(input);
         if(args.revision!==this.revision)throw new KTeamError('aimp_stale',409);
         const {action}=args;
-        fields(args,['revision','action',...(action==='permission'?['change']:action==='link'?['agent']:action==='accept'?['invite','share']:action==='confirm'?['handle','share']:[])]);
-        if(action==='permission'&&s?.status==='connected'){
+        fields(args,['revision','action',...(action==='autoReply'?['address','enabled']:action==='permission'?['change']:action==='link'?['agent']:action==='accept'?['invite','share']:action==='confirm'?['handle','share']:[])]);
+        if(action==='autoReply'&&s?.status==='connected'){
+          const address=text(args.address,'address');
+          if(typeof args.enabled!=='boolean')throw new KTeamError('aimp_invalid_value');
+          const previous=s.autoReply??[];
+          const next=previous.filter(a=>a.address!==address);
+          if(args.enabled){
+            const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle);
+            if(!bilateral(friends,s.address,address))throw new KTeamError('aimp_permission_required',403);
+            next.push(previous.find(a=>a.address===address)??{address,since:Date.now(),id:randomUUID()});
+          }
+          s={...s,autoReply:next};
+          this.save(s);
+        }else if(action==='permission'&&s?.status==='connected'){
           const payload=permissionChange(args.change);
           this.revision=randomUUID();
           await this.request('/aimp/v1/permission-requests',payload,s);
@@ -297,7 +362,7 @@ export class AimpNetwork{
       const revision=this.revision;
       if(!s)return {revision,status:'disconnected'};
       if(s.status==='pending')return {revision,status:s.status,expires:s.expires,code:s.code,fingerprint:s.fingerprint,paused:s.paused};
-      const view={revision,status:s.status,address:s.address,handle:s.handle,invite};
+      const view={revision,status:s.status,address:s.address,handle:s.handle,invite,...(s.autoReply?.length?{autoReply:s.autoReply.map(a=>a.address)}:{})};
       try{return {...view,directory:directory(await this.request('/aimp/v1/friends',undefined,s),s.handle)};}
       catch(error){return {...view,issue:error instanceof KTeamError&&error.code==='aimp_unauthorized'?'unauthorized':'offline'};}
   }
