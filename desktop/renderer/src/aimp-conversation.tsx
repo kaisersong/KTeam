@@ -150,12 +150,3 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  return {rows,composer,jump,start,
   warning:active&&<>{grants.filter(g=>g.mine&&g.request?.status==='pending').map(g=><PermissionRow key={g.request?.id} grant={g} busy={busy} change={change=>void loadAccess(change)}/>)}{error&&<div role="alert" className="pending-note">{error}<button disabled={busy} onClick={()=>{setError('');void refresh();}}>刷新</button></div>}</>};
 }
-
-type NoticeMail={id:string;from:string;receivedAt?:string;preview:string;networkText:string;inbox:{read:boolean}};
-export function AimpReminder({mail,count,onReview}:{mail:NoticeMail;count:number;onReview:()=>void}){
- return <aside className="aimp-reminder" role="status">
-  <div><strong>AIMP 来信{count>1?' · '+count+' 封未读':''}</strong> <span>{mail.from}</span>
-   <p>{mail.preview}</p><small>请判断是否需要跟进。小K未执行任何操作。</small></div>
-  <button className="secondary" onClick={onReview}>查看并判断</button>
- </aside>;
-}
