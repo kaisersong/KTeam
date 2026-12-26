@@ -1,5 +1,5 @@
 import {createHash,randomBytes,sign} from 'node:crypto';
-import type {AimpProgress} from '../protocol/aimp-network.js';
+import type {AimpProgress,AimpAct} from '../protocol/aimp-network.js';
 
 // Both signed objects use fixed ASCII keys. Only the inner recipient list is nested.
 function canonical(value:Record<string,unknown>){
@@ -9,9 +9,9 @@ function uri(address:string){
  const [agent,owner]=address.split('@');
  return 'agent://'+owner+'/'+agent;
 }
-export function envelope(sender:{key:string;address:string;fingerprint:string},to:string,body:string,at:string,thread?:string){
+export function envelope(sender:{key:string;address:string;fingerprint:string},to:string,body:string,at:string,thread?:string,act:AimpAct='chat'){
  const random=()=>randomBytes(16).toString('hex');
- const payload={aimp:'1.0',id:'evt_'+random(),thread_id:thread??'thr_'+random(),from:uri(sender.address),to:[uri(to)],ts:at,act:'chat',source_level:'peer',body};
+ const payload={aimp:'1.0',id:'evt_'+random(),thread_id:thread??'thr_'+random(),from:uri(sender.address),to:[uri(to)],ts:at,act,source_level:'peer',body};
  const headers={
   aimp_relay:'0.1-draft',from:sender.address,to,sender_key_id:sender.fingerprint,sent_at:at,
   expires_at:new Date(Date.parse(at)+86400000).toISOString(),nonce:random(),idempotency_key:'idk_'+random(),
@@ -32,6 +32,7 @@ export function incoming(messages:unknown,from:string,to:string):AimpProgress['i
     p?.from!==uri(from)||p.to?.length!==1||p.to[0]!==uri(to)||typeof p.body!=='string'||typeof p.ts!=='string'||
     !Number.isFinite(Date.parse(p.ts))||!(Date.parse(e.expires_at)>Date.now()))return [];
   seen.add(id);
-  return [{id,at:p.ts,thread:typeof p.thread_id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(p.thread_id)?p.thread_id:undefined,body:p.body.slice(0,4000)+(p.body.length>4000?'…':'')}];
+  const act:AimpAct=p.act==='deliver'||p.act==='propose'||p.act==='request'?p.act:'chat';
+  return [{id,act,at:p.ts,thread:typeof p.thread_id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(p.thread_id)?p.thread_id:undefined,body:p.body.slice(0,4000)+(p.body.length>4000?'…':'')}];
  }).slice(-10);
 }
