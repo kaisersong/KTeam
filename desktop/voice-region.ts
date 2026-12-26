@@ -6,7 +6,7 @@ import {canVerifyLocally,describeAction,disclosureControl,focusSite,localGuideTa
 
 // Geometry and digests are never serialized to the planner.
 type Frame={width:number;height:number;png:Buffer};
-type Region={digest:string;geometry:string;crop:{left:number;top:number;width:number;height:number}};
+type Region={digest:string;geometry:string;band?:string;crop:{left:number;top:number;width:number;height:number}};
 const fingerprints=new WeakMap<VoiceSurface,Map<number,Region>>();
 // A background toolbar can stop for several display ticks midway through
 // repainting. Track only the reversible direct children, never AX tokens.
@@ -38,7 +38,8 @@ export async function recordControlRegions(surface:VoiceSurface,frame:Frame,
   const bottom=Math.min(height,Math.ceil((box.y+box.h+padY)*height));
   if(box.w*width<4||box.h*height<4||left>=right||top>=bottom)return [];
   const geometry=JSON.stringify([width,height,box,left,top,right,bottom]);
-  return [{id,geometry,left,top,right,bottom}];
+  const toolbar=role==='AXButton'&&quickNavigationTarget(surface,{action:'click',id});
+  return [{id,geometry,left,top,right,bottom,toolbar}];
  });
  if(!regions.length)return;
  // The new tree still supplies visibility and unique tokens. Reuse only
@@ -54,10 +55,17 @@ export async function recordControlRegions(surface:VoiceSurface,frame:Frame,
  try{
   if(signal.aborted||info.width!==width||info.height!==height||info.channels!==3)return;
   const parts=new Map<number,Region>();
-  for(const {id,geometry,left,top,right,bottom} of regions){
+  for(const {id,geometry,left,top,right,bottom,toolbar} of regions){
    const digest=createHash('sha256').update(geometry);
    for(let y=top;y<bottom;y++)digest.update(data.subarray((y*width+left)*3,(y*width+right)*3));
-   parts.set(id,{digest:digest.digest('hex'),geometry,crop:{left,top,width:right-left,height:bottom-top}});
+   // A reversible toolbar row may stay completely unchanged while a
+   // remote part of the document animates. Include the whole width and
+   // one adjacent row on either side. This is never an approval token.
+   const span=bottom-top;
+   const band=toolbar?createHash('sha256').update(geometry)
+    .update(data.subarray(Math.max(0,top-span)*width*3,Math.min(height,bottom+span)*width*3))
+    .digest('hex'):undefined;
+   parts.set(id,{digest:digest.digest('hex'),geometry,band,crop:{left,top,width:right-left,height:bottom-top}});
   }
   fingerprints.set(surface,parts);
  }finally{data.fill(0);}
@@ -109,9 +117,13 @@ export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
      !isDeepStrictEqual(before.controls,current.controls)||!isDeepStrictEqual(before.fields,current.fields)||
      !quickNavigationTarget(current,action))throw Error('assist_changed');
   seen.add(current);
-  // Count only new complete pictures. Even a change outside the button
-  // restarts this count. An intermediate highlight can last two frames.
-  stable=previous?.revision===current.revision&&sameControlRegion(previous,action,current)?stable+1:1;
+  // Three new full reads must agree on the entire toolbar strip.
+  // Allow a remote repaint only here, after proving the same complete
+  // control tree, field set, toolbar parent, identity and target above.
+  const band=fingerprints.get(current)?.get(action.id)?.band;
+  const unchanged=previous&&(previous.revision===current.revision||
+   !!band&&band===fingerprints.get(previous)?.get(action.id)?.band);
+  stable=previous&&unchanged&&sameControlRegion(previous,action,current)?stable+1:1;
   if(stable===3)return current;
   previous=current;
  }

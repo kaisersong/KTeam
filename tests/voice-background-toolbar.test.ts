@@ -18,11 +18,11 @@ const state=(token:string,label='隐藏目录栏',x=24)=>{
  return {pid:ref.pid,window_id:ref.window,window_title:'视图',snapshot_id:token,elements,total_element_count:3,
   tree_format:'elements',elements_complete:false,element_count:3,returned_element_count:3,truncated:false};
 };
-async function scene(token:string,r:number,front=false,label?:string,x?:number,pixel?:number){
+async function scene(token:string,r:number,front=false,label?:string,x?:number,pixel?:number,row=155){
  const tree=await readAssistTree(ref,async()=>state(token,label,x));
  const {width,height}=ref;
  const data=Buffer.alloc(width*height*3,Buffer.from([r,60,90]));
- if(pixel!==undefined)data[(155*width+300)*3]=pixel;
+ if(pixel!==undefined)data[(row*width+300)*3]=pixel;
  const png=await sharp(data,{raw:{width,height,channels:3}}).png().toBuffer();
  const {surface,tokens}=voiceSurface(ref.app,tree.title,ref,tree.nodes,png);
  const frame={width,height,png};
@@ -46,9 +46,25 @@ test('后台快捷反向操作重绘后只采用连续三张完整新图，最�
   return {width:1,height:1,png:Buffer.alloc(3)};
  });
  assert.deepEqual(sent,['fresh:2']);
- const moving=await Promise.all([1,1,2,2,3].map((pixel,i)=>scene('moving'+i,30,false,undefined,24,pixel)));
+ const moving=await Promise.all([1,1,2,2,3].map((pixel,i)=>scene('moving'+i,30,false,undefined,24,pixel,30)));
  await assert.rejects(settleQuickInverse(plan.surface,click,async()=>moving.shift()!.surface,signal),/assist_changed/);
  assert.equal(moving.length,0);
+});
+
+test('已核验的后台反向快捷操作只允许远离工具栏的独立重绘，仍使用新读取的令牌',async()=>{
+ const {surface:plan}=await scene('original',10);
+ const rows=await Promise.all([1,2,3].map((pixel,i)=>scene('content'+i,30,false,undefined,24,pixel)));
+ let reads=0;
+ const latest=await settleQuickInverse(plan,click,async()=>rows[reads++]!.surface,signal);
+ assert.equal(reads,3);
+ assert.equal(latest,rows[2]!.surface);
+ const final=await scene('post',30,false,undefined,24,4);
+ const sent:unknown[]=[];
+ await performWithRecheck(latest,click,signal,async inspect=>{
+  await inspect(final.surface,async action=>{sent.push(actionStep(final.surface,final.tokens,action).args.element_token);});
+  return {width:1,height:1,png:Buffer.alloc(3)};
+ });
+ assert.deepEqual(sent,['post:2']);
 });
 
 test('快捷反向重规划拒绝旧帧、前后台切换、改名、位移、候选漂移和接管，前台不重绑',async()=>{
