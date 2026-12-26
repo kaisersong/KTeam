@@ -14,7 +14,8 @@ async function fixture(t:TestContext){
  t.after(()=>rmSync(folder,{recursive:true,force:true}));
  const file=join(folder,'dock.mjs');
  const output=await build({
-  entryPoints:['desktop/renderer/src/voice-dock.tsx'],bundle:true,write:false,platform:'node',format:'esm',
+  stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),
+   contents:"export * from './voice-dock';export {VoiceAvatar} from './voice-avatar';"},bundle:true,write:false,platform:'node',format:'esm',
   packages:'external',jsx:'automatic',loader:{'.css':'empty','.svg':'text'},
  });
  writeFileSync(file,output.outputFiles[0]!.contents);
@@ -79,5 +80,39 @@ test('浮窗字幕最多保留五十轮，新句同文不去重，重复快照�
   assert.equal(withPhoneCaption(rows,line(54)),rows);
   assert.equal(withPhoneCaption(rows,{...line(54),user:'',reply:''}),rows);
   assert.equal(withPhoneCaption(rows,{...line(53),reply:'旧句'}),rows);
+ });
+});
+
+
+test('只有头像时点击仅展开，通话在确认音频关闭后收回头像，重新展开可回看字幕',async t=>{
+ await withClickDom(async dom=>{
+  const {VoiceAvatar,VoiceDock}=await fixture(t);
+  let receive!:(value:PhoneFrame)=>void,id='';
+  const events:string[]=[];
+  const fold=(value:boolean)=>events.push(value?'fold':'show');
+  Object.assign(window,{pointAssist:{
+   onPhoneFrame:(fn:typeof receive)=>{receive=fn;return ()=>{};},
+   onEntry:()=>()=>{},onToggle:()=>()=>{},
+   phone:async(action:string,value:string)=>{events.push(action);id=value;},
+  }});
+  await dom.mount(createElement(VoiceAvatar,{expand:()=>fold(false)}));
+  assert.doesNotMatch(dom.markup(),/麦克风|字幕|协作|通话|关闭浮窗/);
+  assert.deepEqual(events,[]);
+  await dom.click('展开小K语音浮窗');
+  assert.deepEqual(events,['show']);
+  await dom.mount(createElement(VoiceDock,{name:'小K',fold}));
+  await dom.click('收为头像');
+  assert.equal(events.at(-1),'fold');
+  await dom.click('通话');
+  const frame:PhoneFrame={id,stage:'live',turn:1,user:'你好',reply:'我在',muted:false,phase:'speaking',level:.4};
+  await act(async()=>receive(frame));
+  assert.doesNotMatch(dom.markup(),/收为头像/);
+  await dom.click('挂断');
+  assert.deepEqual(events.slice(-3),['show','start','stop']);
+  await act(async()=>receive({...frame,stage:'ended',id:'old'}));
+  assert.equal(events.at(-1),'stop');
+  await act(async()=>receive({...frame,stage:'ended'}));
+  assert.equal(events.at(-1),'fold');
+  assert.match(dom.markup(),/你好.*我在/);
  });
 });

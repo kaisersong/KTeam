@@ -1,15 +1,16 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AudioLines,ChevronDown,ChevronUp,Mic,MicOff,Monitor,Phone,PhoneOff,Settings2,X} from 'lucide-react';
 import type {PhoneFrame,PhoneAction} from '../../voice-phone-contract';
+import {useIdleFold} from './voice-avatar';
 import {VoicePresence} from './voice-presence';
 import {IconButton} from './voice-strip';
 import './voice-dock.css';
 
 type Props={
- name:string;autoCall:boolean;assist?:()=>void;screen?:()=>void;settings:()=>void;
+ name:string;autoCall:boolean;fold?:(folded:boolean)=>void;assist?:()=>void;screen?:()=>void;settings:()=>void;
 };
 type Turn=Pick<PhoneFrame,'turn'|'user'|'reply'>;
-type Job={id:string;then?:Destination;timer?:ReturnType<typeof setTimeout>};
+type Job={id:string;destination?:Destination;timer?:ReturnType<typeof setTimeout>};
 type Destination='assist'|'screen'|'end';
 const labels={connecting:'正在接通',listening:'正在听',hearing:'在听你说',thinking:'正在思考',speaking:'正在回答',muted:'麦克风已静音',error:'通话已停止'};
 
@@ -50,7 +51,7 @@ function Duration(){
  return <time className="phone-duration">{pad(Math.floor(seconds/60))}:{pad(seconds%60)}</time>;
 }
 
-export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
+export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
  const panel=window.pointAssist;
  const [frame,setFrame]=useState<PhoneFrame>();
  const [rows,setRows]=useState<Turn[]>([]);
@@ -67,6 +68,7 @@ export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
  const leave=useRef(leaving);leave.current=leaving;
  const start=useCallback(()=>{
   if(current.current)return;
+  fold?.(false);
   const id=crypto.randomUUID();
   const job:Job={id};current.current=job;
   setRows([]);setExpanded(true);setStopping(false);setIssue('');
@@ -81,9 +83,10 @@ export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
    if(current.current!==job)return;
    clearTimeout(job.timer);
    current.current=undefined;setFrame(undefined);setStopping(false);
-   if(!job.then)setIssue('暂时无法接通小K，请检查成员设置或结束其他录音后重试。');
+   if(job.destination==='end')fold?.(true);
+   else if(!job.destination)setIssue('暂时无法接通小K，请检查成员设置或结束其他录音后重试。');
   });
- },[panel]);
+ },[panel,fold]);
  useLayoutEffect(()=>panel.onPhoneFrame(next=>{
   const job=current.current;
   if(!job||job.id!==next.id)return;
@@ -91,11 +94,12 @@ export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
    clearTimeout(job.timer);
    current.current=undefined;setStopping(false);
    if(next.stage==='failed')setIssue(next.error||'通话中断，请重试。');
-   else if(job.then&&job.then!=='end'){leave.current(job.then);return;}
-  }else if(job.then)return;
+   else if(job.destination&&job.destination!=='end'){leave.current(job.destination);return;}
+   else fold?.(true);
+  }else if(job.destination)return;
   else if(next.stage==='live')clearTimeout(job.timer);
   setFrame(next);setRows(previous=>withPhoneCaption(previous,next));
- }),[panel]);
+ }),[panel,fold]);
  useEffect(()=>{
   if(initial.current){initial.current=false;start();}
   return panel.onEntry(entry=>{if(!current.current&&entry==='call')start();});
@@ -103,9 +107,9 @@ export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
  useEffect(()=>()=>clearTimeout(current.current?.timer),[]);
  function command(action:PhoneAction,destination?:Destination){
   const job=current.current;
-  if(!job||job.then)return;
+  if(!job||job.destination)return;
   if(action==='stop'){
-   job.then=destination??'end';
+   job.destination=destination??'end';
    setStopping(true);
    clearTimeout(job.timer);
    job.timer=setTimeout(()=>{if(current.current===job)setIssue('还未确认音频已停止，请关闭浮窗。');},5500);
@@ -122,9 +126,12 @@ export function VoiceDock({name,autoCall,assist,screen,settings}:Props){
  const error=!!issue;
  const phase=error?'error':stopping?'connecting':active?frame.phase:'idle';
  const status=stopping?'正在挂断':error?'通话已停止':active?labels[frame.phase]:frame?'通话已结束':'麦克风已关闭';
- return <section className="voice-strip voice-dock" data-phase={phase} aria-label={name+'语音浮窗'}>
+ const idleFold=useIdleFold(!active&&!error,fold);
+ return <section {...idleFold} className="voice-strip voice-dock" data-phase={phase} aria-label={name+'语音浮窗'}>
   <div className="strip-head">
-   <VoicePresence phase={phase} level={frame?.level}/>
+   {!active&&fold?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true)}>
+    <VoicePresence phase={phase}/>
+   </button>:<VoicePresence phase={phase} level={frame?.level}/>}
    <div className="phone-who">
     <strong><span>{name}</span>{live&&<Duration/>}</strong>
     <small role="status">{status}</small>

@@ -15,7 +15,8 @@ const live={stage:'live',phase:'speaking',turn:1,user:'告诉我进度',reply:'�
 
 // Exercise the production IPC handlers with separate main and panel frame identities.
 // Only the Electron window boundary is substituted, without creating a native window.
-async function fixture(t:TestContext,callOnly=false){
+async function fixture(t:TestContext,callOnly=false,
+ call:(_:string,input:{action:string})=>Promise<unknown>=async()=>assert.fail('unexpected collaboration request')){
  const root=privateTempDir(join(process.cwd(),'node_modules/.kteam-floating-phone-'));
  const file=join(root,'panel.cjs');
  t.after(()=>rmSync(root,{force:true,recursive:true}));
@@ -32,8 +33,18 @@ async function fixture(t:TestContext,callOnly=false){
  const handlers=new Map<string,Function>();
  const ipcMain=Object.assign(new EventEmitter(),{handle:(name:string,handler:Function)=>handlers.set(name,handler)});
  const display={id:1,workArea:{x:0,y:24,width:1280,height:800}};
+ const left={id:2,workArea:{x:-1440,y:-100,width:1440,height:900}};
+ const cursor={x:620,y:40};
+ const nearest=({x}:{x:number})=>x<0?left:display;
+ type Bounds=typeof display.workArea;
+ type Item={label?:string;enabled?:boolean;click?:()=>void};
+ let menu:Item[]=[];
  class Window extends EventEmitter{
   visible=false;destroyed=false;focusable=false;throttle=true;
+  options?:Bounds&{transparent?:boolean;hasShadow?:boolean};
+  bounds={...display.workArea};
+  getBounds(){return this.bounds;}
+  setBounds(bounds:Bounds){this.bounds=bounds;}
   sent:{name:string;value:unknown}[]=[];
   messages(name:string){return this.sent.filter(item=>item.name===name).map(item=>item.value);}
   webContents=Object.assign(new EventEmitter(),{mainFrame:{},setWindowOpenHandler(){},isDestroyed:()=>this.destroyed,
@@ -52,23 +63,33 @@ async function fixture(t:TestContext,callOnly=false){
  const main=new Window();
  let floating:Window;
  boundary({
-  BrowserWindow:class extends Window{constructor(){super();floating=this;}},
+  BrowserWindow:class extends Window{
+   constructor(opts:Bounds){
+    super();floating=this;this.options=opts;
+    const {x,y,width,height}=opts;
+    this.bounds={x,y,width,height};
+   }
+  },
   app:{getAppPath:()=>root},ipcMain,
-  screen:{getCursorScreenPoint:()=>({x:0,y:0}),getDisplayNearestPoint:()=>display,getDisplayMatching:()=>display},
+  Menu:{buildFromTemplate:(items:Item[])=>({popup:()=>{menu=items;}})},
+  screen:{getCursorScreenPoint:()=>cursor,getDisplayNearestPoint:nearest,getDisplayMatching:nearest},
  });
  const api={
   teams:async()=>({rooms:[room,{...room,kind:'direct',roomId:'direct'},{...room,roomId:'other',botId:'other'}]}),
   bots:async()=>({bots:[assistant,{...assistant,id:'other',isAssistant:false}]}),
  };
- const panel=installPointAssistPanel({root,callOnly,main:()=>main,api:()=>api,controller:callOnly?undefined:{occupied:false},
-  call:async()=>assert.fail('a phone control must never initiate screen or speech capture')});
+ const controller={occupied:false};
+ const panel=installPointAssistPanel({root,callOnly,main:()=>main,api:()=>api,controller:callOnly?undefined:controller,call});
  t.after(()=>panel.close());
  const open=(roomId='home',event=main.event)=>handlers.get('kteam:open-voice-assist')!(event,roomId,'call');
  const invoke=(method:string,input?:unknown,event=floating.event)=>handlers.get('kteam:point-assist')!(event,method,input);
  const phone=(id:string,action:string)=>invoke('phone',{id,action});
  const mic=(id?:string,token?:string,event=main.event)=>handlers.get('kteam:main-microphone')!(event,token,id);
  const send=(data:unknown,event=main.event)=>ipcMain.emit(frame,event,data);
- return {panel,main,api,open,invoke,phone,mic,send,get floating(){return floating;}};
+ const fit=(height:number,compact=false)=>invoke('fit',{height,compact});
+ const move=(action:string,x:number,y:number)=>{Object.assign(cursor,{x,y});return invoke('move',action);};
+ const context=()=>{menu=[];floating.webContents.emit('context-menu',{},{});return menu;};
+ return {panel,main,api,open,invoke,phone,mic,send,fit,move,context,controller,get floating(){return floating;}};
 }
 
 test('小K浮窗通话仅接受当前主窗和已绑定的助理会话，打开过程中主窗更换也会拒绝',async t=>{
@@ -213,4 +234,105 @@ test('从菜单打开浮窗不自动收音，复核期间取消或成员撤权�
  await f.mic(undefined,token);
  assert.equal(await f.mic(),undefined);
  await f.mic(undefined,regular);
+});
+
+test('小K头像按系统指针跨屏拖动，贴边展开并连续改变字幕高度后回到原位',async t=>{
+ const f=await fixture(t,true);
+ await f.panel.dock();
+ const w=f.floating;
+ assert.equal(f.context().some(item=>item.label==='语音协作'),false);
+ const initial={x:1200,y:269,width:64,height:64};
+ assert.deepEqual(w.bounds,initial);
+ assert.equal(w.options?.transparent,true);
+ assert.equal(w.options?.hasShadow,false);
+ assert.equal((await f.invoke('move','start',f.main.event)).ok,false);
+ assert.equal((await f.invoke('move',{action:'drag',x:42,y:42})).ok,false);
+ assert.equal((await f.move('start',15,30)).ok,false);
+ assert.equal((await f.move('drag',400,200)).ok,false);
+ assert.equal((await f.invoke('fit',{height:0,compact:true})).ok,false);
+ assert.equal((await f.invoke('fit',{height:90,compact:1})).ok,false);
+ assert.deepEqual(w.bounds,initial);
+ await f.fit(200);
+ assert.deepEqual(w.bounds,{x:880,y:269,width:384,height:200});
+ assert.equal((await f.move('start',885,270)).ok,false);
+ await f.fit(64,true);
+ assert.deepEqual(w.bounds,initial);
+ assert.equal((await f.move('start',1220,299)).ok,true);
+ await f.move('drag',500,490);
+ assert.deepEqual(w.bounds,{x:480,y:460,width:64,height:64});
+ await f.move('drag',-1439,-99);
+ assert.deepEqual(w.bounds,{x:-1440,y:-100,width:64,height:64});
+ await f.move('drag',-1,799);
+ await f.move('end',-1,799);
+ assert.equal((await f.move('drag',600,600)).ok,false);
+ const corner={x:-64,y:736,width:64,height:64};
+ assert.deepEqual(w.bounds,corner);
+ await f.fit(200);
+ assert.deepEqual(w.bounds,{x:-400,y:584,width:384,height:200});
+ await f.fit(980);
+ assert.deepEqual(w.bounds,{x:-400,y:-6,width:384,height:790});
+ await f.fit(64,true);
+ await f.fit(64,true);
+ assert.deepEqual(w.bounds,corner);
+ await f.fit(120);
+ w.bounds={x:240,y:48,width:384,height:120};
+ await f.fit(64,true);
+ assert.deepEqual(w.bounds,{x:240,y:48,width:64,height:64});
+});
+
+test('头像菜单只在当前窗口待机时可拨号或协作，停止后收起恢复听写，切换成员后旧菜单失效',async t=>{
+ const f=await fixture(t,false,async(_,input)=>input.action==='inspectVoice'
+  ?{ok:true,stamp:'host',asr:'https://audio.test',provider:'https://model.test',model:'fixture',streaming:true}:{ok:true});
+ await f.panel.dock();
+ const w=f.floating,menu=f.context();
+ const call=menu.find(item=>item.label==='通话')!;
+ const voice=menu.find(item=>item.label==='语音协作');
+ const exit=menu.find(item=>item.label==='退出浮窗')!;
+ assert.equal(!!voice,process.platform==='darwin');
+ f.controller.occupied=true;
+ call.click!();
+ assert.deepEqual(w.messages('kteam:voice-entry'),[]);
+ assert.equal((await f.invoke('voiceBar',{action:'inspect'})).code,'assist_busy');
+ f.controller.occupied=false;
+ call.click!();
+ assert.deepEqual(w.messages('kteam:voice-entry'),['call']);
+ await f.fit(116);
+ const id=randomUUID();
+ assert.equal((await f.phone(id,'start')).ok,true);
+ exit.click!();
+ assert.equal(w.isDestroyed(),false);
+ assert.equal((await f.fit(64,true)).ok,false);
+ f.send({...live,id,stage:'ended'});
+ assert.equal(w.isFocusable(),true);
+ await f.fit(64,true);
+ assert.equal(w.isFocusable(),false);
+ if(voice){
+  voice.click!();
+  assert.equal(w.messages('kteam:voice-toggle').length,1);
+ }
+ await f.fit(110);
+ const {stamp}=await f.invoke('voiceBar',{action:'inspect'});
+ const active=await f.invoke('voiceBar',{action:'begin',stamp,confirmed:true});
+ assert.ok(active.id);
+ assert.equal((await f.fit(64,true)).ok,false);
+ assert.equal(await f.mic(),undefined);
+ await f.invoke('voiceBar',{action:'stop',id:active.id});
+ assert.equal((await f.fit(64,true)).ok,true);
+ assert.equal((await f.invoke('target')).entry,'dock');
+ const lease=await f.mic();
+ assert.ok(lease);
+ assert.equal(f.context().find(item=>item.label==='通话')?.enabled,false);
+ await f.mic(undefined,lease);
+ const other={roomId:'direct-other',botId:'other',name:'同事'};
+ f.panel.open(other);
+ assert.equal(w.isDestroyed(),true);
+ assert.deepEqual((await f.invoke('target')).target,other);
+ assert.equal((await f.fit(64,true)).ok,false);
+ assert.equal(f.floating.bounds.width,384);
+ exit.click!();
+ assert.equal(f.floating.isDestroyed(),false);
+ f.panel.close();
+ await f.panel.dock();
+ f.context().find(item=>item.label==='退出浮窗')!.click!();
+ assert.equal(f.floating.isDestroyed(),true);
 });

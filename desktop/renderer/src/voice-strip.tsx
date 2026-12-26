@@ -4,12 +4,13 @@ import {ArrowLeft,Check,ChevronDown,ChevronUp,Copy,FilePenLine,Hand,LoaderCircle
 import type {AssistSettingsPage,PointAssistTarget} from '../../point-assist-access';
 import {microphone} from './voice-capture';
 import {voiceBarTurns,type VoiceBarState} from './voice-bar-turns';
+import {useIdleFold} from './voice-avatar';
 import {VoicePresence,type VoicePhase} from './voice-presence';
 import './voice-strip.css';
 
 type Props={
  target:PointAssistTarget;choices?:PointAssistTarget[];choosing:boolean;choose:(roomId:string)=>void;
- settings:(page:AssistSettingsPage)=>void;screen:()=>void;phone?:()=>void;autoStart?:boolean;
+ settings:(page:AssistSettingsPage)=>void;screen:()=>void;phone?:()=>void;autoStart?:boolean;fold?:(folded:boolean)=>void;
 };
 type Control={windows:{id:string;label:string}[];windowId:string;preview?:{png:string;width:number;height:number}};
 type VoiceChoices={quickNavigation?:true;brief?:true;remember?:boolean;realtime?:true};
@@ -146,7 +147,7 @@ function Confirm({to,select,start}:{to:Destination;select:(id:string)=>void;star
  </div>;
 }
 
-export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone,autoStart=false}:Props){
+export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone,fold,autoStart=false}:Props){
  const panel=window.pointAssist;
  const [stage,setStage]=useState<Stage>('idle'),[destination,setDestination]=useState<Destination>();
  const [state,setState]=useState<VoiceBarState>(),[notice,setNotice]=useState<Notice>(),[copied,setCopied]=useState('');
@@ -187,16 +188,18 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone
   setHalt(stopped?.message??(job?'已停止':''));
   setDestination(undefined);setFrontName('');setProgress(undefined);setSamples([]);
   setState(last.current);
-  if(!job){setStage('idle');return;}
+  if(!job){setStage('idle');if(!stopped&&!restart)fold?.(true);return;}
   setStage('stopping');
-  void panel.voiceBar(job.id?{action:'stop',id:job.id}:{action:'cancelBegin',stamp:job.stamp}).catch(()=>{
+  void panel.voiceBar(job.id?{action:'stop',id:job.id}:{action:'cancelBegin',stamp:job.stamp}).then(()=>{
+   if(epoch===ticket.current&&!stopped&&!restart)fold?.(true);
+  }).catch(()=>{
    if(epoch===ticket.current){
     next.current=undefined;
     const failed={message:'麦克风已关，未能确认服务已停止。'};
     setNotice(failed);setHalt(failed.message);
    }
   }).finally(()=>{if(epoch===ticket.current)setStage('idle');});
- },[panel]);
+ },[panel,fold]);
  function cancel(){
   if(stage==='confirm'&&destination)void panel.voiceBar({action:'cancelBegin',stamp:destination.stamp}).catch(()=>{});
   stop();
@@ -233,6 +236,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone
  },[stage,choosing]);
  async function inspect(mode:ListenMode|'pinned',windowId?:string,options=false,resume=false){
   if(stage!==(windowId?'confirm':'idle')||choosing||current.current)return;
+  fold?.(false);
   const operate=mode!=='draft';
   const epoch=++ticket.current;
   setStage('checking');setNotice(undefined);setHalt('');setCopied('');setDestination(undefined);
@@ -380,9 +384,12 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone
   state?.phase==='speaking'||state?.phase==='checking'?'hearing':
   pending?'thinking':state?.phase==='unanswered'?'error':'listening';
  const title=draftOnly?'仅起草，不操作窗口':windowName??target.name;
- return <section className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
+ const idleFold=useIdleFold(compact&&!notice&&!more&&!choosing,fold);
+ return <section {...idleFold} className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
   <div className="strip-head" data-assistant={phone?true:undefined} data-idle={compact||undefined}>
-   {phone&&<VoicePresence phase={phase} level={(samples.at(-1)??0)/24}/>}
+   {phone&&(compact&&fold?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true)}>
+    <VoicePresence phase={phase}/>
+   </button>:<VoicePresence phase={phase} level={(samples.at(-1)??0)/24}/>)}
    <IconButton className={active?'strip-mic is-on':stage==='idle'?'strip-mic':''} hint={action} disabled={choosing||stage==='stopping'}
     onClick={()=>stage==='idle'?void inspect('current'):cancel()}>
     {active?<Square size={14} fill="currentColor"/>:stage==='checking'||stage==='stopping'?<LoaderCircle size={17}/>:stage==='confirm'?<ArrowLeft size={17}/>:<Mic size={18}/>}

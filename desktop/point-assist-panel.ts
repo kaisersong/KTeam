@@ -1,6 +1,6 @@
 import {phoneFrame,type PhoneCommand,type VoiceEntry} from './voice-phone-contract.js';
 import {VoicePerformance} from './voice-performance.js';
-import {app,BrowserWindow,clipboard,ipcMain,Menu,screen} from 'electron';
+import {app,BrowserWindow,clipboard,ipcMain,Menu,screen,type Point,type Rectangle} from 'electron';
 import {join} from 'node:path';
 import {VoiceBar} from './voice-bar.js';
 import type {AudioDuckingController} from './voice-audio-ducking.js';
@@ -11,7 +11,8 @@ import {trustedFrame,type createDesktopAPI} from './semantic-api.js';
 import {MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
 
 type Phone={id:string;owner:BrowserWindow;started:boolean;stopping:boolean};
-type Panel={entry:VoiceEntry;seen:Set<string>;assistantRoom?:string;phone?:Phone;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
+type Placement={compact:boolean;anchor?:Point;placed?:Point;grab?:Point};
+type Panel=Placement&{entry:VoiceEntry;seen:Set<string>;assistantRoom?:string;phone?:Phone;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
 type Dependencies={
  root:string;
  controller?:ScreenAssist;
@@ -23,6 +24,30 @@ type Dependencies={
  settings:(page:AssistSettingsPage)=>void;
  audioDucking?:AudioDuckingController;
 };
+
+function assistantTarget(...[rooms,bots]:Parameters<typeof voiceAssistChoices>){
+ return voiceAssistChoices(rooms.filter(room=>room.kind==='assistant'),bots.filter(bot=>bot.isAssistant===true))[0];
+}
+
+const avatarSize=64;
+const clamp=(value:number,low:number,high:number)=>Math.max(low,Math.min(value,high));
+const inside=(point:Point,box:Rectangle)=>point.x>=box.x&&point.x<box.x+box.width&&point.y>=box.y&&point.y<box.y+box.height;
+function place(active:Panel,origin:Point,area:Rectangle,height:number,compact:boolean){
+ const bounds=active.window.getBounds();
+ const width=compact?avatarSize:Math.min(384,Math.max(1,area.width-24));
+ const h=compact?avatarSize:clamp(height,54,Math.min(area.height-24,790));
+ // When expanding near an edge, keep the avatar under the panel. Preserve
+ // the unclamped anchor so later caption resizes and collapse never drift.
+ const inset=compact?0:16;
+ const x=clamp(origin.x,area.x,area.x+area.width-width-inset);
+ const y=clamp(origin.y,area.y,area.y+area.height-h-inset);
+ if(bounds.x!==x||bounds.y!==y||bounds.width!==width||bounds.height!==h)
+  active.window.setBounds({x,y,width,height:h});
+ if(!compact)active.grab=undefined;
+ active.compact=compact;
+ active.placed={x,y};
+ active.anchor=compact?active.placed:origin;
+}
 
 export function installPointAssistPanel(options:Dependencies){
  let panel:Panel|undefined;
@@ -45,8 +70,7 @@ export function installPointAssistPanel(options:Dependencies){
  const assistant=async()=>{
   const api=options.api();
   const [{rooms},{bots}]=await Promise.all([api.teams(),api.bots()]);
-  return voiceAssistChoices(rooms.filter((r:{kind:string})=>r.kind==='assistant'),
-   bots.filter((b:{isAssistant?:boolean})=>b.isAssistant===true))[0];
+  return assistantTarget(rooms,bots);
  };
  ipcMain.on('kteam:voice-theme',(event,value)=>{
   if(!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame)||(value!=='dark'&&value!=='light'))return;
@@ -122,7 +146,7 @@ export function installPointAssistPanel(options:Dependencies){
     await active.shown;
     if(active!==panel||voice!==active.voice||window.isDestroyed()||!window.isVisible())return deny;
    }
-   if((active.phone||options.callOnly)&&!['phone','finish','fit','target'].includes(method))return deny;
+   if((active.phone||options.callOnly)&&!['phone','finish','fit','move','target'].includes(method))return deny;
    switch(method){
     case 'phone':{
      const {action,id}=input??{};
@@ -163,14 +187,14 @@ export function installPointAssistPanel(options:Dependencies){
      const [{rooms},{bots}]=await Promise.all([api.teams(),api.bots()]);
      if(panel!==active||active.target)return deny;
      const choices=voiceAssistChoices(rooms,bots);
-     active.assistantRoom=choices.find(c=>rooms.some((r:{roomId:string;kind:string})=>r.roomId===c.roomId&&r.kind==='assistant'))?.roomId;
+     active.assistantRoom=assistantTarget(rooms,bots)?.roomId;
      active.choices=choices;
      active.target=choices[0];
      return {target:active.target,choices,entry,theme,assistantRoom:active.assistantRoom};
     }
     case 'choose':{
      const chosen=active.choices?.find(choice=>choice.roomId===input);
-     if(!chosen||session.occupied||voice.occupied)return deny;
+     if(!chosen||active.compact||session.occupied||voice.occupied)return deny;
      if(chosen!==target){
       voice.close();active.voice=newVoice(window);active.result=undefined;
       session.close();
@@ -190,6 +214,7 @@ export function installPointAssistPanel(options:Dependencies){
      if(!target||session.occupied)return deny;
      if(input?.action==='inspect'||input?.action==='begin'){
       if(microphone.active)return {ok:false,code:'voice_busy'};
+      if(mainVisible||options.controller?.occupied)return {ok:false,code:'assist_busy'};
       active.entry='assist';
      }
      const reply=await voice.invoke(target,input);
@@ -208,6 +233,7 @@ export function installPointAssistPanel(options:Dependencies){
      return {ok:true};
     case 'screenAssist':
      if(!target||voice.occupied||microphone.active)return deny;
+     if(!session.occupied&&(mainVisible||options.controller?.occupied))return {ok:false,code:'assist_busy'};
      active.entry='assist';
      active.result=undefined;
      // The separate, manual screen editor has text fields and needs keyboard focus.
@@ -224,11 +250,35 @@ export function installPointAssistPanel(options:Dependencies){
      return {ok:true};
     }
     case 'fit':{
-     if(!Number.isSafeInteger(input)||input<1)return deny;
+     const {height,compact}=typeof input==='number'?{height:input,compact:false}:input??{};
+     if(!Number.isSafeInteger(height)||height<1||typeof compact!=='boolean'||window.isDestroyed()||!window.isVisible())return deny;
+     if(compact&&(!target||target.roomId!==active.assistantRoom||active.phone||session.occupied||voice.occupied))return deny;
      const bounds=window.getBounds(),area=screen.getDisplayMatching(bounds).workArea;
-     const height=Math.min(Math.max(input,54),area.height-24,790);
-     const y=Math.max(area.y,Math.min(bounds.y,area.y+area.height-height-8));
-     if(bounds.height!==height||bounds.y!==y)window.setBounds({...bounds,height,y});
+     // A native drag of the expanded header establishes a new anchor.
+     const moved=bounds.x!==active.placed?.x||bounds.y!==active.placed?.y;
+     const anchor=moved||!active.anchor?{x:bounds.x,y:bounds.y}:active.anchor;
+     place(active,anchor,area,height,compact);
+     if(compact){
+      if(active.entry==='assist')voice.close();
+      active.entry='dock';
+      if(window.isFocusable())window.setFocusable(false);
+     }
+     return {ok:true};
+    }
+    case 'move':{
+     if(!active.compact||!target||target.roomId!==active.assistantRoom||!passive()||window.isDestroyed()||!window.isVisible())return deny;
+     if(input==='end'){active.grab=undefined;return {ok:true};}
+     if(input!=='start'&&input!=='drag')return deny;
+     // Cursor coordinates and monitor bounds come only from Electron, in DIP.
+     const cursor=screen.getCursorScreenPoint();
+     if(input==='start'){
+      const bounds=window.getBounds();
+      if(!inside(cursor,bounds))return deny;
+      active.grab={x:cursor.x-bounds.x,y:cursor.y-bounds.y};
+     }else{
+      if(!active.grab)return deny;
+      place(active,{x:cursor.x-active.grab.x,y:cursor.y-active.grab.y},screen.getDisplayNearestPoint(cursor).workArea,avatarSize,true);
+     }
      return {ok:true};
     }
     default:return deny;
@@ -251,6 +301,12 @@ export function installPointAssistPanel(options:Dependencies){
   if(wasVisible&&target&&!session.occupied&&!voice.occupied)window.webContents.send('kteam:voice-toggle');
  }
  function open(target?:PointAssistTarget,fromChat=false,entry:VoiceEntry='assist',assistantRoom?:string){
+  if(panel&&passive()&&entry==='assist'){
+   if(microphone.active)throw Error('voice_busy');
+   if(mainVisible||options.controller?.occupied)throw Error('assist_busy');
+   // A passive avatar never pins the next chat or point selection to 小K.
+   close();
+  }
   if(panel){
    if(target&&(!panel.target||!sameTarget(panel.target,target)))throw Error('assist_busy');
    if(panel.phone&&entry==='assist')throw Error('voice_busy');
@@ -266,18 +322,22 @@ export function installPointAssistPanel(options:Dependencies){
   if(microphone.active)throw Error('voice_busy');
   if(mainVisible||options.controller?.occupied)throw Error('assist_busy');
   const area=currentDisplay().workArea;
-  const width=Math.min(384,area.width-24);
+  const compact=entry==='dock';
+  const width=compact?avatarSize:Math.min(384,area.width-24);
   const window=new BrowserWindow({
+   ...(assistantRoom||!target?{transparent:true,hasShadow:false,backgroundColor:'#00000000'}:{}),
    ...(process.platform==='darwin'?{type:'panel'}:{}),frame:false,show:false,focusable:false,acceptFirstMouse:true,alwaysOnTop:true,skipTaskbar:true,resizable:false,
    maximizable:false,minimizable:false,fullscreenable:false,title:assistantRoom?'KTeam · 小K语音浮窗':'KTeam · 语音协作',
-   width,height:64,x:area.x+Math.round((area.width-width)/2),y:area.y+12,
+   width,height:avatarSize,
+   x:area.x+(compact?Math.max(0,area.width-width-16):Math.round((area.width-width)/2)),
+   y:area.y+(compact?Math.round((area.height-avatarSize)/3):12),
    webPreferences:{preload:join(app.getAppPath(),'build','point-assist-preload.cjs'),
     sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false},
   });
   let reveal!:()=>void;
   const shown=new Promise<void>(resolve=>{reveal=resolve;});
   const voice=newVoice(window);
-  panel={window,shown,target,fromChat,entry,seen:new Set(),assistantRoom,voice,session:new ScreenAssist(options.call)};
+  panel={window,shown,target,fromChat,entry,compact,seen:new Set(),assistantRoom,voice,session:new ScreenAssist(options.call)};
   const release=()=>{reveal();voice.close();if(panel?.window===window)close();};
   const contents=window.webContents;
   window.setContentProtection(true);
@@ -286,7 +346,22 @@ export function installPointAssistPanel(options:Dependencies){
   contents.on('will-navigate',event=>event.preventDefault());
   contents.on('will-frame-navigate',event=>event.preventDefault());
   contents.on('context-menu',(_event,params)=>{
-   if(!params.selectionText||params.isEditable||panel?.window!==window)return;
+   const active=panel;
+   if(active?.window!==window||window.isDestroyed()||!window.isVisible())return;
+   if(active.compact){
+    active.grab=undefined;
+    const allowed=()=>panel===active&&active.compact&&active.target?.roomId===active.assistantRoom&&
+     !window.isDestroyed()&&window.isVisible()&&passive();
+    const ready=()=>allowed()&&!microphone.active&&!mainVisible&&!options.controller?.occupied;
+    Menu.buildFromTemplate([
+     {label:'通话',enabled:ready(),click:()=>{if(ready())contents.send('kteam:voice-entry','call');}},
+     ...(!options.callOnly&&process.platform==='darwin'?[{label:'语音协作',enabled:ready(),click:()=>{if(ready())contents.send('kteam:voice-toggle');}}]:[]),
+     {type:'separator'},
+     {label:'退出浮窗',click:()=>{if(allowed())close();}},
+    ]).popup({window});
+    return;
+   }
+   if(!params.selectionText||params.isEditable)return;
    Menu.buildFromTemplate([{label:'复制',click:()=>{
     if(panel?.window===window&&window.isVisible())contents.copy();
    }}]).popup({window});
@@ -328,7 +403,7 @@ export function installPointAssistPanel(options:Dependencies){
     if(!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
     const choice=voiceAssistChoices(rooms.filter((room:{roomId:string})=>room.roomId===roomId),bots)[0];
     if(!choice)return {ok:false,code:'assist_unsupported'};
-    open(choice,true,'assist',rooms.some((r:{roomId:string;kind:string})=>r.roomId===roomId&&r.kind==='assistant')?roomId:undefined);
+    open(choice,true,'assist',assistantTarget(rooms,bots)?.roomId===roomId?roomId:undefined);
    }
    return {ok:true};
   }catch(error){return {ok:false,code:error instanceof Error?error.message:'assist_unavailable'};}
