@@ -19,7 +19,7 @@ const reasons:Record<string,string>={
  shared_artifact_source_changed:'原交付物或成员授权已变化。',shared_artifact_stale:'资格或回执已变，请刷新核对。',
  shared_artifact_route_changed:'设备状态已变化，请重新选择。',shared_artifact_already_assigned:'这份产物已有检查在进行，请先刷新。',
  shared_artifact_project_lease_invalid:'没有匹配的项目领取资格。',shared_artifact_incompatible:'两端版本不兼容，请升级后重试。',
- shared_artifact_workspace_changed:'接收副本校验失败，无法继续。',shared_listener_unavailable:'请先在「跨机器共享群」启用协调端监听。',
+ shared_artifact_workspace_changed:'接收副本校验失败，无法继续。',shared_listener_unavailable:'共享协调端未启用监听。',
  shared_coordinator_unreachable:'协调端暂不可达。重连后先核对资格和回执。',shared_device_unauthorized:'本机配对已失效，请重新配对。',
 };
 const reason=(code:string)=>reasons[code]??code;
@@ -119,7 +119,7 @@ export function ArtifactDispatch({roomId,toolCallId,expectedSha256}:{roomId:stri
    </select>
   </label>}
   <button type="button" disabled={busy} className="text-button" onClick={()=>void read()}>刷新设备与回执</button>
-  {options&&!options.routes.length&&<p>请先在「设置 → 跨机器共享群」配对电脑，再由对方登记检查能力。</p>}
+  {options&&!options.routes.length&&<p>暂无已配对并登记检查能力的电脑。</p>}
   {options?.routes.map(route=><div className="shared-device" key={route.deviceId}>
    <code title={route.deviceId}>{route.deviceId.slice(0,8)}</code>
    {route.reason?<span>{reason(route.reason)}</span>:<button type="button" className="secondary"

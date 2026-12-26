@@ -22,3 +22,19 @@ test('agent-authored or unproven mention metadata never selects a user reply tar
  assert.deepEqual(groupMentionTargets({...message,sender:{kind:'agent'}}),[]);
  assert.deepEqual(groupMentionTargets({...message,sourceRef:{kind:'bot_private_message',envelope:message.sourceRef.envelope}}),[]);
 });
+
+test('assistant @ uses only shared Agent identities and keeps same-name addresses distinct',async()=>{
+ const {aimpChoices,aimpQuery}=await import('../desktop/renderer/src/aimp-mentions.js');
+ const a='studio@alpha.aimp.space',b='studio@beta.aimp.space',address='self@home.aimp.space';
+ const network={status:'connected' as const,revision:'1',address,handle:'home',directory:{
+  contacts:[{handle:'alpha',agents:[a,a]},{handle:'beta',agents:[b]},{handle:'empty',agents:[]}],pending:[{handle:'waiting',canConfirm:true}]}};
+ assert.deepEqual(aimpChoices(network,'STUDIO').map(x=>x.address),[a,b]);
+ assert.deepEqual(aimpChoices(network,'beta').map(x=>x.address),[b]);
+ assert.deepEqual(aimpChoices(network,'waiting'),[]);
+ assert.deepEqual(aimpChoices({...network,directory:undefined},''),[]);
+ assert.deepEqual(aimpChoices({status:'disconnected',revision:'2'},''),[]);
+ assert.deepEqual(aimpQuery('＠studio@b',9),{start:0,end:9,query:'studio@b'});
+ assert.equal(aimpQuery(a,a.length),undefined);
+ assert.equal(aimpQuery('@studio ',8),undefined);
+ assert.deepEqual(aimpQuery('发给 @st 内容',6),{start:3,end:6,query:'st'});
+});
