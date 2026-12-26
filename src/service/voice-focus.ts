@@ -1,6 +1,6 @@
 import {controlStepLimit,dangerousVoiceControl,type VoiceControl} from '../protocol/voice-control.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
-import {narrationOnly,spokenButtonName,visualOperationRequested} from './spoken-navigation.js';
+import {narrationOnly,spokenButtonName,spokenNavigation,visualOperationRequested} from './spoken-navigation.js';
 
 const canonical=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu,' ');
 const refusal=/停止|拒绝|取消|禁止|不要|别|不|暂停|勿|等等|或|以及|然后|接着|再|并|改为|而是|先|[,。、;:!?“”"']|\b(?:and|or|then|stop|deny|cancel|no|never|pause|skip|undo|not)\b/iu;
@@ -44,6 +44,51 @@ export function visualSelection(speech:string,controls:VoiceControl[]):VoiceFocu
 }
 
 export function resolveSelection(speech:string,controls:VoiceControl[]){
+ if(/[,，]/u.test(speech)){
+  const focus=pausedPurposeFocus(speech,controls);
+  return focus?{focus}:undefined;
+ }
+ return singleSelection(speech,controls);
+}
+
+// A comma may interrupt a single description. It must never join names,
+// commands or role suffixes. Keep the original transcript for the model
+// and use the joined form only to bound an existing visual choice set.
+// undefined leaves other requests alone. A recognized but unsafe request
+// returns false so it cannot fall through to an unrestricted visual plan.
+export function pausedPurposeFocus(speech:string,controls:VoiceControl[]){
+ if(!/[,，]/u.test(speech)||!visualOperationRequested(speech))return;
+ const text=canonical(speech).replace(/[。.!]+$/u,'');
+ const joined=text.replace(/\s*,\s*/gu,'');
+ const whole=selectionPhrase.exec(joined);
+ if(!whole?.[2]||whole[2]==='按钮'||!purpose.test(whole[1]!))return;
+ const phrase=selectionPhrase.exec(text);
+ if(phrase?.[2]!==whole[2]||!phrase[1]?.includes(','))return false;
+ const parts=phrase[1].split(',').map(v=>v.trim());
+ const raw=parts.join('');
+ const description=purpose.exec(raw)?.[1];
+ if(!description||speech.length>160||/[\p{C}\p{Zl}\p{Zp}]/u.test(speech)||!hasVoiceChoices(controls)||
+    parts.length>4||parts.slice(1,-1).some(v=>!v)||!/^\p{Script=Han}{2,24}$/u.test(description)||
+    needsVisualContext(raw)||/的|按钮|按键|选项|标签|菜单|控件|那个|这个|某个|任意|随便|还是|改|换成|说错|算了|等一下|等会|同时|随后|依次|接下来|和|与|切到|切回|点按|单击|滚动|填写|写入/u.test(description))return false;
+ const prefix=raw.slice(0,-description.length-1),first=parts.findIndex(Boolean);
+ if(!parts[first]?.startsWith(prefix))return false;
+ if(!spokenNavigation(joined,controls)?.missing)return false;
+ for(const [i,part] of parts.entries()){
+  if(!part)continue;
+  if((i>0&&visualOperationRequested(part))||narrationOnly(part))return false;
+  const noun=(i===first?part.slice(prefix.length):part).replace(/的$/u,'');
+  // Test names and their existing phonetic aliases only as vetoes. A
+  // fragment cannot supply an ID or resolve a tie.
+  if(noun&&(!spokenNavigation('选择'+noun,controls)?.missing||controls.some(c=>{
+   const label=canonical(c.label);
+   return label.includes(noun)||label.length>=2&&noun.includes(label);
+  })))return false;
+ }
+ const result=singleSelection(joined,controls);
+ return result?.focus&&result.focus.ids.length>=2?result.focus:false;
+}
+
+function singleSelection(speech:string,controls:VoiceControl[]){
  if(!visualOperationRequested(speech)||narrationOnly(speech)||controls.length>=100)return;
  const text=canonical(speech).replace(/[。.!]+$/u,'');
  if(dangerousVoiceControl.test(text)||refusal.test(text)||new Set(controls.map(c=>c.id)).size!==controls.length)return;
@@ -153,7 +198,7 @@ export function spokenChoiceSequence(speech:string,controls:VoiceControl[]){
  const fixed:(number|undefined)[]=[];
  for(const question of clauses){
   if(!/(?:选项卡|标签页|标签|选项)$/u.test(question)||needsVisualContext(question))return;
-  const focus=resolveSelection(question,controls)?.focus;
+  const focus=singleSelection(question,controls)?.focus;
   if(!focus||!('ids' in focus)||focus.ids.length!==choices.length||!choices.every((c,i)=>c.id===focus.ids[i]))return;
   fixed.push(literalVoiceChoice({question,controls:choices},controls));
  }

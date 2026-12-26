@@ -1,5 +1,5 @@
 import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
-import {cornerName,hypotheticalRead,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
+import {cornerName,hypotheticalRead,pausedPurposeFocus,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
 import {choiceSequence} from './voice-plan-stream.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -358,6 +358,14 @@ export class VoiceControlSession{
       if(item.flow){
        item.navigation=undefined;
        item.focus={ids:item.flow.ids};
+       return item;
+      }
+     }
+     if(!item.entry&&!item.navigation?.targets.length){
+      const paused=pausedPurposeFocus(item.question,input.controls);
+      if(paused!==undefined){
+       if(paused){item.navigation=undefined;item.focus=paused;}
+       else item.navigation??={targets:[],notice:'无法确定要切换的选项。请单独说出一个选项名称。'};
        return item;
       }
      }
