@@ -337,13 +337,32 @@ enum AssistApplication {
     private struct Entry {
         let url:URL
         let identifier:String
-        let names:Names
+        var names:Names
         let modified:Modification?
+    }
+
+    // Read independent bundle metadata in bounded parallel lanes. Keep
+    // the root/path order used to rank copies and build the binding.
+    // Dispatch still performs a fresh read of every candidate.
+    static func orderedMetadata<T>(_ urls:[URL],read:(URL)->T?) -> [T] {
+        let lanes = min(urls.count,4,ProcessInfo.processInfo.activeProcessorCount)
+        guard lanes > 1 else { return urls.compactMap(read) }
+        let lock = NSLock()
+        var results = [T?](repeating:nil,count:urls.count)
+        DispatchQueue.concurrentPerform(iterations:lanes) { lane in
+            for index in stride(from:lane,to:urls.count,by:lanes) {
+                let item = autoreleasepool { read(urls[index]) }
+                lock.lock()
+                results[index] = item
+                lock.unlock()
+            }
+        }
+        return results.compactMap { $0 }
     }
 
     private static func inventory(_ version:Version) -> [Entry] {
         let fm = FileManager.default
-        var inventory:[Entry] = []
+        var urls:[URL] = []
         for root in roots {
             let folder = URL(fileURLWithPath:root,isDirectory:true)
             guard folder.resolvingSymlinksInPath().path == root else { continue }
@@ -354,36 +373,43 @@ enum AssistApplication {
             } else {
                 entries = (try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? []
             }
-            for url in entries.filter({ $0.pathExtension == "app" }).sorted(by:{ $0.path < $1.path }) {
-                guard url.resolvingSymlinksInPath().path == url.path,
-                      let bundle = Bundle(url:url), let identifier = bundle.bundleIdentifier,
-                      root == services || bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL" else { continue }
-                let fields = ["CFBundleDisplayName","CFBundleName","CFBundleSpokenName"]
-                var aliases:[String] = []
-                for field in fields {
-                    if let value = bundle.infoDictionary?[field] as? String { aliases.append(value) }
-                    if let value = bundle.object(forInfoDictionaryKey:field) as? String { aliases.append(value) }
-                }
-                // A command-line helper can default to English even on a
-                // localized desktop. Resolve the bundle's own localized names.
-                if #available(macOS 15.4, *) {
-                    // A single preferences list returns just the first language.
-                    // Look up Mandarin separately even on an English desktop.
-                    let languages = Locale.preferredLanguages.map { Locale.Language(identifier:$0) }
-                    for preference in [languages,[Locale.Language(identifier:"zh-Hans")]] {
-                        for field in fields {
-                            let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:preference)
-                            if label != field { aliases.append(label) }
-                        }
+            urls += entries.filter { $0.pathExtension == "app" }.sorted { $0.path < $1.path }
+        }
+        let fields = ["CFBundleDisplayName","CFBundleName","CFBundleSpokenName"]
+        let preferred = Locale.preferredLanguages
+        var entries = orderedMetadata(urls) { url -> Entry? in
+            guard url.resolvingSymlinksInPath().path == url.path,
+                  let bundle = Bundle(url:url), let identifier = bundle.bundleIdentifier,
+                  url.deletingLastPathComponent().path == services ||
+                  bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL" else { return nil }
+            var aliases:[String] = []
+            for field in fields {
+                if let value = bundle.infoDictionary?[field] as? String { aliases.append(value) }
+                if let value = bundle.object(forInfoDictionaryKey:field) as? String { aliases.append(value) }
+            }
+            // A command-line helper can default to English even on a
+            // localized desktop. Resolve the bundle's own localized names.
+            if #available(macOS 15.4, *) {
+                // A single preferences list returns just the first language.
+                // Look up Mandarin separately even on an English desktop.
+                let languages = preferred.map { Locale.Language(identifier:$0) }
+                for preference in [languages,[Locale.Language(identifier:"zh-Hans")]] {
+                    for field in fields {
+                        let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:preference)
+                        if label != field { aliases.append(label) }
                     }
                 }
-                let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:Array(Set(aliases)).sorted(),
-                                  running:version.displayNames(url,identifier))
-                inventory.append(Entry(url:url,identifier:identifier,names:names,
-                                       modified:Modification(url.appendingPathComponent("Contents/Info.plist").path)))
             }
+            let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:Array(Set(aliases)).sorted())
+            return Entry(url:url,identifier:identifier,names:names,
+                         modified:Modification(url.appendingPathComponent("Contents/Info.plist").path))
         }
-        return inventory
+        // AppKit queries and all process and signing checks stay serial.
+        for i in entries.indices {
+            let names = version.displayNames(entries[i].url,entries[i].identifier)
+            entries[i].names.running = names
+        }
+        return entries
     }
 
     // Voice recognition accepts short declared names only, never file
@@ -706,6 +732,10 @@ enum AssistApplication {
             return true
         },verified:{
             // AppKit refreshes NSRunningApplication between run-loop turns.
+            // An in-place activation often needs just the next turn. Use a
+            // short initial cadence, then return to ordinary polling for
+            // slower Space transitions. Never infer success from elapsed time.
+            var interval:TimeInterval = plan.activateOnly ? 0.008 : 0.03
             while watch.interruption == nil {
                 if !waiting {
                     guard let process = target, process.bundleURL == app.url, !process.isTerminated,
@@ -719,7 +749,8 @@ enum AssistApplication {
                             NSWorkspace.shared.frontmostApplication?.processIdentifier == current
                     }
                 }
-                RunLoop.current.run(until:Date(timeIntervalSinceNow:0.03))
+                RunLoop.current.run(until:Date(timeIntervalSinceNow:interval))
+                interval = min(interval * 2,0.03)
             }
             return false
         })

@@ -39,6 +39,29 @@ precondition(!Action.named("studio",aliases:["Example Studio"]))
 precondition(!Action.named("studio",aliases:["Studio Beta"]))
 precondition(!Action.named("studio",aliases:["Studios"]))
 
+// Out-of-order completion must preserve every copy, including duplicate
+// labels. A later inventory must see additions, removals and replacements.
+do {
+    let paths = ["Alpha","Missing","Other","Beta","Copy","Gamma"].map {
+        URL(fileURLWithPath:"/Example/\($0).app")
+    }
+    let titles = ["Alpha":"One","Other":"Another","Beta":"Two","Copy":"One","Gamma":"Three"]
+    func inventory(_ urls:[URL],_ names:[String:String]) -> [String] {
+        Action.orderedMetadata(urls) { url in
+            if url == urls.first { Thread.sleep(forTimeInterval:0.005) }
+            return names[url.deletingPathExtension().lastPathComponent]
+        }
+    }
+    precondition(inventory([],titles).isEmpty)
+    precondition(inventory([paths[0]],titles) == ["One"])
+    precondition(inventory(paths,titles) == ["One","Another","Two","One","Three"])
+    var updated = titles
+    updated["Alpha"] = "Replacement"
+    updated["Other"] = nil
+    updated["Missing"] = "Added"
+    precondition(inventory(paths,updated) == ["Replacement","Added","Two","One","Three"])
+}
+
 func match(_ name:String,in entries:[Action.Names],inspect:Bool) throws -> Action.NameMatch {
     try Action.NameIndex(entries).match(name,inspect:inspect)
 }
