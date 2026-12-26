@@ -361,7 +361,46 @@ export async function recipientSearchEvidence(ref:Pick<WindowRef,'pid'|'window'>
  const clean=tree.nodes as Item[];
  if((site.state==='empty'||site.state==='placeholder')&&conversationView(clean,name).target.status!=='missing')return fail('assist_changed');
  const results=site.state==='matched'?recipientResults(clean,name,{ref,snapshot}):undefined;
- return {origin:site.origin,key:site.key,snapshot,token:site.token,box:site.box,role:site.role,state:site.state,results};
+ const embedded=site.role==='AXTextField'&&nodes[Number(site.root)]?.role==='AXWebArea';
+ return {origin:site.origin,key:site.key,snapshot,token:site.token,box:site.box,role:site.role,state:site.state,embedded,results};
+}
+
+// A web search launcher can accept AX focus without opening the
+// interactive editor. Its hit area comes only from an independently
+// verified, exposed top-level search field and its own window frame.
+// No point or visual data is accepted from the renderer or the model.
+export function searchLauncher(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pid'|'window'>,raw:Item,
+ site:Awaited<ReturnType<typeof recipientSearchEvidence>>){
+ const nodes=raw.elements;
+ if(!Array.isArray(nodes)||raw.pid!==ref.pid||raw.window_id!==ref.window||
+    site.snapshot!==receiptSnapshot(raw)||!site.token.startsWith(site.snapshot+':')||
+    site.state!=='empty'&&site.state!=='placeholder')return;
+ const index=Number(site.token.slice(site.snapshot.length+1));
+ const field=nodes[index],parent=nodes[field?.parent_index];
+ if(!field||field.element_token!==site.token||field.role!=='AXTextField'||field.subrole!=='AXSearchField'||
+    parent?.role!=='AXWebArea'||nodes[parent.parent_index]?.role!=='AXWindow')return;
+ const w=Number(raw.screenshot_width),h=Number(raw.screenshot_height);
+ if(raw.screenshot_frame_valid!==true||raw.screenshot_mime_type!=='image/png'||!sameFrame(raw.window_bounds,ref)||
+    !Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<1||h<1||w>4096||h>4096||
+    !Number.isFinite(ref.width+ref.height)||ref.width<100||ref.height<64||
+    Math.abs(w*ref.height/ref.width-h)>1)return;
+ const b=site.box,rect=field.frame;
+ if(!rect||rect.x!==b.x||rect.y!==b.y||rect.w!==b.w||rect.h!==b.h||b.w<2*b.h||
+    b.x<ref.x||b.y<ref.y||b.x+b.w>ref.x+ref.width||b.y+b.h>ref.y+ref.height)return;
+ const x=Math.round((b.x-ref.x+b.w/2)*w/ref.width),y=Math.round((b.y-ref.y+b.h/2)*h/ref.height);
+ if(x>0&&x<w&&y>0&&y<h&&b.h*h/ref.height>=8)return {x,y};
+}
+
+// During a web pane transition the old launcher can outlive its
+// composer. This incomplete frame is never a target or a receipt.
+export function searchTransition(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pid'|'window'|'frontTitle'>,raw:Item,box:AssistBox){
+ if(raw.pid!==ref.pid||raw.window_id!==ref.window||raw.window_title!==ref.frontTitle||raw.truncated!==false||
+    raw.degraded||!sameFrame(raw.window_bounds,ref)||!receiptSnapshot(raw)||!Array.isArray(raw.elements)||
+    !raw.elements.every(record)||raw.elements.some(n=>n.is_password||/AX(?:TextArea|SecureTextField|Sheet|Dialog|Popover)/u.test(String(n.role))))return false;
+ const fields=raw.elements.filter(n=>n.subrole==='AXSearchField'||n.role==='AXSearchField');
+ const field=fields[0],b=field?.frame;
+ return fields.length===1&&field?.role==='AXTextField'&&field.enabled===true&&(!field.value||field.value===field.placeholder)&&
+  record(b)&&b.x===box.x&&b.y===box.y&&b.w===box.w&&b.h===box.h;
 }
 
 // A detached results pane can have a new field at another location.
@@ -2104,14 +2143,30 @@ export function createAssistCapture(){
     };
     const search=async()=>{
      if(!searchVerified)return fail('assist_control_blocked');
-     let fastClick=false;
+     let fastClick=false,web=false;
+     let launcher:{x:number;y:number;token:string;box:AssistBox}|undefined;
+     let opening:AssistBox|undefined;
      const invoke=(step:Item,phase?:'focus'|'enter')=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
       arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
      const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
       read:async(dispatch,allowPanel)=>{
        const call=await guardTools(client,live);
-       const raw=(await call('get_window_state',{pid:ref.pid,window_id:ref.window,tree_format:'elements',
-        max_elements:2000,include_screenshot:false,timeout_ms:treeBudget})).data;
+       // Capture locally only on the second, pre-dispatch read of a
+       // verified web launcher. Do not retain the image or send it to a model.
+       const locate=web&&dispatch&&!allowPanel;
+       const sample=async()=>(await call('get_window_state',{pid:ref.pid,window_id:ref.window,tree_format:'elements',
+        max_elements:2000,include_screenshot:locate,timeout_ms:treeBudget,...(locate?{screenshot_format:'png',
+         max_dimension:Math.min(2048,Math.ceil(Math.max(ref.width,ref.height)))}:{})})).data;
+       let raw=await sample();
+       if(opening&&allowPanel&&!dispatch){
+        const until=performance.now()+500;
+        while(searchTransition(ref,raw,opening)&&performance.now()<until){
+         await checkpoint(call,false);
+         await delay(45,undefined,{signal:live});
+         raw=await sample();
+        }
+        opening=undefined;
+       }
        const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
        const site=panel??await recipientSearchEvidence(ref,raw,name);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
@@ -2121,10 +2176,24 @@ export function createAssistCapture(){
        const proof=await verifySearchField(ref,site,name,live,reader);
        await watch.check();
        check(live);
+       if(!allowPanel&&!dispatch&&'embedded' in site)web=site.embedded&&!proof.focused&&proof.state==='empty';
+       if(locate){
+        if(!('embedded' in site)||!site.embedded||proof.focused||proof.state!=='empty')return fail('assist_changed');
+        const hit=searchLauncher(ref,raw,site);
+        if(!hit)return fail('assist_changed');
+        launcher={...hit,box:site.box,token:site.token};
+       }
        return {...site,...proof};
       },
-      focus:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background',
-       ...(fastClick?{post_action_wait:'none'}:{})}},'focus');},
+      focus:async token=>{
+       if(web&&launcher?.token!==token)return fail('assist_changed');
+       const point=launcher;
+       launcher=undefined;
+       opening=point?.box;
+       const target=point?{x:point.x,y:point.y}:{element_token:token};
+       await invoke({tool:'click',args:{...target,delivery_mode:'background',
+        ...(fastClick?{post_action_wait:'none'}:{})}},'focus');
+      },
       enter:async token=>{await invoke({tool:'type_text',args:{element_token:token,text:name,delivery_mode:'foreground'}},'enter');},
       choose:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}});},
       receipt:async(row,duplicate)=>{

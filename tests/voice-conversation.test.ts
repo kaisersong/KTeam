@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence} from '../desktop/assist-capture.js';
+import {conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -772,6 +772,37 @@ function recipientFixture(){
  };
  return {...f,ref,name,search,props,item,scan};
 }
+
+test('嵌入式搜索入口只使用同一已核验窗口快照，缩放、原点、遮挡及旧令牌独立检查',async()=>{
+ const f=recipientFixture();
+ const packet={...f.scan(),window_bounds:{...f.ref},screenshot_frame_valid:true,screenshot_mime_type:'image/png',
+  screenshot_width:f.ref.width*2,screenshot_height:f.ref.height*2};
+ const first=await recipientSearchEvidence(f.ref,packet,f.name);
+ assert.deepEqual(searchLauncher(f.ref,packet,first),{x:1504,y:52});
+ assert.deepEqual(searchLauncher(f.ref,{...packet,screenshot_width:752,screenshot_height:450},first),{x:376,y:13});
+ for(const change of [{pid:90},{window_id:41},{snapshot_id:'other'},{window_bounds:{...f.ref,x:-1}},
+  {screenshot_frame_valid:false},{screenshot_width:0},{screenshot_height:700},{screenshot_mime_type:'image/jpeg'},
+  {screenshot_file_path:'/unexpected'},{since:'latest'}])
+  assert.equal(searchLauncher(f.ref,{...packet,...change},first),undefined);
+ assert.equal(searchLauncher(f.ref,packet,{...first,state:'occupied'}),undefined);
+ f.scan();
+ assert.equal(searchLauncher(f.ref,packet,first),undefined);
+});
+
+test('搜索面板切换过程中只认识旧空白入口残帧，其他窗口、已有内容和安全控件不能作为残帧',async()=>{
+ const f=recipientFixture();
+ const before={...f.scan(),window_bounds:{...f.ref}};
+ const {box}=await recipientSearchEvidence(f.ref,before,f.name);
+ assert.equal(searchTransition(f.ref,before,box),false);
+ const source={...f.search,element_index:0};
+ const mid={...before,elements:[source],element_count:1,total_element_count:1,returned_element_count:1};
+ assert.equal(searchTransition(f.ref,mid,box),true);
+ for(const change of [{window_id:50},{window_title:'其他会话'},{truncated:true},
+  {elements:[{...source,role:'AXSecureTextField'}]},{elements:[{...source,is_password:true}]},
+  {elements:[{...source,value:'已有值'}]},{elements:[{...source,frame:{...box,x:box.x+1}}]}]){
+  assert.equal(searchTransition(f.ref,{...mid,...change},box),false);
+ }
+});
 
 test('搜索限于已核实的会话顶栏，拒绝旧搜索、非空原会话、正文控件、覆盖物、已出现的目标及敏感上下文',async()=>{
  const f=recipientFixture();
