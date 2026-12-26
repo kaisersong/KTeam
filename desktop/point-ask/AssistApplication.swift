@@ -386,6 +386,37 @@ enum AssistApplication {
         return inventory
     }
 
+    // Voice recognition accepts short declared names only, never file
+    // names, aliases from a window, UI text, bundle IDs or paths.
+    static func speechWords(trustedParent:Bool) -> [String] {
+        guard trustedParent else { return [] }
+        let parent = getppid(), version = Version(), front = NSWorkspace.shared.frontmostApplication?.bundleURL
+        func rank(_ entry:Entry) -> Int {
+            if entry.url == front { return 0 }
+            if version.running[entry.url.path] != nil { return 1 }
+            return entry.names.declared.contains(where:{ $0.unicodeScalars.contains { $0.properties.isIdeographic } }) ? 2 : 3
+        }
+        let candidates = inventory(version).sorted { rank($0) < rank($1) }
+        var words:[String] = [], seen = Set<String>()
+        for entry in candidates {
+            guard parent > 1, parent == getppid() else { return [] }
+            if words.count >= 20 { break }
+            guard allowed(entry.identifier,entry.names.aliases),
+                  let bundle = Bundle(url:entry.url),
+                  bundle.object(forInfoDictionaryKey:"LSUIElement") == nil || (bundle.object(forInfoDictionaryKey:"LSUIElement") as? NSNumber)?.boolValue == false,
+                  bundle.object(forInfoDictionaryKey:"LSBackgroundOnly") == nil || (bundle.object(forInfoDictionaryKey:"LSBackgroundOnly") as? NSNumber)?.boolValue == false else { continue }
+            let names = entry.names.declared.filter { name in
+                (2...24).contains(name.count) && key(name) != nil &&
+                name.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || $0 == " " }
+            }
+            guard let label = names.first(where:{ $0.unicodeScalars.contains { $0.properties.isIdeographic } }) ?? names.first,
+                  seen.insert(label.lowercased()).inserted,
+                  (try? signed(entry.url,identifier:entry.identifier)) != nil else { continue }
+            words.append(label)
+        }
+        return words
+    }
+
     private struct Catalog {
         let version:Version
         let entries:[Entry]

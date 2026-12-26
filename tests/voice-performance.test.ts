@@ -133,6 +133,23 @@ test('首帧只记录本段各阶段的首次到达，缺失的回执和下一�
  assert.deepEqual([b.videoClipMs,b.videoFirstSampleMs,b.videoFirstTicketMs,b.videoFirstBaseMs],[42,undefined,undefined,undefined]);
 });
 
+test('流式计划仅在末包结算一次，提前停止不得把未知用量记作零消耗',async t=>{
+ const {metrics,read}=fixture(t);
+ const {VoiceTiming}=await import('../desktop/voice-timing.js');
+ const timing=new VoiceTiming(()=>500,metrics);
+ const begin={calls:1,inputTokens:0,outputTokens:0,modelMs:30,corrected:false,usageReported:true,streamPending:true};
+ for(const sequence of [1,2]){
+  timing.start();timing.end(0);
+  const turn=timing.turn(sequence);
+  turn.usage(begin);
+  if(sequence===2)turn.usage({...begin,calls:0,inputTokens:41,outputTokens:9,modelMs:2,streamPending:false});
+  turn.finish(false,sequence===1);
+ }
+ timing.close();
+ assert.deepEqual(read().map(row=>[row.calls,row.inputTokens,row.outputTokens,row.usageReported]),
+  [[1,0,0,0],[1,41,9,1]]);
+});
+
 test('首次派发与生效之间的并行耗时单独累计，下一步和下一段不能覆盖',async t=>{
  const {metrics,read}=fixture(t);
  const {VoiceTiming}=await import('../desktop/voice-timing.js');

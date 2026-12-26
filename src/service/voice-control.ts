@@ -1,5 +1,6 @@
 import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {cornerName,hypotheticalRead,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
+import {choiceSequence} from './voice-plan-stream.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {KTeamError} from '../errors.js';
@@ -160,10 +161,10 @@ export function parseControlPlan(raw:string,controls:VoiceControl[],readOnly:boo
  return badPlan();
 }
 
-type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown};
+type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown;streamChoices?:true};
 type PendingName={name:string;sequence:number;expires:number};
 type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;messageHint?:string;corrected?:boolean;
- spelling?:{prior?:PendingName};
+ spelling?:{prior?:PendingName};flow?:ReturnType<typeof choiceSequence>;
  compose?:{id:number};focus?:VoiceFocus;awaitingFrame?:string;budget:{id:string;calls:number}};
 export function safeComposedLine(value:string){
  return value.length<=80&&/^[\p{L}\p{N}][\p{L}\p{N} ，、。！？,.!?]*$/u.test(value)&&
@@ -216,9 +217,9 @@ export class VoiceControlSession{
    if(tentative){
     if(this.capture||sequence-1!==(this.latest?.sequence??this.answered)||
        packet.action==='transcribe'&&packet.id===this.latest?.clip)throw stale();
-   }else{this.latest=undefined;this.answered=undefined;}
+   }else{this.latest?.flow?.close();this.latest=undefined;this.answered=undefined;}
    this.capture={sequence,id:packet.action==='transcribe'?packet.id:undefined,tentative};
-  }else if(cancel){this.latest=undefined;this.capture=undefined;this.pendingName=undefined;}
+  }else if(cancel){this.latest?.flow?.close();this.latest=undefined;this.capture=undefined;this.pendingName=undefined;}
   else if(packet.action==='cancel'&&this.capture?.id===packet.id)this.capture=undefined;
   const capture=this.capture;
   return {revoke:start&&!tentative||cancel,tentative:!!capture?.tentative,abandon:(inactive=false)=>{
@@ -256,6 +257,7 @@ export class VoiceControlSession{
    }
    const prior=pending&&pending.sequence+1===capture.sequence&&pending.expires>this.now()?pending:undefined;
    this.answered=undefined;
+   previous?.flow?.close();
    this.latest={id,clip:packet.id,sequence:capture.sequence,question,next:1,results:[],budget:{id:'assist:'+randomUUID(),calls:0},
     ...(spelling?{spelling:{prior}}:{})};
    return id;
@@ -269,7 +271,7 @@ export class VoiceControlSession{
   if(this.pendingName?.sequence===sequence)this.pendingName=undefined;
   if(this.capture?.sequence===sequence||this.capture?.tentative&&this.capture.sequence===sequence+1)this.capture=undefined;
   if(this.answered===sequence)this.answered=undefined;
-  if(this.latest?.sequence===sequence)this.latest=undefined;
+  if(this.latest?.sequence===sequence){this.latest.flow?.close();this.latest=undefined;}
  }
  // A missing image is a request to try a named target, never permission
  // to run an image-less model. Only an unclaimed first step can ask for pixels.
@@ -322,6 +324,7 @@ export class VoiceControlSession{
  claimNavigation(input:Step,sequence:number){
   const item=this.check(input,sequence);
   if(item.awaitingFrame)throw stale();
+  if(item.flow&&input.step>1)return this.reserve(input,item);
   if(!item.spelling&&!item.navigation&&!item.messageHint&&!item.entry&&!item.compose){
    if(input.step!==1)throw stale();
    item.awaitingFrame=scene(input);
@@ -332,6 +335,7 @@ export class VoiceControlSession{
  claim(input:Step,sequence:number){
   const item=this.check(input,sequence);
   const bound=item.awaitingFrame!==undefined;
+  if(item.flow&&(!bound||input.step!==1))throw stale();
   if(bound&&item.awaitingFrame!==scene(input))throw stale();
   item.awaitingFrame=undefined;
   return this.reserve(input,item,bound);
@@ -349,6 +353,14 @@ export class VoiceControlSession{
     if(!item.messageHint){
      item.entry=spokenFieldFocus(item.question,input.controls);
      if(!item.entry)item.navigation=spokenNavigation(item.question,input.controls);
+     if(input.streamChoices&&!item.entry&&!item.navigation?.targets.length){
+      item.flow=choiceSequence(item.question,input.controls,this.root);
+      if(item.flow){
+       item.navigation=undefined;
+       item.focus={ids:item.flow.ids};
+       return item;
+      }
+     }
      if(!item.navigation&&!item.entry)item.entry=spokenEntry(item.question,input.controls);
      if(!item.entry&&!item.navigation){
       const compose=spokenComposition(item.question,input.controls);
@@ -366,6 +378,8 @@ export class VoiceControlSession{
      }else if(!item.navigation&&!item.entry&&!visualOperationRequested(item.question))item.focus=readFocus(item.question);
     }
    }
+  }else if(item.flow){
+   if(!item.flow.previous||input.results.at(-1)!==item.flow.previous)throw stale();
   }else if(item.entry){
    if(typeof item.entry==='string'||input.step!==2)throw stale();
    const {field,plan}=item.entry;
@@ -426,6 +440,7 @@ export class VoiceControlSession{
   };
   const complete=(raw?:string,limit?:RepairLimit)=>{
    current();
+   if(item.flow)throw stale();
    let plan:ControlPlan;
    if(compose){
     // The model supplies a short line, never a target, tool or action.
@@ -460,7 +475,20 @@ export class VoiceControlSession{
    }
    return plan;
   };
-  return {budget:item.budget,local:!!local,compose:compose?question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
+  const flow=item.flow;
+  const stream=flow&&{flow,next:async()=>{
+   begin();
+   const result=await flow.next(input.step,input.controls);
+   current();
+   if(result.plan.action==='answer'){
+    flow.close();
+    this.latest=undefined;this.answered=item.sequence;
+   }else{
+    item.next=input.step+1;item.results=[...input.results];
+   }
+   return result;
+  }};
+  return {budget:item.budget,stream,local:!!local,compose:compose?question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
    get prompt(){
     // A read-only answer needs visible context, never a dispatch handle.
     // Keep duplicate labels in order. Editable values stay out of both forms.
@@ -478,6 +506,7 @@ export class VoiceControlSession{
    finish:(raw?:string)=>{begin();return complete(raw);},
    generate:async(request:(hint?:string)=>Promise<string>)=>{
     begin();
+    if(flow)throw stale();
     if(local)return complete();
     try{return complete(await request());}
     catch(error){

@@ -1,3 +1,4 @@
+import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
 import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameControlRegion} from './voice-region.js';
@@ -12,7 +13,8 @@ import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {connectDriver as connectTools,driver,guardTools,treeBudget} from './assist-connection.js';
 import {AssistDriver} from './assist-driver.js';
-import {conversationComposer,conversationView,recipientSidebar,type ConversationChoice} from './voice-conversation.js';
+import {searchForRecipient} from './voice-recipient-search.js';
+import {conversationComposer,conversationView,recipientSidebar,recipientSearch,recipientResults,recipientLocated,type ConversationChoice} from './voice-conversation.js';
 import {guidanceBox} from './voice-controls.js';
 import {controlPlan} from '../src/protocol/voice-control.js';
 import {join} from 'node:path';
@@ -334,6 +336,26 @@ export async function recipientSidebarEvidence(ref:Pick<WindowRef,'pid'|'window'
   return fail('assist_capture_sensitive');
  return {origin:side.origin,key:side.key,title:tree.title,bounds:tree.bounds,snapshot,target:view.target,
   candidate:undefined,opened:false,offer:undefined,bound:undefined};
+}
+
+// Local search is possible only in an independently identified chat
+// window. Keep the same clipped-edge exception as sidebar navigation,
+// without projecting any search field, row, title or visible history.
+export async function recipientSearchEvidence(ref:Pick<WindowRef,'pid'|'window'>&Partial<WindowRef>,raw:Item,name:string){
+ const nodes=raw.elements;
+ if(!Array.isArray(nodes)||nodes.length>2000||!nodes.every(record))return fail('assist_capture');
+ const snapshot=receiptSnapshot(raw);
+ if(!snapshot||!controlPlan.safeParse({action:'setText',id:1,text:name}).success||
+    sensitiveText(name))return fail('assist_control_blocked');
+ const site=recipientSearch(nodes,name,snapshot);
+ if(!site)return fail('assist_capture_sensitive');
+ const tree=await readAssistTree(ref,async()=>({...raw,elements:nodes.map((n,i)=>
+  site.indices.has(i)?{...n,label:undefined,value:undefined}:n)}));
+ if(tree.entrySnapshot!==snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref as WindowRef))return fail('assist_changed');
+ const clean=tree.nodes as Item[];
+ if(site.state==='empty'&&conversationView(clean,name).target.status!=='missing')return fail('assist_changed');
+ const results=site.state==='matched'?recipientResults(clean,name,{ref,snapshot}):undefined;
+ return {origin:site.origin,key:site.key,snapshot,token:site.token,box:site.box,role:site.role,state:site.state,results};
 }
 
 async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal){
@@ -1904,9 +1926,10 @@ export function createAssistCapture(){
   return {pid,window,stamp};
  }
  return {
-  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice){
+  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,prior?:DraftFollowup,send=false):Promise<{name:string;send?:AssistBox;stamp?:DraftFollowup['stamp'];delivered?:true}|undefined>{
    const ref=controlled(id);
    if(ref.frontTitle===undefined||!controlPlan.safeParse({action:'setText',id:1,text}).success||sensitiveText(text))return fail('assist_control_blocked');
+   if(send&&(!prior||prior.text!==text)||prior&&prior.name!==name)return fail('assist_control_blocked');
    const surface={identity:voiceWindowIdentity(ref.app,ref.frontTitle)};
    const result=await controlDriver.run(ref,signalFor(signal),async live=>{
     await verifyBoundSource(id,ref,live,report);
@@ -1921,13 +1944,15 @@ export function createAssistCapture(){
       if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
       // A different, independently identified conversation can only
       // decline this write. Navigation must collect its own snapshots.
-      await recipientSidebarEvidence(ref,raw,name);
+      if(prior)throw error;
+      await recipientSidebarEvidence(ref,raw,name).catch(()=>recipientSearchEvidence(ref,raw!,name));
       return undefined;
      });
      if(!tree)return;
      const snapshot=tree.entrySnapshot;
      if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
-     const site=conversationComposer(tree.nodes as Item[],name,phase==='receipt'?text:undefined,{ref,snapshot,choice});
+     const expected=phase==='receipt'?(send?undefined:text):prior?.text;
+     const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,choice});
      if(!site)return;
      if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live))return fail('assist_changed');
      const {x,y,w,h}=site.editor;
@@ -1940,27 +1965,47 @@ export function createAssistCapture(){
      if(command!==binary.command||version!==binary.version||ref!==controlled(id))return fail('assist_changed');
      await watch.check();
      check(live);
-     return {site,snapshot,key:JSON.stringify([site.name,site.title,site.editor]),digest:proof.entryDigest};
+     const evidence=phase==='receipt'||prior?draftEvidence(tree.nodes as Item[],site,snapshot,
+      phase==='receipt'?text:prior!.text,choice,send&&phase==='receipt'):undefined;
+     return {site,evidence,snapshot,key:JSON.stringify([site.name,site.title,site.editor]),digest:proof.entryDigest};
     };
     const first=await read('initial');
-    if(!first)return {frame:undefined,draft:undefined};
-    if(first.digest!==entryDigest(''))return fail('assist_entry_not_empty');
+    if(!first){
+     if(prior)return fail('assist_changed');
+     return {frame:undefined,draft:undefined};
+    }
+    const validate=(row:typeof first)=>{
+     if(prior&&(!row.evidence?.button||!sameDraft(prior.stamp,row.evidence.stamp)))return fail('assist_changed');
+     if(row.digest!==entryDigest(prior?.text??''))return fail('assist_entry_not_empty');
+    };
+    validate(first);
     const current=await read('dispatch');
     if(!current||current.key!==first.key||first.snapshot===current.snapshot)return fail('assist_changed');
-    if(current.digest!==entryDigest(''))return fail('assist_entry_not_empty');
-    const args={element_token:current.site.token,value:text};
+    validate(current);
+    const step=send?{tool:'click',args:{element_token:current.evidence!.button!,delivery_mode:'background'}}:
+     {tool:'set_value',args:{element_token:current.site.token,value:text}};
     await dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
-     arguments:{pid:ref.pid,window_id:ref.window,steps:[{tool:'set_value',args}]}},{signal:live,timeout:5000}));
-    // No retry, no send token. Read back the same native editor and
-    // resolve the optional pointer from the post-write snapshot only.
+     arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
+    // Never replay a click. An empty editor alone cannot prove delivery.
+    if(send){
+     const end=performance.now()+3500;
+     do{
+      const after=await read('receipt');
+      if(after&&after.key===current.key&&after.snapshot!==current.snapshot&&after.snapshot!==first.snapshot&&
+         after.digest===entryDigest('')&&after.evidence&&sentEvidence(prior!.stamp,after.evidence.stamp))
+       return {frame:undefined,draft:{name:after.site.name,delivered:true as const,send:undefined,stamp:undefined}};
+      await delay(80,undefined,{signal:live});
+     }while(performance.now()<end);
+     return fail('assist_effect_unknown');
+    }
     const after=await read('receipt');
     if(!after||after.key!==current.key||after.snapshot===current.snapshot||after.snapshot===first.snapshot||
        after.digest!==entryDigest(text))return fail('assist_effect_unknown');
-    return {frame:undefined,draft:{name:after.site.name,send:after.site.send&&guidanceBox(after.site.send,ref)}};
+    return {frame:undefined,draft:{name:after.site.name,delivered:undefined,stamp:after.evidence?.stamp,send:after.site.send&&guidanceBox(after.site.send,ref)}};
    });
    return result.draft;
   },
-  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false){
+  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false,searchVerified?:()=>void){
    const ref=controlled(id);
    if(ref.frontTitle===undefined)return fail('assist_changed');
    // Look up the visible row locally. Never pass the sidebar, message
@@ -1969,37 +2014,84 @@ export function createAssistCapture(){
     await verifyBoundSource(id,ref,live,report);
     return driver(live);
    },async ({client,command,version},live)=>{
-    const read=async(phase:'lookup'|'dispatch'|'receipt')=>{
-     const call=await guardTools(client,live);
-     let raw:Item|undefined;
-     const tree=await conversationEvidence(ref,async args=>raw=(await call('get_window_state',args)).data,name,choice,preview)
-      .catch(error=>{
-       if(!raw||choice||preview||phase==='receipt'||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
-       return recipientSidebarEvidence(ref,raw,name);
-      });
-     if('origin' in tree)await checkSidebarOrigin(ref,tree.origin,live);
-     const confirmed=tree.candidate?await verifyConversationTitle(ref,name,tree.candidate,live):tree.opened;
-     if(phase==='dispatch'){
-      // The AX read can outlive a grant. Revalidate both the host and
-      // the driver's permissions and recording state before dispatch.
+    const checkpoint=async(call:Awaited<ReturnType<typeof guardTools>>,dispatch:boolean)=>{
+     if(dispatch){
       await revalidate();
       if((await call('get_recording_state',{})).data.enabled!==false)return fail();
      }
      const [,binary]=await Promise.all([verifyBoundSource(id,ref,live,report),driver(live)]);
-     if(command!==binary.command||version!==binary.version||ref!==controlled(id)||tree.title!==ref.frontTitle||
-        !tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
+     if(command!==binary.command||version!==binary.version||ref!==controlled(id))return fail('assist_changed');
      await watch.check();
      check(live);
-     return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound,snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed};
+    };
+    const search=async()=>{
+     if(!searchVerified)return fail('assist_control_blocked');
+     const invoke=(step:Item)=>dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
+      arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
+     const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
+      read:async dispatch=>{
+       const call=await guardTools(client,live);
+       const raw=(await call('get_window_state',{pid:ref.pid,window_id:ref.window,tree_format:'elements',
+        max_elements:2000,include_screenshot:false,timeout_ms:treeBudget})).data;
+       const site=await recipientSearchEvidence(ref,raw,name);
+       await checkSidebarOrigin(ref,site.origin,live);
+       const {x,y,w,h}=site.box;
+       const proof=await editorProof(ref,{identity:voiceWindowIdentity(ref.app,ref.frontTitle!)},live,'fieldEntry',
+        [site.role,...[x,y,w,h].map(String)]);
+       await checkpoint(call,dispatch);
+       const expected=site.state==='empty'?'':name;
+       return proof.entryDigest===entryDigest(expected)?site:{...site,state:'occupied'};
+      },
+      enter:async token=>{await invoke({tool:'set_value',args:{element_token:token,value:name}});},
+      choose:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}});},
+      receipt:async(row,duplicate)=>{
+       const call=await guardTools(client,live);
+       const tree=await readAssistTree(ref,async args=>(await call('get_window_state',args)).data);
+       const snapshot=tree.entrySnapshot;
+       if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
+       const hit=recipientLocated(tree.nodes as Item[],name,{ref,snapshot},row,duplicate);
+       const confirmed=hit&&await verifyConversationTitle(ref,name,hit.title,live);
+       await checkpoint(call,false);
+       return {snapshot,choice:confirmed?hit.choice:undefined};
+      }});
+     return {frame:undefined,status};
+    };
+    if(choice?.key.startsWith('search:'))return search();
+    const read=async(phase:'lookup'|'dispatch'|'receipt')=>{
+     const call=await guardTools(client,live);
+     let raw:Item|undefined;
+     const tree=await conversationEvidence(ref,async args=>raw=(await call('get_window_state',args)).data,name,choice,preview)
+      .catch(async error=>{
+       if(!raw||choice||phase==='receipt'||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
+       if(!preview){
+        try{return await recipientSidebarEvidence(ref,raw,name);}
+        catch(e){if(!searchVerified||phase!=='lookup')throw e;}
+       }
+       if(!searchVerified||phase!=='lookup')throw error;
+       const site=await recipientSearchEvidence(ref,raw,name);
+       if(site.state!=='empty')throw error;
+       return {target:{status:'missing' as const},snapshot:site.snapshot,candidate:undefined,opened:false,
+        offer:undefined,bound:undefined,title:ref.frontTitle,bounds:raw.window_bounds};
+      });
+     if('origin' in tree)await checkSidebarOrigin(ref,tree.origin,live);
+     const confirmed=tree.candidate?await verifyConversationTitle(ref,name,tree.candidate,live):tree.opened;
+     if(tree.title!==ref.frontTitle||!tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
+     const searchSite=searchVerified&&!choice&&phase!=='receipt'&&raw&&Array.isArray(raw.elements)&&
+      tree.target&&recipientSearch(raw.elements,name,tree.snapshot);
+     await checkpoint(call,phase==='dispatch');
+     return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound,
+      snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed,searchSite};
     };
     const first=await read('lookup');
+    if(first.searchSite&&first.searchSite.state!=='empty')return {frame:undefined,status:'searchOccupied' as const};
+    if(first.searchSite&&first.target?.status==='missing')return search();
     if(first.offer)return {frame:undefined,status:first.offer};
     const target=first.target;
     if(preview&&first.bound)return {frame:undefined,status:{status:'bound' as const,choice:first.bound}};
     if(preview)return {frame:undefined,status:target?.status??('unavailable' as const)};
     if(target&&target.status!=='unique')return {frame:undefined,status:target.status};
     const current=await read('dispatch');
-    if(first.snapshot===current.snapshot||first.originKey!==current.originKey)return fail('assist_changed');
+    if(first.snapshot===current.snapshot||first.originKey!==current.originKey||current.searchSite&&current.searchSite.state!=='empty')return fail('assist_changed');
     if(first.confirmed&&current.confirmed)return {frame:undefined,status:'already' as const};
     const fresh=current.target;
     if(!target||!fresh)return fail('assist_capture_sensitive');

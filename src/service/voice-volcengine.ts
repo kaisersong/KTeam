@@ -1,3 +1,4 @@
+import {vocabularyHints,type VoiceVocabulary} from '../protocol/voice-vocabulary.js';
 import WebSocket from 'ws';
 import type {IncomingMessage,ClientRequest} from 'node:http';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -5,14 +6,14 @@ import {randomUUID} from 'node:crypto';
 import {KTeamError} from '../errors.js';
 
 /** Send a completed recording to the native SAUC endpoint, returning only its final full transcript. */
-export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Record<string,string>,signal?:AbortSignal):Promise<string>{
+export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Record<string,string>,signal?:AbortSignal,vocabulary?:VoiceVocabulary):Promise<string>{
  // Renderer normalizes browser containers to mono 16kHz PCM16 WAV before this call.
  if(audio.length<44||audio.toString('ascii',0,4)!=='RIFF'||audio.toString('ascii',8,12)!=='WAVE')throw new KTeamError('voice_audio_unsupported');
  let rate=0,channels=0,bits=0,pcm:Buffer|undefined;
  for(let offset=12;offset+8<=audio.length;){const size=audio.readUInt32LE(offset+4),start=offset+8;if(start+size>audio.length)throw new KTeamError('voice_audio_invalid');const tag=audio.toString('ascii',offset,offset+4);if(tag==='fmt '&&size>=16){if(audio.readUInt16LE(start)!==1)throw new KTeamError('voice_audio_unsupported');channels=audio.readUInt16LE(start+2);rate=audio.readUInt32LE(start+4);bits=audio.readUInt16LE(start+14);}if(tag==='data')pcm=audio.subarray(start,start+size);offset=start+size+(size%2);}
  if(!pcm?.length||channels!==1||rate!==16000||bits!==16||pcm.length%2||pcm.length>16000*2*60)throw new KTeamError('voice_audio_unsupported');
  signal?.throwIfAborted();
- const stream=openVolcengine(settings,headers);
+ const stream=openVolcengine(settings,headers,vocabulary);
  signal?.addEventListener('abort',stream.close,{once:true});
  for(let offset=0;offset<pcm.length;offset+=6400){
   const end=Math.min(offset+6400,pcm.length);
@@ -21,7 +22,9 @@ export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Rec
  return stream.result.finally(()=>signal?.removeEventListener('abort',stream.close));
 }
 
-export function openVolcengine(settings:{baseUrl:string;model:string},headers:Record<string,string>){
+export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary){
+ const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
+ const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
  let partial='',failure:KTeamError|undefined,ended=false;
  let opened=false,disconnected=false,blankPreview:string|undefined;
  const pending:Buffer[]=[];
@@ -40,7 +43,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string},headers:Re
   socket.on('open',()=>{
    if(settled)return;
    opened=true;
-   socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full'}})),true));
+   socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full',corpus}})),true));
    for(const packet of pending)socket.send(packet);
    pending.length=0;
   });

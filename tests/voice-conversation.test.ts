@@ -1,7 +1,10 @@
+import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar} from '../desktop/voice-conversation.js';
-import {conversationEvidence,readAssistTree,recipientSidebarEvidence} from '../desktop/assist-capture.js';
+import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
+import {conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence} from '../desktop/assist-capture.js';
+
+import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
 type Node=Record<string,unknown>;
 const contact='乐闻';
@@ -742,4 +745,178 @@ test('同一历史边缘的链接不遮挡重叠残行，但链接本身和下�
  link.parent_index=history.element_index;
  link.frame={x:404,y:149,w:110,h:2};
  assert.equal(recipientSidebar(nodes,contact),undefined);
+});
+
+function recipientFixture(){
+ const f=draftFixture(),name='晴川';
+ const {main,nodes,list,right,add}=f;
+ const ref={pid:10,window:20,bundle:'org.example',stamp:'first',frontTitle:'会话',x:0,y:0,width:1504,height:900};
+ main.frame={x:0,y:0,w:ref.width,h:ref.height};
+ const props={subrole:'AXSearchField',placeholder:'搜索',enabled:true,actions:['AXPress','AXScrollToVisible','AXShowMenu']};
+ const search=add(main,'AXTextField',574,8,356,36,{...props,element_token:'snapshot:'+nodes.length});
+ add(right,'AXTextField',486,333,292,35,{...props,element_token:'snapshot:'+nodes.length});
+ const item=(group:string,y:number,id:string)=>{
+  const heading=add(list,'AXStaticText',83,y,80,17,{label:group,value:group});
+  const row=add(list,'AXRow',80,y+21,280,46,{label:name,element_token:'snapshot:'+nodes.length,actions:['AXPress'],
+    identifier:id,enabled:true});
+  const title=add(row,'AXStaticText',100,y+25,49,22,{value:name,label:name});
+  return {row,title,heading};
+ };
+ let n=0;
+ const scan=()=>{
+  const snapshot='new'+(++n);
+  for(const item of nodes)if(item.element_token)item.element_token=snapshot+':'+item.element_index;
+  return {pid:ref.pid,window_id:ref.window,window_title:ref.frontTitle,truncated:false,tree_format:'elements',
+   snapshot_id:snapshot,elements_complete:true,elements:nodes,total_element_count:nodes.length,
+   element_count:nodes.length,returned_element_count:nodes.length};
+ };
+ return {...f,ref,name,search,props,item,scan};
+}
+
+test('搜索限于已核实的会话顶栏，拒绝旧搜索、非空原会话、正文控件、覆盖物、已出现的目标及敏感上下文',async()=>{
+ const f=recipientFixture();
+ const first=await recipientSearchEvidence(f.ref,f.scan(),f.name);
+ assert.equal(first.state,'empty');
+ assert.equal(first.token,f.search.element_token);
+ f.search.value='已有搜索';
+ const occupied=await recipientSearchEvidence(f.ref,f.scan(),f.name);
+ assert.equal(occupied.state,'occupied');
+ assert.doesNotMatch(JSON.stringify(occupied),/已有搜索/u);
+ f.search.value='';
+ await assert.rejects(recipientSearchEvidence(f.ref,f.scan(),contact),/assist_capture_sensitive|assist_changed/);
+ f.editor.value='未发送的正文';
+ assert.equal(recipientSearch(f.nodes,f.name,f.scan().snapshot_id),undefined);
+ for(const change of [
+  (x:typeof f)=>{x.search.subrole=undefined;},(x:typeof f)=>{x.search.placeholder='网址搜索';},
+  (x:typeof f)=>{x.search.enabled=false;},(x:typeof f)=>{x.search.read_only=true;},
+  (x:typeof f)=>{x.search.parent_index=x.history.element_index;},(x:typeof f)=>{x.search.url='https://example.org';},
+  (x:typeof f)=>{x.add(x.main,'AXButton',584,17,35,18);},(x:typeof f)=>{x.add(x.main,'AXTextField',20,8,280,36,x.props);},
+  (x:typeof f)=>{x.add(x.history,'AXStaticText',481,402,134,27,{label:'验证码',value:'验证码'});},
+ ]){
+  const fresh=recipientFixture();
+  change(fresh);
+  await assert.rejects(recipientSearchEvidence(fresh.ref,fresh.scan(),fresh.name));
+ }
+});
+
+test('搜索重新读取姓名和有序分组，选择后要求选中行、原生标题和稳定身份，写入前后复核一致',async()=>{
+ const f=recipientFixture();
+ const {nodes,name,search,item,ref,scan}=f;
+ const late=item('外部好友',331,'outside'),early=item('同事',217,'inside');
+ search.value=name;
+ const first=await recipientSearchEvidence(ref,scan(),name);
+ assert.equal(first.state,'matched');
+ assert.deepEqual(first.results?.items.map(i=>i.group),['同事','外部好友']);
+ assert.equal(first.results?.items[0]?.token,early.row.element_token);
+ assert.doesNotMatch(JSON.stringify(first.results),/晴川|outside|inside/u);
+ assert.equal(first.results?.key,(await recipientSearchEvidence(ref,scan(),name)).results?.key);
+ early.row.identifier='new';
+ assert.notEqual(first.results?.key,(await recipientSearchEvidence(ref,scan(),name)).results?.key);
+ late.row.hidden=true;
+ assert.equal(recipientResults(nodes,name,{ref,snapshot:scan().snapshot_id}),undefined);
+ late.row.hidden=false;late.heading.label=late.heading.value='企业公告';
+ assert.equal(recipientResults(nodes,name,{ref,snapshot:scan().snapshot_id}),undefined);
+ const final=recipientFixture(),binding={ref,snapshot:'snapshot'};
+ final.header.label=final.header.value=final.second.title.value=final.second.title.label=name;
+ final.second.row.label=name+' 10:21 '+final.second.summary.label;
+ final.second.row.identifier='inside';
+ const hit=first.results!.items[0]!;
+ assert.equal(recipientLocated(final.nodes,name,binding,hit,true),undefined);
+ final.second.row.selected=true;
+ const located=recipientLocated(final.nodes,name,binding,hit,true)!;
+ assert.deepEqual(located.title,final.header.frame);
+ const choice=located.choice;
+ assert.equal(conversationComposer(final.nodes,name,undefined,{...binding,choice})?.token,final.editor.element_token);
+ final.second.row.identifier='outside';
+ assert.equal(recipientLocated(final.nodes,name,binding,hit,true),undefined);
+ assert.equal(conversationComposer(final.nodes,name,undefined,{...binding,choice}),undefined);
+});
+
+test('先搜索再口述消歧，全程只写一次查询、点击一次结果，已有查询和过期选择不覆盖不重放',async()=>{
+ const f=recipientFixture(),{ref,scan,name}=f;
+ const events:string[]=[];
+ const run=(choice?:{key:string;number:number})=>searchForRecipient({
+  choice,preview:false,signal:new AbortController().signal,
+  read:async()=>recipientSearchEvidence(ref,scan(),name),
+  enter:async token=>{
+   assert.equal(token,f.search.element_token);
+   events.push('query');
+   f.search.value=name;
+   f.item('同事',217,'inside');f.item('外部好友',331,'outside');
+  },searchVerified(){events.push('verified');},
+  choose:async token=>{
+   assert.equal(token,f.nodes.find(n=>n.identifier==='inside')?.element_token);
+   events.push('click');
+  },
+  receipt:async()=>({snapshot:scan().snapshot_id,choice:{key:'located:test',number:1}}),
+ });
+ const result=await run();
+ if(typeof result==='string'||result.status!=='choose')return assert.fail('expected numbered rows');
+ assert.deepEqual(result.options.map(o=>[o.number,o.group]),[[1,'同事'],[2,'外部好友']]);
+ assert.deepEqual(events,['query','verified']);
+ assert.equal(await run(),'searchOccupied');
+ const chosen={key:result.key,number:1};
+ await assert.rejects(run({...chosen,key:'search:old'}),/assist_changed/);
+ assert.deepEqual(await run(chosen),{status:'located',choice:{key:'located:test',number:1}});
+ assert.deepEqual(events,['query','verified','click']);
+});
+
+test('收件人不在列表时仅忽略经核对且完全裁切的旧历史行，不接受可见正文或点击链接',async()=>{
+ const f=recipientFixture();
+ const line=f.add(f.history,'AXStaticText',409,149,128,1,{label:'付款验证码',value:'付款验证码'});
+ const read=()=>recipientSearchEvidence(f.ref,f.scan(),f.name);
+ assert.equal((await read()).state,'empty');
+ assert.doesNotMatch(JSON.stringify(await read()),/验证码/);
+ line.actions=['AXPress'];
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ line.actions=['AXShowMenu'];
+ line.frame={x:409,y:149,w:128,h:18};
+ await assert.rejects(read(),/assist_capture_sensitive/);
+});
+
+test('查询下发和结果点击分别核实，回执丢失、列表重排、接管和同快照均不可重放',async()=>{
+ for(const mode of ['repeat','changed','takeover','notApplied','reordered','lost'] as const){
+  const events:string[]=[];
+  let serial=0;
+  const local=mode==='reordered'||mode==='lost';
+  const result=searchForRecipient({
+   signal:new AbortController().signal,preview:false,choice:local?{number:1,key:'search:current'}:undefined,
+   async read(before){
+    if(mode==='takeover'&&before)throw Error('assist_taken_over');
+    const snapshot=String(mode==='repeat'?1:++serial);
+    return {snapshot,key:mode==='changed'&&before?'new':'same',token:snapshot+':1',state:local?'matched':'empty',
+     results:{key:mode==='reordered'&&before?'new':'search:current',items:[{
+      token:snapshot+':5',box:{x:0.2,y:0.2,w:0.2,h:0.2},group:'同事'}]}};
+   },
+   async enter(){events.push('enter');},searchVerified(){events.push('verified');},
+   async choose(){events.push('click');},async receipt(){throw Error('assist_effect_unknown');}
+  });
+  await assert.rejects(result,{message:mode==='takeover'?'assist_taken_over':
+   mode==='notApplied'||mode==='lost'?'assist_effect_unknown':'assist_changed'});
+  assert.deepEqual(events,mode==='notApplied'?['enter']:mode==='lost'?['click']:[],mode);
+ }
+});
+
+test('发送前按钮、历史或编辑区变化撤销发送；只认清空并新增一条原文的结果',()=>{
+ const f=draftFixture();
+ const text='周会改到明天。';
+ const stamp=(after=false)=>{
+  const site=conversationComposer(f.nodes,contact,after?undefined:text);
+  return site&&draftEvidence(f.nodes,site,'snapshot',text,undefined,after)?.stamp;
+ };
+ f.editor.value=text;
+ const initial=stamp()!;
+ assert.ok(initial);
+ assert.ok(sameDraft(initial,stamp()!));
+ f.send.enabled=false;
+ assert.equal(stamp(),undefined);
+ f.send.enabled=true;
+ f.editor.value='';
+ assert.equal(sentEvidence(initial,stamp(true)!),false);
+ f.add(f.history,'AXStaticText',430,284,180,22,{label:text,value:text});
+ assert.ok(sentEvidence(initial,stamp(true)!));
+ f.add(f.history,'AXStaticText',430,344,180,22,{label:text,value:text});
+ assert.equal(sentEvidence(initial,stamp(true)!),false);
+ f.editor.value=text;
+ assert.equal(sameDraft(initial,stamp()!),false);
 });

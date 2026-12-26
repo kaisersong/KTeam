@@ -1,3 +1,5 @@
+import {VoiceFollowup,pickNoun,pickOffer,ordinal,resumeRequest} from './voice-followup.js';
+import {correctDraft,correctionRequested,explicitSend} from './voice-delivery.js';
 import {VoiceDialogue,describeOffer,type Dialogue} from './voice-dialogue.js';
 import type {ConversationOffer} from './voice-conversation.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
@@ -14,9 +16,10 @@ import {spokenApplication} from '../src/service/spoken-application.js';
 import {isApplicationSpelling,repairApplication} from '../src/service/spoken-application-repair.js';
 import {spokenConversation} from '../src/service/spoken-conversation.js';
 import {messageRoute,type spokenMessage} from '../src/service/spoken-message.js';
+import {voiceHints} from './voice-lexicon.js';
 import {applicationSession,type voiceApplication} from './voice-application.js';
-import {bottomEditor} from './voice-controls.js';
-import {pureNavigationStop} from '../src/service/spoken-navigation.js';
+import {bottomEditor,numberedClick} from './voice-controls.js';
+import {pureNavigationStop,navigationStep} from '../src/service/spoken-navigation.js';
 import {controlPlan,controlStepLimit,verifiedControlResult,type PartialControlResult} from '../src/protocol/voice-control.js';
 import type {AssistText} from '../src/protocol/screen-assist.js';
 import {createAssistCapture,VoiceSelectionChanged,type VideoSink} from './assist-capture.js';
@@ -62,6 +65,7 @@ const answer=(suggestion:string):AssistText=>({suggestion,tradeoff:'',draft:''})
 // A single use owner for the window picker, local tokens and pending decision.
 // The renderer never receives a driver token, a process ID or an executable plan.
 export class VoiceComputer{
+ private readonly followup=new VoiceFollowup();
  private readonly dialogue=new VoiceDialogue();
  private choices?:Awaited<ReturnType<Capture['controlList']>>;
  private selected?:Selection;
@@ -76,7 +80,7 @@ export class VoiceComputer{
   this.guideWindow=undefined;
  }
  acceptGuide(sequence:number){
-  this.dialogue.accept(sequence);
+  this.dialogue.accept(sequence);this.followup.accept(sequence);
   const hint=this.answerHint;
   this.answerHint=undefined;
   const id=this.selected?.windowId??this.guideWindow;
@@ -283,8 +287,33 @@ export class VoiceComputer{
  }
  private lifetime=new AbortController();
  constructor(private capture:Capture=createAssistCapture(),private applications:Pick<typeof voiceApplication,'check'|'perform'>&
-  Partial<Pick<typeof voiceApplication,'source'>>&{prepare?:()=>void;close?:()=>void}=applicationSession()){}
+  Partial<Pick<typeof voiceApplication,'source'|'words'>>&{prepare?:()=>void;close?:()=>void}=applicationSession()){}
  prepareApplications(){this.applications.prepare?.();}
+ private words?:{at:number;apps:string[];loaded:Promise<void>};
+ prepareVocabulary(){
+  const signal=this.lifetime.signal;
+  if(signal.aborted||!this.applications.words||this.words&&performance.now()-this.words.at<30000)return;
+  const apps:string[]=[];
+  const loaded=this.applications.words(signal).then(names=>{if(!signal.aborted)apps.push(...names);}).catch(()=>{});
+  this.words={at:performance.now(),apps,loaded};
+ }
+ async vocabulary(windowKey:string){
+  const {selected,front,warm}=this;
+  if(!front||front.signal.aborted||this.turn||selected?.windowKey!==windowKey||selected.switchOnly)return;
+  this.prepareVocabulary();
+  const words=this.words;
+  // Share the onset read. No new capture or wait for a late hint when
+  // the speech channel is ready. A new window invalidates both sources.
+  let surface:VoiceSurface|undefined,timer:NodeJS.Timeout|undefined;
+  const read=warm?.read.then(row=>{if(row)surface=row.surface;}).catch(()=>{});
+  try{
+   await Promise.race([Promise.all([words?.loaded,read]),new Promise<void>(resolve=>{timer=setTimeout(resolve,45);})]);
+  }finally{clearTimeout(timer);}
+  if(this.selected!==selected||this.front!==front||front.signal.aborted||this.turn||this.lifetime.signal.aborted)return;
+  const current=warm&&this.warm===warm&&warm.selected===selected&&!warm.invalid&&!warm.controller.signal.aborted&&
+   surface?.identity===selected.identity&&performance.now()-this.lastWarm<2000;
+  return voiceHints(words?.apps??[],current?surface:undefined);
+ }
  get applicationOnly(){return !!this.selected?.switchOnly;}
  setVideoSink(sink?:VideoSink,unavailable?:()=>void){
   if(this.lifetime.signal.aborted)return;
@@ -314,6 +343,7 @@ export class VoiceComputer{
     return {switchOnly:source};
    });
    if(this.front!==owner||owner.signal.aborted||this.lifetime.signal.aborted)throw failure('assist_cancelled');
+   this.followup.bind('switchOnly' in row?undefined:row.windowKey);
    this.dialogue.bind('switchOnly' in row?undefined:row.windowKey);
    if('switchOnly' in row){
     const identity=randomUUID(),app='仅可切换应用';
@@ -324,7 +354,7 @@ export class VoiceComputer{
    this.capture.startControl(row.id);
    return {label:row.label,identity:row.windowKey};
   }catch(error){
-   if(this.front===owner){this.dialogue.invalidate();this.releaseFront();}
+   if(this.front===owner){this.cancelReply();this.releaseFront();}
    throw error;
   }
  }
@@ -353,8 +383,8 @@ export class VoiceComputer{
   this.lastWarm=-Infinity;
   this.prefetch();
  }
- cancelReply(){this.dialogue.invalidate();}
- get awaitingReply(){return this.dialogue.waiting;}
+ cancelReply(){this.dialogue.invalidate();this.followup.reset();}
+ get awaitingReply(){return this.dialogue.waiting||this.followup.waiting;}
  get progress(){return this.turn?.held?undefined:this.turn?.progress;}
  hold(sequence:number){
   this.clearGuide();
@@ -376,7 +406,7 @@ export class VoiceComputer{
   return release;
  }
  interrupt(){
-  this.dialogue.clear();
+  this.dialogue.clear();this.followup.pause();
   this.clearGuide();
   this.lastWarm=-Infinity;
   this.discardWarm();
@@ -386,7 +416,7 @@ export class VoiceComputer{
   this.releaseFront();
  }
  close(){
-  this.setVideoSink();this.interrupt();this.lifetime.abort();this.applications.close?.();this.capture.close();
+  this.setVideoSink();this.interrupt();this.followup.reset();this.lifetime.abort();this.words=undefined;this.applications.close?.();this.capture.close();
   this.choices=undefined;this.selected=undefined;
  }
  async preview(requested?:string){
@@ -504,16 +534,44 @@ export class VoiceComputer{
    const route=input.question?messageRoute(input.question):undefined;
    const reply=this.dialogue.take(input.question??'',selected.windowKey,sequence);
    const local=this.front&&input.localNavigation;
-   if(reply&&local){
+   const speech=input.question??'';
+   const prior=this.followup.take(selected.windowKey,sequence);
+   const send=explicitSend(speech);
+   const edit=prior?.kind==='draft'&&correctionRequested(speech);
+   const followDraft=(send||edit)&&prior?.kind==='draft'?prior.draft:undefined;
+   const revised=edit&&followDraft?correctDraft(followDraft.text,speech):undefined;
+   const resume=resumeRequest(speech);
+   const progress=resume&&local?this.followup.resume(selected.windowKey):undefined;
+   if(!progress)this.followup.reset();
+   const pick=prior?.kind==='pick'?prior:undefined;
+   const number=pick?ordinal(speech):undefined;
+   const selectedNumber=number!==undefined&&!!pick;
+   const localContinuation=selectedNumber||!!progress;
+   let certify:(()=>void)|undefined;
+   const claim=async()=>{
     this.discardWarm();
     while(turn.held)await turn.held;
     guard();
     if(!input.claimReply||await input.claimReply()!==input.question)throw failure('assist_invalid');
     guard();
-    if('hint' in reply)return answer(reply.hint);
+   };
+   if(local&&(reply||send||edit||resume||selectedNumber)){
+    await claim();
+    if(send&&!followDraft)return answer('没有可核对的待发内容，未发送。');
+    if(edit&&!revised)return answer('没听清要改哪一处，保留了原文，未发送。');
+    if(resume&&!progress)return answer('没有可安全接续的步骤，请重新说出目标。');
+    if(reply&&'hint' in reply)return answer(reply.hint);
    }
+   const searchVerified=()=>{
+    guard();
+    if(!unverified||turn.held||turn.generation)throw failure('assist_effect_unknown');
+    unverified=false;
+    input.metric?.('verified');
+   };
+   const searchHint=(outcome:unknown)=>outcome==='searchOccupied'?'搜索框里已有其他内容，已保留。请先清空搜索框。':
+    outcome==='searchUnverified'?'无法核对搜索结果，请先手动打开会话。':undefined;
    const goal=reply&&'goal' in reply?reply.goal:undefined;
-   const message=goal&&!goal.readOnly?{name:goal.name,text:goal.text,app:undefined}:route?.draft;
+   const message=followDraft?{name:followDraft.name,text:send?followDraft.text:revised,app:undefined}:goal&&!goal.readOnly?{name:goal.name,text:goal.text,app:undefined}:route?.draft;
    const offer=(task:Dialogue,options:ConversationOffer)=>{
     if(!selected.windowKey||unverified)throw failure('assist_changed');
     this.dialogue.stage({...task,offer:options},selected.windowKey,sequence);
@@ -524,7 +582,7 @@ export class VoiceComputer{
     this.discardWarm();
     while(turn.held)await turn.held;
     guard();
-    if(!goal){
+    if(!goal&&!followDraft){
      if(!input.claimMessage)throw failure('assist_control_blocked');
      const claimed=await input.claimMessage();
      guard();
@@ -591,8 +649,10 @@ export class VoiceComputer{
       if(!name||!selected.windowKey)return answer('请完整说出收件人和正文。');
       if(!goal?.choice&&input.claimReply&&this.capture.openConversation){
        const result=await this.capture.openConversation(windowId,name,signal,watch,revalidate,
-        ()=>{throw failure('assist_control_blocked');},report,undefined,true);
+        beforeDispatch,report,undefined,true,searchVerified);
        settled();
+       if(unverified)throw failure('assist_effect_unknown');
+       if(searchHint(result))return answer(searchHint(result)!);
        if(typeof result==='object'){
         if(result.status==='choose')return offer({name},result);
         this.dialogue.stage({name,choice:result.choice},selected.windowKey,sequence);
@@ -604,15 +664,21 @@ export class VoiceComputer{
       this.dialogue.stage({name,choice:goal?.choice},selected.windowKey,sequence,reply&&'until' in reply?reply.until:undefined);
       return answer('要给「'+name+'」发什么？直接说正文即可。');
      }
-     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,goal?.choice);
-     let draft=goal?.choice?undefined:await write();
+     let choice=followDraft?.choice??goal?.choice;
+     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,choice,followDraft,send);
+     let draft=!followDraft&&choice?undefined:await write();
      settled();
      // Only a proven absence before any write permits navigation.
-     if(!draft&&name&&!unverified&&this.capture.openConversation){
-      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,goal?.choice);
+     if(!followDraft&&!draft&&name&&!unverified&&this.capture.openConversation){
+      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,searchVerified);
       settled();
-      if(typeof outcome==='object')return outcome.status==='choose'?offer({name,text},outcome):answer('请重新核对会话。');
-      if(outcome==='opened'||outcome==='already'&&goal?.choice){
+      if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
+      if(typeof outcome==='object'){
+       if(outcome.status==='choose')return offer({name,text},outcome);
+       if(outcome.status!=='located')return answer('请重新核对会话。');
+       choice=outcome.choice;
+      }
+      if(outcome==='opened'||outcome==='already'&&choice||typeof outcome==='object'){
        unverified=false;
        input.metric?.('verified');
        draft=await write();
@@ -626,6 +692,15 @@ export class VoiceComputer{
      if(!unverified||name&&draft.name!==name)throw failure('assist_effect_unknown');
      unverified=false;
      input.metric?.('verified');
+     if(send){
+      if(!draft.delivered)throw failure('assist_effect_unknown');
+      return answer('已核对「'+draft.name+'」会话新增一条相同消息，输入框已清空。');
+     }
+     if(draft.stamp&&selected.windowKey&&input.claimReply&&draft.send){
+      this.followup.stage({kind:'draft',draft:{name:draft.name,text,stamp:draft.stamp,choice}},selected.windowKey,sequence);
+      this.answerHint={sequence,guide:{kind:'point',text:'',...draft.send}};
+      return answer('已写入「'+draft.name+'」的输入框，尚未发送。核对后可说「发送」，也可以继续修改。');
+     }
      if(draft.send)this.answerHint={sequence,guide:{kind:'point',text:'',...draft.send}};
      return answer('已写入「'+draft.name+'」的输入框，尚未发送。请核对后点发送。');
     }catch(error){
@@ -651,11 +726,12 @@ export class VoiceComputer{
      guard();
      if(turn.held||turn.generation)throw failure('assist_taken_over');
      input.metric?.('dispatch');unverified=true;
-    },code=>input.metric?.('sourceCheck',code),goal?.choice);
+    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,searchVerified);
     guard();
     if(turn.held||turn.generation)throw failure(unverified?'assist_effect_unknown':'assist_taken_over');
-    if(typeof outcome==='object')return outcome.status==='choose'?offer({name:sender,readOnly:true},outcome):answer('请重新核对会话。');
-    if(outcome==='opened'||outcome==='already'){
+    if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
+    if(typeof outcome==='object'&&outcome.status!=='located')return outcome.status==='choose'?offer({name:sender,readOnly:true},outcome):answer('请重新核对会话。');
+    if(outcome==='opened'||outcome==='already'||typeof outcome==='object'){
      unverified=false;
      input.metric?.('verified');
      return answer('已打开「'+sender+'」的会话。');
@@ -731,7 +807,7 @@ export class VoiceComputer{
    }
    // Neither a stop nor a request for missing message details needs
    // screen content. The host still consumes its own final transcript.
-   if(input.localNavigation&&input.question&&this.capture.checkControl&&
+   if(!localContinuation&&input.localNavigation&&input.question&&this.capture.checkControl&&
       (pureNavigationStop(input.question)||route?.clarify)){
     guard();
     this.discardWarm();
@@ -773,7 +849,7 @@ export class VoiceComputer{
      guard();
      if(pending.directEntry&&generation!==turn.generation)throw failure('assist_effect_unknown');
      if(verified&&generation===turn.generation){
-      pending.verifiedByReceipt=true;
+      pending.verifiedByReceipt=true;certify?.();certify=undefined;
       input.metric?.('localReceipt',local?.elapsed??performance.now()-observed);
       input.metric?.('verified');
       if(pending.last){
@@ -781,6 +857,7 @@ export class VoiceComputer{
        results.push(verifiedControlResult(pending.label));
        const app=pending.app;
        pending=undefined;
+       if(localContinuation)return answer('已核对操作结果。');
        const result=await request({sequence,step,controlId,app,controls:[],results:[...results],previous});
        while(turn.held)await turn.held;
        guard();
@@ -892,7 +969,7 @@ export class VoiceComputer{
     }finally{sample?.clear();}
     const {surface,frame,app}=observation;
     if(observation.native)input.metric?.('native');
-    let response:unknown,last=false,localStep=false;
+    let response:unknown,last=false,localStep=false,numbered:VoiceAction|undefined;
     let controls=receiptOnly?[]:surface.controls.filter(c=>!used.has(controlKey(c)));
     try{
      guard();
@@ -901,6 +978,8 @@ export class VoiceComputer{
       if(!effect(surface))throw failure('assist_effect_unknown');
       unverified=false;
       if(!pending.verifiedByReceipt)input.metric?.('verified');
+      certify?.();certify=undefined;
+      if(localContinuation&&pending.last){pending=undefined;return answer('已核对操作结果。');}
       results.push(verifiedControlResult(pending.label));
       pending=undefined;
      }
@@ -914,6 +993,17 @@ export class VoiceComputer{
        guard();
        if(id!==undefined)controls=controls.filter(c=>c.id===id||!['AXTextField','AXTextArea','AXSearchField'].includes(c.role));
       }
+     }
+     if(local&&input.claimReply&&selected.windowKey&&step===1&&!localContinuation){
+      const noun=pickNoun(speech);
+      const options=noun&&pickOffer(surface,noun);
+      if(options){
+       await claim();
+       this.followup.stage({kind:'pick',key:options.key,noun},selected.windowKey,sequence);
+       this.answerHint={sequence,guide:{kind:'numbers',text:'',boxes:options.rows.map(r=>r.box)}};
+       return answer('找到 '+options.rows.length+' 个相似控件，请说编号。');
+      }
+      this.followup.begin(selected.windowKey,speech,surface);
      }
      const cornerIds=input.localNavigation&&step===1&&input.question?cornerButtonIds(surface,input.question):undefined;
      // Keep the original checked frame local. Only an unclaimed first step
@@ -938,7 +1028,20 @@ export class VoiceComputer{
      if(png)input.metric?.('thumbnail',performance.now()-encoded);
      if(!available&&!receiptOnly)frame.png.fill(0);
      try{
-      response=await request({sequence,step,controlId,app,...(png?{png}:{}),controls,...(cornerIds?{cornerIds}:{}),results:[...results],previous},(final,visual)=>{
+      if(localContinuation){
+       if(progress){
+        response=navigationStep(progress.plan,step+progress.done,controls);
+        last=step+progress.done===progress.plan.targets.length;
+       }else{
+        const options=pick&&pickOffer(surface,pick.noun);
+        const row=number&&options?options.rows[number-1]:undefined;
+        if(!options||options.key!==pick?.key||!row)return answer('编号已失效或位置有变化，请重新说目标。');
+        numbered=numberedClick(surface,row.id);
+        last=true;
+       }
+       input.metric?.('localPlan');
+       localStep=navigating=true;
+      }else response=await request({sequence,step,controlId,app,...(png?{png}:{}),controls,...(cornerIds?{cornerIds}:{}),results:[...results],previous},(final,visual)=>{
        if(input.localNavigation){
         if(!visual)input.metric?.('localPlan');
         localStep=!visual;
@@ -959,7 +1062,7 @@ export class VoiceComputer{
     }finally{if(reusable!==observation)frame.png.fill(0);}
     while(turn.held)await turn.held;
     guard();
-    const action=controlPlan.parse(response);
+    const action=numbered??controlPlan.parse(response);
     input.metric?.('plan');
     if(action.action==='answer'){
      completed=!!receiptOnly;
@@ -1052,6 +1155,7 @@ export class VoiceComputer{
        if(generation!==turn.generation)throw held;
        passedDispatchCheck=true;
        current.dispatchGeneration=generation;
+       if(action.action==='click')certify=this.followup.dispatch(approved,action.id);
        unverified=true;
        input.metric?.('dispatch');
        // The production capture serializes reads behind the running action.

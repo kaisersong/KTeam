@@ -19,6 +19,7 @@ if CommandLine.arguments.count > 1 {
     exit(0)
 }
 
+precondition(Action.speechWords(trustedParent:false).isEmpty)
 precondition(Action.key("  Ｅxample   助手  ") == "example 助手")
 for unsafe in [""," --help","tool\n","/tmp/Example","file:///foo","com.example.app","https://example.org",
                "app;cmd","$(cmd)","foo|bar","foo\u{202e}app",String(repeating:"a",count:65)] {

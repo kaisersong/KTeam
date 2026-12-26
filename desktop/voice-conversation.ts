@@ -356,7 +356,16 @@ export function recipientSidebar(nodes:readonly Node[],name:string){
  if(!tree)return;
  const match=find(tree,name);
  if(typeof match==='string'||'options' in match||match.row.selected===true)return;
- const {panel,flat,history}=match;
+ const source=recipientOrigin(tree,match,name);
+ if(!source?.indices.size)return;
+ const {indices,origin,body}=source;
+ const target=targetFor(match);
+ if(target.status!=='unique')return;
+ return {indices,origin,key:hash([origin,body,target.key,match.row.identifier])};
+}
+
+function recipientOrigin(tree:Tree,pane:Detail,name:string){
+ const {panel,flat,history}=pane;
  if(!flat||!history||typeof flat.label!=='string'||!validName(flat.label)||
     flat.label.normalize('NFKC')===name.normalize('NFKC')||linked(history))return;
  const area=frame(panel)!,box=frame(flat)!,body=frame(history)!;
@@ -394,11 +403,132 @@ export function recipientSidebar(nodes:readonly Node[],name:string){
   if(!exposed(tree,n,frame(n)!,panel,true,coincident))return;
   indices.add(n.element_index as number);
  }
- if(!indices.size)return;
- const target=targetFor(match);
- if(target.status!=='unique')return;
- const origin={name:flat.label,box,editor};
- return {indices,origin,key:hash([origin,body,target.key,match.row.identifier])};
+ return {origin:{name:flat.label,box,editor},indices,body};
+}
+
+// Only an explicit search field in the top chrome of the same verified
+// conversation split is eligible. Nested web content, history and generic
+// text fields must never receive a recipient's name.
+export function recipientSearch(nodes:readonly Node[],name:string,snapshot:string){
+ const tree=index(nodes);
+ if(!tree||!validName(name)||!/^[\p{L}\p{N}][\p{L}\p{N} ·_-]{0,39}$/u.test(name))return;
+ const window=frame(tree.window);
+ if(!window)return;
+ const fields=nodes.filter(n=>{
+  if(!visible(n)||!(n.role==='AXSearchField'||n.role==='AXTextField'&&n.subrole==='AXSearchField'))return false;
+  const parent=nodes[n.parent_index as number];
+  return parent===tree.window||parent?.role==='AXWebArea'&&parent.parent_index===tree.window.element_index;
+ });
+ const field=fields[0];
+ if(fields.length!==1||!field||field.enabled!==true||!press(field)||linked(field)||field.read_only===true||
+    field.readonly===true||field.is_read_only===true||field.editable===false||field.is_editable===false||
+    field.focusable===false||field.is_secure===true||field.secure===true)return;
+ const meta=[field.placeholder,field.title,field.description,field.help,field.label].filter(v=>v!=null&&v!==''&&v!==field.value);
+ const label=/^(?:搜索|查找|搜寻|search|find)(?:\s*(?:联系人|会话|消息|同事|contacts|messages|chats))?[.。…]*$/iu;
+ if(!meta.length||!meta.every(v=>typeof v==='string'&&label.test(v.trim())))return;
+ const box=frame(field),token=targetToken(tree,field);
+ if(!box||!token||token!==snapshot+':'+field.element_index||box.y-window.y>Math.min(96,window.h*0.16)||
+    box.w<80||box.w>window.w*0.6||box.h<16||box.h>64||!exposed(tree,field,box))return;
+ const parent=nodes[field.parent_index as number]!;
+ const panels=tree.children(parent).flatMap(list=>{
+  if(!lists.has(String(list.role))||!visible(list))return [];
+  const pane=detail(tree,list);
+  if(!pane?.history||!pane.flat||frame(pane.history)!.y<=box.y+box.h)return [];
+  if(!tree.children(list).some(n=>{
+   const first=firstName(tree,n)?.label;
+   return rows.has(String(n.role))&&typeof first==='string'&&validName(first)&&rowToken(tree,list,n,first)?.startsWith(snapshot+':');
+  }))return [];
+  return [pane];
+ });
+ const pane=panels[0];
+ if(!pane||panels.some(p=>p.history!==pane.history||p.flat!==pane.flat))return;
+ const source=recipientOrigin(tree,pane,name);
+ if(!source)return;
+ const {origin,indices,body}=source;
+ const state=field.value==null||field.value===''?'empty':field.value===name?'matched':'occupied';
+ return {origin,indices,state,box,token,role:String(field.role),root:parent.element_index,history:pane.history!.element_index,
+  key:hash([name,origin,body,site(tree.window),site(field),field.identifier,site(parent),field.placeholder])};
+}
+
+export type RecipientSearchRow={token:string;box:Box;group:string;identity?:string};
+export type RecipientSearchResults={key:string;items:RecipientSearchRow[]};
+const searchGroup=/^(?:同事|同事联系人|外部好友|外部联系人|好友|最近联系人|最近会话|联系人|常用联系人|组织成员|成员|Colleagues|External (?:friends|contacts)|Contacts|Recent contacts|Members)$/iu;
+const windowScope=({pid,window,stamp,bundle,frontTitle,document,x,y,width,height}:WindowBinding)=>
+ [pid,window,stamp,bundle,frontTitle,document,x,y,width,height];
+
+// Match only literal, complete contact names in categorized result lists.
+// A message snippet, clickable description or substring can never be a hit.
+export function recipientResults(nodes:readonly Node[],name:string,{ref,snapshot}:Binding):RecipientSearchResults|undefined{
+ const tree=index(nodes);
+ const {x,y,width,height}=ref;
+ if(!tree||!snapshot||!validName(name)||!ref.stamp||!ref.bundle||ref.frontTitle===undefined||
+    x===undefined||y===undefined||width===undefined||height===undefined)return;
+ const search=recipientSearch(nodes,name,snapshot);
+ if(!search||search.state!=='matched')return;
+ const items:RecipientSearchRow[]=[];
+ const listsSeen:unknown[]=[];
+ for(const list of tree.nodes){
+  if(!lists.has(String(list.role)))continue;
+  const rect=frame(list);
+  if(!rect||rect.y<search.box.y+search.box.h-1)continue;
+  const parent=nodes[list.parent_index as number];
+  // Do not admit lists from the open conversation or a nested document.
+  if(!parent||parent.element_index===search.history||
+     !(parent.element_index===search.root||parent.role==='AXGroup'&&parent.parent_index===search.root&&
+        rect.x<search.box.x+search.box.w&&rect.x+rect.w>search.box.x))continue;
+  const peers=tree.children(list);
+  let included=false;
+  for(const row of peers){
+   const first=firstName(tree,row);
+   const named=typeof row.label==='string'&&(row.label===name||row.label.startsWith(name+' '));
+   if(!named&&first?.label!==name&&first?.value!==name)continue;
+   if(!rows.has(String(row.role))||!first||!named)return;
+   const area=frame(row),caption=frame(first),token=targetToken(tree,row);
+   if(!area||!caption||!staticText(first)||first.label!==name||!inside(area,caption)||!inside(rect,area)||
+      !exposed(tree,row,area)||!press(row)||row.enabled!==true||navigates(row)||
+      [row.label,row.value,row.help,row.description,row.title].some(v=>typeof v==='string'&&sensitiveEntry(v))||
+      !token||token!==snapshot+':'+row.element_index)return;
+   const sectioned=peers.some(n=>n.role==='AXHeading'||n.role==='AXStaticText');
+   const group=sectioned?groupFor(tree,list,area):typeof list.label==='string'?list.label:undefined;
+   const box=guidanceBox(area,{x,y,width,height});
+   if(!group||!searchGroup.test(group)||!box)return;
+   const identity=typeof row.identifier==='string'&&validName(row.identifier)&&row.identifier!==name&&row.identifier!==token&&
+     !peers.some(n=>n!==row&&n.identifier===row.identifier)?hash(row.identifier):undefined;
+   items.push({token,box,group,identity});
+   if(!included){
+    listsSeen.push([site(parent),site(list),peers.map(n=>[site(n),n.identifier,
+     rows.has(String(n.role))?firstName(tree,n)?.label:undefined])]);
+    included=true;
+   }
+   listsSeen.push([site(row),peers.indexOf(row),group,identity]);
+   if(items.length>9)return;
+  }
+ }
+ if(!items.length||new Set(items.map(i=>JSON.stringify([i.group,i.identity]))).size!==items.length)return;
+ items.sort((a,b)=>a.box.y-b.box.y||a.box.x-b.box.x);
+ return {items,key:'search:'+hash([windowScope(ref),search.key,listsSeen])};
+}
+
+function locatedChoice(tree:Tree,name:string,binding:Binding,proof?:RecipientSearchRow,duplicate=false){
+ const match=find(tree,name);
+ if(typeof match==='string'||'options' in match||match.row.selected!==true||!selectedDetail(match)||
+    !binding.snapshot||!match.token.startsWith(binding.snapshot+':')||match.flat?.label!==name)return;
+ const group=groupFor(tree,match.list,frame(match.row)!);
+ const identity=typeof match.row.identifier==='string'&&validName(match.row.identifier)&&match.row.identifier!==name&&
+   !tree.children(match.list).some(n=>n!==match.row&&n.identifier===match.row.identifier)?hash(match.row.identifier):undefined;
+ if(proof){
+  if(proof.identity?proof.identity!==identity:duplicate&&!group)return;
+  if(group&&group!==proof.group)return;
+ }
+ const result=targetFor(match);
+ if(result.status!=='unique')return;
+ const title=frame(match.flat)!;
+ return {title,choice:{key:'located:'+hash([windowScope(binding.ref),name,result.key,title,identity,group]),number:1}};
+}
+
+export function recipientLocated(nodes:readonly Node[],name:string,binding:Binding,row:RecipientSearchRow,duplicate:boolean){
+ const tree=index(nodes);
+ return tree&&locatedChoice(tree,name,binding,row,duplicate);
 }
 
 function selectedDetail(target:Match){
@@ -528,6 +658,13 @@ export function conversationComposer(nodes:readonly Node[],name?:string,expected
  if(!result||name!==undefined&&result.name!==name)return;
  if(binding?.choice){
   if(!name)return;
+  if(binding.choice.key.startsWith('located:')){
+   const live=locatedChoice(tree,name,binding);
+   if(!live||live.choice.key!==binding.choice.key||binding.choice.number!==1||
+      live.title.x!==result.title.x||live.title.y!==result.title.y||
+      live.title.w!==result.title.w||live.title.h!==result.title.h)return;
+   return result;
+  }
   const match=find(tree,name,binding);
   if(typeof match==='string'||'options' in match||!selectedDetail(match)||match.flat?.label!==name||
      !opened(match,name,result.title))return;

@@ -1,3 +1,4 @@
+import {type VoiceVocabulary} from '../protocol/voice-vocabulary.js';
 import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
@@ -113,7 +114,7 @@ export class VoiceStream {
   if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
   return result;
  }
- async handle(value:unknown,{prepareFinal=false,quiet=false}:{prepareFinal?:boolean;quiet?:boolean}={}){
+ async handle(value:unknown,{prepareFinal=false,quiet=false,vocabulary}:{prepareFinal?:boolean;quiet?:boolean;vocabulary?:VoiceVocabulary}={}){
   const v=record(value);
   if(v.action==='start'){
    fields(v,['action','expectedRevision']);
@@ -125,7 +126,7 @@ export class VoiceStream {
    if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
    if(this.stopped||this.active)throw new KTeamError('voice_stream_busy',409);
    const id=randomUUID();
-   const open=()=>openVolcengine(profile,volcHeaders(profile));
+   const open=()=>openVolcengine(profile,volcHeaders(profile),vocabulary);
    const personalWords=Array.isArray(voice.personalWords)?voice.personalWords:[];
    this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,open}:undefined};
    this.resetTimeout(this.active);

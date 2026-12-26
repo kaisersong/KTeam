@@ -1,3 +1,6 @@
+import {VoiceFollowup,pickOffer,ordinal} from '../desktop/voice-followup.js';
+import {correctDraft,explicitSend} from '../desktop/voice-delivery.js';
+import {actionStep,numberedClick,verifyAction,voiceSurface} from '../desktop/voice-controls.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -107,5 +110,100 @@ test('改口只替换唯一的时间，危险按钮不能成为预读捷径',()=
  assert.equal(matchPrewarmWhitelist('点击日程')?.kind,'inspect');
  for(const name of ['Check out','Merge pull request','Move to Bin','Cancel subscription','部署','结账']){
   assert.equal(dangerousVoiceControl.test(name),true);assert.equal(matchPrewarmWhitelist('点击'+name),undefined);
+ }
+});
+
+test('改口只修改上次独立回读的草稿，显式发送只消费一次，结果不明不再点',async()=>{
+ for(const mode of ['success','change','lost','unaccepted'] as const){
+  const host=new VoiceControlSession();
+  const lines:string[]=[];
+  const stamp={recipient:'r',history:'h',copies:0,button:'b'};
+  let windowKey='a';
+  const computer=new VoiceComputer({
+   async frontControl(){return {id:randomUUID(),app:'会话',identity:'a',windowKey,label:'会话'};},
+   startControl(){},releaseControl(){},watchInput(){return {async check(){},close(){}};},
+   async writeConversation(_,name,text,signal,watch,check,dispatch,_report,_choice,prior,send){
+    signal.throwIfAborted();await watch.check();await check();
+    assert.equal(name,'乐闻');
+    if(prior)assert.deepEqual(prior.stamp,stamp);
+    dispatch();
+    if(send){
+     assert.equal(text,'明天下午四点开会。');assert.equal(text,prior?.text);
+     lines.push('send');
+     if(mode==='lost')throw Error('lost');
+     return {name,delivered:true};
+    }
+    assert.equal(prior?.text,lines.at(-1));
+    lines.push(text);
+    return {name,stamp,send:{x:0.5,y:0.5,w:0.1,h:0.1}};
+   },
+   perform:denied,observe:denied,controlList:denied,close(){}
+  });
+  let seq=0;
+  async function say(question:string){
+   const sequence=++seq;
+   await computer.followFront();
+   const controlId=host.audio({action:'transcribe',id:randomUUID(),audioBase64:''},sequence-1,sequence).finish({text:question})!;
+   const args=[controlId,sequence,sequence-1] as const;
+   const result=await computer.run({question,sequence,controlId,guard(){},localNavigation:true,directEntry:true,request:denied,
+    async claimMessage(){return host.claimMessage(...args);},async claimReply(){return host.claimReply(...args);},async revalidate(){}});
+   if(mode!=='unaccepted'||seq!==2)computer.acceptGuide(sequence);
+   assert.ok('suggestion' in result);
+   return result.suggestion;
+  }
+  try{
+   await say('给乐闻发消息说明天下午三点开会。');
+   assert.ok(computer.awaitingReply);
+   await say('不对，改成四点。');
+   assert.deepEqual(lines,['明天下午三点开会。','明天下午四点开会。']);
+   if(mode==='change')windowKey='b';
+   if(mode==='lost')await assert.rejects(say('发送'),/assist_effect_unknown/);
+   else await say('发送');
+   assert.match(await say('发送'),/未发送/);
+   assert.equal(lines.filter(s=>s==='send').length,mode==='success'||mode==='lost'?1:0);
+  }finally{computer.close();}
+ }
+ assert.equal(correctDraft('明天去学校','把学校改成公园'),'明天去公园');
+ assert.equal(correctDraft('来来','把来改成走'),undefined);
+ for(const forbidden of ['是否发送','发送吗','发送？','不要发送','发送并关闭','发送给别人'])assert.equal(explicitSend(forbidden),false);
+});
+
+test('控件编号只绑定原窗口、次序和状态，执行时必须使用新快照的令牌',()=>{
+ const root={role:'AXWindow',subrole:'AXStandardWindow',depth:0,element_index:0};
+ const pair=(prefix:string,checked=false,flip=false)=>voiceSurface('编辑器','窗口',{x:0,y:0,width:600,height:400},[root,...[1,2].map(i=>({
+  role:'AXCheckBox',label:'预览',element_index:i,parent_index:0,enabled:true,actions:['AXPress'],
+  frame:{x:10,y:(flip?3-i:i)*60,w:100,h:40},element_token:prefix+':'+i,value:checked&&i===2
+ }))],Buffer.from(prefix));
+ const {surface,tokens}=pair('a');
+ const offer=pickOffer(surface,'预览')!;
+ assert.equal(offer.rows.length,2);
+ assert.equal(ordinal('第二个。'),2);
+ assert.equal(ordinal('第二个？'),undefined);
+ assert.throws(()=>actionStep(surface,tokens,{action:'click',id:2}));
+ const action=numberedClick(surface,2);
+ const live=pair('b'),other=pair('c',false,true);
+ assert.equal(offer.key,pickOffer(live.surface,'预览')?.key);
+ assert.notEqual(offer.key,pickOffer(other.surface,'预览')?.key);
+ assert.throws(()=>actionStep(other.surface,other.tokens,action));
+ assert.equal(actionStep(live.surface,live.tokens,action).args.element_token,'b:2');
+ assert.equal(verifyAction(surface,action,live.surface),false);
+ assert.equal(verifyAction(surface,action,pair('d',true).surface),true);
+});
+
+test('只允许同窗接续独立核验过的导航，未知派发、到期、换窗无效',()=>{
+ let time=0;
+ const follow=new VoiceFollowup(()=>time);
+ const start=voiceSurface('编辑器','报告',{x:0,y:0,width:600,height:400},[
+  {role:'AXWindow',subrole:'AXStandardWindow',depth:0,element_index:0},
+  {role:'AXButton',label:'展开工具栏',element_index:1,parent_index:0,enabled:true,actions:['AXPress'],
+   frame:{x:12,y:64,w:104,h:44},element_token:'snap:1'}],Buffer.from('first')).surface;
+ for(const key of ['next','expired','changed']){
+  follow.begin('app','请先展开工具栏然后再收起工具栏',start);
+  const confirm=follow.dispatch(start,1);
+  assert.equal(follow.resume('app'),undefined);
+  confirm!();follow.pause();
+  if(key==='expired')time+=91000;
+  if(key==='changed')follow.bind('other');
+  assert.equal(follow.resume('app')?.done,key==='next'?1:undefined);
  }
 });

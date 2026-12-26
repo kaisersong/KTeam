@@ -1,4 +1,4 @@
-import {dangerousVoiceControl,type VoiceControl} from '../protocol/voice-control.js';
+import {controlStepLimit,dangerousVoiceControl,type VoiceControl} from '../protocol/voice-control.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
 import {narrationOnly,spokenButtonName,visualOperationRequested} from './spoken-navigation.js';
 
@@ -137,4 +137,35 @@ export function hypotheticalRead(speech:string,controls:VoiceControl[]){
  const matches=controls.filter(c=>canonical(c.label).includes(label));
  if(matches.length>1||matches.length&&canonical(matches[0]!.label)!==label)return;
  return {question:'如果'+text.slice(context.length)+'？'};
+}
+
+// Only positive, independent requests for the same bounded set of
+// reversible choices qualify. Never invent a second action from a noun.
+export function spokenChoiceSequence(speech:string,controls:VoiceControl[]){
+ if(speech.length>320||!/(?:然后|接着|再|最后)/u.test(speech)||!visualOperationRequested(speech)||
+    dangerousVoiceControl.test(canonical(speech))||!hasVoiceChoices(controls))return;
+ const clauses=speech.normalize('NFKC').trim().replace(/[。.!]+$/u,'').replace(/^(?:请)?(?:先|首先)/u,'')
+  .split(/\s*[,。]?\s*(?:然后|接着|再|最后)\s*(?=(?:请)?(?:点击|选择|选中|切到|切换到|切换至|点按|单击))/u);
+ const choices=controls.filter(c=>c.role==='AXRadioButton'&&c.value==='未选中').map(({id,label})=>({id,label}));
+ if(clauses.length<2||clauses.length>=controlStepLimit||clauses.length>choices.length||
+    new Set(clauses.map(canonical)).size!==clauses.length||
+    choices.some(c=>c.label.length>64||/[\p{C}\p{Zl}\p{Zp}]/u.test(c.label)))return;
+ const fixed:(number|undefined)[]=[];
+ for(const question of clauses){
+  if(!/(?:选项卡|标签页|标签|选项)$/u.test(question)||needsVisualContext(question))return;
+  const focus=resolveSelection(question,controls)?.focus;
+  if(!focus||!('ids' in focus)||focus.ids.length!==choices.length||!choices.every((c,i)=>c.id===focus.ids[i]))return;
+  fixed.push(literalVoiceChoice({question,controls:choices},controls));
+ }
+ const named=fixed.filter(id=>id!==undefined);
+ if(new Set(named).size!==named.length)return;
+ return {choices,clauses,fixed};
+}
+
+// Numbers are frame-local. Preserve the name, role, action and uniqueness
+// across reflow, never the index or the previous frame's target number.
+export function streamChoiceTarget(controls:VoiceControl[],label:string){
+ const target=controls.find(c=>c.label===label);
+ if(target&&controls.length<100&&new Set(controls.map(c=>c.id)).size===controls.length&&
+    choice(target)&&safe(target,controls))return target;
 }
