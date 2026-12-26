@@ -506,6 +506,21 @@ enum AssistCapture {
         return match
     }
 
+    // Unfocused web fields can fail the whole batch for an unavailable
+    // selection. Only an echoed placeholder needs a caret proof. In that
+    // case re-read all evidence together and reject any intervening edit.
+    static func searchEntryDigest(read:([String])->[String:Any]?) -> String? {
+        let keys = [kAXValueAttribute,kAXNumberOfCharactersAttribute,kAXChildrenAttribute]
+        guard let first = read(keys) else { return nil }
+        guard first[kAXNumberOfCharactersAttribute] as? Int == 0,
+              let text = first[kAXValueAttribute] as? String, !text.isEmpty else { return searchDigest(first) }
+        guard first[kAXChildrenAttribute] == nil || (first[kAXChildrenAttribute] as? [Any])?.isEmpty == true,
+              let echo = read(keys + ["AXPlaceholderValue",kAXSelectedTextRangeAttribute]),
+              echo[kAXNumberOfCharactersAttribute] as? Int == 0,
+              echo[kAXValueAttribute] as? String == text else { return nil }
+        return searchDigest(echo)
+    }
+
     // Only the search-specific probe may recognize a placeholder echoed
     // as AXValue. A real query can itself equal the placeholder. Never
     // infer an empty control from that equality without a zero text count.
@@ -672,9 +687,7 @@ enum AssistCapture {
         if search {
             guard entry, field[kAXEnabledAttribute] as? Bool == true,
                   fieldRole == "AXSearchField" || (fieldRole == kAXTextFieldRole && field[kAXSubroleAttribute] as? String == "AXSearchField"),
-                  let data = fields(element,[kAXValueAttribute,kAXNumberOfCharactersAttribute,kAXSelectedTextRangeAttribute,
-                                             kAXChildrenAttribute,"AXPlaceholderValue"],deadline),
-                  let verified = searchDigest(data) else { return ["windows":[]] }
+                  let verified = searchEntryDigest(read:{ fields(element,$0,deadline) }) else { return ["windows":[]] }
             digest = verified
         } else {
             digest = entry ? entryDigest(element,deadline) : nil

@@ -874,6 +874,47 @@ test('收件人不在列表时仅忽略经核对且完全裁切的旧历史行�
  await assert.rejects(read(),/assist_capture_sensitive/);
 });
 
+test('空顶栏搜索可与同一历史框紧贴边缘的可见链接共存，链接及子项仍须完整检查',async()=>{
+ const f=recipientFixture();
+ const {add,history,nodes,search,name,ref,scan}=f;
+ const line=add(history,'AXStaticText',1190,149,170,1,{label:'付款验证码',value:'付款验证码'});
+ const link=add(history,'AXLink',1210,149,209,181,{actions:['AXPress']});
+ const image=add(link,'AXImage',1210,149,209,181);
+ const caption=add(link,'AXStaticText',1220,149,68,19,{label:'详情',value:'详情'});
+ const read=()=>recipientSearchEvidence(ref,scan(),name);
+ const lookup=()=>recipientSearch(nodes,name,scan().snapshot_id);
+ assert.deepEqual(lookup()?.indices,new Set([line.element_index]));
+ assert.equal((await read()).token,search.element_token);
+ search.value=search.placeholder;
+ assert.equal((await read()).state,'placeholder');
+ for(const n of [link,image,caption]){
+  n.help='验证码';
+  await assert.rejects(read(),/assist_capture_sensitive/);
+  delete n.help;
+ }
+ caption.label=caption.value='验证码';
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ caption.label=caption.value='详情';
+ link.label='验证码';
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ delete link.label;
+ assert.equal((await read()).token,search.element_token);
+ // The overlap cannot authorize a sidebar action or a result selection.
+ f.header.label=f.header.value='上一会话';
+ assert.equal(recipientSidebar(nodes,contact),undefined);
+ search.value=name;
+ assert.equal(lookup(),undefined);
+ search.value='';
+ link.parent_index=f.main.element_index;
+ assert.equal(lookup(),undefined);
+ link.parent_index=history.element_index;
+ image.frame={x:1200,y:149,w:100,h:40};
+ assert.equal(lookup(),undefined);
+ image.frame=link.frame;
+ add(f.main,'AXStaticText',1210,149,90,13,{value:'浮层',label:'浮层'});
+ assert.equal(lookup(),undefined);
+});
+
 test('查询下发和结果点击分别核实，回执丢失、列表重排、接管和同快照均不可重放',async()=>{
  for(const mode of ['repeat','changed','takeover','notApplied','reordered','lost'] as const){
   const events:string[]=[];

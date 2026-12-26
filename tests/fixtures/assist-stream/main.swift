@@ -67,6 +67,51 @@ do {
         var value = CFRange(location:location,length:length)
         return AXValueCreate(.cfRange,&value)!
     }
+    let blank = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+    var search:[String:Any] = [kAXValueAttribute:"",kAXNumberOfCharactersAttribute:0,
+        kAXChildrenAttribute:[],"AXPlaceholderValue":"示例"]
+    // The native field fails the entire AX batch if a caret is requested
+    // before focus. An echo still needs a single complete caret proof.
+    func probe(_ count:Int,second:[String:Any]? = nil) -> String? {
+        var requests = 0
+        let digest = AssistCapture.searchEntryDigest { keys in
+            requests += 1
+            precondition(keys.contains(kAXValueAttribute) && keys.contains(kAXNumberOfCharactersAttribute) &&
+                         keys.contains(kAXChildrenAttribute))
+            let caret = keys.contains(kAXSelectedTextRangeAttribute)
+            precondition(caret == (requests == 2))
+            if caret && search[kAXSelectedTextRangeAttribute] == nil { return nil }
+            return ((caret ? second : nil) ?? search).filter { keys.contains($0.key) }
+        }
+        precondition(requests == count)
+        return digest
+    }
+    precondition(probe(1) == blank)
+    search[kAXValueAttribute] = "示例"
+    precondition(probe(2) == nil)
+    search[kAXSelectedTextRangeAttribute] = range(1,0)
+    precondition(probe(2) == nil)
+    search[kAXSelectedTextRangeAttribute] = range(0,0)
+    precondition(probe(2) == blank)
+    var changed = search
+    changed[kAXValueAttribute] = ""
+    precondition(probe(2,second:changed) == nil)
+    changed = search
+    changed[kAXNumberOfCharactersAttribute] = 2
+    precondition(probe(2,second:changed) == nil)
+    search[kAXChildrenAttribute] = [1]
+    precondition(probe(1) == nil)
+    search[kAXChildrenAttribute] = []
+    search[kAXNumberOfCharactersAttribute] = 2
+    let actualQuery = probe(1)
+    precondition(actualQuery != nil && actualQuery != blank)
+    for count in [-1,0,1,501] {
+        search[kAXNumberOfCharactersAttribute] = count
+        search[kAXValueAttribute] = "样本"
+        precondition(AssistCapture.searchDigest(search) == nil)
+    }
+    search[kAXNumberOfCharactersAttribute] = nil
+    precondition(AssistCapture.searchDigest(search) == nil)
     let editor:[String:Any] = [kAXRoleAttribute:kAXTextAreaRole,kAXValueAttribute:"\n",
         kAXNumberOfCharactersAttribute:1,kAXChildrenAttribute:[1],"AXDOMClassList":["example"],
         kAXSelectedTextRangeAttribute:range(0,0),kAXVisibleCharacterRangeAttribute:range(0,1)]

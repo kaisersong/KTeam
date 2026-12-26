@@ -364,7 +364,7 @@ export function recipientSidebar(nodes:readonly Node[],name:string){
  return {indices,origin,key:hash([origin,body,target.key,match.row.identifier])};
 }
 
-function recipientOrigin(tree:Tree,pane:Detail,name:string){
+function recipientOrigin(tree:Tree,pane:Detail,name:string,emptySearch=false){
  const {panel,flat,history}=pane;
  if(!flat||!history||typeof flat.label!=='string'||!validName(flat.label)||
     flat.label.normalize('NFKC')===name.normalize('NFKC')||linked(history))return;
@@ -392,6 +392,21 @@ function recipientOrigin(tree:Tree,pane:Detail,name:string){
   for(const child of tree.children(n)){
    const b=frame(child);
    if(b&&b.h<=1&&b.y===parentBox.y&&inside(parentBox,b))coincident.add(child);
+  }
+ }
+ // A visible history link can start at the same scroll edge as a clipped
+ // line. For a separate empty search field only, allow that overlap without
+ // adding the link or any of its content to the redacted indices.
+ if(emptySearch)for(const link of tree.children(history)){
+  const b=frame(link);
+  if(link.role!=='AXLink'||!press(link)||!visible(link)||!b||b.h<=1||
+     b.x<body.x||b.x+b.w>body.x+body.w||b.y<body.y||b.y+b.h>body.y+body.h||
+     b.y!==body.y&&b.y+b.h!==body.y+body.h)continue;
+  coincident.add(link);
+  for(const child of tree.children(link)){
+   const rect=frame(child);
+   if((child.role==='AXImage'||child.role==='AXStaticText')&&visible(child)&&
+      passiveActions(child)&&rect&&inside(b,rect))coincident.add(child);
   }
  }
  const indices=new Set<number>();
@@ -457,7 +472,7 @@ export function recipientSearch(nodes:readonly Node[],name:string,snapshot:strin
  });
  const pane=panels[0];
  if(!pane||panels.some(p=>p.history!==pane.history||p.flat!==pane.flat))return;
- const source=recipientOrigin(tree,pane,name);
+ const source=recipientOrigin(tree,pane,name,evidence.state==='empty'||evidence.state==='placeholder');
  if(!source)return;
  const {origin,indices,body}=source;
  return {origin,indices,...evidence,root:parent.element_index,history:pane.history!.element_index,
