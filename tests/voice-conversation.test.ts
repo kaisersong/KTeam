@@ -900,6 +900,7 @@ test('查询下发和结果点击分别核实，回执丢失、列表重排、�
 test('发送前按钮、历史或编辑区变化撤销发送；只认清空并新增一条原文的结果',()=>{
  const f=draftFixture();
  const text='周会改到明天。';
+ f.second.row.selected=true;
  const stamp=(after=false)=>{
   const site=conversationComposer(f.nodes,contact,after?undefined:text);
   return site&&draftEvidence(f.nodes,site,'snapshot',text,undefined,after)?.stamp;
@@ -908,15 +909,47 @@ test('发送前按钮、历史或编辑区变化撤销发送；只认清空并�
  const initial=stamp()!;
  assert.ok(initial);
  assert.ok(sameDraft(initial,stamp()!));
+ f.second.row.identifier='replacement';
+ assert.equal(sameDraft(initial,stamp()!),false);
+ delete f.second.row.identifier;
+ const strip=f.nodes.find(n=>n.role==='AXList'&&n.parent_index===f.main.element_index&&n!==f.list)!;
+ f.add(strip,'AXAttachment',425,709,140,22);
+ assert.equal(stamp(),undefined);
+ f.nodes.pop();
  f.send.enabled=false;
  assert.equal(stamp(),undefined);
  f.send.enabled=true;
  f.editor.value='';
  assert.equal(sentEvidence(initial,stamp(true)!),false);
- f.add(f.history,'AXStaticText',430,284,180,22,{label:text,value:text});
+ const message=f.add(f.history,'AXStaticText',430,284,180,22,{label:text,value:text});
+ assert.equal(sentEvidence(initial,stamp(true)!),false);
+ message.frame={x:1200,y:284,w:180,h:22};
  assert.ok(sentEvidence(initial,stamp(true)!));
+ f.add(f.history,'AXStaticText',1200,330,90,22,{value:'发送失败',label:'发送失败'});
+ assert.equal(sentEvidence(initial,stamp(true)!),false);
+ f.nodes.pop();
  f.add(f.history,'AXStaticText',430,344,180,22,{label:text,value:text});
  assert.equal(sentEvidence(initial,stamp(true)!),false);
  f.editor.value=text;
  assert.equal(sameDraft(initial,stamp()!),false);
+});
+
+test('已打开但无行标识的会话只按可独立复核的当前历史接续，不能用作导航凭据',async()=>{
+ const {nodes,ref,read,rotate,first,second,add,history}=namedChoices();
+ first.title.label=first.title.value='其他人';
+ first.row.label='其他人 10:21 '+first.summary.label;
+ const preview=()=>conversationEvidence(ref,read,contact,undefined,true);
+ assert.equal((await preview()).active,undefined);
+ const line=add(history,'AXStaticText',430,298,134,22,{label:'一条历史回复',value:'一条历史回复'});
+ const choice=(await preview()).active;
+ assert.ok(choice);
+ assert.equal((await preview()).bound,undefined);
+ assert.ok(conversationComposer(nodes,contact,undefined,{ref,snapshot:rotate(),choice}));
+ await assert.rejects(conversationEvidence(ref,read,contact,choice),/assist_changed/);
+ assert.equal(conversationComposer(nodes,contact,undefined,{ref:{...ref,pid:27},snapshot:rotate(),choice}),undefined);
+ second.row.identifier='changed';
+ assert.equal(conversationComposer(nodes,contact,undefined,{ref,snapshot:rotate(),choice}),undefined);
+ delete second.row.identifier;
+ line.label=line.value='另一条历史回复';
+ assert.equal(conversationComposer(nodes,contact,undefined,{ref,snapshot:rotate(),choice}),undefined);
 });

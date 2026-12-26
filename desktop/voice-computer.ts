@@ -666,10 +666,11 @@ export class VoiceComputer{
      }
      let choice=followDraft?.choice??goal?.choice;
      const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,choice,followDraft,send);
-     let draft=!followDraft&&choice?undefined:await write();
+     const pinned=choice?.key.startsWith('active:');
+     let draft=!followDraft&&choice&&!pinned?undefined:await write();
      settled();
      // Only a proven absence before any write permits navigation.
-     if(!followDraft&&!draft&&name&&!unverified&&this.capture.openConversation){
+     if(!followDraft&&!pinned&&!draft&&name&&!unverified&&this.capture.openConversation){
       const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,searchVerified);
       settled();
       if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
@@ -689,11 +690,10 @@ export class VoiceComputer{
       if(unverified)throw failure('assist_effect_unknown');
       return answer('未能核对'+(name?'「'+name+'」的':'当前')+'聊天输入框。请打开对应会话后再说。');
      }
-     if(!unverified||name&&draft.name!==name)throw failure('assist_effect_unknown');
+     if(!unverified||name&&draft.name!==name||send&&!draft.delivered)throw failure('assist_effect_unknown');
      unverified=false;
      input.metric?.('verified');
      if(send){
-      if(!draft.delivered)throw failure('assist_effect_unknown');
       return answer('已核对「'+draft.name+'」会话新增一条相同消息，输入框已清空。');
      }
      if(draft.stamp&&selected.windowKey&&input.claimReply&&draft.send){
@@ -1126,7 +1126,7 @@ export class VoiceComputer{
      const allowed=await this.confirm(turn,label,input);
      while(turn.held)await turn.held;
      guard();
-     if(!allowed)return answer('未执行这一步，后续操作已取消。');
+     if(!allowed){this.followup.reset();return answer('未执行这一步，后续操作已取消。');}
     }
     turn.progress.message=label;
     let approved=basis;
@@ -1191,7 +1191,7 @@ export class VoiceComputer{
        const renewed=await this.confirm(turn,'画面已变化，请重新确认 · '+label,input);
        while(turn.held)await turn.held;
        guard();
-       if(!renewed)return answer('未执行这一步，后续操作已取消。');
+       if(!renewed){this.followup.reset();return answer('未执行这一步，后续操作已取消。');}
        approved=fresh;
        continue;
       }

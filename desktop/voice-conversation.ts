@@ -343,7 +343,7 @@ function targetFor(target:Match):Result{
  // Snapshot tokens rotate. Do not bind the receipt to timestamps, unread
  // counters, preview text, or the composite accessibility label.
  const key=hash([site(tree.window),site(list),site(panel),items.indexOf(row),
-  items.map(n=>[site(n),firstName(tree,n)?.label])]);
+  items.map(n=>[site(n),n.identifier,firstName(tree,n)?.label])]);
  return {status:'unique',token,key};
 }
 
@@ -644,6 +644,23 @@ function composerAt(tree:Tree,field:Node,expectedText?:string):Composer|undefine
  return {...result,send:button};
 }
 
+// An already open conversation can have no stable row ID. Its exact
+// current header, visible row, list order and non-empty history together
+// bind a read-only preview. This proof can never authorize navigation.
+export function activeConversation(nodes:readonly Node[],name:string,binding:Binding){
+ const tree=index(nodes);
+ if(!tree||!binding.ref.stamp||!binding.ref.bundle)return;
+ const match=find(tree,name);
+ if(!match||typeof match==='string'||'options' in match||!selectedDetail(match)||match.flat?.label!==name||
+    !binding.snapshot||!match.token.startsWith(binding.snapshot+':')||!match.history)return;
+ const history=tree.children(match.history).filter(n=>n.role==='AXStaticText'&&typeof n.value==='string'&&n.value!==name);
+ if(!history.length)return;
+ const target=targetFor(match);
+ if(target.status!=='unique')return;
+ return {key:'active:'+hash([windowScope(binding.ref),name,target.key,site(match.flat),match.row.selected,
+  match.row.identifier,history.map(n=>n.value)]),number:1};
+}
+
 export function conversationComposer(nodes:readonly Node[],name?:string,expectedText?:string,binding?:Binding):Composer|undefined{
  const tree=index(nodes);
  if(!tree)return;
@@ -658,6 +675,12 @@ export function conversationComposer(nodes:readonly Node[],name?:string,expected
  if(!result||name!==undefined&&result.name!==name)return;
  if(binding?.choice){
   if(!name)return;
+  if(binding.choice.key.startsWith('active:')){
+   const active=activeConversation(nodes,name,binding);
+   if(!active||active.key!==binding.choice.key||binding.choice.number!==1)return;
+   const view=conversationView(nodes,name,undefined,result.title);
+   return view.opened?result:undefined;
+  }
   if(binding.choice.key.startsWith('located:')){
    const live=locatedChoice(tree,name,binding);
    if(!live||live.choice.key!==binding.choice.key||binding.choice.number!==1||

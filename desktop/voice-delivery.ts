@@ -40,7 +40,7 @@ export function correctDraft(before:string,reply:string){
 }
 export const correctionRequested=(text:string)=>/^(?:不对|说错了|把.+改[为成]|(?:整句|正文|全文|内容)?改[为成]|(?:整句|正文|全文|内容)换成)/u.test(text.trim());
 
-export type DraftStamp={recipient:string;history:string;copies:number;button:string};
+export type DraftStamp={recipient:string;history:string;copies:number;button:string;tail?:string[];outgoing?:boolean};
 export type DraftFollowup={name:string;text:string;stamp:DraftStamp;choice?:ConversationChoice};
 export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string,choice?:ConversationChoice,after=false){
  const fields=nodes.filter(n=>n.role==='AXTextArea'&&n.element_token===site.token);
@@ -57,20 +57,49 @@ export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string
  });
  const body=bodies[0];
  if(!body||bodies.length!==1)return;
- // Reject accessory chips and file previews. A text-only claim cannot
- // authorize an attachment that happens to be present in the composer.
- if(peers.some(n=>{
-  const b=n.frame as Frame|undefined;
-  return b&&b.y>=e.y&&b.y<e.y+e.h&&b.x>=e.x&&b.x<e.x+e.w&&
-   /AX(?:Image|Attachment|Link|Group|File|List)/u.test(String(n.role))&&n.hidden!==true;
- }))return;
+ // Only the editor, its plain text and a compact tools strip may
+ // occupy the gap between the message list and the send button.
+ const region=body.frame as Frame;
+ const top=region.y+region.h;
+ for(const peer of peers){
+  if(peer===field||peer===body||peer.hidden===true||peer.visible===false)continue;
+  const b=peer.frame as Frame|undefined;
+  if(!b||b.y+b.h<=top||b.y>=e.y+e.h||b.x+b.w<=e.x||b.x>=e.x+e.w)continue;
+  if(peer.role==='AXWebArea'&&b.x<=region.x&&b.y<=region.y&&b.x+b.w>=region.x+region.w&&b.y+b.h>=e.y+e.h)continue;
+  if(peer.role!=='AXList'||b.y<top||b.y+b.h>e.y||b.h>e.h||peer.value||peer.sensitive)return;
+  const members=new Set([peer.element_index]);
+  for(const n of nodes){
+   if(!members.has(n.parent_index))continue;
+   const box=n.frame as Frame|undefined;
+   if(!box||box.h>b.h||box.w>b.h*2||box.y<b.y||box.y+box.h>e.y||
+      !['AXLink','AXStaticText','AXButton','AXImage'].includes(String(n.role))||
+      n.is_password||n.sensitive||n.filename||n.file_url||n.attachment||
+      [n.label,n.title,n.description,n.value].some(v=>typeof v==='string'&&
+       /移除|取消上传|待发|预览附件|remove|discard|pending|^file:|[.][a-z0-9]{2,5}$/iu.test(v)))return;
+   members.add(n.element_index);
+  }
+ }
  const view=conversationView(nodes,site.name);
- if(!choice&&(view.target.status!=='unique'||!view.candidate||!same(view.candidate,site.title)))return;
- const entries=nodes.filter(n=>n.parent_index===body.element_index&&n.role==='AXStaticText'&&typeof n.value==='string');
+ if(!choice||choice.key.startsWith('active:')){
+  if(view.target.status!=='unique'||!view.candidate||!same(view.candidate,site.title))return;
+ }
+ const target=view.target;
+ const row=target.status==='unique'?nodes.find(n=>n.element_token===target.token):undefined;
+ const entries=nodes.filter(n=>n.parent_index===body.element_index&&n.role==='AXStaticText'&&typeof n.value==='string'&&n.value);
+ if(!choice&&row?.selected!==true&&!entries.some(n=>n.value!==site.name))return;
  const copies=entries.filter(n=>n.value===text&&n.label===text&&plain(n)).length;
- const recipient=digest([site.name,site.title,e,field.identifier,choice]);
+ const recipient=digest([site.name,site.title,e,field.identifier,choice,row?.identifier,row?.selected]);
  const history=digest(entries.map(n=>n.value));
- if(after)return {stamp:{recipient,history,copies,button:''},button:undefined};
+ const tail=entries.slice(-12).map(n=>digest(n.value));
+ if(after){
+  const last=entries.at(-1),box=last?.frame as Frame|undefined;
+  const outgoing=!!last&&!!box&&plain(last)&&last.value===text&&last.label===text&&
+   box.x+box.w>region.x+region.w*0.65&&box.x+box.w<=region.x+region.w&&
+   box.x+box.w/2>region.x+region.w/2&&box.y>=region.y&&box.y+box.h<=top&&
+   !nodes.some(n=>n.parent_index===body.element_index&&[n.label,n.value,n.title,n.description].some(v=>
+    typeof v==='string'&&/发送失败|未送达|正在发送|重试发送|send failed|not delivered|sending[. …]/iu.test(v)));
+  return {stamp:{recipient,history,copies,button:'',tail,outgoing},button:undefined};
+ }
  if(!site.send)return;
  const buttons=peers.filter(n=>n.role==='AXButton'&&n.frame&&same(n.frame as Frame,site.send!));
  const send=buttons[0];
@@ -80,12 +109,22 @@ export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string
     nodes.filter(n=>n.element_token===send.element_token).length!==1||
     [send.help,send.description,send.title,send.label].some(v=>typeof v==='string'&&
      dangerousVoiceControl.test(v.replace(/发送|發送|\bsend\b/giu,''))))return;
- return {stamp:{recipient,history,copies,button:digest([site.send,send.identifier,send.label,send.title,
+ return {stamp:{recipient,history,copies,tail,button:digest([site.send,send.identifier,send.label,send.title,
   choice??(view.target.status==='unique'?view.target.key:undefined)])},button:send.element_token as string};
 }
 export function sameDraft(a:DraftStamp,b:DraftStamp){
  return !!a.button&&a.button===b.button&&a.recipient===b.recipient&&a.history===b.history&&a.copies===b.copies;
 }
 export function sentEvidence(before:DraftStamp,after:DraftStamp){
- return !!before.button&&!after.button&&before.recipient===after.recipient&&before.history!==after.history&&after.copies===before.copies+1;
+ if(!before.button||after.button||before.recipient!==after.recipient||before.history===after.history||
+    after.copies!==before.copies+1||!after.outgoing||!before.tail||!after.tail)return false;
+ // One new message can insert a timestamp or sender label. The old
+ // suffix must still be present, in order, immediately before that block.
+ const old=before.tail.slice(-6),prior=after.tail.slice(0,-1);
+ if(!old.length)return !prior.length;
+ for(let i=0;i<=2;i++){
+  const start=prior.length-old.length-i;
+  if(start>=0&&old.every((value,j)=>value===prior[start+j]))return true;
+ }
+ return false;
 }

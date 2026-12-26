@@ -1,3 +1,4 @@
+import {activeConversation} from './voice-conversation.js';
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
@@ -315,6 +316,8 @@ export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>&Pa
  if(receiptOnly&&!view.candidate)return fail('assist_capture_sensitive');
  if(choice&&view.target.status!=='unique')return fail('assist_changed');
  return {title:tree.title,bounds:tree.bounds,snapshot:tree.entrySnapshot,
+  active:preview&&!receiptOnly&&view.candidate&&view.target.status==='unique'?
+   activeConversation(tree.nodes as Item[],name,{ref,snapshot:tree.entrySnapshot}):undefined,
   candidate:view.candidate,opened:view.opened,receiptOnly,offer:receiptOnly?undefined:view.offer,
   target:receiptOnly?undefined:view.target,bound:receiptOnly?undefined:view.bound};
 }
@@ -1952,7 +1955,9 @@ export function createAssistCapture(){
      const snapshot=tree.entrySnapshot;
      if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
      const expected=phase==='receipt'?(send?undefined:text):prior?.text;
-     const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,choice});
+     const delivered=send&&phase==='receipt';
+     const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,
+      choice:delivered&&choice?.key.startsWith('active:')?undefined:choice});
      if(!site)return;
      if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live))return fail('assist_changed');
      const {x,y,w,h}=site.editor;
@@ -2079,7 +2084,7 @@ export function createAssistCapture(){
      const searchSite=searchVerified&&!choice&&phase!=='receipt'&&raw&&Array.isArray(raw.elements)&&
       tree.target&&recipientSearch(raw.elements,name,tree.snapshot);
      await checkpoint(call,phase==='dispatch');
-     return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound,
+     return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound??(confirmed&&'active' in tree?tree.active:undefined),
       snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed,searchSite};
     };
     const first=await read('lookup');
