@@ -92,6 +92,7 @@
 /* A folded panel is a real 64px window. Leave the desktop visible all
    the way to the silhouette, including on high contrast backgrounds. */
 html.point-assist,html.point-assist body {background:transparent}
+.voice-avatar-shell {position:relative;width:64px;height:64px}
 .point-assist .voice-avatar {
  display:grid;place-items:center;width:64px;height:64px;padding:0;border-radius:50%;
  background:transparent;user-select:none;touch-action:none;cursor:grab;
@@ -105,6 +106,37 @@ html.point-assist,html.point-assist body {background:transparent}
 .voice-avatar .voice-presence>circle {opacity:.3}
 .voice-avatar:hover .vp-pose {transform:translateY(-1px) rotate(8deg) scale(1.06)}
 .voice-avatar:active .vp-pose {transform:translateY(1px) scale(1.03,.93)}
+/* Keep the 20px badge's larger hit area separate from the drag target. */
+.voice-avatar-shell .voice-listen {
+ position:absolute;right:1px;bottom:1px;width:24px;height:24px;padding:0;
+ display:grid;place-items:center;border-radius:50%;color:#485553;background:transparent;
+ -webkit-app-region:no-drag;touch-action:manipulation;cursor:pointer;
+}
+.voice-listen::before,.voice-listen::after {
+ content:"";position:absolute;inset:2px;border-radius:50%;pointer-events:none;
+}
+.voice-listen::before {
+ background:#edf2f1;box-shadow:inset 0 0 0 1px #fff,0 1px 3px #152e2840;
+}
+[data-app-theme=dark] .voice-listen {color:#e0e8e6}
+[data-app-theme=dark] .voice-listen::before {background:#394442;box-shadow:inset 0 0 0 1px #62716e,0 1px 3px #0007}
+.voice-listen svg {position:relative;pointer-events:none}
+.voice-listen[data-listen=on] {color:var(--on-accent)}
+.voice-listen[data-listen=on]::before {background:var(--green)}
+.voice-listen[data-listen=connecting]::after {border:2px solid transparent;border-top-color:currentColor;border-left-color:currentColor}
+.voice-listen:disabled {cursor:wait}
+@media (prefers-reduced-motion:no-preference) {
+ .voice-listen {transition:transform .17s var(--ease-settle)}
+ .voice-listen:enabled:hover {transform:scale(1.09)}
+ .voice-listen:enabled:active {transform:scale(.94)}
+ .voice-listen[data-listen=on]::after {border:1px solid var(--green);animation:voice-listen-pulse 1.9s ease-out infinite}
+ .voice-listen[data-listen=connecting]::after,.voice-listen:disabled svg {animation:voice-listen-spin 1.1s linear infinite}
+}
+@keyframes voice-listen-pulse {
+ 0% {opacity:.7}
+ 72%,100% {opacity:0;transform:scale(1.32)}
+}
+@keyframes voice-listen-spin {to {transform:rotate(1turn)}}
 .voice-surface[hidden] {display:none}
 .voice-surface:not([hidden]) {min-width:290px}
 .voice-surface .voice-strip,.point-assist-notice {

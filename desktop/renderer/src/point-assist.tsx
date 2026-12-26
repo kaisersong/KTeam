@@ -1,4 +1,4 @@
-import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {AssistSettingsPage,PointAssistTarget} from '../../point-assist-access';
 import './styles.css';
@@ -27,7 +27,7 @@ declare global{
    onToggle(callback:()=>void):()=>void;
    choose(roomId:string):Promise<PointAssistTarget>;
    finish(settings:AssistSettingsPage|false):Promise<void>;
-   fit(height:number,compact?:boolean):Promise<void>;
+   fit(height:number,compact?:boolean,phoneId?:string):Promise<void>;
    move(action:'start'|'drag'|'end'):Promise<void>;
   };
  }
@@ -54,8 +54,9 @@ function Panel(){
  const [state,setState]=useState<Selection>(),[notice,setNotice]=useState('');
  const [choosing,setChoosing]=useState(false),[screen,setScreen]=useState(false);
  const [autoStart,setAutoStart]=useState(true);
- const [folded,setFolded]=useState(false);
- const [entry,setEntry]=useState<VoiceEntry>('assist');
+ const [folded,setFolded]=useState<boolean|string>(false);
+ const foldPanel=useCallback((small:boolean,id?:string)=>setFolded(small?(id??true):false),[]);
+ const [entry,setEntry]=useState<VoiceEntry|'listen'>('assist');
  const switching=useRef(false),openingSettings=useRef(false),loading=useRef(false);
  const {target,choices}=state??{};
  function load(){
@@ -76,7 +77,7 @@ function Panel(){
  useLayoutEffect(()=>{
   if(folded){
    let obsolete=false;
-   void panel.fit(64,true).catch(()=>{if(!obsolete)setFolded(false);});
+   void panel.fit(64,true,typeof folded==='string'?folded:undefined).catch(()=>{if(!obsolete)setFolded(false);});
    return ()=>{obsolete=true;};
   }
   const content=document.querySelector('.voice-strip,.modal.screen-assist,.point-assist-notice');
@@ -111,17 +112,17 @@ function Panel(){
   else void panel.screenInChat().catch(()=>setNotice('无法返回原会话，请关闭后重试。'));
  }
  const assistant=target.roomId===state?.assistantRoom;
- const fold=assistant?setFolded:undefined;
+ const fold=assistant?foldPanel:undefined;
  function surface(child:React.ReactNode){
   if(!assistant)return child;
   return <>
-   {folded&&<VoiceAvatar expand={()=>setFolded(false)}/>}
-   <div className="voice-surface" hidden={folded}>{child}</div>
+   {folded&&<VoiceAvatar expand={()=>setFolded(false)} toggle={()=>setEntry('listen')}/>}
+   <div className="voice-surface" hidden={!!folded}>{child}</div>
   </>;
  }
- if(assistant&&entry!=='assist')return surface(<VoiceDock fold={fold} name={target.name} autoCall={entry==='call'} settings={()=>settings('voice')}
+ if(assistant&&entry!=='assist')return <VoiceDock folded={!!folded} fold={fold} name={target.name} autoCall={entry==='call'} autoListen={entry==='listen'} settings={()=>settings('voice')}
   assist={state?.callOnly?undefined:()=>{setFolded(false);setAutoStart(true);setEntry('assist');}}
-  screen={state?.callOnly?undefined:selectWindow}/>);
+  screen={state?.callOnly?undefined:selectWindow}/>;
  if(!screen)return surface(<VoiceStrip fold={fold} key={target.roomId} target={target} choices={choices} choosing={choosing} choose={choose} autoStart={autoStart}
   phone={assistant?()=>{setFolded(false);setEntry('call');}:undefined} settings={settings} screen={selectWindow}/>);
  return <ScreenAssist key={target.roomId} {...target} messages={[]} fromCall={false}

@@ -1,4 +1,4 @@
-import {phoneFrame,type PhoneCommand,type VoiceEntry} from './voice-phone-contract.js';
+import {phoneFrame,type PhoneFrame,type PhoneCommand,type VoiceEntry} from './voice-phone-contract.js';
 import {VoicePerformance} from './voice-performance.js';
 import {app,BrowserWindow,clipboard,ipcMain,Menu,screen,type Point,type Rectangle} from 'electron';
 import {join} from 'node:path';
@@ -10,7 +10,7 @@ import {ScreenAssist} from './screen-assist.js';
 import {trustedFrame,type createDesktopAPI} from './semantic-api.js';
 import {MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
 
-type Phone={id:string;owner:BrowserWindow;started:boolean;stopping:boolean};
+type Phone={id:string;owner:BrowserWindow;quick:boolean;started:boolean;stopping:boolean};
 type Placement={compact:boolean;anchor?:Point;placed?:Point;grab?:Point};
 type Panel=Placement&{entry:VoiceEntry;seen:Set<string>;assistantRoom?:string;phone?:Phone;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
 type Dependencies={
@@ -49,8 +49,17 @@ function place(active:Panel,origin:Point,area:Rectangle,height:number,compact:bo
  active.anchor=compact?active.placed:origin;
 }
 
+function resize(active:Panel,height:number,compact:boolean){
+ const bounds=active.window.getBounds(),area=screen.getDisplayMatching(bounds).workArea;
+ // A native drag of the expanded header establishes a new anchor.
+ const moved=bounds.x!==active.placed?.x||bounds.y!==active.placed?.y;
+ const anchor=moved||!active.anchor?{x:bounds.x,y:bounds.y}:active.anchor;
+ place(active,anchor,area,height,compact);
+}
+
 export function installPointAssistPanel(options:Dependencies){
  let panel:Panel|undefined;
+ let generation=0;
  let theme:'light'|'dark'|undefined;
  const microphone=new MainMicrophone();
  // An idle phone is only a launcher. It must not reserve the microphone
@@ -65,7 +74,21 @@ export function installPointAssistPanel(options:Dependencies){
   const phone=active.phone;
   if(!phone)return;
   active.phone=undefined;
+  if(phone.quick&&active.compact)active.entry='dock';
   if(!phone.owner.isDestroyed()&&!phone.owner.webContents.isDestroyed())phone.owner.webContents.setBackgroundThrottling(true);
+ };
+ const stopPhone=(active:Panel,phone:Phone)=>{
+  if(active.phone!==phone||phone.stopping)return;
+  phone.stopping=true;
+  if(phone.started)sendCommand(phone,{id:phone.id,action:'stop'});
+  else{
+   endPhone(active);
+   // A context-menu cancellation can precede the membership result. No
+   // audio was opened, so the owner won't have a stop receipt to send.
+   if(phone.quick&&active===panel&&!active.window.isDestroyed())
+    active.window.webContents.send('kteam:phone-frame',{id:phone.id,stage:'ended',turn:0,user:'',reply:'',
+     muted:false,level:0,phase:'listening'} satisfies PhoneFrame);
+  }
  };
  const assistant=async()=>{
   const api=options.api();
@@ -86,7 +109,7 @@ export function installPointAssistPanel(options:Dependencies){
   else if(phone.stopping)return;
   const win=active.window;
   if(!win.isDestroyed()&&win.isVisible()){
-   if((frame.user||frame.reply)&&!win.isFocusable())win.setFocusable(true);
+   if(!active.compact&&(frame.user||frame.reply)&&!win.isFocusable())win.setFocusable(true);
    win.webContents.send('kteam:phone-frame',frame);
   }
  });
@@ -128,11 +151,13 @@ export function installPointAssistPanel(options:Dependencies){
   microphone.release(token);
  });
  const close=()=>{
+  // Also invalidate a menu or call waiting for membership during lock/suspend.
+  generation++;
   const active=panel;
   if(!active)return;
   panel=undefined;
   const phone=active.phone;
-  if(phone?.started&&!phone.stopping)sendCommand(phone,{id:phone.id,action:'stop'});
+  if(phone)stopPhone(active,phone);
   endPhone(active);
   active.voice.close();active.session.close();
   if(!active.window.isDestroyed())active.window.destroy();
@@ -153,30 +178,34 @@ export function installPointAssistPanel(options:Dependencies){
      const owner=options.main();
      if(!owner||owner.isDestroyed()||!target||active.assistantRoom!==target.roomId||
        typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)||session.occupied||voice.occupied)return deny;
-     if(action==='start'){
+     if(action==='start'||action==='listen'){
+      const quick=action==='listen';
+      if(quick&&(!active.compact||!passive()))return deny;
       if(active.phone||active.seen.has(id)||microphone.active||mainVisible||options.controller?.occupied)return deny;
       // Reserve the lane before the asynchronous membership check. The
       // panel cannot supply a room, a bot, any audio or text to send.
-      const phone:Phone={id,owner,started:false,stopping:false};
+      const phone:Phone={id,owner,quick,started:false,stopping:false};
       active.phone=phone;
+      if(quick)active.seen.add(id);
       try{
        const member=await assistant();
        if(!member||!sameTarget(member,target)||active!==panel||active.phone!==phone||
         owner!==options.main()||owner.isDestroyed()||!window.isVisible()||mainVisible||options.controller?.occupied)
          throw Error('assist_changed');
+       // A normal call must never run behind a collapsed launcher, even if
+       // its first layout measurement hasn't arrived from the panel yet.
+       if(!quick&&active.compact)resize(active,avatarSize,false);
        active.seen.add(id);voice.close();active.entry='call';
        owner.webContents.setBackgroundThrottling(false);
        phone.started=true;
-       sendCommand(phone,{id,action,roomId:target.roomId,botId:target.botId});
+       sendCommand(phone,{id,action:'start',roomId:target.roomId,botId:target.botId});
       }catch(error){if(active.phone===phone)endPhone(active);throw error;}
      }else{
       const phone=active.phone;
       if(!phone||phone.owner!==owner||phone.id!==id||phone.stopping||!['stop','mute','unmute'].includes(action))return deny;
-      if(action==='stop')phone.stopping=true;
-      if(!phone.started){
-       if(action!=='stop')return deny;
-       endPhone(active);
-      }else sendCommand(phone,{id,action});
+      if(action==='stop')stopPhone(active,phone);
+      else if(!phone.started)return deny;
+      else sendCommand(phone,{id,action});
      }
      return {ok:true};
     }
@@ -215,6 +244,7 @@ export function installPointAssistPanel(options:Dependencies){
      if(input?.action==='inspect'||input?.action==='begin'){
       if(microphone.active)return {ok:false,code:'voice_busy'};
       if(mainVisible||options.controller?.occupied)return {ok:false,code:'assist_busy'};
+      if(active.compact)resize(active,avatarSize,false);
       active.entry='assist';
      }
      const reply=await voice.invoke(target,input);
@@ -234,6 +264,7 @@ export function installPointAssistPanel(options:Dependencies){
     case 'screenAssist':
      if(!target||voice.occupied||microphone.active)return deny;
      if(!session.occupied&&(mainVisible||options.controller?.occupied))return {ok:false,code:'assist_busy'};
+     if(active.compact)resize(active,avatarSize,false);
      active.entry='assist';
      active.result=undefined;
      // The separate, manual screen editor has text fields and needs keyboard focus.
@@ -250,23 +281,22 @@ export function installPointAssistPanel(options:Dependencies){
      return {ok:true};
     }
     case 'fit':{
-     const {height,compact}=typeof input==='number'?{height:input,compact:false}:input??{};
+     const {height,compact,phoneId}=typeof input==='number'?{height:input,compact:false}:input??{};
      if(!Number.isSafeInteger(height)||height<1||typeof compact!=='boolean'||window.isDestroyed()||!window.isVisible())return deny;
-     if(compact&&(!target||target.roomId!==active.assistantRoom||active.phone||session.occupied||voice.occupied))return deny;
-     const bounds=window.getBounds(),area=screen.getDisplayMatching(bounds).workArea;
-     // A native drag of the expanded header establishes a new anchor.
-     const moved=bounds.x!==active.placed?.x||bounds.y!==active.placed?.y;
-     const anchor=moved||!active.anchor?{x:bounds.x,y:bounds.y}:active.anchor;
-     place(active,anchor,area,height,compact);
+     const phone=active.phone;
+     if(phoneId!==undefined&&(!phone?.quick||phone.id!==phoneId||phone.owner!==options.main()||phone.stopping))return deny;
+     if(compact&&(!target||target.roomId!==active.assistantRoom||session.occupied||voice.occupied||phone&&phoneId===undefined))return deny;
+     resize(active,height,compact);
      if(compact){
       if(active.entry==='assist')voice.close();
-      active.entry='dock';
+      if(!phone)active.entry='dock';
       if(window.isFocusable())window.setFocusable(false);
      }
      return {ok:true};
     }
     case 'move':{
-     if(!active.compact||!target||target.roomId!==active.assistantRoom||!passive()||window.isDestroyed()||!window.isVisible())return deny;
+     if(!active.compact||!target||target.roomId!==active.assistantRoom||window.isDestroyed()||!window.isVisible())return deny;
+     if(!passive()&&!active.phone?.quick)return deny;
      if(input==='end'){active.grab=undefined;return {ok:true};}
      if(input!=='start'&&input!=='drag')return deny;
      // Cursor coordinates and monitor bounds come only from Electron, in DIP.
@@ -310,7 +340,11 @@ export function installPointAssistPanel(options:Dependencies){
   if(panel){
    if(target&&(!panel.target||!sameTarget(panel.target,target)))throw Error('assist_busy');
    if(panel.phone&&entry==='assist')throw Error('voice_busy');
-   if(entry==='dock'||panel.phone){panel.window.showInactive();return;}
+   if(entry==='dock'||panel.phone){
+    panel.window.showInactive();
+    if(entry==='call'&&panel.phone?.quick&&!panel.phone.stopping)panel.window.webContents.send('kteam:voice-entry','call');
+    return;
+   }
    if(microphone.active)throw Error('voice_busy');
    if(entry==='call'){
     if(!panel.assistantRoom||panel.voice.occupied||panel.session.occupied)throw Error('assist_busy');
@@ -350,12 +384,14 @@ export function installPointAssistPanel(options:Dependencies){
    if(active?.window!==window||window.isDestroyed()||!window.isVisible())return;
    if(active.compact){
     active.grab=undefined;
+    const phone=active.phone;
     const allowed=()=>panel===active&&active.compact&&active.target?.roomId===active.assistantRoom&&
-     !window.isDestroyed()&&window.isVisible()&&passive();
-    const ready=()=>allowed()&&!microphone.active&&!mainVisible&&!options.controller?.occupied;
+     !window.isDestroyed()&&window.isVisible()&&active.phone===phone&&(phone?phone.quick:passive());
+    const ready=()=>allowed()&&!phone&&!microphone.active&&!mainVisible&&!options.controller?.occupied;
     Menu.buildFromTemplate([
      {label:'通话',enabled:ready(),click:()=>{if(ready())contents.send('kteam:voice-entry','call');}},
      ...(!options.callOnly&&process.platform==='darwin'?[{label:'语音协作',enabled:ready(),click:()=>{if(ready())contents.send('kteam:voice-toggle');}}]:[]),
+     ...(phone?.quick?[{label:'停止收音',enabled:!phone.stopping,click:()=>{if(allowed())stopPhone(active,phone);}}]:[]),
      {type:'separator'},
      {label:'退出浮窗',click:()=>{if(allowed())close();}},
     ]).popup({window});
@@ -388,10 +424,12 @@ export function installPointAssistPanel(options:Dependencies){
  }
  ipcMain.handle('kteam:open-voice-assist',async(event,roomId,entry:unknown)=>{
   if(!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
+  const ticket=generation;
   try{
    if(entry==='call'){
+    const phone=panel?.phone;
     const target=await assistant();
-    if(!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
+    if(ticket!==generation||phone!==panel?.phone||!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
     if(!target||target.roomId!==roomId)return {ok:false,code:'assist_unsupported'};
     open(target,true,'call',target.roomId);
    }else if(entry!==undefined||options.callOnly)return deny;
@@ -400,7 +438,7 @@ export function installPointAssistPanel(options:Dependencies){
     if(typeof roomId!=='string'||!roomId||roomId.length>256)return deny;
     const api=options.api();
     const [{rooms},{bots}]=await Promise.all([api.teams(),api.bots()]);
-    if(!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
+    if(ticket!==generation||!trustedFrame(event.senderFrame,options.main()?.webContents.mainFrame))return deny;
     const choice=voiceAssistChoices(rooms.filter((room:{roomId:string})=>room.roomId===roomId),bots)[0];
     if(!choice)return {ok:false,code:'assist_unsupported'};
     open(choice,true,'assist',assistantTarget(rooms,bots)?.roomId===roomId?roomId:undefined);
@@ -429,7 +467,9 @@ export function installPointAssistPanel(options:Dependencies){
  }
  async function dock(){
   if(panel){panel.window.showInactive();return;}
+  const ticket=generation;
   const target=await assistant();
+  if(ticket!==generation)return;
   if(!target||!options.main())throw Error('assist_unavailable');
   open(target,false,'dock',target.roomId);
  }

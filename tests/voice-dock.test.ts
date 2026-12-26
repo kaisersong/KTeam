@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {act,createElement} from 'react';
+import {act,createElement,useCallback,useState} from 'react';
 import {build} from 'esbuild';
 import {privateTempDir} from './helpers/private-temp.js';
 import {withClickDom} from './helpers/react-act-dom.js';
@@ -114,5 +114,82 @@ test('只有头像时点击仅展开，通话在确认音频关闭后收回头�
   await act(async()=>receive({...frame,stage:'ended'}));
   assert.equal(events.at(-1),'fold');
   assert.match(dom.markup(),/你好.*我在/);
+ });
+});
+
+test('头像麦克风需显式打开，接通前可取消，字幕展开后按同一通话收回，关闭只发送一次',async t=>{
+ await withClickDom(async dom=>{
+  const {VoiceDock}=await fixture(t);
+  const calls:string[]=[];
+  let receive!:(v:PhoneFrame)=>void,id='',compactId:string|undefined;
+  let entry!:(mode:string)=>void;
+  Object.assign(window,{pointAssist:{
+   onPhoneFrame:(fn:typeof receive)=>{receive=fn;return ()=>{};},
+   onEntry:(fn:typeof entry)=>{entry=fn;return ()=>{};},onToggle:()=>()=>{},
+   phone:async(action:string,value:string)=>{calls.push(action);id=value;},
+  }});
+  function Panel(){
+   const [folded,setFolded]=useState(true);
+   const fold=useCallback((small:boolean,phoneId?:string)=>{compactId=phoneId;setFolded(small);},[]);
+   return createElement(VoiceDock,{name:'小K',fold,folded});
+  }
+  const frame=async(changes:Partial<PhoneFrame>)=>act(async()=>receive({
+   id,stage:'live',turn:0,user:'',reply:'',phase:'listening',level:.2,muted:false,...changes,
+  }));
+  await dom.mount(createElement(Panel));
+  assert.match(dom.markup(),/开启语音接收/);
+  assert.deepEqual(calls,[]);
+  await dom.click('开启语音接收');
+  const first=id;
+  assert.match(dom.markup(),/取消语音接收/);
+  assert.doesNotMatch(dom.markup(),/data-listen="on"/);
+  await dom.click('取消语音接收');
+  await frame({stage:'live'});
+  assert.match(dom.markup(),/正在关闭语音接收/);
+  await frame({stage:'ended'});
+  await dom.click('开启语音接收');
+  assert.notEqual(first,id);
+  await frame({});await frame({id:first,stage:'ended'});
+  assert.match(dom.markup(),/data-listen="on"/);
+  assert.doesNotMatch(dom.markup(),/phone-captions|正在听/);
+  await frame({turn:1,user:'读一下',phase:'hearing'});
+  await frame({turn:1,user:'读一下',reply:'早上好',phase:'speaking'});
+  assert.match(dom.markup(),/读一下.*早上好/);
+  await frame({turn:1,user:'读一下',reply:'早上好'});
+  await dom.click('收为头像');
+  assert.equal(compactId,id);
+  assert.match(dom.markup(),/data-listen="on"/);
+  await act(async()=>entry('call'));
+  assert.match(dom.markup(),/早上好/);
+  await dom.click('收为头像');
+  await dom.click('关闭语音接收');await dom.click('正在关闭语音接收');
+  await frame({stage:'ended'});
+  assert.match(dom.markup(),/data-listen="off"/);
+  assert.deepEqual(calls,['listen','stop','listen','stop']);
+ });
+});
+
+test('快捷收听被拒绝或麦克风启动失败时展开提示，重试前不继续接收语音',async t=>{
+ await withClickDom(async dom=>{
+  const {VoiceDock}=await fixture(t);
+  let receive!:(v:PhoneFrame)=>void,id='',starts=0;
+  Object.assign(window,{pointAssist:{
+   onPhoneFrame:(fn:typeof receive)=>{receive=fn;return ()=>{};},
+   onEntry:()=>()=>{},onToggle:()=>()=>{},
+   phone:async(_action:string,value:string)=>{id=value;if(++starts===1)throw Error('voice_busy');},
+  }});
+  function Panel(){
+   const [folded,fold]=useState(true);
+   return createElement(VoiceDock,{name:'小K',fold,folded});
+  }
+  await dom.mount(createElement(Panel));
+  await dom.click('开启语音接收');
+  assert.match(dom.markup(),/暂时无法接通/);
+  await dom.click('收为头像');
+  assert.match(dom.markup(),/data-listen="off"/);
+  await dom.click('开启语音接收');
+  await act(async()=>receive({id,stage:'failed',turn:0,user:'',reply:'',phase:'error',level:0,muted:false,error:'请允许 KTeam 使用麦克风。'}));
+  assert.match(dom.markup(),/请允许 KTeam 使用麦克风/);
+  assert.equal(starts,2);
  });
 });

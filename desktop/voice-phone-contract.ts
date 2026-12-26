@@ -6,7 +6,7 @@ export type PhoneFrame={
  user:string;reply:string;muted:boolean;level:number;error?:string;realtime?:boolean;
  phase:'connecting'|'listening'|'hearing'|'thinking'|'speaking'|'muted'|'error';
 };
-export type PhoneAction='start'|'stop'|'mute'|'unmute';
+export type PhoneAction='listen'|'start'|'stop'|'mute'|'unmute';
 export type VoiceEntry='dock'|'call'|'assist';
 
 export function phoneFrame(input:unknown,session:string):PhoneFrame|undefined{

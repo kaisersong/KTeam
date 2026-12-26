@@ -1,16 +1,16 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {AudioLines,ChevronDown,ChevronUp,Mic,MicOff,Monitor,Phone,PhoneOff,Settings2,X} from 'lucide-react';
 import type {PhoneFrame,PhoneAction} from '../../voice-phone-contract';
-import {useIdleFold} from './voice-avatar';
+import {VoiceAvatar,useIdleFold} from './voice-avatar';
 import {VoicePresence} from './voice-presence';
 import {IconButton} from './voice-strip';
 import './voice-dock.css';
 
 type Props={
- name:string;autoCall:boolean;fold?:(folded:boolean)=>void;assist?:()=>void;screen?:()=>void;settings:()=>void;
+ name:string;autoCall:boolean;autoListen?:boolean;folded?:boolean;fold?:(folded:boolean,phoneId?:string)=>void;assist?:()=>void;screen?:()=>void;settings:()=>void;
 };
 type Turn=Pick<PhoneFrame,'turn'|'user'|'reply'>;
-type Job={id:string;destination?:Destination;timer?:ReturnType<typeof setTimeout>};
+type Job={id:string;quick:boolean;since?:number;destination?:Destination;timer?:ReturnType<typeof setTimeout>};
 type Destination='assist'|'screen'|'end';
 const labels={connecting:'正在接通',listening:'正在听',hearing:'在听你说',thinking:'正在思考',speaking:'正在回答',muted:'麦克风已静音',error:'通话已停止'};
 
@@ -40,18 +40,18 @@ const Captions=memo(function Captions({rows,name}:{rows:Turn[];name:string}){
  </div>;
 });
 
-function Duration(){
- const since=useRef(Date.now());
- const [seconds,setSeconds]=useState(0);
+function Duration({since}:{since:number}){
+ const elapsed=()=>Math.floor((Date.now()-since)/1000);
+ const [seconds,setSeconds]=useState(elapsed);
  useEffect(()=>{
-  const timer=setInterval(()=>setSeconds(Math.floor((Date.now()-since.current)/1000)),1000);
+  const timer=setInterval(()=>setSeconds(elapsed()),1000);
   return ()=>clearInterval(timer);
- },[]);
+ },[since]);
  const pad=(v:number)=>String(v).padStart(2,'0');
  return <time className="phone-duration">{pad(Math.floor(seconds/60))}:{pad(seconds%60)}</time>;
 }
 
-export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
+export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,settings}:Props){
  const panel=window.pointAssist;
  const [frame,setFrame]=useState<PhoneFrame>();
  const [rows,setRows]=useState<Turn[]>([]);
@@ -59,18 +59,18 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
  const [issue,setIssue]=useState('');
  const [stopping,setStopping]=useState(false);
  const current=useRef<Job|undefined>(undefined);
- const initial=useRef(autoCall);
+ const initial=useRef(autoListen?'listen':autoCall?'call':undefined);
  const live=frame?.stage==='live',active=live||frame?.stage==='connecting';
  const leaving=useCallback((destination:Destination)=>{
   if(destination==='assist')assist?.();
   if(destination==='screen')screen?.();
  },[assist,screen]);
  const leave=useRef(leaving);leave.current=leaving;
- const start=useCallback(()=>{
+ const start=useCallback((quick=false)=>{
   if(current.current)return;
-  fold?.(false);
+  if(!quick)fold?.(false);
   const id=crypto.randomUUID();
-  const job:Job={id};current.current=job;
+  const job:Job={id,quick};current.current=job;
   setRows([]);setExpanded(true);setStopping(false);setIssue('');
   setFrame({id,stage:'connecting',turn:0,user:'',reply:'',phase:'connecting',level:0,muted:false});
   job.timer=setTimeout(()=>{
@@ -79,7 +79,7 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
     void panel.phone('stop',id).catch(()=>{});
    }
   },20000);
-  void panel.phone('start',id).catch(()=>{
+  void panel.phone(quick?'listen':'start',id).catch(()=>{
    if(current.current!==job)return;
    clearTimeout(job.timer);
    current.current=undefined;setFrame(undefined);setStopping(false);
@@ -97,15 +97,26 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
    else if(job.destination&&job.destination!=='end'){leave.current(job.destination);return;}
    else fold?.(true);
   }else if(job.destination)return;
-  else if(next.stage==='live')clearTimeout(job.timer);
+  else if(next.stage==='live'){
+   clearTimeout(job.timer);
+   job.since??=Date.now();
+   if(job.quick&&next.phase!=='listening')fold?.(false);
+  }
   setFrame(next);setRows(previous=>withPhoneCaption(previous,next));
  }),[panel,fold]);
  useEffect(()=>{
-  if(initial.current){initial.current=false;start();}
-  return panel.onEntry(entry=>{if(!current.current&&entry==='call')start();});
- },[panel,start]);
+  if(initial.current){
+   const mode=initial.current;initial.current=undefined;
+   start(mode==='listen');
+  }
+  return panel.onEntry(entry=>{
+   if(entry!=='call')return;
+   if(current.current?.quick)fold?.(false);
+   else if(!current.current)start();
+  });
+ },[panel,start,fold]);
  useEffect(()=>()=>clearTimeout(current.current?.timer),[]);
- function command(action:PhoneAction,destination?:Destination){
+ function command(action:Exclude<PhoneAction,'start'|'listen'>,destination?:Destination){
   const job=current.current;
   if(!job||job.destination)return;
   if(action==='stop'){
@@ -120,20 +131,36 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
  }
  const mute=()=>command(frame?.muted?'unmute':'mute');
  useLayoutEffect(()=>panel.onToggle(()=>{
-  if(current.current){if(live)mute();else command('stop');}
+  if(current.current){if(live&&!current.current.quick)mute();else command('stop');}
   else assist?.();
  }));
  const error=!!issue;
+ const quick=!!current.current?.quick;
+ const listening=quick&&live&&frame.phase==='listening'&&!stopping&&!error;
+ useLayoutEffect(()=>{if(error)fold?.(false);},[error,fold,frame?.id]);
+ // Only a call explicitly started on the avatar may stay live in a small
+ // window. Keep the microphone switch visible until the stop is confirmed.
+ useEffect(()=>{
+  if(!listening||folded||!fold)return;
+  const id=frame.id;
+  const timer=setTimeout(()=>{
+   if(current.current?.id===id&&!current.current.destination&&window.getSelection()?.isCollapsed!==false)fold(true,id);
+  },4500);
+  return ()=>clearTimeout(timer);
+ },[listening,folded,fold,frame?.id,frame?.turn,frame?.user,frame?.reply]);
  const phase=error?'error':stopping?'connecting':active?frame.phase:'idle';
  const status=stopping?'正在挂断':error?'通话已停止':active?labels[frame.phase]:frame?'通话已结束':'麦克风已关闭';
  const idleFold=useIdleFold(!active&&!error,fold);
- return <section {...idleFold} className="voice-strip voice-dock" data-phase={phase} aria-label={name+'语音浮窗'}>
+ if(folded)return <VoiceAvatar expand={()=>fold?.(false)}
+  listen={stopping?'stopping':live?'on':active?'connecting':'off'}
+  toggle={()=>{if(current.current)command('stop');else start(true);}}/>;
+ return <div className="voice-surface"><section {...idleFold} className="voice-strip voice-dock" data-phase={phase} aria-label={name+'语音浮窗'}>
   <div className="strip-head">
-   {!active&&fold?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true)}>
+   {(!active||listening)&&fold?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true,listening?frame.id:undefined)}>
     <VoicePresence phase={phase}/>
    </button>:<VoicePresence phase={phase} level={frame?.level}/>}
    <div className="phone-who">
-    <strong><span>{name}</span>{live&&<Duration/>}</strong>
+    <strong><span>{name}</span>{live&&current.current?.since!==undefined&&<Duration since={current.current.since}/>}</strong>
     <small role="status">{status}</small>
    </div>
    {active?<div className="phone-live">
@@ -142,12 +169,14 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
     </div>
     {live&&assist&&<IconButton hint="挂断并开始语音协作" disabled={stopping} onClick={()=>command('stop','assist')}><AudioLines size={17}/></IconButton>}
     {live&&screen&&<IconButton hint="挂断并选择协作窗口" disabled={stopping} onClick={()=>command('stop','screen')}><Monitor size={16}/></IconButton>}
-    {live&&<IconButton hint={frame.muted?'取消静音':'静音'} className="phone-mute" aria-pressed={frame.muted} disabled={stopping} onClick={mute}>
+    {live&&!quick&&<IconButton hint={frame.muted?'取消静音':'静音'} className="phone-mute" aria-pressed={frame.muted} disabled={stopping} onClick={mute}>
      {frame.muted?<MicOff size={17}/>:<Mic size={17}/>}
     </IconButton>}
-    <IconButton hint="挂断" className="phone-end" disabled={stopping} onClick={()=>command('stop')}><PhoneOff size={17}/></IconButton>
+    <IconButton hint={quick?'关闭语音接收':'挂断'} className="phone-end" disabled={stopping} onClick={()=>command('stop')}>
+     {quick?<MicOff size={17}/>:<PhoneOff size={17}/>}
+    </IconButton>
    </div>:<div className="phone-start">
-    <button type="button" className="phone-dial" onClick={start}><Phone size={15}/>{frame||error?'重拨':'通话'}</button>
+    <button type="button" className="phone-dial" onClick={()=>start()}><Phone size={15}/>{frame||error?'重拨':'通话'}</button>
     {assist&&<button type="button" className="phone-assist" onClick={assist}><AudioLines size={16}/>协作</button>}
    </div>}
    {rows.length>0&&<IconButton hint={expanded?'收起字幕':'展开字幕'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
@@ -160,5 +189,5 @@ export function VoiceDock({name,autoCall,fold,assist,screen,settings}:Props){
   </div>}
   {expanded&&live&&!frame.realtime&&<p className="phone-context">停顿后发送到{name}会话</p>}
   {expanded&&!!rows.length&&<Captions rows={rows} name={name}/>}
- </section>;
+ </section></div>;
 }
