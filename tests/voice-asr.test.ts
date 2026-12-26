@@ -346,13 +346,21 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
    samples.push(gunzipSync(data.subarray(8)));
    const final=!!(data[1]!&2);
    if(attempt===2&&mode==='cancel')return;
-   const partial=mode==='bare'?'请展开':mode==='unsafe'?'请展开密码':'请展开 Re';
+   const partial=mode==='bare'||mode==='late'?'请展开':mode==='unsafe'?'请展开密码':'请展开 Re';
    const complete=mode==='complete'?'请展开 Review。':'请展开。';
    const retry=mode==='changed'?'请隐藏 Review。':mode==='again'?'请展开。':mode==='danger'?'请展开密码。':mode==='conflict'?'请展开侧边栏。':'请展开 Review。';
-   const text=!final?partial:attempt===1?complete:retry;
-   const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
-   const prefix=Buffer.alloc(12);prefix.set([0x11,final?0x93:0x91,0x11,0]);prefix.writeInt32BE(final?-1:1,4);prefix.writeUInt32BE(body.length,8);
-   socket.send(Buffer.concat([prefix,body]));
+   const reply=(text:string,done:boolean)=>{
+    const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
+    const prefix=Buffer.alloc(12);prefix.set([0x11,done?0x93:0x91,0x11,0]);prefix.writeInt32BE(done?-1:1,4);prefix.writeUInt32BE(body.length,8);
+    socket.send(Buffer.concat([prefix,body]));
+   };
+   if(final&&attempt===1){
+    if(mode==='late')reply('请展开 Rev',false);
+    if(mode==='withdrawn')reply('',false);
+    if(mode==='lateConflict')reply('请展开 Other',false);
+    if(mode==='lateUnsafe')reply('请不要展开 Review',false);
+   }
+   reply(!final?partial:attempt===1?complete:retry,final);
   });
  });
  try{
@@ -360,7 +368,7 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
   const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:profile}};
   const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
   const audio=new AssistVoiceAudio(state.revision,true,controller.signal);
-  for(mode of ['lost','sealed','changed','danger','conflict','again','cancel','complete','bare','unsafe','ordinary']){
+  for(mode of ['lost','late','lateConflict','lateUnsafe','withdrawn','sealed','changed','danger','conflict','again','cancel','complete','bare','unsafe','ordinary']){
    streams=[];
    const enabled=mode!=='ordinary';
    const start=await audio.handle({action:'start'},enabled);
@@ -389,9 +397,9 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
     await audio.handle({action:'cancel',id});
     await cancelled;
    }else{
-    const recovered=['lost','sealed','complete'].includes(mode);
+    const recovered=['lost','late','sealed','complete'].includes(mode);
     assert.deepEqual(await result,{ok:true,text:recovered?'请展开 Review。':'请展开。'},mode);
-    const count=['complete','bare','unsafe','ordinary'].includes(mode)?1:2;
+    const count=['complete','lateConflict','lateUnsafe','withdrawn','bare','unsafe','ordinary'].includes(mode)?1:2;
     assert.equal(streams.length,count,mode);
     assert.deepEqual(Buffer.concat(streams.at(-1)!),Buffer.concat(chunks));
     await assert.rejects(send(640,true,true),/voice_stream_closed/);

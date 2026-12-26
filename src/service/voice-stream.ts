@@ -185,15 +185,22 @@ export class VoiceStream {
      return {ok:true,text:this.deliver(second,capture.personalWords)};
     }
     if(!result)throw new KTeamError('voice_no_speech',502);
-    const preview=tail?.preview;
-    const original=preview&&navigation(result);
-    if(tail&&preview&&original&&!original.object&&original.command===preview.command){
+    const seen=tail?.preview;
+    const last=tail&&originalSocket.finalPreview&&navigation(originalSocket.finalPreview);
+    const original=last&&navigation(result);
+    // The provider may send a longer partial immediately before the
+    // final, after the last renderer poll. Do not combine disagreeing
+    // targets, a withdrawal, a different verb or a late negation.
+    if(tail&&last&&original&&!original.object&&original.command===last.command&&
+       (!seen||last.command===seen.command&&(!last.object||last.object.toLowerCase().startsWith(seen.object.toLowerCase())))&&
+       (last.object||seen?.object)){
+     const prefix=last.object||seen!.object;
      const second=await this.recognizeAgain(capture,tail);
      const verified=navigation(second);
      // A conflicting target remains unresolved. Only the full final
      // transcript ever reaches the planner, with its original punctuation.
      if(verified?.object&&verified.command===original.command&&
-        verified.object.toLowerCase().startsWith(preview.object.toLowerCase()))result=second;
+        verified.object.toLowerCase().startsWith(prefix.toLowerCase()))result=second;
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
     const spoken=this.deliver(result,capture.personalWords);

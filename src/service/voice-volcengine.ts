@@ -26,7 +26,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
  const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
  let partial='',failure:KTeamError|undefined,ended=false;
- let opened=false,disconnected=false,blankPreview:string|undefined;
+ let opened=false,disconnected=false,blankPreview:string|undefined,finalPreview:string|undefined;
  const pending:Buffer[]=[];
  const socket=new WebSocket(settings.baseUrl,{headers:{...headers,'X-Api-Connect-Id':randomUUID()},handshakeTimeout:15000,maxPayload:1024*1024,followRedirects:false});
  let close:()=>void;
@@ -66,6 +66,9 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
      // Only an explicit empty transcript may be checked against the last
      // server preview. An omitted result or a withdrawal is not evidence.
      if(typeof text==='string'&&/^[\p{P}\s]*$/u.test(text)&&partial&&partial.length<=320)blankPreview=partial;
+     // The last partial can arrive between the final PCM packet and
+     // this response. Preserve it only as evidence of a lost tail.
+     finalPreview=partial.length<=320?partial:'';
      partial=text??'';
      finish(text?.trim()?undefined:new KTeamError('voice_no_speech',502),text);
     }else if(text!==undefined)partial=text;
@@ -84,7 +87,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  });
  // A disconnect may precede the next microphone packet.
  void result.catch(()=>{});
- return {result,close:close!,get disconnected(){return disconnected;},get blankPreview(){return blankPreview;},get partial(){
+ return {result,close:close!,get disconnected(){return disconnected;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
   if(failure&&failure.code!=='voice_no_speech')throw failure;
   return partial;
  },write(bytes:Buffer,final:boolean){
