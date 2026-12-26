@@ -190,6 +190,11 @@ export class AimpNetwork{
     }catch{/* Damaged credentials must not break unrelated inbox reads. */}
     return undefined;
   }
+  async acknowledgeNotices(scope:string,ids:string[]){
+    const s=this.session();
+    if(!ids.length||s?.status!=='connected'||scope!==this.noticeScope())return;
+    await this.request('/aimp/v1/messages/pending/ack',{ids:[...new Set(ids)]},s);
+  }
   async pendingNotices(){
     const scope=this.noticeScope();
     if(!scope)return;
@@ -205,7 +210,11 @@ export class AimpNetwork{
       const [agent,owner]=from.split('@');
       const handle=owner?.split('.')[0];
       if(!agent||!agentName.test(agent)||!handle||!owners.has(handle)||from!==agent+'@'+handle+'.aimp.space')return [];
-      return (incoming([row],from,s.address)??[]).map(mail=>({...mail,from}));
+      return (incoming([row],from,s.address)??[]).map(mail=>{
+        const p=row.envelope.payload;
+        const complete=mail.body===p.body&&!p.inline_attachments&&!p.payload&&!p.task_ref&&!p.capability_token;
+        return {...mail,from,complete};
+      });
     });
     return {scope,address:s.address,items};
   }
