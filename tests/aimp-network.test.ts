@@ -17,7 +17,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const root=privateTempDir(join(tmpdir(),'kteam-network-'));
  const file=join(root,'aimp-network.json');
  const secret='devcode_'+'a'.repeat(48), token='frd_'+'1'.repeat(48);
- let sends=0,acks=0;
+ let sends=0,acks=0,permissionWrites=0;
  let raw=Buffer.alloc(0),fingerprint='',polls=0,invites=0,revoked=false;
  const signed=new Set<string>();
  const server=createServer(async(req,res)=>{
@@ -46,6 +46,11 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   assert.ok(verify(null,Buffer.from(payload),key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
   if(req.url==='/aimp/v1/permission-requests'){
    assert.equal(req.method,'POST');
+   permissionWrites++;
+   if(input.action==='accept'){
+    assert.equal(input.id,'a'.repeat(32));
+    res.destroy();return;
+   }
    assert.deepEqual(input,{action:'request',peer:'alice',agent:'dev',tier:'L2',reason:'核对库存'});
    return reply({status:'pending'});
   }
@@ -105,8 +110,10 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  assert.deepEqual(linked.directory,{contacts:[{handle:'alice',agents:['dev@alice.aimp.space']},{handle:'empty',agents:[]}],pending:[{handle:'bob',canConfirm:true}]});
  const issue={revision:linked.revision,action:'invite'};
  const first=host.run(issue);
+ const passive=host.run();
  await assert.rejects(host.run(issue),/aimp_busy/);
  assert.equal((await first).invite,'https://aimp.space/invite/'+token);
+ assert.equal((await passive).invite,undefined);
  await assert.rejects(host.run(issue),/aimp_stale/);
  assert.equal(invites,1);
  await assert.rejects(host.run({revision:(await host.run()).revision,action:'accept',invite:'https://example.org/invite/'+token,share:false}),/aimp_invalid_invite/);
@@ -119,9 +126,22 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const request={action:'permission',revision:send.revision,change};
  await assert.rejects(host.run({...request,change:{...change,owner:'other'}}),/unknown_field/);
  await assert.rejects(host.run({...request,change:{action:'accept',id:'invalid'}}),/aimp_invalid_permission/);
- send.revision=(await host.run(request)).revision;
+ // Two open surfaces can refresh before and during the same user action.
+ const before=host.run(),write=host.run(request),during=host.run();
+ await assert.rejects(host.run(request),/aimp_busy/);
+ send.revision=(await write).revision;
+ assert.equal((await before).revision,send.revision);
+ assert.equal((await during).revision,send.revision);
  await assert.rejects(host.run(request),/aimp_stale/);
- const lost=await host.message(send);
+ assert.equal(permissionWrites,1);
+ const accept={...request,revision:send.revision,change:{action:'accept',id:'a'.repeat(32)}};
+ const failed=host.run(accept),recover=host.run();
+ await assert.rejects(failed,/aimp_unreachable/);
+ send.revision=(await recover).revision;
+ await assert.rejects(host.run(accept),/aimp_stale/);
+ assert.equal(permissionWrites,2);
+ const [observed,lost]=await Promise.all([host.run(),host.message(send)]);
+ assert.equal(observed.revision,lost.revision);
  assert.equal(lost.last?.status,'unknown');
  await assert.rejects(host.message(send),/aimp_stale/);
  host=new AimpNetwork(root,endpoint);
@@ -204,4 +224,34 @@ test('AIMP permission cards bind direction and request to the specific exposed a
  assert.equal(peer?.request,undefined);
  assert.equal(peer?.tier,'L2');
  assert.equal(grants({...row,my_exposed_agents:[]},'me','peer').length,1);
+});
+
+test('AIMP permission errors distinguish local conflicts from uncertain writes without exposing details',async()=>{
+ const {permissionError}=await import('../desktop/renderer/src/aimp-feedback.js');
+ assert.match(permissionError(new Error('aimp_busy')),/未提交/);
+ assert.match(permissionError(new Error('aimp_stale')),/状态已变化/);
+ assert.match(permissionError(new Error('aimp_unauthorized')),/授权已失效/);
+ const uncertain=permissionError(new Error('aimp_unreachable: private details'));
+ assert.match(uncertain,/无法确认/);
+ assert.doesNotMatch(uncertain,/private|未提交/);
+});
+
+test('AIMP distinguishes peer delivery from local execution and links only the latest matching proposal',async()=>{
+ const {aimpTimeline}=await import('../desktop/renderer/src/aimp-timeline.js');
+ const {aimpMailLabel}=await import('../desktop/renderer/src/aimp-feedback.js');
+ const at=(n:number)=>new Date(n*1000).toISOString();
+ const proposal={id:'p',address:'dev@peer.aimp.space',thread:'t',at:at(2),body:'test',act:'propose' as const,status:'waiting' as const};
+ const mail={id:'m',address:proposal.address,thread:'t',at:at(3),body:'result',act:'deliver' as const};
+ const view={revision:'one',incoming:[mail,mail],outgoing:[{...proposal,id:'previous',at:at(1)},proposal]};
+ const rows=aimpTimeline([],view);
+ assert.deepEqual(rows.map(r=>r.receivedDelivery),[false,true,false]);
+ assert.equal(aimpMailLabel(proposal,true,'waiting'),'同一会话已收到交付');
+ assert.equal(aimpMailLabel(proposal,true,'rejected'),'发送被拒绝');
+ assert.match(aimpMailLabel(proposal,true,'unknown'),/未知/);
+ assert.equal(aimpMailLabel(mail,false),'已收到对方交付');
+ assert.match(aimpMailLabel({...mail,act:'request'},false),/本机未执行/);
+ assert.equal(proposal.status,'waiting');
+ for(const other of [{thread:'other'},{thread:undefined},{address:'other@peer.aimp.space'},{act:'chat' as const},{at:at(0)}]){
+  assert.ok(!aimpTimeline([],{...view,incoming:[{...mail,...other}]}).some(r=>r.receivedDelivery));
+ }
 });
