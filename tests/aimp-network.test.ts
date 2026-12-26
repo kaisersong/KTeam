@@ -44,6 +44,11 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   signed.add(nonce);
   const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],nonce,createHash('sha256').update(body).digest('hex')].join('|');
   assert.ok(verify(null,Buffer.from(payload),key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
+  if(req.url==='/aimp/v1/permission-requests'){
+   assert.equal(req.method,'POST');
+   assert.deepEqual(input,{action:'request',peer:'alice',agent:'dev',tier:'L2',reason:'核对库存'});
+   return reply({status:'pending'});
+  }
   if(req.url==='/aimp/v1/friends/invites'){invites++;return reply({invite_token:token});}
   if(req.url==='/aimp/v1/messages'){
    sends++;
@@ -103,6 +108,14 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const send={action:'send',revision:(await host.run()).revision,to:'dev@alice.aimp.space',body:'项目进度？'};
  await assert.rejects(host.message({...send,to:'private@alice.aimp.space'}),/aimp_contact_changed/);
  await assert.rejects(host.message({...send,from:'other@me.aimp.space'}),/unknown_field/);
+ await assert.rejects(host.message({...send,act:'propose'}),/aimp_permission_required/);
+ await assert.rejects(host.message({...send,act:'approve'}),/aimp_invalid_action/);
+ const change={action:'request',peer:'alice',agent:'dev',tier:'L2',reason:'核对库存'};
+ const request={action:'permission',revision:send.revision,change};
+ await assert.rejects(host.run({...request,change:{...change,owner:'other'}}),/unknown_field/);
+ await assert.rejects(host.run({...request,change:{action:'accept',id:'invalid'}}),/aimp_invalid_permission/);
+ send.revision=(await host.run(request)).revision;
+ await assert.rejects(host.run(request),/aimp_stale/);
  const lost=await host.message(send);
  assert.equal(lost.last?.status,'unknown');
  await assert.rejects(host.message(send),/aimp_stale/);
@@ -171,4 +184,17 @@ test('AIMP letters interleave with the assistant timeline without changing room 
  assert.deepEqual(aimpTimeline(items,view).map(({index,id})=>[index,id]),[[0,'aimp-in-1'],[2,'aimp-in-2'],[3,'aimp-out-1']]);
  assert.deepEqual(view,original);
  assert.deepEqual(aimpTimeline(items,{revision:'two',incoming:[],outgoing:[]}),[]);
+});
+
+test('AIMP permission cards bind direction and request to the specific exposed agent',async()=>{
+ const {grants}=await import('../src/service/aimp-permissions.js');
+ const id='1'.repeat(32);
+ const row={my_exposed_agents:[{agent_id:'dev',address:'dev@me.aimp.space',tier:'L1'}],
+  peer_exposed_agents:[{agent_id:'dev',address:'dev@peer.aimp.space',owner_handle:'peer',tier:'L2'}],
+  permission_requests:[{owner_handle:'me',friend_handle:'peer',agent_id:'dev',status:'pending',tier:'L3',reason:'test',expires_at:Date.now()+10000,id}]};
+ const [mine,peer]=grants(row,'me','peer');
+ assert.equal(mine?.request?.id,id);
+ assert.equal(peer?.request,undefined);
+ assert.equal(peer?.tier,'L2');
+ assert.equal(grants({...row,my_exposed_agents:[]},'me','peer').length,1);
 });

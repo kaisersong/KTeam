@@ -39,3 +39,11 @@
 .aimp-recipient{margin-bottom:8px;color:var(--green)}
 .aimp-recipient span,.aimp-recipient input{flex:1;min-width:0;overflow-wrap:anywhere}
 .aimp-recipient input{background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px;color:inherit}
+.aimp-consent{border-left:3px solid var(--green);padding:8px 12px;margin:8px 0;background:var(--surface-panel,var(--rail));font-size:12px;line-height:1.6;overflow-wrap:anywhere;border-radius:4px 10px 10px 4px}
+.aimp-consent .aimp-row{gap:8px;margin:4px 0}
+.aimp-consent span{color:var(--muted)}
+.aimp-consent input,.aimp-recipient select{color:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:transparent;min-width:80px}
+.aimp-consent input{flex:1}
+.aimp-consent button{font-weight:550;font-size:12px}
+.aimp-consent button:not(.primary){color:var(--green)}
+.aimp-recipient{flex-wrap:wrap}
