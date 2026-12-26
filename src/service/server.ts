@@ -1,3 +1,4 @@
+import {AimpNetwork} from './aimp-network.js';
 import {blockCodes} from '../protocol/block-codes.js';
 import {toolLifecycle} from './tool-lifecycle.js';
 import {BusinessAdvice} from './business-advice.js';
@@ -219,6 +220,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     now:Date.now,
   });
   const mobileDevices=new MobileDevices(teamStore);
+  const aimpNetwork=new AimpNetwork(options.root);
   const sharedDevices=new SharedDevices(teamStore);
   const sharedArtifacts=new SharedArtifactWork(teamStore,sharedDevices,conversations,upstream);
   const sharedGateway=new SharedGateway(sharedDevices,upstream,sharedArtifacts);
@@ -315,6 +317,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
+      if(url.pathname==='/v1/aimp-network'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        if(req.method==='GET')return send(res,200,await aimpNetwork.run());
+        if(req.method==='POST')return send(res,200,await aimpNetwork.run(await body(req)));
+      }
       if(url.pathname==='/v1/shared-groups/settings'||url.pathname==='/v1/shared-groups/client'){
         if(client.id!=='kteam-main')throw new KTeamError('shared_admin_forbidden',403);
         if(url.pathname.endsWith('/client')&&req.method==='POST'){

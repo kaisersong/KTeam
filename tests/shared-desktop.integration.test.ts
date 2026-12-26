@@ -62,6 +62,12 @@ test('桌面宿主与真实私网 HTTPS、Broker：配对、聊天、断线缓�
   const launch=()=>startHost({root,upstream,managedSharedListener:true});
   host=await launch();
   const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+  const network=await api.aimpNetwork();
+  assert.equal(network.status,'disconnected');
+  await assert.rejects(api.changeAimpNetwork({action:'forget',revision:'old'}),/aimp_stale/);
+  for(const input of [undefined,{action:'forget',revision:network.revision}]){
+    await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network',input),/aimp_admin_forbidden/);
+  }
   const admin=(action:string,input:Record<string,unknown>={})=>api.changeSharedGroupSettings({action,...input});
   const local=(action:string,input:Record<string,unknown>={})=>api.sharedGroupClient({action,...input});
   const companion=(route:string,value?:unknown)=>hostRequest(root,'kteam-companion','/v1/shared-groups/'+route,value);
