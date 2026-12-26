@@ -35,7 +35,7 @@ do {
     func stable(_ values:[Bool?],count:Int,cost:TimeInterval=0) -> Bool {
         var clock:TimeInterval = 0, index = 0
         let verified = AssistCapture.stableConversationHit(until:0.21,now:{ clock },wait:{ interval in
-            precondition(interval == 0.025)
+            precondition(interval == (index == 1 && values.first == true ? 0.012 : 0.025))
             clock += interval
         }) {
             defer { index += 1 }
@@ -61,6 +61,93 @@ do {
         precondition(AssistCapture.run(args)["failed"] as? Bool == true)
     }
     precondition(AssistCapture.run(request+["extra"])["failed"] as? Bool == true)
+}
+do {
+    typealias Proofs = AssistCapture.ConversationProofs
+    let binding:[String:Any] = ["pid":42,"window":12,"stamp":"1.2-example","app":"Example","bundle":"org.example.test",
+        "x":-52.5,"y":0,"width":900,"height":600,"title":"示例: \"a,b\" \\ 标题"]
+    let title = ["conversationTitle","42","12","60","30","80","20",String(repeating:"a",count:64)]
+    let entry = ["conversationEntry","42","12","AXTextArea","60","460","720","90"]
+    let search = ["searchEntry","42","12","AXTextField","30","23","100","22"]
+    func json(_ record:[String:Any]) -> Data {
+        try! JSONSerialization.data(withJSONObject:record)
+    }
+    func source(_ seq:Any,_ fields:[String:Any] = binding) -> Data {
+        json(["seq":seq,"args":["controlSource"],"binding":fields])
+    }
+    func request(_ seq:Int,_ args:[String]) -> Data { json(["seq":seq,"args":args]) }
+    var session = Proofs(pid:42,id:12)
+    func reject(_ line:Data) {
+        var copy = session
+        precondition(copy.reply(line) { _,_ in fatalError("unexpected proof read") } == nil)
+    }
+    reject(request(1,title))
+    reject(source(true))
+    reject(source("1"))
+    reject(source(2))
+    reject(Data(repeating:32,count:Proofs.limit+1))
+    reject(Data())
+    reject(Data(#"{"seq":1,"args":["controlSource"]}"#.utf8))
+    for (key,value) in [("pid",43),("window",13),("document",NSNull()),("x",false),("pid",true),("title",42),
+                        ("stamp",NSNull()),("unknown","extra")] as [(String,Any)] {
+        var bad = binding
+        bad[key] = value
+        reject(source(1,bad))
+    }
+    for key in binding.keys {
+        var bad = binding
+        bad.removeValue(forKey:key)
+        reject(source(1,bad))
+    }
+    var reads = 0
+    func accept(_ line:Data,_ seq:Int,_ value:[String:Any],_ expected:[String]) {
+        let result = session.reply(line) { args,original in
+            reads += 1
+            precondition(expected == args)
+            if args == ["controlSource"] { precondition(original?.isEqual(to:binding) == true) }
+            else { precondition(original == nil) }
+            return value
+        }!
+        let row = try! JSONSerialization.jsonObject(with:result.data) as! NSDictionary
+        precondition(!result.failed && row.count == 2 && row["seq"] as? Int == seq && reads == seq)
+        precondition((row["value"] as? NSDictionary)?.isEqual(to:value) == true)
+    }
+    accept(source(1),1,["source":"verified"],["controlSource"])
+    reject(source(1))
+    reject(source(3))
+    var other = binding
+    other["title"] = "rewritten"
+    reject(source(2,other))
+    for args in [title+["extra"],["ocr-stream"],["takeover"],["conversation-proofs","42","12"],
+                 ["fieldEntry"]+entry.dropFirst(),["fieldFocus"]+entry.dropFirst(),["controlSource","extra"]] {
+        reject(request(2,args))
+    }
+    for (i,v) in [(1,"43"),(2,"13"),(1,"042"),(3,"AXTextField")] {
+        var wrong = entry
+        wrong[i] = v
+        reject(request(2,wrong))
+    }
+    let tail = String(decoding:request(2,title).dropFirst(),as:UTF8.self)
+    reject(Data(("{\"seq\":2,"+tail).utf8))
+    reject(Data(("{\"other\":true,"+tail).utf8))
+    reject(Data((String(decoding:request(2,title).dropLast(),as:UTF8.self)+",}").utf8))
+    var stale = session
+    precondition(stale.reply(request(2,title)) { _,_ in ["windows":[other]] } == nil)
+    var live = binding
+    live["frontmost"] = true
+    live["conversationTitle"] = true
+    accept(request(2,title),2,["windows":[live]],title)
+    accept(request(3,entry),3,["windows":[]],entry)
+    accept(request(4,search),4,["permission":false],search)
+    accept(source(5),5,["source":"secureInput"],["controlSource"])
+    reject(request(6,title))
+    accept(source(6),6,["source":"verified"],["controlSource"])
+    precondition(session.reply(request(7,entry)) { _,_ in ["failed":true] }?.failed == true)
+    var withDocument = binding
+    withDocument["document"] = "proof"
+    var fileSession = Proofs(pid:42,id:12)
+    precondition(fileSession.reply(source(1,withDocument)) { _,_ in ["source":"verified"] } != nil)
+    precondition(fileSession.reply(request(2,title)) { _,_ in ["windows":[live]] } == nil)
 }
 do {
     func range(_ location:Int,_ length:Int) -> AXValue {

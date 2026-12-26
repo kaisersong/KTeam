@@ -385,12 +385,18 @@ enum AssistCapture {
         }
     }
 
-    private static func controlSource() -> [String:Any] {
+    private static func controlSource(_ supplied:NSDictionary? = nil) -> [String:Any] {
         guard !IsSecureEventInputEnabled() else { return ["source":"secureInput"] }
         guard CGPreflightScreenCaptureAccess() else { return ["source":"screenAccess"] }
-        let bytes = FileHandle.standardInput.readDataToEndOfFile()
-        guard bytes.count <= 512*1024, let original = try? JSONSerialization.jsonObject(with:bytes) as? NSDictionary,
-              let pid = original["pid"] as? pid_t, pid > 0,
+        let original:NSDictionary
+        if let supplied { original = supplied }
+        else {
+            let bytes = FileHandle.standardInput.readDataToEndOfFile()
+            guard bytes.count <= 512*1024, let value = try? JSONSerialization.jsonObject(with:bytes) as? NSDictionary
+                else { return ["failed":true] }
+            original = value
+        }
+        guard let pid = original["pid"] as? pid_t, pid > 0,
               let id = original["window"] as? CGWindowID, id > 0 else { return ["failed":true] }
         let proof = switchProof(original,front:{
             foreground(pid:pid,id:id)
@@ -567,8 +573,11 @@ enum AssistCapture {
         var prior = false
         for attempt in 0..<8 {
             if attempt > 0 {
-                guard now() + 0.025 < deadline else { return false }
-                wait(0.025)
+                // A clean first hit still needs an independent second
+                // check. Keep the longer settling cadence on a mismatch.
+                let delay = attempt == 1 && prior ? 0.012 : 0.025
+                guard now() + delay < deadline else { return false }
+                wait(delay)
             }
             guard now() < deadline, let matched = read(), now() <= deadline else { return false }
             if prior && matched { return true }
@@ -759,7 +768,132 @@ enum AssistCapture {
         }
     }
 
+    // One host operation owns one pipe. Its original binding can only
+    // veto a response. Every positive proof is read again from macOS.
+    struct ConversationProofs {
+        static let limit = 1024*1024
+        let pid:pid_t
+        let id:CGWindowID
+        private var original:NSDictionary?
+        private var verified = false
+        private var sequence = 1
+
+        init(pid:pid_t,id:CGWindowID) {
+            self.pid = pid
+            self.id = id
+        }
+
+        // Foundation accepts duplicate keys and trailing commas. In the
+        // two allowed shapes only the envelope and binding have members,
+        // and only args is an array. Count separators outside strings.
+        private func exactShape(_ line:Data,keys:Int,args:Int) -> Bool {
+            var quoted = false, escape = false, colons = 0, commas = 0
+            for byte in line {
+                if escape { escape = false }
+                else if quoted && byte == 92 { escape = true }
+                else if byte == 34 { quoted.toggle() }
+                else if !quoted && byte == 58 { colons += 1 }
+                else if !quoted && byte == 44 { commas += 1 }
+            }
+            let objects = args == 1 ? 2 : 1
+            return !quoted && colons == keys && commas == (keys - objects) + (args - 1)
+        }
+
+        private func number(_ value:Any?) -> NSNumber? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+            return n
+        }
+
+        private func binding(_ raw:Any?) -> NSDictionary? {
+            guard let row = raw as? NSDictionary,
+                  row.count == (row["document"] == nil ? 10 : 11),
+                  row["document"] == nil || row["document"] is String,
+                  number(row["pid"])?.stringValue == String(pid),
+                  number(row["window"])?.stringValue == String(id),
+                  ["app","bundle","title","stamp"].allSatisfy({ row[$0] is String }),
+                  ["x","y","width","height"].allSatisfy({ number(row[$0]) != nil }),
+                  let encoded = try? JSONSerialization.data(withJSONObject:row,options:.withoutEscapingSlashes),
+                  encoded.count <= 512*1024 else { return nil }
+            return row
+        }
+
+        mutating func reply(_ line:Data,read:([String],NSDictionary?)->[String:Any]) -> (data:Data,failed:Bool)? {
+            guard !line.isEmpty, line.count <= Self.limit, !line.contains(0), pid > 0, id > 0,
+                  let record = try? JSONSerialization.jsonObject(with:line) as? [String:Any],
+                  number(record["seq"])?.stringValue == String(sequence), sequence < Int.max,
+                  let args = record["args"] as? [String], let command = args.first else { return nil }
+            let source:NSDictionary?
+            if command == "controlSource" {
+                guard args.count == 1, record.count == 3, let bound = binding(record["binding"]),
+                      exactShape(line,keys:record.count + bound.count,args:args.count),
+                      original?.isEqual(bound) ?? true else { return nil }
+                source = bound
+            } else {
+                guard verified, record.count == 2, args.count == 8,
+                      args[1] == String(pid), args[2] == String(id),
+                      command == "conversationTitle" || command == "conversationEntry" && args[3] == kAXTextAreaRole ||
+                        command == "searchEntry" && [kAXTextFieldRole,"AXSearchField"].contains(args[3]),
+                      exactShape(line,keys:record.count,args:args.count) else { return nil }
+                source = nil
+            }
+            let value = read(args,source)
+            if let source {
+                original = source
+                verified = value["source"] as? String == "verified"
+            } else if let windows = value["windows"] as? [[String:Any]], !windows.isEmpty {
+                guard windows.count == 1, var row = windows.first else { return nil }
+                for key in ["frontmost","conversationTitle","entryDigest","focused"] { row.removeValue(forKey:key) }
+                guard original?.isEqual(to:row) == true else { return nil }
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject:["seq":sequence,"value":value]),
+                  data.count <= Self.limit else { return nil }
+            sequence += 1
+            return (data,value["failed"] as? Bool == true)
+        }
+    }
+
+    private static func serveConversationProofs(pid:pid_t,id:CGWindowID) -> Never {
+        let parent = getppid()
+        guard parent > 1 else { exit(1) }
+        var session = ConversationProofs(pid:pid,id:id)
+        var bytes = [UInt8](repeating:0,count:8192), line = Data()
+        while getppid() == parent {
+            let count = bytes.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO,$0.baseAddress,$0.count) }
+            if count < 0 && errno == EINTR { continue }
+            if count == 0 && line.isEmpty { exit(0) }
+            guard count > 0 else { exit(1) }
+            for byte in bytes.prefix(count) {
+                if byte != 10 {
+                    guard line.count < ConversationProofs.limit else { exit(1) }
+                    line.append(byte)
+                    continue
+                }
+                autoreleasepool {
+                    guard getppid() == parent,
+                          var reply = session.reply(line,read:{ args,source in
+                              // NSWorkspace refreshes application state between run-loop turns.
+                              RunLoop.current.run(until:Date(timeIntervalSinceNow:0.001))
+                              if let source { return controlSource(source) }
+                              return run(args)
+                          }), getppid() == parent else { exit(1) }
+                    line.resetBytes(in:line.indices)
+                    line.removeAll(keepingCapacity:true)
+                    reply.data.append(10)
+                    do { try FileHandle.standardOutput.write(contentsOf:reply.data) }
+                    catch { exit(1) }
+                    if reply.failed { exit(1) }
+                }
+            }
+        }
+        exit(1)
+    }
+
     static func run(_ arguments:[String]) -> [String:Any] {
+        if arguments.first == "conversation-proofs" {
+            guard arguments.count == 3, let pid = pid_t(arguments[1]), pid > 0, arguments[1] == String(pid),
+                  let id = CGWindowID(arguments[2]), id > 0, arguments[2] == String(id) else { return ["failed":true] }
+            serveConversationProofs(pid:pid,id:id)
+        }
         if arguments == ["takeover"] { AssistInputGuard.run() }
         if arguments == ["ocr-stream"] { serveOCR() }
         if arguments == ["controlList"] { return controlList() }
