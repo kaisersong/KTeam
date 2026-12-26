@@ -71,6 +71,41 @@ for (badge,box) in zip(numbered.badges,options.boxes) {
 precondition(GuideLayout(numbers:options.boxes,window:window,visible:window.insetBy(dx:0,dy:60)) == nil)
 precondition(GuideLayout(numbers:options.boxes,window:CGRect(x:0,y:0,width:100,height:100),visible:primary) == nil)
 
+// Text-only results can expose the name's glyph bounds instead of a list row.
+let labels = [CGRect(x:-746,y:530,width:28,height:16),CGRect(x:-746.5,y:413.25,width:32,height:20)]
+func compact(_ rows:[CGRect],visible:CGRect = window) -> GuideLayout? {
+    let boxes = rows.map { rect in
+        CGRect(x:(rect.minX-window.minX)/window.width,y:(window.maxY-rect.maxY)/window.height,
+               width:rect.width/window.width,height:rect.height/window.height)
+    }
+    return GuideLayout(numbers:boxes,window:window,visible:visible)
+}
+let names = compact(labels)!
+precondition(names.badges.count == labels.count && window.contains(names.frame))
+for (label,badge) in zip(labels,names.badges) {
+    precondition(badge.width >= 18 && badge.maxX+5 < label.minX && abs(badge.midY-label.midY) < 0.01)
+    precondition(names.frame.contains(badge.insetBy(dx:-3,dy:-3)) && names.frame.contains(label))
+}
+let fitted = names.frame.offsetBy(dx:-0.25,dy:0.125)
+let union = names.coverage(actual:fitted,visible:window)!
+precondition(union.contains(names.frame) && union.contains(fitted))
+precondition(names.coverage(actual:fitted,visible:names.frame) == nil)
+precondition(names.coverage(actual:names.frame.offsetBy(dx:1,dy:0),visible:window) == nil)
+let firstLabel = labels[0]
+for invalid in [
+    CGRect(x:-746,y:330,width:27,height:8),     // Too short
+    CGRect(x:-746,y:330,width:6,height:18),     // Too narrow
+    CGRect(x:window.minX+5,y:320,width:29,height:20),
+    CGRect(x:-746,y:window.maxY-16,width:28,height:16),
+    firstLabel.offsetBy(dx:0,dy:17),            // Badges overlap but labels do not
+    firstLabel.offsetBy(dx:-32,dy:0),           // First badge would cover another label
+    firstLabel.offsetBy(dx:32,dy:0)             // Second badge would cover the first label
+] { precondition(compact([firstLabel,invalid]) == nil) }
+let textOnly = CGRect(x:-747,y:400,width:40,height:180)
+precondition(labels.allSatisfy(textOnly.contains) && compact(labels,visible:textOnly) == nil)
+let badgeOnly = CGRect(x:-820,y:400,width:81,height:180)
+precondition(names.badges.allSatisfy(badgeOnly.contains) && compact(labels,visible:badgeOnly) == nil)
+
 // Render the native badges without opening a window. Each center must
 // include both the bright glyph and the darker background, never a blank dot.
 let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(window.width),pixelsHigh:Int(window.height),
@@ -80,8 +115,9 @@ NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = surface
 surface.cgContext.translateBy(x:-window.minX,y:-window.minY)
 numbered.drawNumbers(in:surface.cgContext)
+names.drawNumbers(in:surface.cgContext)
 NSGraphicsContext.restoreGraphicsState()
-for badge in numbered.badges {
+for badge in numbered.badges+names.badges {
     let x = Int(badge.midX-window.minX), y = Int(window.maxY-badge.midY)
     var ink = 0, fill = 0
     for i in (x-7)...(x+7) {
@@ -92,6 +128,10 @@ for badge in numbered.badges {
         }
     }
     precondition(ink > 8 && fill > 8)
+}
+for label in labels {
+    let x = Int(label.midX-window.minX), y = Int(window.maxY-label.midY)
+    precondition(bitmap.colorAt(x:x,y:y)!.alphaComponent == 0)
 }
 
 let size = CGSize(width:440,height:90)
@@ -135,6 +175,15 @@ func row(_ pid:pid_t,_ id:CGWindowID,_ frame:CGRect,_ layer:Int = 0) -> [String:
      kCGWindowBounds as String:frame.dictionaryRepresentation,kCGWindowSharingState as String:1,
      kCGWindowAlpha as String:1.0,kCGWindowName as String:"Title"]
 }
+let sourceWindow = GuideLayout.flipped(window,height:primary.height)
+func numbersVisible(cover:CGRect) -> Bool {
+    let obstruction = GuideLayout.flipped(cover,height:primary.height)
+    return GuideVisibility.clear([row(51,2,obstruction,3),row(50,1,sourceWindow)],
+        pid:50,id:1,original:sourceWindow,title:"Title",coverage:GuideLayout.flipped(union,height:primary.height),
+        helper:88,isCursor:{ _,_ in false },isDock:{ _ in false })
+}
+precondition(numbersVisible(cover:CGRect(x:-925,y:310,width:15,height:30)))
+for rect in labels+names.badges { precondition(!numbersVisible(cover:rect)) }
 let target = row(50,1,bound.frame)
 func clear(_ list:[[String:Any]]) -> Bool {
     GuideVisibility.clear(list,pid:50,id:1,original:bound.frame,title:"Title",coverage:coverage,helper:88,isCursor:{ $0 == 76 && $1 == primary },isDock:{ $0 == 99 })

@@ -125,31 +125,56 @@ struct GuideLayout {
         }.max { $0.width*$0.height < $1.width*$1.height }
     }
 
-    // Keep the digits on the leading edge of the rows. The coverage check
-    // includes the entire set of rows, even the transparent parts over names.
-    // Never skip an invisible option or renumber the remainder.
+    // Include the stroke and shadow in collision and coverage checks.
+    private static func ink(_ badge:CGRect) -> CGRect { badge.insetBy(dx:-3,dy:-3) }
+
+    // Preserve every option and its original numbering. Short text labels
+    // need room outside the label, while full list rows have a leading inset.
     init?(numbers:[CGRect],window:CGRect,visible:CGRect) {
         guard (2...9).contains(numbers.count) else { return nil }
+        let bounds = window.intersection(visible)
+        let rows = numbers.map { box in
+            CGRect(x:window.minX+window.width*box.minX,y:window.maxY-window.height*box.maxY,
+                   width:window.width*box.width,height:window.height*box.height)
+        }
         var cover = CGRect.null
-        for box in numbers {
-            let row = CGRect(x:window.minX+window.width*box.minX,y:window.maxY-window.height*box.maxY,
-                             width:window.width*box.width,height:window.height*box.height)
-            let d = min(30,min(row.width,row.height)-6)
-            guard d >= 18, visible.contains(row) else { return nil }
-            let x = row.minX+min(9,(row.width-d)/2)
-            badges.append(CGRect(x:x,y:row.midY-d/2,width:d,height:d))
-            cover = cover.union(row)
+        for (index,row) in rows.enumerated() {
+            let side = min(row.width,row.height)
+            guard side >= 12, bounds.contains(row) else { return nil }
+            let outside = side < 24
+            let d = outside ? max(18,min(22,row.height)) : min(30,side-6)
+            let x = outside ? row.minX-d-8 : row.minX+min(9,(row.width-d)/2)
+            let badge = CGRect(x:x,y:row.midY-d/2,width:d,height:d)
+            let painted = Self.ink(badge)
+            guard bounds.contains(painted),
+                  !badges.contains(where:{ !Self.ink($0).intersection(painted).isEmpty }),
+                  !rows.enumerated().contains(where:{ i,other in
+                      i != index && !other.intersection(painted).isEmpty
+                  }) else { return nil }
+            badges.append(badge)
+            cover = cover.union(row).union(painted)
         }
         anchor = nil
         bubble = nil
         pointerScale = 0
         approach = .zero
-        frame = cover.integral.intersection(visible)
+        frame = cover.insetBy(dx:-1,dy:-1).integral.intersection(bounds)
+    }
+
+    // AppKit may align an edge to a backing pixel. Check both the original
+    // labels and the actual panel at every visibility check, even after fitting.
+    func coverage(actual:CGRect,visible:CGRect) -> CGRect? {
+        let edges = [actual.minX-frame.minX,actual.minY-frame.minY,actual.maxX-frame.maxX,actual.maxY-frame.maxY]
+        guard !actual.isEmpty, edges.allSatisfy({ abs($0) <= 0.5 }),
+              visible.contains(frame), visible.contains(actual),
+              badges.allSatisfy({ actual.contains(Self.ink($0)) }) else { return nil }
+        return frame.union(actual)
     }
 
     func drawNumbers(in context:CGContext) {
         for (offset,badge) in badges.enumerated() {
             context.saveGState()
+            context.clip(to:Self.ink(badge))
             context.setShadow(offset:CGSize(width:0,height:-1),blur:3,color:NSColor(white:0,alpha:0.32).cgColor)
             context.setFillColor(NSColor(srgbRed:0.01,green:0.36,blue:0.42,alpha:1).cgColor)
             context.fillEllipse(in:badge)
@@ -221,12 +246,14 @@ private final class GuidePanel:NSPanel {
 private final class GuideView:NSView {
     private static let accent = NSColor(srgbRed:0.015,green:0.70,blue:0.78,alpha:1)
     private let layout:GuideLayout
+    private let visible:CGRect
     private let label:NSAttributedString
     private let pointer:Bool
     var progress:CGFloat = 1 { didSet { needsDisplay = true } }
 
     init?(mark:GuideCommand.Mark,window:CGRect,visible:CGRect) {
         pointer = mark.pointer
+        self.visible = visible
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineSpacing = 4
@@ -248,12 +275,14 @@ private final class GuideView:NSView {
 
     required init?(coder:NSCoder) { nil }
     var placement:CGRect { layout.frame }
+    func coverage(_ actual:CGRect) -> CGRect? { layout.coverage(actual:actual,visible:visible) }
 
     override func draw(_ dirtyRect:NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        context.translateBy(x:-layout.frame.minX,y:-layout.frame.minY)
+        let origin = window?.frame.origin ?? layout.frame.origin
+        context.translateBy(x:-origin.x,y:-origin.y)
         let cyan = Self.accent.cgColor
         layout.drawNumbers(in:context)
         if let box = layout.bubble {
@@ -438,7 +467,13 @@ final class AssistGuide:NSObject,NSApplicationDelegate {
             return
         }
         guard owner != nil else { return }
-        if !valid(coverage:panel?.frame ?? .null,full:now-checked >= 0.5) { stop() }
+        var coverage = CGRect.null
+        if let panel {
+            guard let view = panel.contentView as? GuideView,
+                  let fitted = view.coverage(panel.frame) else { stop();return }
+            coverage = fitted
+        }
+        if !valid(coverage:coverage,full:now-checked >= 0.5) { stop() }
     }
 
     private func handle(_ event:GuideCommand) {
@@ -480,7 +515,8 @@ final class AssistGuide:NSObject,NSApplicationDelegate {
             overlay.animationBehavior = .none
             overlay.level = .floating
             overlay.contentView = view
-            guard overlay.frame == view.placement, valid(coverage:overlay.frame,full:false) else { stop(); return }
+            guard let coverage = view.coverage(overlay.frame),
+                  valid(coverage:coverage,full:false) else { stop(); return }
             panel = overlay
             if mark.pointer && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 view.progress = 0
