@@ -21,6 +21,7 @@ export class AimpNotices{
  private async collect(){
   const batch=await this.network.pendingNotices();
   if(!batch||this.closed||batch.scope!==this.network.noticeScope())return;
+  const ids:string[]=[];
   for(const mail of batch.items){
    const event=normalizeAimpMessage('AIMP Network',{
     envelope_id:mail.id,thread_id:mail.thread,from:mail.from,to:batch.address,
@@ -34,7 +35,9 @@ export class AimpNotices{
     this.inbox.handOffAttention(row);
     this.inbox.markAttentionCreated(row.id);
    }
+   if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from)ids.push(mail.id);
   }
+  if(!this.closed)await this.network.acknowledgeNotices(batch.scope,ids);
  }
  async close(){
   this.closed=true;
