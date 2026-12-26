@@ -159,3 +159,16 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  assert.deepEqual(host.conversation().outgoing,[]);
  assert.equal(existsSync(file),false);
 });
+
+test('AIMP letters interleave with the assistant timeline without changing room sequence or duplicating restored mail',async()=>{
+ const {aimpTimeline}=await import('../desktop/renderer/src/aimp-timeline.js');
+ const at=(n:number)=>new Date(n*1000).toISOString();
+ const items=[{message:{createdAt:at(2)}},{message:{}},{message:{createdAt:at(4)}}];
+ const first={id:'1',at:at(1),address:'agent@example.test',body:'initial'};
+ const second={...first,id:'2',at:at(3),body:'follow-up'};
+ const view={revision:'one',incoming:[second,first,first],outgoing:[{...first,at:at(5),status:'waiting' as const}]};
+ const original=structuredClone(view);
+ assert.deepEqual(aimpTimeline(items,view).map(({index,id})=>[index,id]),[[0,'aimp-in-1'],[2,'aimp-in-2'],[3,'aimp-out-1']]);
+ assert.deepEqual(view,original);
+ assert.deepEqual(aimpTimeline(items,{revision:'two',incoming:[],outgoing:[]}),[]);
+});

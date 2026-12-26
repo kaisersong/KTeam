@@ -25,27 +25,17 @@
 .aimp-panel .aimp-avatar{background:var(--surface-panel,var(--rail));width:32px;height:32px;border-radius:50%;font-weight:600}
 .aimp-person :is(.aimp-address,p){margin:6px 0 0 42px}
 .aimp-address{gap:6px}
-.modal.aimp-dialog{width:min(760px,92vw);max-width:92vw}
-.aimp-dialog .settings-content{padding:12px 4px;max-height:72vh}
-.aimp-panel .aimp-messages{padding:16px;margin-top:12px;background:var(--surface-panel,var(--rail));border-radius:10px}
-.aimp-panel .aimp-messages p{margin:10px 0}
-.aimp-panel .aimp-letter{background:var(--settings-surface,#fff);border-radius:8px;padding:14px;line-height:1.7;margin:12px 0}
-.aimp-letter>div:last-child{margin-top:8px;user-select:text;white-space:pre-wrap}
-.aimp-letter .aimp-text{margin:0}
-.aimp-messages textarea{width:100%;resize:vertical;background:var(--settings-surface,#fff);color:inherit;border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;margin:10px 0}
 .aimp-reminder{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:12px 16px;border:1px solid var(--line);border-left:3px solid var(--green);background:var(--surface-panel,var(--rail));border-radius:12px;margin-bottom:8px;font-size:13px}
 .aimp-reminder>div{min-width:0;overflow-wrap:anywhere}
 .aimp-reminder strong{color:var(--green);margin-right:6px}
 .aimp-reminder p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:6px 0}
 .aimp-reminder small,.aimp-reminder span{font-size:12px;color:var(--muted)}
 .aimp-reminder button{flex-shrink:0;color:var(--green);font-weight:600}
-.aimp-review p{margin:10px 0}
-.aimp-original{max-height:46vh;overflow:auto;white-space:pre-wrap;user-select:text;background:var(--surface-panel,var(--rail));padding:14px;line-height:1.7;border-radius:10px}
-.aimp-panel.aimp-conversation>.aimp-row{position:sticky;top:0;background:var(--settings-surface,#fff);padding:6px 0;z-index:1}
-.aimp-conversation .aimp-letter{border:1px solid var(--line)}
-.aimp-conversation .aimp-outgoing{background:var(--surface-panel,var(--rail))}
-.aimp-conversation .aimp-letter[data-origin]{border-left:3px solid var(--green)}
-.aimp-conversation .aimp-text{margin:0}
-.aimp-conversation .aimp-empty{margin-top:16px}
-.aimp-conversation .aimp-messages input{width:100%}
-.aimp-conversation .aimp-messages{position:sticky;top:50px;z-index:1}
+.aimp-message .message-text{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.aimp-message[data-origin] .message-text{outline:2px solid var(--green);outline-offset:3px}
+.aimp-message .message-byline strong{overflow-wrap:anywhere}
+.aimp-actions,.aimp-recipient{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px}
+.aimp-actions{margin-top:8px;flex-wrap:wrap}
+.aimp-recipient{margin-bottom:8px;color:var(--green)}
+.aimp-recipient span,.aimp-recipient input{flex:1;min-width:0;overflow-wrap:anywhere}
+.aimp-recipient input{background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px;color:inherit}
