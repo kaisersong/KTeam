@@ -566,7 +566,7 @@ export class VoiceComputer{
     if(resume&&!progress)return answer('没有可安全接续的步骤，请重新说出目标。');
     if(reply&&'hint' in reply)return answer(reply.hint);
    }
-   const searchVerified=()=>{
+   const verifyConversationAction=()=>{
     guard();
     if(!unverified||turn.held||turn.generation)throw failure('assist_effect_unknown');
     unverified=false;
@@ -653,7 +653,7 @@ export class VoiceComputer{
       if(!name||!selected.windowKey)return answer('请完整说出收件人和正文。');
       if(!goal?.choice&&input.claimReply&&this.capture.openConversation){
        const result=await this.capture.openConversation(windowId,name,signal,watch,revalidate,
-        beforeDispatch,report,undefined,true,searchVerified);
+        beforeDispatch,report,undefined,true,verifyConversationAction);
        settled();
        if(unverified)throw failure('assist_effect_unknown');
        if(searchHint(result))return answer(searchHint(result)!);
@@ -675,7 +675,7 @@ export class VoiceComputer{
      settled();
      // Only a proven absence before any write permits navigation.
      if(!followDraft&&!pinned&&!draft&&name&&!unverified&&this.capture.openConversation){
-      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,searchVerified);
+      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,verifyConversationAction);
       settled();
       if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
       if(typeof outcome==='object'){
@@ -684,8 +684,8 @@ export class VoiceComputer{
        choice=outcome.choice;
       }
       if(outcome==='opened'||outcome==='already'&&choice||typeof outcome==='object'){
-       unverified=false;
-       input.metric?.('verified');
+       if(outcome!=='already')verifyConversationAction();
+       else if(unverified)throw failure('assist_effect_unknown');
        draft=await write();
        settled();
       }else if(!unverified&&outcome==='ambiguous')return answer('有多个同名会话。请打开要联系的会话，未写入或发送。');
@@ -730,14 +730,14 @@ export class VoiceComputer{
      guard();
      if(turn.held||turn.generation)throw failure('assist_taken_over');
      input.metric?.('dispatch');unverified=true;
-    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,searchVerified);
+    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,verifyConversationAction);
     guard();
     if(turn.held||turn.generation)throw failure(unverified?'assist_effect_unknown':'assist_taken_over');
     if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
     if(typeof outcome==='object'&&outcome.status!=='located')return outcome.status==='choose'?offer({name:sender,readOnly:true},outcome):answer('请重新核对会话。');
     if(outcome==='opened'||outcome==='already'||typeof outcome==='object'){
-     unverified=false;
-     input.metric?.('verified');
+     if(outcome!=='already')verifyConversationAction();
+     else if(unverified)throw failure('assist_effect_unknown');
      return answer('已打开「'+sender+'」的会话。');
     }
     if(unverified)throw failure('assist_effect_unknown');
