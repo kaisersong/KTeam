@@ -17,7 +17,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const root=privateTempDir(join(tmpdir(),'kteam-network-'));
  const file=join(root,'aimp-network.json');
  const secret='devcode_'+'a'.repeat(48), token='frd_'+'1'.repeat(48);
- let sends=0;
+ let sends=0,acks=0;
  let raw=Buffer.alloc(0),fingerprint='',polls=0,invites=0,revoked=false;
  const signed=new Set<string>();
  const server=createServer(async(req,res)=>{
@@ -59,6 +59,11 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
    assert.equal(payload.from,'agent://me.aimp.space/desk');
    assert.ok(verify(null,Buffer.from('AIMP-RELAY/1/envelope\0'+JSON.stringify(projection,Object.keys(projection).sort())),key,Buffer.from(sig,'base64')));
    res.destroy();return;
+  }
+  if(req.url==='/aimp/v1/messages/pending/ack'){
+   assert.deepEqual(input.ids,['visible']);
+   acks++;
+   return reply({acked:1});
   }
   if(req.url==='/aimp/v1/messages/pending'){
    const envelope={from:'dev@alice.aimp.space',to:'desk@me.aimp.space',expires_at:new Date(Date.now()+60000).toISOString(),
@@ -140,6 +145,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  try{
   const source=()=>({peerMails:peers.listInboxItems(200,host.noticeScope())});
   await Promise.all([notices.scan(),notices.scan()]);
+  assert.equal(acks,1);
   const initial=projectInbox(state,source());
   assert.equal(initial.unreadCount,1);
   assert.equal(initial.peerMails.length,1);
