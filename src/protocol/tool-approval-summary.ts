@@ -43,6 +43,24 @@ export function approvalChangeText(value:unknown):string|undefined {
    return '从 '+account+' 向 '+recipients+' 位收件人发送新邮件';
   return;
  }
+ if(kind==='skill_install'){
+  const {sourceKind,source,scope,overwrite}=value as Record<string,unknown>;
+  const sourceLabel=sourceKind==='github'?'GitHub 仓库':sourceKind==='local'?'本地路径':sourceKind==='url'?'URL':undefined;
+  const scopeLabel=scope==='global'?'global（全局）':scope==='project'?'project（项目）':undefined;
+  const overwriteLabel=overwrite==='yes'?'是（将覆盖已有同名技能）':overwrite==='no'?'否':overwrite==='unknown'?'待下载后确认':undefined;
+  if(sourceLabel&&typeof source==='string'&&source.trim()&&scopeLabel&&overwriteLabel){
+   return '来源：'+sourceLabel+'（'+short(source.trim())+'）｜落盘范围：'+scopeLabel+'｜是否覆盖已有同名技能：'+overwriteLabel;
+  }
+  return;
+ }
+ if(kind==='skill_uninstall'){
+  const {skillName,scope}=value as Record<string,unknown>;
+  const scopeLabel=scope==='global'?'global（全局）':scope==='project'?'project（项目）':scope==='auto'?'project → global':undefined;
+  if(typeof skillName==='string'&&skillName.trim()&&scopeLabel){
+   return '卸载技能：'+short(skillName.trim())+'｜范围：'+scopeLabel;
+  }
+  return;
+ }
  const bytes=(amount:unknown)=>typeof amount==='string'&&/^\d{1,20}$/.test(amount)?amount+' 字节':undefined;
  const before=bytes(beforeBytes),after=bytes(afterBytes);
  if(!after)return;
@@ -88,6 +106,23 @@ function terminalReadSummary(command:string):string|undefined{
   /^-(?:name|iname|path|ipath|type|maxdepth|mindepth|mtime|mmin|size|newer|newermt|not|print|print0)$/.test(token)))return '查找文件';
  return Object.hasOwn(terminalReadLabels,verb)?terminalReadLabels[verb]:undefined;
 }
+function sanitizeSkillSourceDisplay(raw:unknown):{kind:'url'|'github'|'local';display:string}|undefined{
+ if(typeof raw!=='string')return;
+ const trimmed=raw.trim();
+ if(!trimmed)return;
+ if(/^https?:\/\//i.test(trimmed)){
+  try{
+   const u=new URL(trimmed);
+   u.username='';u.password='';u.search='';u.hash='';
+   const display=u.toString();
+   const isGithubRepo=/^(?:www\.)?github\.com$/i.test(u.hostname)&&/^\/[^/]+\/[^/]+(?:\/(?:blob|tree)\/.*)?$/i.test(u.pathname);
+   return {kind:isGithubRepo?'github':'url',display};
+  }catch{return {kind:'url',display:trimmed};}
+ }
+ if(/^(?:[./~]|\\|[a-zA-Z]:[\\/])/.test(trimmed))return {kind:'local',display:trimmed};
+ if(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+(?:\/.+|#.+)?$/.test(trimmed))return {kind:'github',display:trimmed};
+ return {kind:'local',display:trimmed};
+}
 export function toolApprovalSummary(toolName:string,display:string):ApprovalSummary {
  if(toolName==='send_mail'||toolName==='send_connected_mail')return {summary:'发送邮件'};
  let input:Record<string,unknown>;try{input=JSON.parse(display);if(!input||Array.isArray(input)||typeof input!=='object')throw Error();}catch{return {summary:'执行一项需要你确认的操作'};}
@@ -119,6 +154,16 @@ export function toolApprovalSummary(toolName:string,display:string):ApprovalSumm
  if(toolName===imessageSendTool){
   const front=imessageApprovalFront(toolName, display);
   return {summary:'发送 iMessage', ...(front?{target:front.recipient}:{})};
+ }
+ if(toolName==='install_skill'){
+  const scope=input.scope==='global'?'global 全局':'project 项目';
+  const parsed=sanitizeSkillSourceDisplay(input.source);
+  return {summary:'安装技能（'+scope+'）',...(parsed?{target:short(parsed.display)}:{})};
+ }
+ if(toolName==='uninstall_skill'){
+  const scope=input.scope==='global'?'global 全局':input.scope==='project'?'project 项目':'project/global';
+  const target=typeof input.name==='string'&&input.name.trim()?short(input.name.trim()):undefined;
+  return {summary:'卸载技能（'+scope+'）',...(target?{target}:{})};
  }
  return {summary:'执行一项需要你确认的操作'};
 }

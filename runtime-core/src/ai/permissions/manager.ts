@@ -286,7 +286,7 @@ export class PermissionManager {
       return 'allow';
     }
 
-    if (['read', 'glob', 'grep', 'skill', 'tool_search', 'install_skill', 'uninstall_skill'].includes(toolName)) {
+    if (['read', 'glob', 'grep', 'skill', 'tool_search'].includes(toolName)) {
       return 'allow';
     }
 
