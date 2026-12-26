@@ -28,15 +28,12 @@
 .aimp-message .message-text{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .aimp-message[data-origin] .message-text{outline:2px solid var(--green);outline-offset:3px}
 .aimp-message .message-byline strong{overflow-wrap:anywhere}
-.aimp-actions,.aimp-recipient{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px}
+.aimp-actions{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px}
 .aimp-actions{margin-top:8px;flex-wrap:wrap}
-.aimp-recipient{margin-bottom:8px;color:var(--green)}
-.aimp-recipient span,.aimp-recipient input{flex:1;min-width:0;overflow-wrap:anywhere}
-.aimp-recipient input{background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px;color:inherit}
 .aimp-consent{padding:14px 16px;margin:10px 0;background:var(--surface-panel,var(--rail));font-size:12px;line-height:1.6;overflow-wrap:anywhere;border-radius:14px}
 .aimp-consent .aimp-row{gap:8px;margin:4px 0}
 .aimp-consent span{color:var(--muted)}
-.aimp-consent input,.aimp-recipient select{color:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:transparent;min-width:80px}
+.aimp-consent input{color:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 8px;background:transparent;min-width:80px}
 .aimp-consent input{flex:1}
 .aimp-grant-header,.aimp-grant-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px}
 .aimp-grant-header{justify-content:space-between;gap:10px}
@@ -53,6 +50,5 @@
 .aimp-tier-options i{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:var(--surface-panel,#fff);background:var(--green)}
 .aimp-grant-help{color:var(--muted);margin:10px 0 6px}
 .aimp-consent .aimp-row input.aimp-grow{flex:1 1 200px;min-width:0;min-height:34px}
-.aimp-recipient{flex-wrap:wrap}
 .aimp-option{color:var(--muted);overflow-wrap:anywhere;white-space:normal;text-align:left}
 .composer-mentions.aimp-hint{padding:12px;color:var(--muted);font-size:13px}
