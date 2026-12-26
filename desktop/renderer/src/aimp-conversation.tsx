@@ -1,38 +1,54 @@
 import {loadAimpDirectory} from './aimp-directory';
 import {PermissionRow} from './aimp-permission';
-import type {AimpAct,NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
-import {useEffect,useRef,useState} from 'react';
+import type {NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
+import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
 import {aimpTimeline} from './aimp-timeline';
 import {api} from './api';
 import './aimp-network.css';
 
 const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待审核',expired:'已过期',unknown:'结果未知，请核对后再操作',rejected:'发送被拒绝'};
-const needs:Record<AimpAct,Tier>={chat:'L1',propose:'L2',deliver:'L2',request:'L3'};
-type Draft={act:AimpAct;address:string;body:string;reply?:AimpLetter};
+function grantsOf(network?:NetworkView){
+ return network?.status==='connected'?network.directory?.contacts.flatMap(c=>c.grants??[])??[]:[];
+}
 
 export function useAimpMessages(active:boolean,inboxVersion:string,unread:string[],read:(id:string)=>Promise<void>){
  const [view,setView]=useState<AimpConversationView>();
  const [target,jump]=useState<{id:string}>();
  const [focus,setFocus]=useState('');
  const [draft,setDraft]=useState<Draft>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [review,setReview]=useState<{draft:Draft;revision:string;tier:Tier}>();
+ const [cancelled,setCancelled]=useState<Draft>();
+ const [checking,setChecking]=useState(false),[offline,setOffline]=useState(false);
  const [network,setNetwork]=useState<NetworkView>();
- const grants=network?.status==='connected'?network.directory?.contacts.flatMap(c=>c.grants??[])??[]:[];
+ const grants=grantsOf(network);
  const recipient=grants.find(g=>!g.mine&&g.address===draft?.address.trim());
- const blocked=!!draft&&(!recipient||recipient.tier<needs[draft.act]);
+ const reviewing=!!review&&review.draft===draft&&review.revision===network?.revision&&review.tier===recipient?.tier;
+ const unavailable=offline||network?.status==='connected'&&!network.directory;
+ const issue=!draft?'':unavailable?'暂时无法核对权限，草稿已保留。':
+  !network?'正在核对收件人…':network.status!=='connected'?'AIMP 未连接，请在设置中检查账号。':
+  !recipient?'对方没有共享这个 Agent，请核对地址。':
+  draft.reply&&view&&!view.incoming.some(m=>m.id===draft.reply?.id&&m.address===draft.address&&m.thread===draft.reply.thread)?'原消息已不可用。':
+  draft.body.length>4000?'消息超过 4000 字，请缩短后再发送。':'';
+ const blocked=!view||!draft||!!issue||!recipient||recipient.tier<needs[draft.act];
  const permissionBusy=useRef(false);
  async function loadAccess(change?:PermissionChange){
   if(permissionBusy.current){if(change)setError('正在核对权限，请稍后再次确认。');return;}
-  permissionBusy.current=true;
+  if(lock.current)return;
+  permissionBusy.current=true;setChecking(true);
   if(change){setBusy(true);setError('');}
   try{
    const next=change&&network?await api.changeAimpNetwork({action:'permission',change,revision:network.revision}):await loadAimpDirectory();
-   setNetwork(next);
+   setNetwork(next);setOffline(false);
+   setReview(current=>current&&!change&&current.revision===next.revision&&
+    grantsOf(next).some(g=>!g.mine&&g.address===current.draft.address&&g.tier===current.tier)?current:undefined);
    if(change)await refresh();
   }catch{
-   if(change)setError('权限变更未确认，请刷新核对。');
-  }finally{permissionBusy.current=false;if(change)setBusy(false);}
+   setOffline(true);setReview(undefined);
+   if(change)setError('权限变更未确认，请先核对当前状态。');
+  }finally{permissionBusy.current=false;setChecking(false);if(change)setBusy(false);}
  }
  useEffect(()=>{
   if(!active)return;
@@ -50,12 +66,12 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     setView(next);
    }
   }catch{
-   if(ticket===generation.current){setView(undefined);setError('暂时无法读取消息，请重试。');}
+   if(ticket===generation.current){setView(undefined);setReview(undefined);setError('暂时无法读取消息，请重试。');}
   }
  }
  useEffect(()=>{
   if(active)void refresh();
-  else {setView(undefined);setFocus('');}
+  else {setView(undefined);setFocus('');setReview(undefined);}
   return ()=>{generation.current++;};
  },[active,inboxVersion]);
  useEffect(()=>{
@@ -78,16 +94,28 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   }catch{setError('暂时无法核对投递状态，请刷新后再试。');}
   finally{lock.current=false;setBusy(false);}
  }
+ function reveal(){
+  const scroll=document.querySelector('.aimp-draft-card')?.closest('.message-scroll');
+  if(scroll)scroll.scrollTop=scroll.scrollHeight;
+ }
+ function edit(){
+  setReview(undefined);
+  requestAnimationFrame(()=>{
+   document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({preventScroll:true});
+   reveal();
+  });
+ }
+ useLayoutEffect(()=>{if(review)reveal();},[review]);
+ function preview(){
+  if(!draft||!network||!recipient||!draft.body.trim()||busy||blocked){reveal();return;}
+  setReview({draft,revision:network.revision,tier:recipient.tier});
+ }
  async function send(){
-  if(!draft||!view||lock.current||!draft.body.trim())return;
-  if(blocked){setError('请先核对收件地址和协作权限。');return;}
-  if(draft.reply&&!view.incoming.some(m=>m.id===draft.reply?.id)){setError('原消息已不可用。');return;}
-  const to=draft.address.trim();
-  const kind={chat:'消息',propose:'任务提案',deliver:'交付',request:'执行请求（需对方审批）'}[draft.act];
-  if(!to||!window.confirm('确认通过 AIMP 向 '+to+' 发送'+kind+'？\n\n'+draft.body))return;
+  if(!draft||!reviewing||!review||busy||lock.current||permissionBusy.current||blocked)return;
+  const to=draft.address;
   lock.current=true;setBusy(true);setError('');
   try{
-   const result=await api.aimpMessage({action:'send',act:draft.act,revision:network?.revision??view.revision,to,body:draft.body,thread:draft.reply?.thread});
+   const result=await api.aimpMessage({action:'send',act:draft.act,revision:review.revision,to,body:draft.body,thread:draft.reply?.thread});
    if(result.last?.status==='rejected')setError('发送被拒绝，请核对地址和共享权限。');
    else{
     setDraft(undefined);
@@ -96,15 +124,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     else if(!result.canReply)setError('对方可能无法回信，请在设置中核对共享权限。');
    }
   }catch(reason){
-   setError(/aimp_stale|aimp_contact_changed|aimp_disconnected|invalid_address/.test(String(reason))?'未发送，请核对收件地址与共享权限。':'发送结果未确认，请先核对，勿重复发送。');
-  }finally{await refresh();lock.current=false;setBusy(false);void loadAccess();}
+   const known=/aimp_stale|aimp_contact_changed|aimp_permission_required|aimp_disconnected|invalid_address/.test(String(reason));
+   setError(known?'未发送，连接或权限已变化，请重新核对。':'发送结果未确认，请先核对，勿重复发送。');
+  }finally{setReview(undefined);await refresh();lock.current=false;setBusy(false);void loadAccess();}
  }
  const latest=new Map(view?.outgoing.map(m=>[m.address,m.id]));
  function start(address:string,body:string,revision:string,reply?:AimpLetter){
   if(!active||draft||busy)return false;
-  if(network&&revision!==network.revision){setError('连接已变化，请刷新权限后重新选择。');void loadAccess();return false;}
-  setError('');setDraft({act:'chat',address,body,reply});
-  requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  if(network&&revision!==network.revision){setError('连接已变化，正在重新核对，请稍后再选。');void loadAccess();return false;}
+  setCancelled(undefined);setError('');setDraft({act:'chat',address,body,reply});edit();
   return true;
  }
  function rows(items:{message:{createdAt?:string}}[]){
@@ -130,23 +158,43 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   }
   return slots;
  }
- function composer(shortcut?:'enter'|'modifier-enter',restore?:(body:string)=>void){
-  if(!active||!draft)return null;
+ function retry(){
+  setError('');void loadAccess();void refresh();
+ }
+ function cards(restore:(body:string)=>void,hasLocalDraft:boolean){
+  if(!active)return null;
   return <>
-   {recipient&&<PermissionRow key={recipient.address+recipient.request?.id+recipient.request?.status+draft.act} grant={recipient} busy={busy} need={needs[draft.act]} change={change=>void loadAccess(change)}/>}
-   <div className="aimp-recipient">
-    <select aria-label="消息类型" disabled={busy} value={draft.act} onChange={e=>{setDraft({...draft,act:e.target.value as AimpAct});setError('');}}>
-     <option value="chat">沟通 · L1</option><option value="propose">任务提案 · L2</option><option value="deliver">交付 · L2</option><option value="request">执行请求 · L3</option>
-    </select>
-    <strong>AIMP {draft.reply?'回复':'发给'}</strong>
-    <span>{draft.address}</span>
-    <button className="text-button" disabled={busy} onClick={()=>{void loadAccess();void refresh();}}>刷新权限</button>
-    <button className="text-button" disabled={busy} onClick={()=>{if(!draft.reply)restore?.(draft.body);setDraft(undefined);}}>取消外发</button>
-   </div>
-   {!!draft.address.trim()&&!recipient&&<div className="pending-note">尚未核实收件地址，请检查对方是否已共享此 Agent。</div>}
-   <Composer key="aimp" contextKey="aimp" sendShortcut={shortcut} value={draft.body} setValue={body=>setDraft({...draft,body})} onSend={()=>void send()} busy={busy||!view} attachmentsBusy={blocked||!draft.address.trim()} placeholder="写给外部 Agent，发送前将确认收件人和正文…"/>
+   {grants.filter(g=>g.mine&&g.request?.status==='pending').map(g=>
+    <article className="aimp-access-card" aria-label="收到的权限申请" key={g.request?.id}>
+     <PermissionRow grant={g} busy={busy||checking} change={change=>void loadAccess(change)}/>
+    </article>)}
+   {error&&<div role="alert" className="aimp-card-note">{error}<button type="button" disabled={busy||checking} onClick={retry}>重新核对</button></div>}
+   {cancelled&&<div role="status" className="aimp-card-note">已取消外发
+    <button type="button" disabled={busy} onClick={()=>{setDraft(cancelled);setCancelled(undefined);edit();}}>恢复草稿</button>
+    <button type="button" onClick={()=>setCancelled(undefined)}>关闭</button>
+   </div>}
+   {draft&&<AimpDraftCard draft={draft} grant={recipient} busy={busy} checking={checking}
+    review={reviewing&&!blocked} issue={issue} onRetry={unavailable?retry:undefined} onEdit={edit}
+    onAct={act=>{setReview(undefined);setDraft({...draft,act});setError('');}}
+    onChange={change=>void loadAccess(change)} onConfirm={()=>void send()}
+    onCancel={()=>{
+     if(draft.reply||hasLocalDraft){if(draft.body.trim())setCancelled(draft);}
+     else restore(draft.body);
+     setReview(undefined);setDraft(undefined);setError('');
+    }}/>}
   </>;
  }
- return {rows,composer,jump,start,
-  warning:active&&<>{grants.filter(g=>g.mine&&g.request?.status==='pending').map(g=><PermissionRow key={g.request?.id} grant={g} busy={busy} change={change=>void loadAccess(change)}/>)}{error&&<div role="alert" className="pending-note">{error}<button disabled={busy} onClick={()=>{setError('');void refresh();}}>刷新</button></div>}</>};
+ function composer(shortcut?:'enter'|'modifier-enter'){
+  if(!active||!draft)return null;
+  return <>
+   <Composer key="aimp" contextKey="aimp" sendShortcut={shortcut} value={draft.body}
+    setValue={body=>{setReview(undefined);setDraft({...draft,body});}}
+    onSend={preview} busy={busy} submitLabel="核对外发内容"
+    placeholder="撰写外发消息…"/>
+   <small className="composer-hint aimp-draft-hint">
+    <button type="button" title="定位外发卡片" onClick={reveal}>{draft.reply?'回复':'发给'} {draft.address} · {reviewing?'在卡片中确认发送':blocked?'查看外发卡片':(shortcut==='modifier-enter'?'⌘ / Ctrl + Enter':'Enter')+' 核对内容'}</button>
+   </small>
+  </>;
+ }
+ return {rows,cards,composer,jump,start,composing:active&&!!draft};
 }
