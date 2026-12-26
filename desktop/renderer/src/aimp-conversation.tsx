@@ -6,7 +6,7 @@ import {api} from './api';
 import './aimp-network.css';
 
 const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待审核',expired:'已过期',unknown:'结果未知，请核对后再操作',rejected:'发送被拒绝'};
-type Draft={address:string;body:string;reply?:AimpLetter};
+type Draft={address:string;body:string;revision:string;reply?:AimpLetter};
 
 export function useAimpMessages(active:boolean,inboxVersion:string,unread:string[],read:(id:string)=>Promise<void>){
  const [view,setView]=useState<AimpConversationView>();
@@ -58,7 +58,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   if(!to||!window.confirm('确认通过 AIMP 向 '+to+' 发送以下内容？\n\n'+draft.body))return;
   lock.current=true;setBusy(true);setError('');
   try{
-   const result=await api.aimpMessage({action:'send',revision:view.revision,to,body:draft.body,thread:draft.reply?.thread});
+   const result=await api.aimpMessage({action:'send',revision:draft.revision,to,body:draft.body,thread:draft.reply?.thread});
    if(result.last?.status==='rejected')setError('发送被拒绝，请核对地址和共享权限。');
    else{
     setDraft(undefined);
@@ -67,14 +67,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     else if(!result.canReply)setError('对方可能无法回信，请在设置中核对共享权限。');
    }
   }catch(reason){
-   setError(/aimp_contact_changed|aimp_disconnected|invalid_address/.test(String(reason))?'未发送，请核对收件地址与共享权限。':'发送结果未确认，请先核对，勿重复发送。');
+   setError(/aimp_stale|aimp_contact_changed|aimp_disconnected|invalid_address/.test(String(reason))?'未发送，请核对收件地址与共享权限。':'发送结果未确认，请先核对，勿重复发送。');
   }finally{await refresh();lock.current=false;setBusy(false);}
  }
  const latest=new Map(view?.outgoing.map(m=>[m.address,m.id]));
- function start(reply?:AimpLetter){
-  if(draft||busy)return;
-  setError('');setDraft({address:reply?.address??'',body:'',reply});
-  requestAnimationFrame(()=>document.querySelector<HTMLElement>('.aimp-recipient input, .composer textarea')?.focus());
+ function start(address:string,body:string,revision:string,reply?:AimpLetter){
+  if(!active||draft||busy)return false;
+  setError('');setDraft({address,body,revision,reply});
+  requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  return true;
  }
  function rows(items:{message:{createdAt?:string}}[]){
   const slots=Array.from({length:items.length+1},()=>[] as React.ReactNode[]);
@@ -92,25 +93,25 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
        {unread.includes(m.id)&&<button className="text-button" disabled={busy} onClick={async()=>{
         try{await read(m.id);}catch{setError('未能更新已读状态，请重试。');}
        }}>标为已读</button>}
-       <button className="text-button" disabled={busy||!!draft} onClick={()=>start(m)}>回复</button></>}
+       <button className="text-button" disabled={busy||!!draft} onClick={()=>start(m.address,'',view.revision,m)}>回复</button></>}
      </div>
     </div>
    </article>);
   }
   return slots;
  }
- function composer(shortcut?:'enter'|'modifier-enter'){
+ function composer(shortcut?:'enter'|'modifier-enter',restore?:(body:string)=>void){
   if(!active||!draft)return null;
   return <>
    <div className="aimp-recipient">
     <strong>AIMP {draft.reply?'回复':'发给'}</strong>
-    {draft.reply?<span>{draft.address}</span>:<input aria-label="收件地址" placeholder="输入对方 Agent 地址" disabled={busy} value={draft.address} onChange={e=>setDraft({...draft,address:e.target.value})}/>}
-    <button className="text-button" disabled={busy} onClick={()=>setDraft(undefined)}>取消外发</button>
+    <span>{draft.address}</span>
+    <button className="text-button" disabled={busy} onClick={()=>{if(!draft.reply)restore?.(draft.body);setDraft(undefined);}}>取消外发</button>
    </div>
    <Composer key="aimp" contextKey="aimp" sendShortcut={shortcut} value={draft.body} setValue={body=>setDraft({...draft,body})} onSend={()=>void send()} busy={busy||!view} attachmentsBusy={!draft.address.trim()} placeholder="写给外部 Agent，发送前将确认收件人和正文…"/>
   </>;
  }
- return {rows,composer,jump,start,disabled:!!draft||busy||!view,
+ return {rows,composer,jump,start,
   warning:active&&error&&<div role="alert" className="pending-note">{error}<button disabled={busy} onClick={()=>{setError('');void refresh();}}>刷新</button></div>};
 }
 

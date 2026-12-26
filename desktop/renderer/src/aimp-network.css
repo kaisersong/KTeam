@@ -39,3 +39,5 @@
 .aimp-recipient{margin-bottom:8px;color:var(--green)}
 .aimp-recipient span,.aimp-recipient input{flex:1;min-width:0;overflow-wrap:anywhere}
 .aimp-recipient input{background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px;color:inherit}
+.aimp-option{color:var(--muted);overflow-wrap:anywhere;white-space:normal;text-align:left}
+.composer-mentions.aimp-hint{padding:12px;color:var(--muted);font-size:13px}
