@@ -63,7 +63,7 @@ try{
    window.updateGrant=tier=>{grant.tier=tier;delete grant.request;};
    window.actions=[];
    window.kteam={
-    aimpNetwork:async()=>structuredClone(network),
+    aimpNetwork:async()=>{if(window.offline)throw Error('unavailable');return structuredClone(network);},
     aimpConversation:async()=>structuredClone(inbox),
     changeAimpNetwork:async input=>{
      window.actions.push(input);
@@ -113,8 +113,10 @@ try{
   const optionWidths=()=>card.locator('.aimp-act-options button').evaluateAll(bs=>bs.map(b=>b.offsetWidth));
   const widths=await optionWidths();
   const atBottom=async()=>{
-   await page.locator('.jump-to-latest').waitFor({state:'detached'});
-   assert.ok(await page.locator('.message-scroll').evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=2));
+   await page.waitForFunction(()=>{
+    const el=document.querySelector('.message-scroll');
+    return el.scrollHeight-el.clientHeight-el.scrollTop<=2&&!document.querySelector('.jump-to-latest');
+   });
   };
   const tier=button(/当前权限 L1/);
   await tier.click();
@@ -165,6 +167,19 @@ try{
   await atBottom();
   await input.press('Enter');
   await button('确认发送').waitFor();
+  await page.evaluate(()=>{window.offline=true;window.updateTier('L3');});
+  await button('重新核对').waitFor();
+  assert.equal(await button('确认发送').count(),0);
+  await input.press('Enter');
+  assert.equal(await button('确认发送').count(),0);
+  await page.evaluate(()=>{window.offline=false;});
+  await button('重新核对').click();
+  await granted.waitFor();
+  assert.equal(await button('确认发送').count(),0);
+  assert.equal(await input.inputValue(),'请核对摘要');
+  await input.press('Enter');
+  await button('确认发送').waitFor();
+  await atBottom();
   await updateTier('L1');
   await button('提交 L3 申请').waitFor();
   await atBottom();

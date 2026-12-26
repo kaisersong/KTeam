@@ -1,7 +1,7 @@
 import {loadAimpDirectory} from './aimp-directory';
 import {PermissionRow} from './aimp-permission';
 import type {NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
 import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
@@ -105,10 +105,10 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
    reveal();
   });
  }
+ useLayoutEffect(()=>{if(review)reveal();},[review]);
  function preview(){
   if(!draft||!network||!recipient||!draft.body.trim()||busy||blocked){reveal();return;}
   setReview({draft,revision:network.revision,tier:recipient.tier});
-  reveal();
  }
  async function send(){
   if(!draft||!reviewing||!review||busy||lock.current||permissionBusy.current||blocked)return;
