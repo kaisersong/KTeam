@@ -29,7 +29,9 @@ function fixture(t:TestContext){
    'const fs=require("node:fs"),assert=require("node:assert/strict");',
    'const mode='+JSON.stringify(mode)+';',
    'assert.deepEqual(process.argv.slice(2),["--assist","conversation-proofs","123","456"]);',
-   'fs.writeFileSync(__filename+".pid",String(process.pid),{flag:"wx"});',
+   // Publish readiness atomically so cancellation cannot preempt the PID write.
+   'fs.writeFileSync(__filename+".starting",String(process.pid),{flag:"wx"});',
+   'fs.linkSync(__filename+".starting",__filename+".pid");',
    'const info='+JSON.stringify(windowInfo)+';',
    'const out=bytes=>process.stdout.write(bytes);',
    'let n=0;',
