@@ -1,0 +1,73 @@
+.voice-presence {
+ display:block; width:46px; height:46px; flex:none; pointer-events:none;
+ color:#0d997f;
+}
+[data-app-theme=dark] .voice-presence {color:#4ee0bc}
+.voice-presence[data-phase=speaking] {color:#38a4e4}
+.voice-presence[data-phase=thinking] {color:#9980db}
+.voice-presence[data-phase=error] {color:#eb7568}
+.voice-presence:is([data-phase=idle],[data-phase=muted]) {color:#91a59e}
+.vp-signal,.vp-pose,.vp-body,.vp-orbit {transform-origin:23px 23px}
+.vp-signal {opacity:.72}
+.vp-orbit {stroke-dashoffset:12}
+.vp-echo {opacity:.68}
+.vp-eyes,.vp-mouth {transform-box:fill-box;transform-origin:center}
+.voice-presence:is([data-phase=idle],[data-phase=muted]) .vp-signal {opacity:0}
+.voice-presence[data-phase=muted] .vp-body {opacity:.7}
+.voice-presence[data-phase=muted] .vp-eyes {transform:scale(1.15,.22)}
+.voice-presence[data-phase=error] .vp-pose {transform:rotate(-9deg)}
+.voice-presence[data-phase=error] .vp-gaze {transform:translateY(1px)}
+.voice-presence[data-phase=error] .vp-eyes {transform:scale(.9,.72)}
+.voice-presence[data-phase=hearing] .vp-pose {transform:rotate(7deg) scale(1.025)}
+.voice-presence[data-phase=hearing] .vp-gaze {transform:translate(1.15px,-.4px)}
+.voice-presence[data-phase=thinking] .vp-pose {transform:rotate(-6deg)}
+.voice-presence[data-phase=thinking] .vp-gaze {transform:translate(1.7px,-1.8px)}
+.voice-presence[data-phase=connecting] .vp-orbit {stroke-dasharray:56 76;stroke-dashoffset:0}
+@media (prefers-reduced-motion:reduce) {
+ .vp-signal {transform:none!important}
+}
+@media (prefers-reduced-motion:no-preference) {
+ .voice-presence {transition:color .28s}
+ .vp-signal {transition:transform .14s ease-out,opacity .18s}
+ .vp-pose,.vp-gaze {transition:transform .38s cubic-bezier(.2,.8,.24,1.25)}
+ .voice-presence:not([data-phase=muted],[data-phase=error]) .vp-eyes {animation:vp-blink 5.8s ease-in-out infinite}
+ .voice-presence:is([data-phase=listening],[data-phase=idle]) .vp-body {animation:vp-breathe 3.6s ease-in-out infinite}
+ .voice-presence:is([data-phase=listening],[data-phase=idle]) .vp-gaze {animation:vp-look 7.4s ease-in-out infinite}
+ .voice-presence[data-phase=listening] .vp-orbit {animation:vp-breathe-ring 2.8s ease-in-out infinite}
+ .voice-presence[data-phase=connecting] .vp-orbit {animation:vp-spin 1.45s linear infinite}
+ .voice-presence[data-phase=thinking] .vp-orbit {animation:vp-spin 3.4s linear infinite}
+ .voice-presence[data-phase=thinking] .vp-eyes {animation:vp-ponder 2.8s ease-in-out infinite,vp-blink 5.8s ease-in-out infinite}
+ .voice-presence[data-phase=hearing] .vp-body {animation:vp-nod 2.1s ease-in-out infinite}
+ .voice-presence[data-phase=speaking] .vp-mouth {animation:vp-say .71s ease-in-out infinite}
+ .voice-presence[data-phase=speaking] .vp-body {animation:vp-nod 1.45s ease-in-out infinite}
+ .voice-presence[data-phase=speaking] .vp-orbit {animation:vp-out .94s ease-out infinite}
+ .voice-presence[data-phase=hearing] .vp-orbit {animation:vp-out 1.2s ease-in-out reverse infinite}
+}
+@keyframes vp-blink {
+ 0%,40%,43%,93%,96%,100% {transform:scaleY(1)}
+ 41.5%,94.5% {transform:scaleY(.12)}
+}
+@keyframes vp-look {
+ 0%,24%,72%,100% {transform:none}
+ 30%,43% {transform:translate(1.5px,-.8px)}
+ 50%,66% {transform:translate(-.9px,.4px)}
+}
+@keyframes vp-breathe {50% {transform:translateY(-1px) scale(.99,1.02)}}
+@keyframes vp-breathe-ring {50% {transform:scale(.9);opacity:.32}}
+@keyframes vp-spin {to {transform:rotate(1turn)}}
+@keyframes vp-ponder {45%,76% {translate:-2.2px 0}}
+@keyframes vp-nod {
+ 0%,40%,100% {transform:none}
+ 25% {transform:translateY(1px) scale(1.01,.975)}
+ 62% {transform:translateY(-.7px)}
+}
+@keyframes vp-say {
+ 0%,53%,100% {transform:scale(1.1,.28)}
+ 20%,78% {transform:scale(.9,1)}
+ 36% {transform:scale(1.15,.74)}
+}
+@keyframes vp-out {
+ from {opacity:0;transform:scale(.83)}
+ 38% {opacity:1}
+ to {opacity:0;transform:scale(1.04)}
+}

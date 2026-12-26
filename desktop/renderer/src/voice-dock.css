@@ -1,0 +1,91 @@
+/* The native panel provides its own rounded clip and shadow. Keep the
+   whole top row draggable except for the controls and selectable text. */
+.point-assist .voice-strip {
+ --voice-accent:var(--green);
+ --voice-tint:color-mix(in srgb,var(--voice-accent) 8%,var(--paper));
+ background:linear-gradient(112deg,var(--voice-tint),transparent 62%) no-repeat 0 0 / 100% 64px,var(--paper);
+}
+.point-assist .strip-head {height:64px;padding:0 9px;gap:3px}
+.point-assist .strip-head[data-assistant] .strip-name {margin-left:2px;flex:1}
+.point-assist .strip-head[data-assistant] .strip-wave {flex:0 1 51px;min-width:18px}
+.point-assist .strip-head[data-assistant] .strip-member {margin-left:0;flex:1}
+.point-assist .strip-head[data-assistant] .strip-stop {padding:0 6px;min-width:38px}
+.point-assist .strip-name strong {font-size:13px;font-weight:600}
+.point-assist .strip-name small {font-size:11px}
+.point-assist .strip-transcript {max-height:96px;font-size:13px;line-height:1.65;color:var(--text-primary)}
+.point-assist .strip-transcript>div+div {margin-top:6px}
+.voice-speaker,.voice-line b {
+ font-size:11px;font-weight:600;margin-right:10px;color:var(--text-secondary);
+ white-space:nowrap;user-select:none;
+}
+.voice-speaker {display:inline-block;max-width:92px;overflow:hidden;vertical-align:bottom;text-overflow:ellipsis}
+.strip-result .voice-speaker,.from-k b {color:var(--green)}
+.strip-result>p {padding-top:8px;border-top:1px dashed var(--line)}
+.strip-result:first-child>p {margin:0;padding:0;border:0}
+.strip-head .strip-icon:has(.phone-mute) .strip-hint {right:calc(100% + 5px)}
+.strip-head[data-assistant] :is(.strip-name,.strip-member,.strip-wave) {order:-1}
+.strip-head[data-assistant]>.voice-presence {order:-2}
+.point-assist .strip-head[data-idle] .strip-wave {display:none}
+.voice-strip .strip-tools {display:grid;gap:2px;padding:6px}
+.voice-strip .strip-tools button {display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:0 10px;border-radius:8px;color:var(--text-primary)}
+.point-assist .strip-transcript>div,.point-assist .strip-result>p {display:grid;grid-template-columns:34px minmax(0,1fr);align-items:baseline}
+.point-assist .voice-speaker {margin-right:4px}
+.point-assist .voice-strip .strip-action {margin-top:3px}
+.strip-head[data-assistant]>.strip-icon:nth-child(2) .strip-hint {left:auto;right:calc(100% + 4px)}
+.strip-head[data-assistant]>.strip-icon:has(.strip-draft) .strip-hint {left:auto;right:calc(100% + 4px)}
+.point-assist .voice-dock[data-phase=speaking] {--voice-accent:#288cd0}
+.point-assist .voice-dock[data-phase=thinking] {--voice-accent:#936abf}
+.point-assist .voice-dock[data-phase=error] {--voice-accent:#bd4842}
+.phone-who {flex:1 1 auto;min-width:0;margin:0 2px 0 4px}
+.phone-who strong {display:flex;align-items:baseline;gap:6px;font-size:14px;line-height:21px}
+.phone-who span,.phone-who small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.phone-who small {font-size:11px;line-height:17px;color:var(--text-secondary)}
+.phone-duration {font-weight:500;font-variant-numeric:tabular-nums;color:var(--text-secondary);font-size:11px}
+.phone-start,.phone-live,.phone-bars {display:flex;align-items:center}
+.phone-start {gap:7px;margin-right:3px}
+.voice-dock .phone-start button {
+ display:flex;gap:6px;align-items:center;height:34px;width:auto;padding:0 13px;
+ border-radius:18px;font-size:13px;font-weight:550;
+}
+.voice-dock .phone-start .phone-dial {background:var(--green);color:var(--on-accent)}
+.voice-dock .phone-start .phone-dial:hover {background:color-mix(in srgb,var(--green) 88%,var(--text-primary));color:var(--on-accent)}
+.voice-dock .phone-start .phone-assist {background:var(--selected-surface);color:var(--green)}
+.voice-dock .phone-start .phone-assist:hover,.voice-dock .phone-mute[aria-pressed=true] {background:color-mix(in srgb,var(--green) 18%,var(--paper));color:var(--green)}
+.phone-live {gap:1px}
+.voice-dock .phone-live .phone-end {background:#d5454e;color:white;margin:0 2px}
+.voice-dock .phone-live .phone-end:hover {background:#b72c39;color:white}
+.phone-bars {color:var(--voice-accent);height:30px;gap:2px;margin:0 6px;overflow:hidden}
+.phone-bars i {width:2px;height:26px;background:currentColor;border-radius:3px;transition:transform .11s ease-out}
+.phone-context {font-size:11px;color:var(--text-secondary);padding:0 14px 8px;overflow-wrap:anywhere}
+.phone-captions {
+ max-height:198px;padding:11px 15px 13px;border-top:1px solid var(--line);overflow-y:auto;
+ user-select:text;overscroll-behavior:contain;scrollbar-width:thin;
+}
+.phone-turn+.phone-turn {margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.voice-line {display:grid;grid-template-columns:34px minmax(0,1fr);align-items:baseline;line-height:1.55;font-size:14px}
+.voice-line+.voice-line {margin-top:6px}
+.voice-line span {white-space:pre-wrap;overflow-wrap:anywhere;cursor:text}
+.voice-line b {overflow:hidden;text-overflow:ellipsis;margin:0 5px 0 0}
+@media (prefers-reduced-motion:no-preference) {
+ .voice-strip .strip-head button {transition:transform .18s var(--ease-out),color .18s,background-color .18s}
+ .voice-strip .strip-head button:active:not(:disabled) {transform:scale(.91)}
+ .strip-icon:hover>.strip-hint {animation:voice-hint .13s ease-out .34s backwards}
+ .voice-line,.voice-strip .strip-result,.voice-strip .strip-transcript>div {animation:voice-line-in .21s var(--ease-out)}
+ .voice-strip .strip-wave i {transition:transform .085s ease-out}
+ .voice-strip .voice-presence {animation:voice-arrive .35s var(--ease-settle)}
+}
+@media (prefers-reduced-motion:reduce) {
+ .voice-strip .phone-bars i {transition:none}
+}
+@media(max-width:360px) {
+ .phone-bars,.phone-duration {display:none}
+ .point-assist .strip-head {gap:1px;padding:0 6px}
+ .point-assist .strip-head[data-assistant] .strip-wave {display:none}
+ .point-assist .strip-head .strip-icon button {width:29px}
+ .phone-start {gap:4px}
+ .voice-dock .phone-start button {padding:0 10px}
+}
+@keyframes voice-line-in {from {opacity:.15;transform:translateY(3px)}}
+@keyframes voice-arrive {from {transform:scale(.83) translateY(2px)}}
+
+@keyframes voice-hint {from {opacity:0}}

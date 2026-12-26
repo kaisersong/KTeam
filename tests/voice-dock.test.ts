@@ -1,0 +1,83 @@
+import {test,type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {act,createElement} from 'react';
+import {build} from 'esbuild';
+import {privateTempDir} from './helpers/private-temp.js';
+import {withClickDom} from './helpers/react-act-dom.js';
+import type {PhoneFrame} from '../desktop/voice-phone-contract.js';
+
+async function fixture(t:TestContext){
+ const folder=privateTempDir(join(process.cwd(),'node_modules/.kteam-voice-dock-'));
+ t.after(()=>rmSync(folder,{recursive:true,force:true}));
+ const file=join(folder,'dock.mjs');
+ const output=await build({
+  entryPoints:['desktop/renderer/src/voice-dock.tsx'],bundle:true,write:false,platform:'node',format:'esm',
+  packages:'external',jsx:'automatic',loader:{'.css':'empty','.svg':'text'},
+ });
+ writeFileSync(file,output.outputFiles[0]!.contents);
+ return import(pathToFileURL(file).href);
+}
+
+test('浮窗待机不录音，双向字幕原行修订、可折叠，换通话后隔离旧帧，收到停止回执才转协作',async t=>{
+ await withClickDom(async dom=>{
+  const {VoiceDock}=await fixture(t);
+  const actions:string[]=[];
+  let id='',receive!:(v:PhoneFrame)=>void;
+  Object.assign(window,{pointAssist:{
+   onToggle:()=>()=>{},onEntry:()=>()=>{},onPhoneFrame:(fn:typeof receive)=>{receive=fn;return ()=>{};},
+   phone:async(action:string,value:string)=>{actions.push(action);id=value;},
+   finish:()=>actions.push('close'),
+  }});
+  await dom.mount(createElement(VoiceDock,{name:'小K',assist:()=>actions.push('assist')}));
+  assert.match(dom.markup(),/麦克风已关闭/);
+  assert.deepEqual(actions,[]);
+  await dom.click('通话');
+  const initial=id;
+  const next=async(v:Partial<PhoneFrame>)=>act(async()=>{
+   receive({id,stage:'live',turn:1,phase:'hearing',muted:false,level:.4,user:'现在',reply:'',...v});
+  });
+  await next({user:'临时识别'});
+  await next({user:'现在几点了',reply:'上午'});
+  await next({user:'现在几点了',reply:'上午十点',phase:'speaking'});
+  assert.doesNotMatch(dom.markup(),/临时识别/);
+  assert.equal(dom.markup().split('现在几点了').length,2);
+  assert.equal(dom.markup().split('上午').length,2);
+  await dom.click('静音');await next({turn:2,phase:'muted',muted:true,user:'下一句'});
+  assert.match(dom.markup(),/麦克风已静音/);
+  await dom.click('取消静音');await dom.click('收起字幕');
+  assert.doesNotMatch(dom.markup(),/上午十点/);
+  await dom.click('展开字幕');
+  assert.match(dom.markup(),/上午十点.*下一句/);
+  await dom.click('挂断并开始语音协作');
+  assert.deepEqual(actions,['start','mute','unmute','stop']);
+  await next({turn:2,stage:'failed',error:'音频流未关闭'});
+  assert.match(dom.markup(),/音频流未关闭/);
+  await dom.click('重拨');
+  assert.notEqual(id,initial);
+  await next({id:initial,stage:'ended',reply:'延迟旧回答'});
+  await next({reply:'新回答'});
+  assert.match(dom.markup(),/新回答/);
+  assert.doesNotMatch(dom.markup(),/延迟旧回答|音频流未关闭|上午十点/);
+  await dom.click('挂断并开始语音协作');
+  assert.equal(actions.at(-1),'stop');
+  await next({stage:'ended'});await next({stage:'ended'});
+  assert.deepEqual(actions,['start','mute','unmute','stop','start','stop','assist']);
+ });
+});
+
+test('浮窗字幕最多保留五十轮，新句同文不去重，重复快照不渲染，空帧不擦除末句',async t=>{
+ await withClickDom(async()=>{
+  const {withPhoneCaption}=await fixture(t);
+  const line=(turn:number)=>({turn,user:'再说一次',reply:'可以'});
+  let rows=[] as ReturnType<typeof line>[];
+  for(let i=1;i<=54;i++)rows=withPhoneCaption(rows,line(i));
+  assert.equal(rows.length,50);
+  assert.equal(rows[0]?.turn,5);
+  assert.equal(withPhoneCaption(rows,line(54)),rows);
+  assert.equal(withPhoneCaption(rows,{...line(54),user:'',reply:''}),rows);
+  assert.equal(withPhoneCaption(rows,{...line(53),reply:'旧句'}),rows);
+ });
+});

@@ -26,7 +26,11 @@ import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/a
 export interface KTeamAPI {
  openVoiceAssist?(roomId?:string):Promise<{ok:boolean;code?:string}>;
  assistVisible?(visible:boolean):void;
- mainMicrophone?(token?:string):Promise<string|undefined>;
+ openAssistantPhone?(roomId:string):Promise<{ok:boolean;code?:string}>;
+ onPhoneCommand?(callback:(command:import('../../voice-phone-contract').PhoneCommand)=>void):()=>void;
+ sendPhoneFrame?(frame:import('../../voice-phone-contract').PhoneFrame):void;
+ setVoiceTheme?(theme:string):void;
+ mainMicrophone?(token?:string,phoneId?:string):Promise<string|undefined>;
  assistPreferences(input?:Omit<AssistPreferences,'ok'|'revision'>&{expectedRevision:number}):Promise<AssistPreferences>;
  screenAssist(input:AssistRequest):Promise<AssistView>;
  assistWrite(input:AssistWriteRequest):Promise<AssistWriteResult>;

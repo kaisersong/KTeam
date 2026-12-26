@@ -4,15 +4,21 @@ import type {AssistSettingsPage,PointAssistTarget} from '../../point-assist-acce
 import './styles.css';
 import './settings.css';
 import './interaction.css';
+import type {PhoneFrame,PhoneAction,VoiceEntry} from '../../voice-phone-contract';
+import {VoiceDock} from './voice-dock';
 import {VoiceStrip} from './voice-strip';
 import {ScreenAssist} from './screen-assist';
 import './point-assist.css';
 
-type Selection={fromChat?:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[]};
+type Selection={entry?:VoiceEntry;assistantRoom?:string;callOnly?:boolean;theme?:'dark'|'light';fromChat?:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[]};
 declare global{
  interface Window{
   pointAssist:{
    target():Promise<Selection>;
+   phone(action:PhoneAction,id:string):Promise<void>;
+   onPhoneFrame(callback:(frame:PhoneFrame)=>void):()=>void;
+   onEntry(callback:(entry:VoiceEntry)=>void):()=>void;
+   onTheme(callback:(theme:'dark'|'light')=>void):()=>void;
    onVoiceProgress?(callback:(value:{id:string;progress:import('./voice-strip').Progress})=>void):()=>void;
    voiceBar(input:unknown):Promise<any>;
    copyVoiceResult(result:string):Promise<void>;
@@ -26,7 +32,9 @@ declare global{
 }
 const panel=window.pointAssist;
 const theme=window.matchMedia('(prefers-color-scheme:dark)');
-const sync=()=>{document.documentElement.dataset.appTheme=theme.matches?'dark':'light';};
+let selected:'light'|'dark'|undefined;
+const sync=()=>{document.documentElement.dataset.appTheme=selected??(theme.matches?'dark':'light');};
+panel.onTheme(value=>{selected=value;sync();});
 sync();
 theme.addEventListener('change',sync);
 function memberLabels(choices:PointAssistTarget[]){
@@ -44,13 +52,17 @@ function Panel(){
  const [state,setState]=useState<Selection>(),[notice,setNotice]=useState('');
  const [choosing,setChoosing]=useState(false),[screen,setScreen]=useState(false);
  const [autoStart,setAutoStart]=useState(true);
+ const [entry,setEntry]=useState<VoiceEntry>('assist');
  const switching=useRef(false),openingSettings=useRef(false),loading=useRef(false);
  const {target,choices}=state??{};
  function load(){
   if(loading.current)return;
   loading.current=true;setNotice('');setState(undefined);
-  void panel.target().then(({target,choices,fromChat})=>{
-   setState({target,fromChat,choices:choices&&memberLabels(choices)});
+  void panel.target().then(selection=>{
+   const {choices}=selection;
+   if(selection.theme){selected=selection.theme;sync();}
+   setEntry(selection.entry??'assist');
+   setState({...selection,choices:choices&&memberLabels(choices)});
   },()=>setNotice('暂时无法读取协作成员，请重试。')).finally(()=>{loading.current=false;});
  }
  useEffect(load,[]);
@@ -65,7 +77,7 @@ function Panel(){
   });
   observer.observe(content);
   return ()=>observer.disconnect();
- },[notice,state,screen]);
+ },[notice,state,screen,entry]);
  if(!state&&!notice)return <div className="strip-loading" role="status" aria-label="读取协作成员"><i/><i/><i/></div>;
  if(!target||notice)return <div className="point-assist-notice">
   <strong>语音协作</strong>
@@ -76,7 +88,7 @@ function Panel(){
  async function choose(roomId:string){
   if(switching.current)return;
   switching.current=true;setChoosing(true);setAutoStart(false);
-  try{setState({choices,target:await panel.choose(roomId)});}
+  try{setState({...state,choices,target:await panel.choose(roomId)});}
   catch{setNotice('未能切换成员，请关闭后重新打开。');}
   finally{switching.current=false;setChoosing(false);}
  }
@@ -84,12 +96,17 @@ function Panel(){
   openingSettings.current=true;
   void panel.finish(page);
  }
+ function selectWindow(){
+  setAutoStart(false);setEntry('assist');
+  if(!state?.fromChat)setScreen(true);
+  else void panel.screenInChat().catch(()=>setNotice('无法返回原会话，请关闭后重试。'));
+ }
+ const assistant=target.roomId===state?.assistantRoom;
+ if(assistant&&entry!=='assist')return <VoiceDock name={target.name} autoCall={entry==='call'} settings={()=>settings('voice')}
+  assist={state?.callOnly?undefined:()=>{setAutoStart(true);setEntry('assist');}}
+  screen={state?.callOnly?undefined:selectWindow}/>;
  if(!screen)return <VoiceStrip key={target.roomId} target={target} choices={choices} choosing={choosing} choose={choose} autoStart={autoStart}
-  settings={settings} screen={()=>{
-   setAutoStart(false);
-   if(!state?.fromChat)setScreen(true);
-   else void panel.screenInChat().catch(()=>setNotice('无法返回原会话，请关闭后重试。'));
-  }}/>;
+  phone={assistant?()=>setEntry('call'):undefined} settings={settings} screen={selectWindow}/>;
  return <ScreenAssist key={target.roomId} {...target} messages={[]} fromCall={false}
   choices={choices} onChoose={choose} choosing={choosing} onToggle={panel.onToggle}
   onClose={(_,message)=>{
