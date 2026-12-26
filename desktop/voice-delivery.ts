@@ -42,12 +42,44 @@ export const correctionRequested=(text:string)=>/^(?:不对|说错了|把.+改[�
 
 export type DraftStamp={recipient:string;history:string;copies:number;button:string;tail?:string[];outgoing?:boolean};
 export type DraftFollowup={name:string;text:string;stamp:DraftStamp;choice?:ConversationChoice};
+const captions=(n:Node)=>[n.label,n.value,n.title,n.description,n.help,n.value_description,n.status,n.identifier]
+ .filter((v):v is string=>typeof v==='string'&&!!v).map(v=>v.normalize('NFKC').trim());
+const attachment=(n:Node)=>!!(n.filename||n.file_url||n.attachment||n.is_attachment||n.attachment_count||
+ Array.isArray(n.attachments)&&n.attachments.length||/AX(?:Attachment|File|FileUpload)/u.test(String(n.role)));
+const uncertain=/发(?:送|出)失败|发送中|正在发送|等待发送|待发(?:送)?|未发送|未发出|未送达|未投递|无法发送|发送(?:超时|错误|异常|不成功)|重试|重发|重新发送|再次发送|投递失败|send(?:ing)? failed|failed to (?:send|deliver)|not (?:sent|delivered)|undelivered|could not send|try again|\b(?:retry|resend|sending|pending|failed)\b/iu;
+// A delivery stamp is valid only for a complete, bounded AX tree. Use the
+// same canonical indices as conversationComposer. Never infer parentage
+// from proximity or silently skip an out-of-order child.
+function indexEvidence(nodes:Node[]){
+ if(!nodes.length||nodes.length>2000)return;
+ const children=new Map<unknown,Node[]>(),depth:number[]=[];
+ for(const [i,n] of nodes.entries()){
+  if(!n||n.element_index!==i||typeof n.role!=='string')return;
+  const parent=n.parent_index;
+  if(i===0){
+   if(n.role!=='AXWindow'||parent!=null)return;
+   depth.push(0);continue;
+  }
+  if(n.role==='AXWindow'||typeof parent!=='number'||!Number.isSafeInteger(parent)||parent<0||parent>=i||depth[parent]!>=64)return;
+  depth.push(depth[parent]!+1);
+  const group=children.get(parent)??[];
+  group.push(n);children.set(parent,group);
+ }
+ return (root:Node)=>{
+  const rows=[...(children.get(root.element_index)??[])];
+  for(const n of rows)rows.push(...(children.get(n.element_index)??[]));
+  return rows;
+ };
+}
 export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string,choice?:ConversationChoice,after=false){
+ const descendants=indexEvidence(nodes);
+ if(!descendants||!text)return;
  const fields=nodes.filter(n=>n.role==='AXTextArea'&&n.element_token===site.token);
  const field=fields[0];
- if(!field||fields.length!==1||!plain(field)||field.enabled!==true||!site.token.startsWith(snapshot+':')||
-    (field.value??'')!==(after?'':text)||nodes.some(n=>n.parent_index===field.element_index&&
-     (n.role!=='AXStaticText'||!plain(n)||n.value&&n.value!==text)))return;
+ if(!field||fields.length!==1||!plain(field)||field.enabled!==true||attachment(field)||
+    site.token!==snapshot+':'+field.element_index||!field.frame||!same(field.frame as Frame,site.editor)||
+    (field.value??'')!==(after?'':text)||descendants(field).some(n=>n.parent_index!==field.element_index||
+     n.role!=='AXStaticText'||!plain(n)||attachment(n)||[n.label,n.value,n.title].some(v=>v&&(after||v!==text))))return;
  const peers=nodes.filter(n=>n.parent_index===field.parent_index);
  const e=site.editor;
  const bodies=peers.filter(n=>{
@@ -56,29 +88,43 @@ export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string
    Math.abs(b.x-e.x)<=e.w/20&&Math.abs(b.w-e.w)<=e.w/10;
  });
  const body=bodies[0];
- if(!body||bodies.length!==1)return;
+ if(!body||bodies.length!==1||!plain(body))return;
  // Only the editor, its plain text and a compact tools strip may
  // occupy the gap between the message list and the send button.
  const region=body.frame as Frame;
  const top=region.y+region.h;
+ const buttons=peers.filter(n=>{
+  const b=n.frame as Frame|undefined;
+  return n.role==='AXButton'&&b&&b.y>=e.y+e.h-1&&b.y<=e.y+e.h+b.h&&b.x>=e.x+e.w/2&&b.x+b.w<=e.x+e.w+1&&
+   [n.label,n.title].some(v=>typeof v==='string'&&/^(?:发送|發送|send)$/iu.test(v));
+ });
+ const sendSite=buttons[0];
+ const bar=sendSite?.frame as Frame|undefined;
+ if(!sendSite||buttons.length!==1||!bar||!Number.isFinite(bar.y+bar.h)||bar.h<=0||site.send&&!same(bar,site.send))return;
+ const bottom=bar.y+bar.h;
+ if(nodes.some(n=>{
+  if(!attachment(n))return false;
+  const b=n.frame as Frame|undefined;
+  return !b||!Number.isFinite(b.x+b.w+b.y+b.h)||b.h<=0||b.w<=0||
+   b.y+b.h>top&&b.y<bottom&&b.x+b.w>e.x&&b.x<e.x+e.w;
+ }))return;
+ let strips=0;
  for(const peer of peers){
-  if(peer===field||peer===body||peer.hidden===true||peer.visible===false)continue;
+  if(peer===field||peer===body||peer===sendSite)continue;
   const b=peer.frame as Frame|undefined;
-  if(!b||b.y+b.h<=top||b.y>=e.y+e.h||b.x+b.w<=e.x||b.x>=e.x+e.w)continue;
+  if(!b||b.y+b.h<=top||b.y>=bottom||b.x+b.w<=e.x||b.x>=e.x+e.w)continue;
   if(peer.role==='AXWebArea'&&b.x<=region.x&&b.y<=region.y&&b.x+b.w>=region.x+region.w&&b.y+b.h>=e.y+e.h)continue;
-  if(peer.role!=='AXList'||b.y<top||b.y+b.h>e.y||b.h>e.h||peer.value||peer.sensitive)return;
-  const members=new Set([peer.element_index]);
-  for(const n of nodes){
-   if(!members.has(n.parent_index))continue;
+  if(peer.role!=='AXList'||++strips>1||b.y<top||b.y+b.h>e.y||b.h>e.h||peer.value||!plain(peer))return;
+  for(const n of descendants(peer)){
    const box=n.frame as Frame|undefined;
    if(!box||box.h>b.h||box.w>b.h*2||box.y<b.y||box.y+box.h>e.y||
       !['AXLink','AXStaticText','AXButton','AXImage'].includes(String(n.role))||
-      n.is_password||n.sensitive||n.filename||n.file_url||n.attachment||
+      n.is_password||n.sensitive||attachment(n)||
       [n.label,n.title,n.description,n.value].some(v=>typeof v==='string'&&
        /移除|取消上传|待发|预览附件|remove|discard|pending|^file:|[.][a-z0-9]{2,5}$/iu.test(v)))return;
-   members.add(n.element_index);
   }
  }
+ if(attachment(sendSite)||descendants(sendSite).some(attachment))return;
  const view=conversationView(nodes,site.name);
  if(!choice||choice.key.startsWith('active:')){
   if(view.target.status!=='unique'||!view.candidate||!same(view.candidate,site.title))return;
@@ -89,21 +135,27 @@ export function draftEvidence(nodes:Node[],site:Site,snapshot:string,text:string
  if(!choice&&row?.selected!==true&&!entries.some(n=>n.value!==site.name))return;
  const copies=entries.filter(n=>n.value===text&&n.label===text&&plain(n)).length;
  const recipient=digest([site.name,site.title,e,field.identifier,choice,row?.identifier,row?.selected]);
- const history=digest(entries.map(n=>n.value));
+ const rows=descendants(body);
+ const history=digest(rows.map(n=>[n.role,n.value,captions(n)]));
  const tail=entries.slice(-12).map(n=>digest(n.value));
+ const literal=text.normalize('NFKC').trim();
+ // Descendant captions are vetoes only. A nested copy already present
+ // before the click must not count as new if the UI later flattens it.
+ const ambiguous=[body,...rows].some(n=>captions(n).some(value=>{
+  if(after&&uncertain.test(value.replace(/發/gu,'发').replace(/敗/gu,'败').replace(/試/gu,'试').replace(/達/gu,'达')))return true;
+  if(value!==literal)return false;
+  return n.parent_index!==body.element_index||n.role!=='AXStaticText'||n.label!==text||n.value!==text||!plain(n)||attachment(n);
+ }));
  if(after){
   const last=entries.at(-1),box=last?.frame as Frame|undefined;
-  const outgoing=!!last&&!!box&&plain(last)&&last.value===text&&last.label===text&&
+  const outgoing=!ambiguous&&!!last&&!!box&&box.w>0&&box.h>0&&plain(last)&&last.value===text&&last.label===text&&
    box.x+box.w>region.x+region.w*0.65&&box.x+box.w<=region.x+region.w&&
-   box.x+box.w/2>region.x+region.w/2&&box.y>=region.y&&box.y+box.h<=top&&
-   !nodes.some(n=>n.parent_index===body.element_index&&[n.label,n.value,n.title,n.description].some(v=>
-    typeof v==='string'&&/发送失败|未送达|正在发送|重试发送|send failed|not delivered|sending[. …]/iu.test(v)));
+   box.x>=region.x&&box.x+box.w/2>region.x+region.w/2&&box.y>=region.y&&box.y+box.h<=top;
   return {stamp:{recipient,history,copies,button:'',tail,outgoing},button:undefined};
  }
- if(!site.send)return;
- const buttons=peers.filter(n=>n.role==='AXButton'&&n.frame&&same(n.frame as Frame,site.send!));
- const send=buttons[0];
- if(!send||buttons.length!==1||!plain(send)||send.enabled!==true||
+ if(!site.send||ambiguous)return;
+ const send=sendSite;
+ if(!plain(send)||send.enabled!==true||
     !Array.isArray(send.actions)||!send.actions.includes('AXPress')||
     !Number.isSafeInteger(send.element_index)||send.element_token!==snapshot+':'+send.element_index||
     nodes.filter(n=>n.element_token===send.element_token).length!==1||

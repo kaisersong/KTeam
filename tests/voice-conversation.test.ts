@@ -934,6 +934,59 @@ test('发送前按钮、历史或编辑区变化撤销发送；只认清空并�
  assert.equal(sameDraft(initial,stamp()!),false);
 });
 
+test('发送结果仅采信平面原文，历史任意层级的失败状态、重试按钮或重复正文均撤销回执',()=>{
+ const text='下午核对周报。';
+ for(const failure of [{label:'重试'},{description:'未送达'},{help:'发送失败'},{title:'Retry'},
+  {value_description:'Sending…'},{status:'failed to send'},{label:text,value:text}]){
+  const f=draftFixture();
+  f.second.row.selected=true;
+  f.editor.value=text;
+  const read=(after:boolean)=>{
+   const site=conversationComposer(f.nodes,contact,after?undefined:text)!;
+   return draftEvidence(f.nodes,site,'snapshot',text,undefined,after)?.stamp;
+  };
+  const prior=read(false)!;
+  f.editor.value='';
+  f.add(f.history,'AXStaticText',1200,284,180,22,{label:text,value:text});
+  assert.ok(sentEvidence(prior,read(true)!));
+  const group=f.add(f.history,'AXGroup',1200,320,180,52);
+  const inner=f.add(group,'AXGroup',1200,320,180,52);
+  const badge=f.add(inner,'label' in failure&&failure.label===text?'AXStaticText':'AXButton',1200,332,90,22,failure);
+  const after=read(true);
+  assert.ok(!after||!sentEvidence(prior,after));
+  if('label' in failure&&failure.label===text){
+   f.editor.value=text;
+   assert.equal(read(false),undefined);
+   f.editor.value='';
+  }
+  const site=conversationComposer(f.nodes,contact)!;
+  for(const index of [badge.element_index,9999,-1,null]){
+   badge.parent_index=index;
+   assert.equal(draftEvidence(f.nodes,site,'snapshot',text,{key:'choice',number:1},true),undefined);
+  }
+  badge.parent_index=inner.element_index;
+  [f.nodes[f.nodes.length-2],f.nodes[f.nodes.length-1]]=[badge,inner];
+  assert.equal(draftEvidence(f.nodes,site,'snapshot',text,{key:'choice',number:1},true),undefined);
+ }
+});
+
+test('发送按钮行、工具栏深层、正文子项任一附件均不能取得纯文本发送凭据',()=>{
+ const text='附件另发。';
+ for(const where of ['line','line-parent','toolbar','editor','button','retained']){
+  const f=draftFixture();
+  f.second.row.selected=true;
+  f.editor.value=text;
+  const site=conversationComposer(f.nodes,contact,text)!;
+  assert.ok(draftEvidence(f.nodes,site,'snapshot',text));
+  const strip=f.nodes.find(n=>n.role==='AXList'&&n.parent_index===f.main.element_index&&n!==f.list)!;
+  const parent=where==='line'?f.main:where==='line-parent'?f.add(f.main,'AXGroup',420,861,110,30):
+   where==='toolbar'?f.add(strip,'AXButton',420,705,30,30):where==='button'?f.send:where==='retained'?f.right:
+    f.add(f.editor,'AXStaticText',431,758,150,22,{label:text,value:text});
+  f.add(parent,'AXAttachment',430,866,85,23,{label:'资料.pdf',filename:'资料.pdf'});
+  assert.equal(draftEvidence(f.nodes,site,'snapshot',text),undefined,where);
+ }
+});
+
 test('已打开但无行标识的会话只按可独立复核的当前历史接续，不能用作导航凭据',async()=>{
  const {nodes,ref,read,rotate,first,second,add,history}=namedChoices();
  first.title.label=first.title.value='其他人';
