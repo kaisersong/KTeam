@@ -1,6 +1,37 @@
 import {prepareLocalVoiceModel} from './voice-local-model.js';
 import {appendVoiceMetrics} from './voice-diagnostics.js';
 
+// One sampler per lease and request kind. No text, targets, frames or model
+// replies are cached. A fast visual model leaves less time for speculation.
+export class VoiceLocalPace{
+ private memberMs?:number;
+ private localMs?:number;
+ private misses=0;
+ private retryAt=0;
+ private update(previous:number|undefined,ms:number){
+  if(!Number.isFinite(ms)||ms<=0)return previous;
+  return previous===undefined?ms:(previous*2+ms)/3;
+ }
+ member(ms:number){this.memberMs=this.update(this.memberMs,ms);}
+ local(now:number,ms:number,used:boolean){
+  if(used){
+   this.localMs=this.update(this.localMs,ms);
+   this.misses=0;
+  }else if(++this.misses>=2){
+   this.retryAt=now+15000;
+   this.misses=0;
+  }
+ }
+ timeout(now:number){
+  if(now<this.retryAt)return;
+  // Allow jitter and admission checks without spending the old fixed
+  // 750 ms waiting for an endpoint that normally answers in tens of ms.
+  const warm=this.localMs===undefined?500:this.localMs*1.5+100;
+  const fallback=this.memberMs===undefined?750:this.memberMs*0.8;
+  return Math.round(Math.max(200,Math.min(750,warm,fallback)));
+ }
+}
+
 // Readiness is evidence of recent local inference, never permission to act.
 // A pending, expired or failed probe cannot delay the member's planner.
 export class VoiceReadiness{

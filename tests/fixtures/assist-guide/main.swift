@@ -41,6 +41,59 @@ precondition(GuideLayout.visible(window,anchor:mark,screens:[primary]) == nil)
 let across = CGRect(x:-240,y:100,width:800,height:600)
 precondition(GuideLayout.visible(across,anchor:nil,screens:[primary,secondary]) == across.intersection(primary))
 precondition(GuideLayout.visible(across,anchor:CGPoint(x:-20,y:300),screens:[primary,secondary]) == across.intersection(secondary))
+let first:[String:Any] = ["x":0.04,"y":0.08,"w":0.3,"h":0.09]
+let second:[String:Any] = ["x":0.04,"y":0.61,"w":0.3,"h":0.09]
+func numbers(_ boxes:[[String:Any]]) -> [String:Any] { ["kind":"numbers","text":"","boxes":boxes] }
+guard case let .show(options) = parse(numbers([first,second])) else { fatalError() }
+precondition(options.duration == 20 && options.text.isEmpty && options.target == nil && !options.pointer)
+precondition(pointer.duration == 5 && answer.duration == 10)
+let nine = (0..<9).map { i in ["x":0.01,"y":Double(i)/10,"w":0.28,"h":0.07] }
+guard case let .show(maximum) = parse(numbers(nine)) else { fatalError() }
+precondition(GuideLayout(numbers:maximum.boxes,window:window,visible:window)!.badges.count == 9)
+precondition(parse(numbers(nine+[["x":0.01,"y":0.93,"w":0.3,"h":0.05]])) == nil)
+precondition(parse(numbers([["x":0.1,"y":0.1,"w":0.2,"h":0.2],["x":0.1,"y":0.3,"w":0.2,"h":0.2]])) != nil)
+precondition(parse(numbers([])) == nil && parse(numbers([first])) == nil && parse(numbers([first,first])) == nil)
+for bad in [["text":"泄露"],["kind":"point"],["extra":1],["boxes":true]] as [[String:Any]] {
+    precondition(parse(numbers([first,second]).merging(bad){ _,n in n }) == nil)
+}
+for bad in [["x":true],["w":0],["y":-0.01],["h":1.5],["name":"其他"],["y":0.07]] as [[String:Any]] {
+    precondition(parse(numbers([first,second.merging(bad){ _,n in n }])) == nil)
+}
+let numbered = GuideLayout(numbers:options.boxes,window:window,visible:window)!
+precondition(numbered.badges.count == 2 && numbered.bubble == nil && numbered.pointerPath(progress:1) == nil)
+precondition(numbered.badges[0].midY > numbered.badges[1].midY && window.contains(numbered.frame))
+for (badge,box) in zip(numbered.badges,options.boxes) {
+    let rect = CGRect(x:window.minX+box.minX*window.width,y:window.maxY-box.maxY*window.height,
+                      width:box.width*window.width,height:box.height*window.height)
+    precondition(rect.contains(badge) && numbered.frame.contains(rect))
+    precondition(badge.midX < rect.midX && abs(badge.midY-rect.midY) < 0.01)
+}
+precondition(GuideLayout(numbers:options.boxes,window:window,visible:window.insetBy(dx:0,dy:60)) == nil)
+precondition(GuideLayout(numbers:options.boxes,window:CGRect(x:0,y:0,width:100,height:100),visible:primary) == nil)
+
+// Render the native badges without opening a window. Each center must
+// include both the bright glyph and the darker background, never a blank dot.
+let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(window.width),pixelsHigh:Int(window.height),
+    bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+let surface = NSGraphicsContext(bitmapImageRep:bitmap)!
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = surface
+surface.cgContext.translateBy(x:-window.minX,y:-window.minY)
+numbered.drawNumbers(in:surface.cgContext)
+NSGraphicsContext.restoreGraphicsState()
+for badge in numbered.badges {
+    let x = Int(badge.midX-window.minX), y = Int(window.maxY-badge.midY)
+    var ink = 0, fill = 0
+    for i in (x-7)...(x+7) {
+        for j in (y-7)...(y+7) {
+            guard let color = bitmap.colorAt(x:i,y:j), color.alphaComponent > 0.8 else { continue }
+            if color.redComponent > 0.75 { ink += 1 }
+            if color.redComponent < 0.25 { fill += 1 }
+        }
+    }
+    precondition(ink > 8 && fill > 8)
+}
+
 let size = CGSize(width:440,height:90)
 let dock = GuideLayout(anchor:nil,pointer:false,size:size,visible:window)!
 precondition(window.contains(dock.frame) && dock.bubble!.midY > window.midY)

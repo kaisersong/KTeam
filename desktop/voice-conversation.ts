@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {guidanceBox} from './voice-controls.js';
 import {sensitiveEntry} from '../src/service/spoken-entry.js';
 
 type Node=Record<string,unknown>;
@@ -6,7 +7,13 @@ type Box={x:number;y:number;w:number;h:number};
 type Result={status:'unique';token:string;key:string}|{status:'missing'|'ambiguous'|'unavailable'};
 type Tree={nodes:readonly Node[];children:(parent:Node)=>Node[];window:Node};
 type Detail={panel:Node;flat?:Node};
-type Match=Detail&{tree:Tree;list:Node;row:Node;token:string};
+type Hit=Detail&{list:Node;row:Node};
+type Match=Hit&{tree:Tree;token:string;chosen?:true;bound?:ConversationChoice};
+export type ConversationChoice={key:string;number:number};
+export type ConversationOffer={status:'choose';key:string;options:{number:number;group?:string;box:Box}[]};
+type WindowBinding={pid:number;window:number;stamp?:string;bundle?:string;frontTitle?:string;document?:string;
+ x?:number;y?:number;width?:number;height?:number};
+type Binding={ref:WindowBinding;snapshot?:string;choice?:ConversationChoice;preview?:boolean};
 const lists=new Set(['AXList','AXTable','AXOutline']);
 const rows=new Set(['AXLink','AXListItem','AXRow']);
 const panelRoles=new Set(['AXWebArea','AXGroup','AXSplitGroup']);
@@ -213,59 +220,121 @@ function validName(name:string){
  return !!name&&name.trim()===name&&name.length<=128&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(name)&&!url.test(name)&&!sensitiveEntry(name);
 }
 
-function find(nodes:readonly Node[],name:string):Match|'missing'|'ambiguous'|'unavailable'{
- if(!validName(name))return 'unavailable';
- const tree=index(nodes);
- if(!tree)return 'unavailable';
- const candidates=nodes.filter(n=>lists.has(String(n.role)));
- let hit:(Detail&{row:Node;list:Node})|undefined;
- for(const list of candidates){
+function namesakes(tree:Tree,name:string){
+ const hits:Hit[]=[];
+ let hasLists=false;
+ for(const list of tree.nodes){
+  if(!lists.has(String(list.role)))continue;
+  hasLists=true;
   const pane=detail(tree,list);
   if(!pane)continue;
   for(const row of tree.children(list)){
    if(!rows.has(String(row.role)))continue;
    const first=firstName(tree,row);
-   if(!first||first.label!==name&&first.value!==name)continue;
-   // A namesake with missing credentials or a hidden row still rules out guessing.
-   if(hit)return 'ambiguous';
-   hit={list,row,...pane};
+   if(first&&(first.label===name||first.value===name))hits.push({list,row,...pane});
   }
  }
- if(!hit)return candidates.length?'missing':'unavailable';
+ return {hits,hasLists};
+}
+
+// A section heading must be outside every row. Only fixed category names
+// may escape this process. A preview or profile caption is never a category.
+const category=/^(?:同事|同事联系人|外部好友|外部联系人|好友|最近联系人|最近会话|联系人|群聊|群组|通讯录|常用联系人|组织成员|成员|Colleagues|External (?:friends|contacts)|Contacts|Recent contacts|Groups|Members)$/iu;
+function groupFor(tree:Tree,list:Node,box:Box){
+ const headings=tree.children(list).filter(n=>visible(n)&&(n.role==='AXHeading'||n.role==='AXStaticText')&&
+  frame(n)&&frame(n)!.y+frame(n)!.h<=box.y).sort((a,b)=>frame(b)!.y-frame(a)!.y);
+ const header=headings[0];
+ if(!header||!passiveActions(header)||navigates(header))return;
+ const text=header.role==='AXHeading'?firstName(tree,header)??header:header;
+ if(text.role==='AXHeading'?(tree.children(text).length||text.value!=null&&text.value!==text.label):!passive(text))return;
+ if(typeof text.label!=='string'||!category.test(text.label)||header.label&&header.label!==text.label)return;
+ const rect=frame(text);
+ if(!rect||!inside(frame(header)!,rect)||!exposed(tree,text,rect))return;
+ return text.label;
+}
+
+const site=(n:Node)=>[n.role,n.subrole,frame(n)];
+const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// A number addresses a verified option, never a saved coordinate or a
+// driver token. Rebuild the same ordered set from every fresh snapshot.
+function choices(tree:Tree,hits:Hit[],name:string,{ref,snapshot,choice}:Binding):ConversationOffer|Match|undefined{
+ const {pid,window,stamp,bundle,frontTitle,document,x,y,width,height}=ref;
+ if(!hits.length||hits.length>9||!snapshot||!stamp||!bundle||frontTitle===undefined||
+    x===undefined||y===undefined||width===undefined||height===undefined)return;
+ const matches:{match:Match;group?:string;box:Box}[]=[];
+ const identities=new Set<string>();
+ const areas=new Map<Node,unknown>();
+ for(const hit of hits){
+  const {list,row,panel}=hit;
+  const token=rowToken(tree,list,row,name);
+  if(panel!==hits[0]!.panel||!token||token!==snapshot+':'+row.element_index)return;
+  const rect=frame(row)!;
+  const box=guidanceBox(rect,{x,y,width,height});
+  if(!box)return;
+  const group=groupFor(tree,list,rect);
+  const id=typeof row.identifier==='string'&&validName(row.identifier)&&
+    row.identifier!==name&&row.identifier!==token&&
+    !tree.children(list).some(n=>n!==row&&n.identifier===row.identifier)?row.identifier:undefined;
+  // Without independent distinguishing evidence a reordering of two
+  // namesakes could preserve all visible positions and labels.
+  // A single visible row can only carry a prior recipient across a pause
+  // when the UI supplies a separate identity and selection state.
+  if(hits.length===1?(!id||typeof row.selected!=='boolean'):(!id&&!group))return;
+  identities.add(JSON.stringify([id,group]));
+  if(!areas.has(list))areas.set(list,[site(list),tree.children(list).map(n=>[site(n),n.identifier,
+    rows.has(String(n.role))?firstName(tree,n)?.label:undefined])]);
+  matches.push({match:{...hit,tree,token,chosen:true},group,box});
+ }
+ if(identities.size!==hits.length)return;
+ const selected=Array.from(areas.keys()).flatMap(list=>tree.children(list)).filter(n=>rows.has(String(n.role))&&n.selected===true);
+ if(selected.length>1)return;
+ matches.sort((a,b)=>a.box.y-b.box.y||a.box.x-b.box.x);
+ const options=matches.map(({box,group},i)=>({number:i+1,box,...(group?{group}:{})}));
+ // Selection is the expected effect of a click. Verify it separately
+ // after dispatch while keeping the recipient and the ordered set fixed.
+ const key=hash([pid,window,stamp,bundle,frontTitle,document,x,y,width,height,name,site(tree.window),
+  site(hits[0]!.panel),Array.from(areas.values()),options,matches.map(m=>m.match.row.identifier)]);
+ if(!choice){
+  if(matches.length===1)return {...matches[0]!.match,bound:{key,number:1}};
+  return {status:'choose',key,options};
+ }
+ if(choice.key!==key||!Number.isSafeInteger(choice.number)||choice.number<1||choice.number>hits.length)return;
+ return matches[choice.number-1]!.match;
+}
+
+function find(tree:Tree,name:string,binding?:Binding):Match|ConversationOffer|'missing'|'ambiguous'|'unavailable'{
+ if(!validName(name))return 'unavailable';
+ const {hits,hasLists}=namesakes(tree,name);
+ if(binding&&(hits.length>1||binding.choice||binding.preview)){
+  const resolved=choices(tree,hits,name,binding);
+  if(resolved)return resolved;
+ }
+ if(binding?.choice)return 'unavailable';
+ if(hits.length>1)return 'ambiguous';
+ const hit=hits[0];
+ if(!hit)return hasLists?'missing':'unavailable';
  const token=rowToken(tree,hit.list,hit.row,name);
  return token?{tree,...hit,token}:'unavailable';
 }
 
-export function conversationTarget(nodes:readonly Node[],name:string):Result{
- const target=find(nodes,name);
- if(typeof target==='string')return {status:target};
+function targetFor(target:Match):Result{
  const {tree,list,panel,row,token}=target;
- const site=(n:Node)=>[n.role,n.subrole,frame(n)];
  const items=tree.children(list);
  // Snapshot tokens rotate. Do not bind the receipt to timestamps, unread
  // counters, preview text, or the composite accessibility label.
- const key=createHash('sha256').update(JSON.stringify([site(tree.window),site(list),site(panel),items.indexOf(row),
-  items.map(n=>[site(n),firstName(tree,n)?.label])])).digest('hex');
+ const key=hash([site(tree.window),site(list),site(panel),items.indexOf(row),
+  items.map(n=>[site(n),firstName(tree,n)?.label])]);
  return {status:'unique',token,key};
 }
 
-function selectedDetail(nodes:readonly Node[],name:string){
- const target=find(nodes,name);
- if(typeof target==='string')return;
+function selectedDetail(target:Match){
  const {tree,list,row}=target;
- if(!tree.children(list).some(n=>n!==row&&rows.has(String(n.role))&&n.selected===true))return target;
+ if(target.chosen&&row.selected!==true)return false;
+ return !tree.children(list).some(n=>n!==row&&rows.has(String(n.role))&&n.selected===true);
 }
 
-// Candidate geometry only. The caller verifies the same name, native
-// static-text role and foreground window independently before returning a hit.
-export function conversationTitle(nodes:readonly Node[],name:string):Box|undefined{
- const title=selectedDetail(nodes,name)?.flat;
- if(title?.label===name)return frame(title);
-}
-
-export function conversationOpened(nodes:readonly Node[],name:string,hit?:Box):boolean{
- const target=selectedDetail(nodes,name);
- if(!target)return false;
+function opened(target:Match,name:string,hit?:Box):boolean{
  const {tree,panel,flat}=target,area=frame(panel)!;
  if(flat){
   if(flat.label!==name)return false;
@@ -291,6 +360,23 @@ export function conversationOpened(nodes:readonly Node[],name:string,hit?:Box):b
  const b=frame(caption);
  return !!b&&b.y-area.y<=Math.min(area.h*0.15,b.h*2)&&exposed(tree,caption,b);
 }
+
+// A single tree traversal supplies both the target and evidence. A flat
+// title remains only a candidate until the native hit test verifies it.
+export function conversationView(nodes:readonly Node[],name:string,binding?:Binding,hit?:Box):
+ {target:Result;candidate?:Box;opened:boolean;offer?:ConversationOffer;bound?:ConversationChoice}{
+ const tree=index(nodes);
+ const match=tree?find(tree,name,binding):'unavailable';
+ if(typeof match==='string')return {target:{status:match},opened:false};
+ if('options' in match)return {target:{status:'ambiguous'},opened:false,offer:match};
+ const selected=selectedDetail(match);
+ return {target:targetFor(match),bound:match.bound,candidate:selected&&match.flat?.label===name?frame(match.flat):undefined,
+  opened:selected&&opened(match,name,hit)};
+}
+
+export const conversationTarget=(nodes:readonly Node[],name:string)=>conversationView(nodes,name).target;
+export const conversationTitle=(nodes:readonly Node[],name:string)=>conversationView(nodes,name).candidate;
+export const conversationOpened=(nodes:readonly Node[],name:string,hit?:Box)=>conversationView(nodes,name,undefined,hit).opened;
 
 type Composer={name:string;title:Box;editor:Box;token:string;send?:Box};
 const sendLabel=(v:unknown)=>typeof v==='string'&&/^(?:发送|發送|send)$/iu.test(v);
@@ -355,7 +441,7 @@ function composerAt(tree:Tree,field:Node,expectedText?:string):Composer|undefine
  return {...result,send:button};
 }
 
-export function conversationComposer(nodes:readonly Node[],name?:string,expectedText?:string):Composer|undefined{
+export function conversationComposer(nodes:readonly Node[],name?:string,expectedText?:string,binding?:Binding):Composer|undefined{
  const tree=index(nodes);
  if(!tree)return;
  let result:Composer|undefined;
@@ -366,5 +452,26 @@ export function conversationComposer(nodes:readonly Node[],name?:string,expected
   if(result)return;
   result=candidate;
  }
- if(name===undefined||result?.name===name)return result;
+ if(!result||name!==undefined&&result.name!==name)return;
+ if(binding?.choice){
+  if(!name)return;
+  const match=find(tree,name,binding);
+  if(typeof match==='string'||'options' in match||!selectedDetail(match)||match.flat?.label!==name||
+     !opened(match,name,result.title))return;
+ }else if(name){
+  // Even a partially rendered sidebar can veto a named write. Its entries
+  // cannot authorize a click until the full split-view checks pass.
+  let count=0;
+  for(const list of nodes){
+   if(!lists.has(String(list.role)))continue;
+   const area=frame(list);
+   if(!area||area.x+area.w>result.editor.x+1)continue;
+   for(const row of tree.children(list)){
+    if(!rows.has(String(row.role)))continue;
+    const first=firstName(tree,row);
+    if(first&&(first.label===name||first.value===name)&&++count>1)return;
+   }
+  }
+ }
+ return result;
 }

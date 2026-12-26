@@ -733,6 +733,27 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     }finally{recognizedSpeech=prior;}
    });
 
+   await controlTest.test('接续回答仅消费新终稿，拒绝替换、固定窗口、重复及跨路由重放',async()=>{
+    const prior=recognizedSpeech,initial=calls.length;
+    const claim={action:'voiceReply',sequence:1};
+    try{
+     recognizedSpeech='第二个';
+     const pinned=await start();
+     try{await assert.rejects(pinned({...claim,controlId:(await pinned(clip(1))).controlId}),/assist_invalid/);}
+     finally{await pinned({action:'stop'});}
+     const run=await start(true);
+     try{
+      const request={...claim,controlId:(await run(clip(1))).controlId};
+      await assert.rejects(run({...request,reply:'第一个'}),/assist_invalid/);
+      await assert.rejects(run({...request,controlId:randomUUID()}),/assist_stale/);
+      assert.deepEqual(await run(request),{ok:true,reply:'第二个'});
+      await assert.rejects(run(request),/assist_stale/);
+      await assert.rejects(run({...frame,controlId:request.controlId}),/assist_stale/);
+      assert.equal(calls.length,initial);
+     }finally{await run({action:'stop'});}
+    }finally{recognizedSpeech=prior;}
+   });
+
    await controlTest.test('仅跟随前台的消息草稿可领取最终口述，拒绝自填收件人、正文、授权、重放及旁路',async()=>{
     const prior=recognizedSpeech,initial=calls.length;
     const claim={action:'voiceMessage',sequence:1};
@@ -918,6 +939,29 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(calls.length,initial);
    }finally{recognizedSpeech='核实范围';await named({action:'stop'});}
 
+   await controlTest.test('明确说出用途中的完整选项名只作本地提议，要求双次绑定和真实回执',async()=>{
+    const run=await start(),before=recognizedSpeech,initial=calls.length,local=picks.length;
+    try{
+     recognizedSpeech='请切换到关于季度趋势的选项卡。';
+     const controlId=(await run(clip(1))).controlId;
+     const {png,...scene}={...frame,sequence:1,controlId,controls:['年度统计','季度趋势'].map((label,i)=>
+      ({id:i+6,role:'AXRadioButton',value:'未选中',label,actions:['click']}))};
+     assert.equal((await run({...scene,navigationOnly:true})).needsFrame,true);
+     await assert.rejects(run({...scene,png,controls:[...scene.controls].reverse()}),/assist_stale/);
+     const offer=await run({...scene,png});
+     assert.deepEqual(offer.plan,{action:'click',id:7});
+     assert.partialDeepStrictEqual(offer.metrics,{calls:0});
+     assert.equal(offer.localNavigation,undefined);
+     await assert.rejects(run({...scene,png}),/assist_stale/);
+     const next={...scene,step:2,navigationOnly:true,controls:[]};
+     await assert.rejects(run({...next,results:['点击「年度统计」，已核对窗口变化']}),/assist_stale/);
+     const done=await run({...next,results:['点击「季度趋势」，已核对窗口变化']});
+     assert.partialDeepStrictEqual(done.plan,{action:'answer'});
+     assert.equal(calls.length,initial);
+     assert.equal(picks.length,local);
+    }finally{recognizedSpeech=before;await run({action:'stop'});}
+   });
+
    await controlTest.test('文本候选命中只计一次，弃选回到工作模型，配置变更消耗本轮且不派发',async()=>{
     const path=join(modelRoot,'config.json'),original=readFileSync(path);
     const write=(model:string)=>writeFileSync(path,JSON.stringify({...JSON.parse(original.toString()),
@@ -1093,11 +1137,18 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       assert.partialDeepStrictEqual(uncertain.metrics,{calls:2,localModelCalls:1,localReadCalls:1,localModelFallbacks:1,
        inputTokens:28,outputTokens:9,usageReported:true});
       assert.equal(calls.length,priorCalls+1);
+      assert.partialDeepStrictEqual(await pick(cancel,4),{metrics:{calls:2,localModelFallbacks:1}});
+      // Two abstentions suppress only the read lane. The next bound choice
+      // must still reach the local endpoint and remain interruptible.
+      assert.partialDeepStrictEqual(await pick(cancel,5),{plan:JSON.parse(reply),
+       metrics:{calls:1,localModelSkipped:1,inputTokens:13,outputTokens:4}});
+      assert.equal(calls.length,priorCalls+3);
+      assert.equal(picks.length,priorPicks+3);
       recognizedSpeech='客户姓名李四问如果点击筛选按钮会怎样？';
-      const visualRead=await pick(cancel,4);
+      const visualRead=await pick(cancel,6);
       assert.deepEqual(visualRead.plan,JSON.parse(reply));
-      assert.equal(calls.length,priorCalls+2);
-      assert.equal(picks.length,priorPicks+2);
+      assert.equal(calls.length,priorCalls+4);
+      assert.equal(picks.length,priorPicks+3);
       recognizedSpeech=selection;
       pickerContent='{"id":7}';
       controlReply=click;
@@ -1106,12 +1157,12 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       const started=new Promise<void>(resolve=>{ready=resolve;});
       const block=new Promise<void>(resolve=>{unblock=resolve;});
       beforePick=async()=>{ready();await block;};
-      const pending=assert.rejects(pick(cancel,5),/assist_cancelled|assist_changed|assist_expired/);
+      const pending=assert.rejects(pick(cancel,7),/assist_cancelled|assist_changed|assist_expired/);
       try{
        await Promise.race([started,pending.then(()=>assert.fail('未收到本地选择请求'))]);
        assert.equal(picks.length,count+1);
        assert.equal(JSON.parse(picks[count].messages[1].content).question,recognizedSpeech);
-       await cancel({...stopTurn,sequence:5});
+       await cancel({...stopTurn,sequence:7});
        await pending;
        assert.equal(calls.length,sent);
       }finally{unblock();beforePick=async()=>{};}

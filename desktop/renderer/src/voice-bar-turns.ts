@@ -6,7 +6,7 @@ import {encodeMonoWav,PauseDetector,PlaybackMeter,type SpeechBoundary,type Speec
 
 export type VoiceBarState={
  phase:'listening'|'checking'|'speaking'|'drafting'|'acting'|'preview'|'ready'|'interrupted'|'unanswered';
- text:string;answer?:AssistText;sequence?:number;control?:boolean;issue?:PartialControlResult['issue'];verifiedSteps?:number;
+ text:string;answer?:AssistText;awaitingReply?:true;localReply?:true;sequence?:number;control?:boolean;issue?:PartialControlResult['issue'];verifiedSteps?:number;
 };
 type Input={action:'audio';packet:VoicePacket;tentative?:true}|{action:'draft';sequence:number;question:string}|
  {action:'interrupt'|'accept'|'hold';sequence:number};
@@ -16,10 +16,10 @@ type Options={
  awaitingConfirmation?:boolean|(()=>boolean);
  onSpeechStart?():void;onSpeechQuiet?():void;onSpeechEnd?(silentMs:number,kind?:SpeechEndpoint):void;
  onTranscript?:(segment:number,text:string,final:boolean)=>void;
- request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;partial?:PartialControlResult;ok?:boolean}>;
+ request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;awaitingReply?:true;localReply?:true;partial?:PartialControlResult;ok?:boolean}>;
  update:(state:VoiceBarState)=>void;fail:(error:unknown)=>void;
 };
-type Draft={sequence?:number;answer?:AssistText};
+type Draft={sequence?:number;answer?:AssistText;awaitingReply?:true;localReply?:true};
 type Turn={
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
@@ -221,14 +221,14 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
  }
 
  function publish(turn:Turn){
-  const {answer,sequence:number}=turn.draft??{};
+  const {answer,sequence:number,awaitingReply,localReply}=turn.draft??{};
   if(!answer||number===undefined)return;
   if(!turn.final){update({phase:'preview',text:turn.text,answer});return;}
   // Only the final transcript can make an answer context for the next turn.
   turn.draft=undefined;
   modelGate=request({action:'accept',sequence:number}).then(()=>{
    if(current!==turn)return;
-   current=undefined;update({phase:'ready',text:turn.text,answer,...(control?{control:true}:{})});
+   current=undefined;update({phase:'ready',text:turn.text,answer,...(control?{control:true}:{}),...(awaitingReply?{awaitingReply}:localReply?{localReply}:{})});
   }).catch(failed);
  }
  async function draft(turn:Turn){
@@ -253,7 +253,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
     return;
    }
    if(!result.answer)throw Error('assist_model');
-   job.answer=result.answer;
+   job.answer=result.answer;job.awaitingReply=result.awaitingReply;job.localReply=result.localReply;
    publish(turn);
   }catch(error){
    if(held?.turn===turn)await held.settled;

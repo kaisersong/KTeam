@@ -6,6 +6,8 @@ const canonical=(s:string)=>s.normalize('NFKC').trim().toLowerCase().replace(/\s
 const refusal=/停止|拒绝|取消|禁止|不要|别|不|暂停|勿|等等|或|以及|然后|接着|再|并|改为|而是|先|[,。、;:!?“”"']|\b(?:and|or|then|stop|deny|cancel|no|never|pause|skip|undo|not)\b/iu;
 
 const choice=(c:VoiceControl)=>c.role==='AXRadioButton'&&c.value==='未选中';
+const purpose=/^(?:关于|表示|用于|代表|用来|可以查看|展示|显示|查看)(.{2,32})的$/u;
+const selectionPhrase=/^(?:请|麻烦)?(?:帮我)?(?:点击|点按|单击|选择|选中|切换至|切换到|切到)\s*(.+?)\s*(按钮|选项卡|标签页|标签|选项)?$/u;
 const safe=(c:VoiceControl,controls:VoiceControl[])=>c.actions.length===1&&c.actions[0]==='click'&&!!c.label.trim()&&
  controls.filter(v=>canonical(v.label)===canonical(c.label)).length===1&&
  !dangerousVoiceControl.test(canonical(c.label))&&!refusal.test(canonical(c.label))&&!c.panelLauncher;
@@ -13,6 +15,23 @@ export function hasVoiceChoices(controls:VoiceControl[]){
  if(controls.length>=100||new Set(controls.map(c=>c.id)).size!==controls.length)return false;
  const options=controls.filter(choice);
  return options.length>=2&&options.length<=8&&options.every(c=>safe(c,controls));
+}
+
+// The host already bound this offer to a single visual selection. Resolve
+// a complete label in a purpose phrase without asking a model to guess.
+// Keep the visual path's confirmation and postcondition, even on a hit.
+export function literalVoiceChoice(offer:{question:string;controls:{id:number;label:string}[]},controls:VoiceControl[]){
+ const text=canonical(offer.question).replace(/[。.!]+$/u,'');
+ const phrase=selectionPhrase.exec(text);
+ if(!phrase?.[2]||phrase[2]==='按钮'||narrationOnly(text)||needsVisualContext(text)||
+    refusal.test(text)||dangerousVoiceControl.test(text)||!hasVoiceChoices(controls))return;
+ const label=purpose.exec(phrase[1]!)?.[1]?.trim();
+ if(!label||!/^[\p{L}][\p{L}\p{M} -]{1,31}$/u.test(label))return;
+ const matches=controls.filter(c=>canonical(c.label).includes(label));
+ const target=matches[0];
+ if(matches.length!==1||!target||!choice(target)||canonical(target.label)!==label||
+    /[\p{C}\p{Zl}\p{Zp}]/u.test(target.label))return;
+ if(offer.controls.some(c=>c.id===target.id&&c.label===target.label))return target.id;
 }
 
 // Scope a *single* positive selection when an exact name was not spoken.
@@ -29,10 +48,10 @@ export function resolveSelection(speech:string,controls:VoiceControl[]){
  const text=canonical(speech).replace(/[。.!]+$/u,'');
  if(dangerousVoiceControl.test(text)||refusal.test(text)||new Set(controls.map(c=>c.id)).size!==controls.length)return;
  const button=spokenButtonName(text);
- const phrase=/^(?:请|麻烦)?(?:帮我)?(?:点击|点按|单击|选择|选中|切换至|切换到|切到)\s*(.+?)\s*(按钮|选项卡|标签页|标签|选项)?$/u.exec(text);
+ const phrase=selectionPhrase.exec(text);
  const raw=button??phrase?.[1],kind=button?'按钮':phrase?.[2];
  if(!raw)return;
- const descriptor=/^(?:关于|表示|用于|代表|用来|可以查看|展示|显示|查看)(.{2,32})的$/u.exec(raw);
+ const descriptor=purpose.exec(raw);
  const fragment=canonical(raw.replace(/^(?:带有|包含|写着|文字中有)/u,'').replace(/(?:对应的|那一项|的)$/u,''));
  if(!/^(?:[\p{Script=Han}]{2,24}|[\p{L}][\p{L}\p{M} -]{2,38})$/u.test(fragment)||
   /^(?:操作|这个|那个|某个|当前|任意|一个|按钮|选项|标签|控件|目标|点击|选择|选中|切换|展开|收起|打开|隐藏|关闭)/u.test(fragment)||

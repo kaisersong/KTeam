@@ -468,3 +468,142 @@ test('写入后只有精确回显的正文可与编辑器标签区分，原有�
  editor.placeholder='密码';
  assert.equal(conversationComposer(nodes,contact,text),undefined);
 });
+
+function namedChoices(){
+ const f=draftFixture();
+ const {nodes,add,list,first,second}=f;
+ // The AX traversal order deliberately differs from the visual order.
+ first.title.label=first.title.value=contact;
+ first.row.label=contact+' 10:21 '+first.summary.label;
+ for(const [entry,y] of [[first,441],[second,170]] as const){
+  const dy=y-(entry.row.frame as {y:number}).y;
+  for(const node of Object.values(entry))(node.frame as {y:number}).y+=dy;
+ }
+ const group=(value:string,y:number)=>add(list,'AXStaticText',80,y,92,20,{label:value,value});
+ const upper=group('同事',126),lower=group('外部好友',399);
+ const ref={pid:12,window:52,stamp:'instance',bundle:'example.chat',frontTitle:'收件箱',x:0,y:0,width:1504,height:900};
+ let snapshot='snapshot';
+ const read=async()=>({pid:ref.pid,window_id:ref.window,window_title:ref.frontTitle,truncated:false,tree_format:'elements',
+  snapshot_id:snapshot,elements_complete:true,elements:nodes,total_element_count:nodes.length,
+  element_count:nodes.length,returned_element_count:nodes.length});
+ const rotate=()=>{
+  snapshot+='x';
+  for(const n of nodes)if(n.element_token)n.element_token=snapshot+':'+n.element_index;
+  return snapshot;
+ };
+ return {...f,upper,lower,ref,read,rotate};
+}
+
+test('同名候选按屏幕顺序编号，仅返回分组和相对位置，确认时取新令牌并分别验证选中行与标题',async()=>{
+ const {nodes,ref,read,rotate,first,second,editor,header}=namedChoices();
+ const initial=await conversationEvidence(ref,read,contact);
+ assert.equal(initial.target?.status,'ambiguous');
+ assert.equal(initial.candidate,undefined);
+ const offer=initial.offer!;
+ assert.equal(offer.status,'choose');
+ assert.deepEqual(offer.options.map(o=>[o.number,o.group,o.box.y]),[[1,'同事',170/900],[2,'外部好友',441/900]]);
+ assert.doesNotMatch(JSON.stringify(offer),/乐闻|下午|snapshot|10:21|收件箱|example/u);
+ assert.equal(conversationComposer(nodes,contact),undefined);
+ const partial=structuredClone(nodes);
+ partial.find(n=>n.role==='AXList')!.parent_index=0;
+ assert.equal(conversationComposer(partial,contact),undefined);
+ const choice={number:1,key:offer.key};
+ const binding={choice,ref,snapshot:rotate()};
+ const target=await conversationEvidence(ref,read,contact,choice);
+ assert.equal(target.target?.status,'unique');
+ if(target.target?.status==='unique')assert.equal(target.target.token,second.row.element_token);
+ assert.equal(target.candidate,undefined);
+ assert.equal(conversationComposer(nodes,contact,undefined,binding),undefined);
+ first.row.selected=true;
+ assert.equal(conversationComposer(nodes,contact,undefined,binding),undefined);
+ second.row.selected=true;
+ assert.equal(conversationComposer(nodes,contact,undefined,binding),undefined);
+ first.row.selected=false;
+ binding.snapshot=rotate();
+ assert.deepEqual((await conversationEvidence(ref,read,contact,choice)).candidate,header.frame);
+ assert.equal(conversationComposer(nodes,contact,undefined,binding)?.token,editor.element_token);
+ assert.equal(conversationComposer(nodes,contact,undefined,{...binding,choice:{...choice,number:2}}),undefined);
+ header.label=header.value='另一会话';
+ assert.equal(conversationComposer(nodes,contact,undefined,binding),undefined);
+});
+
+test('同名编号在窗口、列表、分组、滚动、可见性或身份变化后失效，即使只剩唯一同名项也不降级',async()=>{
+ const changes:((f:ReturnType<typeof namedChoices>)=>void)[]=[
+  f=>{f.ref.stamp='restarted';},f=>{f.ref.window++;},f=>{f.ref.pid++;},
+  f=>{f.ref.frontTitle='新窗口';},f=>{f.ref.x++;},
+  f=>{f.upper.label=f.upper.value='联系人';},
+  f=>{f.first.title.label=f.first.title.value='有人离开';},
+  f=>{f.first.row.hidden=true;},f=>{f.second.row.identifier='another';},
+  f=>{f.second.row.element_token='wrong:'+f.second.row.element_index;},
+  f=>{(f.first.row.frame as {y:number}).y--;},
+  f=>{f.add(f.list,'AXRow',80,680,280,64);},
+  f=>{f.add(f.main,'AXButton',90,180,20,20);},
+ ];
+ for(const [i,change] of changes.entries()){
+  const f=namedChoices();
+  const choice={key:(await conversationEvidence(f.ref,f.read,contact)).offer!.key,number:1};
+  f.second.row.selected=true;
+  const snapshot=f.rotate();
+  change(f);
+  await assert.rejects(conversationEvidence(f.ref,f.read,contact,choice),/assist_changed/,'changed '+i);
+  assert.equal(conversationComposer(f.nodes,contact,undefined,{ref:f.ref,snapshot,choice}),undefined,'changed '+i);
+ }
+});
+
+test('无可信分组时要求不同的稳定行标识，禁止预览文本充当身份，拒绝旧序号和伪造序号',async()=>{
+ const {ref,read,first,second,upper,lower,rotate}=namedChoices();
+ upper.label=upper.value='自定义客户名称';lower.label=lower.value='私有内容';
+ assert.equal((await conversationEvidence(ref,read,contact)).offer,undefined);
+ first.row.identifier=second.row.identifier='same';
+ assert.equal((await conversationEvidence(ref,read,contact)).offer,undefined);
+ first.row.identifier='person-a';second.row.identifier='person-b';
+ const offer=(await conversationEvidence(ref,read,contact)).offer!;
+ assert.equal(offer.options.length,2);
+ assert.doesNotMatch(JSON.stringify(offer),/自定义|私有|person-|group/u);
+ for(const number of [0,-1,0.5,3,NaN])await assert.rejects(conversationEvidence(ref,read,contact,{key:offer.key,number}),/assist_changed/);
+ rotate();
+ first.row.identifier='person-b';second.row.identifier='person-a';
+ await assert.rejects(conversationEvidence(ref,read,contact,{key:offer.key,number:1}),/assist_changed/);
+});
+
+test('预读唯一会话只有独立行身份和可核对选中状态时可跨停顿绑定，写后回读继续核对同一对象',async()=>{
+ const {nodes,ref,read,rotate,first,second,editor,header}=namedChoices();
+ first.title.label=first.title.value='其他人';
+ first.row.label='其他人 10:21 '+first.summary.label;
+ const preview=()=>conversationEvidence(ref,read,contact,undefined,true);
+ const bare=await preview();
+ assert.equal(bare.target?.status,'unique');
+ assert.equal(bare.bound,undefined);
+ first.row.identifier=second.row.identifier='generic-row';
+ assert.equal((await preview()).bound,undefined);
+ second.row.identifier='contact-a';
+ delete second.row.selected;
+ assert.equal((await preview()).bound,undefined);
+ second.row.selected=false;
+ assert.equal((await conversationEvidence(ref,read,contact)).bound,undefined);
+ const choice=(await preview()).bound!;
+ assert.equal(choice.number,1);
+ assert.match(choice.key,/^[0-9a-f]{64}$/u);
+ const binding={choice,ref,snapshot:rotate()};
+ const before=await conversationEvidence(ref,read,contact,choice);
+ assert.equal(before.target?.status,'unique');
+ assert.equal(before.candidate,undefined);
+ assert.equal(conversationComposer(nodes,contact,undefined,binding),undefined);
+ second.row.selected=true;
+ binding.snapshot=rotate();
+ assert.deepEqual((await conversationEvidence(ref,read,contact,choice)).candidate,header.frame);
+ assert.deepEqual((await preview()).bound,choice);
+ assert.equal(conversationComposer(nodes,contact,undefined,binding)?.token,editor.element_token);
+ const body='改到明天下午';
+ editor.label=editor.value=body;
+ binding.snapshot=rotate();
+ assert.equal(conversationComposer(nodes,contact,body,binding)?.token,editor.element_token);
+ second.row.identifier='contact-b';
+ await assert.rejects(conversationEvidence(ref,read,contact,choice),/assist_changed/);
+ assert.equal(conversationComposer(nodes,contact,body,binding),undefined);
+ second.row.identifier='contact-a';
+ first.title.label=first.title.value=contact;
+ first.row.label=contact+' 10:21 '+first.summary.label;
+ await assert.rejects(conversationEvidence(ref,read,contact,choice),/assist_changed/);
+ assert.equal(conversationComposer(nodes,contact,body,binding),undefined);
+});

@@ -93,6 +93,29 @@ for word in ["侧边栏","联系人","信息","面板","输入框","消息","设
     precondition(explicit.fullName == nil && !explicit.suggestion)
 }
 
+// The cached resolver and the separate launch check must agree after ASR
+// inserts/omits spaces. A running display name can only match exactly.
+let localized = Action.Names(file:"Other",declared:["Other"],running:["蓝天星图"])
+let runtimeMatch = try match("蓝天星图",in:[localized],inspect:false)
+precondition(runtimeMatch.indices == [0] && !runtimeMatch.suggestion)
+nameFailure("星图",[localized])
+nameFailure("蓝天星图",[appName("Other")])
+for (spoken,label) in [("b l m","BLM"), ("projectboard","Project Board"), ("新 x 1","新X1"),
+                       ("星 河 青 禾","星河青禾"), ("青 河","星河青禾"), ("星 河 青 河","星河青禾")] {
+    for only:String? in [nil,spoken] {
+        for inspect in [true,false] {
+            let result = try Action.NameIndex([appName(label)],only:only).match(spoken,inspect:inspect)
+            precondition(result.indices == [0] && !result.suggestion && result.fullName == label)
+        }
+    }
+}
+nameFailure("b l m",[appName("B LM"),appName("BLM")],.ambiguous)
+nameFailure("b l m",[.init(file:"BLM",declared:["Other"])])
+nameFailure("pro ject board",[.init(file:"ProjectBoard",declared:["Other"]),appName("Project Board")],.ambiguous)
+nameFailure("projectboard",[appName("Project Board"),.init(file:"Project Board",declared:["Other"])],.ambiguous)
+nameFailure("侧 边 栏",[appName("侧边栏")])
+nameFailure("晴 禾",pair,inspect:false)
+
 // A switch binding exposes no application, process start, window title,
 // document or capture stamp. It cannot survive input or a window change.
 func proof(_ parent:pid_t=11,_ pid:pid_t=42,_ window:CGWindowID=37,

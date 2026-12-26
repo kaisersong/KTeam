@@ -12,6 +12,8 @@ enum GuideCommand {
         let text:String
         let target:CGRect?
         let pointer:Bool
+        var boxes:[CGRect] = []
+        var duration:TimeInterval { boxes.isEmpty ? (pointer ? 5 : 10) : 20 }
     }
 
     case bind(Binding)
@@ -21,10 +23,16 @@ enum GuideCommand {
     static func parse(_ data:Data) -> Self? {
         guard data.count <= 4096, let row = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let kind = row["kind"] as? String else { return nil }
-        func number(_ key:String) -> CGFloat? {
-            guard let n = row[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+        func number(_ key:String,in object:[String:Any]? = nil) -> CGFloat? {
+            guard let n = (object ?? row)[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                   n.doubleValue.isFinite else { return nil }
             return CGFloat(n.doubleValue)
+        }
+        func normalized(_ object:[String:Any]) -> CGRect? {
+            guard let x = number("x",in:object), let y = number("y",in:object),
+                  let w = number("w",in:object), let h = number("h",in:object),
+                  x >= 0, y >= 0, w > 0, h > 0, x+w <= 1, y+h <= 1 else { return nil }
+            return CGRect(x:x,y:y,width:w,height:h)
         }
         switch kind {
         case "bind":
@@ -35,6 +43,20 @@ enum GuideCommand {
                   w > 0, h > 0 else { return nil }
             return .bind(Binding(stamp:stamp,bundle:bundle,frame:CGRect(x:x,y:y,width:w,height:h),frontTitle:frontTitle))
         case "hide": return row.count == 1 ? .hide : nil
+        case "numbers":
+            guard row.count == 3, row["text"] as? String == "",
+                  let items = row["boxes"] as? [[String:Any]], (2...9).contains(items.count) else { return nil }
+            var boxes = [CGRect]()
+            for item in items {
+                guard item.count == 4, let box = normalized(item),
+                      !boxes.contains(where:{
+                          // Adjacent normalized rows can share a floating-point edge.
+                          let overlap = $0.intersection(box)
+                          return min(overlap.width,overlap.height) > 1e-9
+                      }) else { return nil }
+                boxes.append(box)
+            }
+            return .show(Mark(text:"",target:nil,pointer:false,boxes:boxes))
         case "answer","point":
             guard let raw = row["text"] as? String, raw.utf16.count <= 160,
                   raw.range(of:"[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F\\u202A-\\u202E\\u2066-\\u2069]",options:.regularExpression) == nil
@@ -44,9 +66,8 @@ enum GuideCommand {
             if row.count == 2 && kind == "answer" {
                 return .show(Mark(text:text,target:nil,pointer:false))
             }
-            guard row.count == 6, let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"),
-                  x >= 0, y >= 0, w > 0, h > 0, x+w <= 1, y+h <= 1 else { return nil }
-            return .show(Mark(text:text,target:CGRect(x:x,y:y,width:w,height:h),pointer:kind == "point"))
+            guard row.count == 6, let box = normalized(row) else { return nil }
+            return .show(Mark(text:text,target:box,pointer:kind == "point"))
         default: return nil
         }
     }
@@ -56,6 +77,7 @@ struct GuideLayout {
     let anchor:CGPoint?
     let bubble:CGRect?
     let frame:CGRect
+    private(set) var badges:[CGRect] = []
     private let approach:CGVector
     private let pointerScale:CGFloat
 
@@ -87,7 +109,7 @@ struct GuideLayout {
     }
 
     static func anchor(_ mark:GuideCommand.Mark,window:CGRect) -> CGPoint? {
-        guard let box = mark.target else { return nil }
+        guard let box = mark.target ?? mark.boxes.first else { return nil }
         var tip = CGPoint(x:window.minX+window.width*box.midX,y:window.maxY-window.height*box.midY)
         if mark.pointer {
             // Keep the tip inside the central half of an edge button before shrinking the arrow.
@@ -101,6 +123,45 @@ struct GuideLayout {
         screens.map { $0.intersection(window) }.filter { rect in
             !rect.isEmpty && (anchor.map { rect.contains($0) } ?? true)
         }.max { $0.width*$0.height < $1.width*$1.height }
+    }
+
+    // Keep the digits on the leading edge of the rows. The coverage check
+    // includes the entire set of rows, even the transparent parts over names.
+    // Never skip an invisible option or renumber the remainder.
+    init?(numbers:[CGRect],window:CGRect,visible:CGRect) {
+        guard (2...9).contains(numbers.count) else { return nil }
+        var cover = CGRect.null
+        for box in numbers {
+            let row = CGRect(x:window.minX+window.width*box.minX,y:window.maxY-window.height*box.maxY,
+                             width:window.width*box.width,height:window.height*box.height)
+            let d = min(30,min(row.width,row.height)-6)
+            guard d >= 18, visible.contains(row) else { return nil }
+            let x = row.minX+min(9,(row.width-d)/2)
+            badges.append(CGRect(x:x,y:row.midY-d/2,width:d,height:d))
+            cover = cover.union(row)
+        }
+        anchor = nil
+        bubble = nil
+        pointerScale = 0
+        approach = .zero
+        frame = cover.integral.intersection(visible)
+    }
+
+    func drawNumbers(in context:CGContext) {
+        for (offset,badge) in badges.enumerated() {
+            context.saveGState()
+            context.setShadow(offset:CGSize(width:0,height:-1),blur:3,color:NSColor(white:0,alpha:0.32).cgColor)
+            context.setFillColor(NSColor(srgbRed:0.01,green:0.36,blue:0.42,alpha:1).cgColor)
+            context.fillEllipse(in:badge)
+            context.restoreGState()
+            context.setLineWidth(2)
+            context.setStrokeColor(NSColor.white.cgColor)
+            context.strokeEllipse(in:badge)
+            let digit = NSAttributedString(string:String(offset+1),attributes:[
+                .font:NSFont.monospacedDigitSystemFont(ofSize:badge.height*0.58,weight:.bold),.foregroundColor:NSColor.white])
+            let size = digit.size()
+            digit.draw(at:CGPoint(x:badge.midX-size.width/2,y:badge.midY-size.height/2))
+        }
     }
 
     init?(anchor:CGPoint?,pointer:Bool,size:CGSize,visible:CGRect) {
@@ -177,8 +238,10 @@ private final class GuideView:NSView {
         let measured = label.boundingRect(with:CGSize(width:line,height:1000),options:[.usesLineFragmentOrigin,.usesFontLeading])
         let size = mark.text.isEmpty ? CGSize.zero :
             CGSize(width:min(line,ceil(measured.width)+2)+32,height:min(68,ceil(measured.height))+22)
-        guard let placement = GuideLayout(anchor:GuideLayout.anchor(mark,window:window),
-                                         pointer:mark.pointer,size:size,visible:visible) else { return nil }
+        let proposed = mark.boxes.isEmpty ?
+            GuideLayout(anchor:GuideLayout.anchor(mark,window:window),pointer:mark.pointer,size:size,visible:visible) :
+            GuideLayout(numbers:mark.boxes,window:window,visible:visible)
+        guard let placement = proposed else { return nil }
         layout = placement
         super.init(frame:CGRect(origin:.zero,size:placement.frame.size))
     }
@@ -192,6 +255,7 @@ private final class GuideView:NSView {
         defer { context.restoreGState() }
         context.translateBy(x:-layout.frame.minX,y:-layout.frame.minY)
         let cyan = Self.accent.cgColor
+        layout.drawNumbers(in:context)
         if let box = layout.bubble {
             if let a = layout.anchor {
                 context.move(to:a)
@@ -348,6 +412,7 @@ final class AssistGuide:NSObject,NSApplicationDelegate {
         motion?.invalidate()
         motion = nil
         panel?.orderOut(nil)
+        panel?.contentView = nil
         panel = nil
         deadline = now+20
     }
@@ -428,7 +493,7 @@ final class AssistGuide:NSObject,NSApplicationDelegate {
                 motion = timer
                 RunLoop.main.add(timer,forMode:.common)
             }
-            deadline = now+(mark.pointer ? 5 : 10)
+            deadline = now+mark.duration
             overlay.orderFrontRegardless()
         }
     }

@@ -288,6 +288,11 @@ export class VoiceControlSession{
   this.latest=undefined;this.answered=sequence;
   return value;
  }
+ // A follow-up consumes a fresh final just like any other local action.
+ // No client-provided name, text, control or carry-over approval is accepted.
+ claimReply(controlId:string,sequence:number,committed:number){
+  return this.claimFinal(controlId,sequence,committed,speech=>speech);
+ }
  claimMessage(controlId:string,sequence:number,committed:number){
   return this.claimFinal(controlId,sequence,committed,speech=>{
    const message=spokenMessage(speech);

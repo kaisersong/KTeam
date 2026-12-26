@@ -60,7 +60,10 @@ enum AssistApplication {
     struct Names {
         let file:String
         let declared:[String]
-        var aliases:[String] { [file] + declared }
+        // A currently running app may be displayed in a different language.
+        // Runtime and file names are exact-only, never a source of inferred aliases.
+        var running:[String] = []
+        var aliases:[String] { [file] + declared + running }
     }
 
     struct NameMatch {
@@ -103,12 +106,23 @@ enum AssistApplication {
     struct NameIndex {
         private let entries:[Names]
         private var exact:[String:[Int]] = [:]
+        private var spellings:[String:[Int]] = [:]
         private var suffixes:[String:Set<String>] = [:]
         private var sounds:[String:Set<String>] = [:]
 
         private static func eligible(_ word:String) -> Bool {
             (2...8).contains(word.count) && word.unicodeScalars.allSatisfy { $0.properties.isIdeographic } &&
                 !screenTerms.contains(word)
+        }
+
+        // Speech recognizers insert or omit spaces in initials, mixed-script
+        // words and Han names. Require the entire spelling (never a prefix).
+        private static func spelling(_ label:String) -> String? {
+            guard let value = key(label) else { return nil }
+            let joined = value.replacingOccurrences(of:" ",with:"")
+            guard joined.count >= 2, !screenTerms.contains(joined),
+                  joined.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains) else { return nil }
+            return joined
         }
 
         // The persistent reader indexes all names once. Single-shot checks
@@ -118,7 +132,15 @@ enum AssistApplication {
             for (index,entry) in entries.enumerated() {
                 for alias in Set(entry.aliases.compactMap(key)) { exact[alias,default:[]].append(index) }
             }
-            if let only, exact[only] != nil || !Self.eligible(only) { return }
+            if let only, exact[only] != nil { return }
+            let token = only.flatMap(Self.spelling)
+            for (index,entry) in entries.enumerated() {
+                for word in Set(entry.aliases.compactMap(Self.spelling)) where only == nil || word == token {
+                    spellings[word,default:[]].append(index)
+                }
+            }
+            let only = token ?? only
+            if let only, spellings[only] != nil || !Self.eligible(only) { return }
             for label in Set(entries.flatMap(\.declared)) where (2...16).contains(label.count) && key(label) != nil {
                 for length in 2...min(label.count,8) where only == nil || length == only?.count {
                     let tail = String(label.suffix(length))
@@ -133,6 +155,20 @@ enum AssistApplication {
 
         func match(_ name:String,inspect:Bool) throws -> NameMatch {
             if let found = exact[name] { return NameMatch(indices:found,fullName:nil,suggestion:false) }
+            let name = Self.spelling(name) ?? name
+            if let indices = spellings[name], let first = indices.first {
+                // A second spelling on another installation must not silently
+                // select the first or the currently running application.
+                // File or running labels may signal a collision but cannot
+                // create an inferred spelling on their own.
+                guard let label = entries[first].declared.first(where:{ Self.spelling($0) == name }) else {
+                    throw indices.count > 1 ? Status.ambiguous : Status.notFound
+                }
+                guard let canonical = key(label), exact[canonical] == indices,
+                      indices.allSatisfy({ named(canonical,aliases:entries[$0].declared) })
+                    else { throw Status.ambiguous }
+                return NameMatch(indices:indices,fullName:label,suggestion:false)
+            }
             guard Self.eligible(name) else { throw Status.notFound }
             let literal = suffixes[name]
             let labels = literal ?? pronunciation(name).flatMap { sounds[$0] }
@@ -278,11 +314,24 @@ enum AssistApplication {
         let directories = roots.map(Modification.init)
         // Never enumerate or cold-start system services. Only index regular
         // running applications, as presented by the application switcher.
-        let runningServices:[URL] = NSWorkspace.shared.runningApplications.compactMap { process in
-            guard process.activationPolicy == .regular, let url = process.bundleURL,
-                  url.deletingLastPathComponent().path == services else { return nil }
-            return url
-        }.sorted { $0.path < $1.path }
+        let running:[String:Set<pid_t>] = {
+            var result:[String:Set<pid_t>] = [:]
+            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
+                guard let url = app.bundleURL, roots.contains(url.deletingLastPathComponent().path) else { continue }
+                result[url.path,default:[]].insert(app.processIdentifier)
+            }
+            return result
+        }()
+
+        func displayNames(_ url:URL,_ identifier:String) -> [String] {
+            // Read display names only on an index rebuild. Do not let another
+            // process or a renamed executable extend a bundle's spoken aliases.
+            (running[url.path] ?? []).sorted().compactMap { pid in
+                guard let app = NSRunningApplication(processIdentifier:pid), app.bundleIdentifier == identifier,
+                      app.bundleURL?.path == url.path, let name = app.localizedName, key(name) != nil else { return nil }
+                return name
+            }
+        }
     }
 
     private struct Entry {
@@ -300,7 +349,8 @@ enum AssistApplication {
             guard folder.resolvingSymlinksInPath().path == root else { continue }
             let entries:[URL]
             if root == services {
-                entries = version.runningServices
+                entries = version.running.keys.sorted().map { URL(fileURLWithPath:$0,isDirectory:true) }
+                    .filter { $0.deletingLastPathComponent().path == services }
             } else {
                 entries = (try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? []
             }
@@ -317,13 +367,18 @@ enum AssistApplication {
                 // A command-line helper can default to English even on a
                 // localized desktop. Resolve the bundle's own localized names.
                 if #available(macOS 15.4, *) {
-                    let languages = (Locale.preferredLanguages + ["zh-Hans"]).map { Locale.Language(identifier:$0) }
-                    for field in fields {
-                        let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:languages)
-                        if label != field { aliases.append(label) }
+                    // A single preferences list returns just the first language.
+                    // Look up Mandarin separately even on an English desktop.
+                    let languages = Locale.preferredLanguages.map { Locale.Language(identifier:$0) }
+                    for preference in [languages,[Locale.Language(identifier:"zh-Hans")]] {
+                        for field in fields {
+                            let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:preference)
+                            if label != field { aliases.append(label) }
+                        }
                     }
                 }
-                let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:aliases)
+                let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:Array(Set(aliases)).sorted(),
+                                  running:version.displayNames(url,identifier))
                 inventory.append(Entry(url:url,identifier:identifier,names:names,
                                        modified:Modification(url.appendingPathComponent("Contents/Info.plist").path)))
             }

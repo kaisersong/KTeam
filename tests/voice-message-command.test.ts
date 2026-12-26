@@ -47,7 +47,7 @@ test('口述写入只领取一次，先核对目标，写入后只指向发送�
     if(hint){assert.equal(current,id);assert.deepEqual(hint,{kind:'point',text:'',...send});events.push('guide');}
    },
    applicationSource:forbidden,controlList:forbidden,perform:forbidden,observe:forbidden,close(){}
-  });
+  },{async check(){return {status:'already',binding:'a'.repeat(64)};},perform:forbidden});
   try{
    await computer.followFront();
    const run=computer.run({question,sequence:1,controlId,guard(){},localNavigation:true,directEntry:mode!=='disabled',request:forbidden,

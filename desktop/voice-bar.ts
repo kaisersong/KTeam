@@ -496,14 +496,23 @@ export class VoiceBar{
     await this.remote(s,'interrupt',{kind:'controlStep',sequence});
     guard();
    }:undefined,
+   claimReply:s.followFront?async()=>{
+    guard();
+    turn.localOnly=true;
+    const result=await this.remote(s,'voiceReply',{sequence,controlId:instruction!.controlId});
+    guard();
+    return result.reply;
+   }:undefined,
    claimMessage:s.followFront?async()=>{
     guard();
+    turn.localOnly=true;
     const result=await this.remote(s,'voiceMessage',{sequence,controlId:instruction!.controlId});
     guard();
     return result.message;
    }:undefined,
    claimConversation:s.followFront?async()=>{
     guard();
+    turn.localOnly=true;
     const result=await this.remote(s,'voiceConversation',{sequence,controlId:instruction!.controlId});
     guard();
     return result.name;
@@ -604,7 +613,7 @@ export class VoiceBar{
   }
   const {suggestion,tradeoff,draft}=result;
   turn.answer={suggestion,tradeoff,draft};
-  return {...ok,answer:{...turn.answer}};
+  return {...ok,answer:{...turn.answer},...(s.computer?.awaitingReply?{awaitingReply:true}:turn.localOnly?{localReply:true}:{})};
  }
  private async interrupt(s:Session,sequence:number){
   // A cancellation may beat the draft IPC, or arrive while its answer is in transit.
@@ -643,6 +652,7 @@ export class VoiceBar{
   this.check(s);
   switch(input.action){
    case 'speechCancel':
+    s.computer?.cancelReply?.();
     s.prewarm?.invalidate('stopped');
     void this.events?.audioDucking?.restore().catch(()=>{});
     s.speech=undefined;

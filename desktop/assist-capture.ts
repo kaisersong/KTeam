@@ -12,7 +12,7 @@ import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {connectDriver as connectTools,driver,guardTools,treeBudget} from './assist-connection.js';
 import {AssistDriver} from './assist-driver.js';
-import {conversationComposer,conversationOpened,conversationTarget,conversationTitle} from './voice-conversation.js';
+import {conversationComposer,conversationView,type ConversationChoice} from './voice-conversation.js';
 import {guidanceBox} from './voice-controls.js';
 import {controlPlan} from '../src/protocol/voice-control.js';
 import {join} from 'node:path';
@@ -292,7 +292,7 @@ export async function readAssistTree(ref:Pick<WindowRef,'pid'|'window'>,read:(ar
 // target. A protected history must never authorize an input, be retained
 // by the image cache, or become model context. Require an independent
 // native title hit even if the remainder of the tree appears unambiguous.
-export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>,read:(args:Item)=>Promise<Item>,name:string){
+export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>&Partial<WindowRef>,read:(args:Item)=>Promise<Item>,name:string,choice?:ConversationChoice,preview=false){
  let receiptOnly=false;
  const tree=await readAssistTree(ref,async args=>{
   const raw=await read(args);
@@ -309,15 +309,15 @@ export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>,re
    return shape;
   })};
  });
- const nodes=tree.nodes as Item[];
- const title=conversationTitle(nodes,name);
- if(receiptOnly&&!title)return fail('assist_capture_sensitive');
+ const view=conversationView(tree.nodes as Item[],name,{ref,snapshot:tree.entrySnapshot,choice,preview});
+ if(receiptOnly&&!view.candidate)return fail('assist_capture_sensitive');
+ if(choice&&view.target.status!=='unique')return fail('assist_changed');
  return {title:tree.title,bounds:tree.bounds,snapshot:tree.entrySnapshot,
-  candidate:title,opened:conversationOpened(nodes,name),receiptOnly,
-  target:receiptOnly?undefined:conversationTarget(nodes,name)};
+  candidate:view.candidate,opened:view.opened,receiptOnly,offer:receiptOnly?undefined:view.offer,
+  target:receiptOnly?undefined:view.target,bound:receiptOnly?undefined:view.bound};
 }
 
-async function verifyConversationTitle(ref:WindowRef,name:string,box:NonNullable<ReturnType<typeof conversationTitle>>,signal:AbortSignal){
+async function verifyConversationTitle(ref:WindowRef,name:string,box:AssistBox,signal:AbortSignal){
  const rows=await windows(['conversationTitle',String(ref.pid),String(ref.window),
   ...[box.x,box.y,box.w,box.h].map(String),createHash('sha256').update(name).digest('hex')],signal);
  const row=rows[0];
@@ -1877,7 +1877,7 @@ export function createAssistCapture(){
   return {pid,window,stamp};
  }
  return {
-  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void){
+  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice){
    const ref=controlled(id);
    if(ref.frontTitle===undefined||!controlPlan.safeParse({action:'setText',id:1,text}).success||sensitiveText(text))return fail('assist_control_blocked');
    const surface={identity:voiceWindowIdentity(ref.app,ref.frontTitle)};
@@ -1892,7 +1892,7 @@ export function createAssistCapture(){
      const tree=await readAssistTree(ref,async args=>(await call('get_window_state',args)).data);
      const snapshot=tree.entrySnapshot;
      if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
-     const site=conversationComposer(tree.nodes as Item[],name,phase==='receipt'?text:undefined);
+     const site=conversationComposer(tree.nodes as Item[],name,phase==='receipt'?text:undefined,{ref,snapshot,choice});
      if(!site)return;
      if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live))return fail('assist_changed');
      const {x,y,w,h}=site.editor;
@@ -1925,7 +1925,7 @@ export function createAssistCapture(){
    });
    return result.draft;
   },
-  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void){
+  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false){
    const ref=controlled(id);
    if(ref.frontTitle===undefined)return fail('assist_changed');
    // Look up the visible row locally. Never pass the sidebar, message
@@ -1936,7 +1936,7 @@ export function createAssistCapture(){
    },async ({client,command,version},live)=>{
     const read=async(beforeClick=false)=>{
      const call=await guardTools(client,live);
-     const tree=await conversationEvidence(ref,async args=>(await call('get_window_state',args)).data,name);
+     const tree=await conversationEvidence(ref,async args=>(await call('get_window_state',args)).data,name,choice,preview);
      const confirmed=tree.candidate?await verifyConversationTitle(ref,name,tree.candidate,live):tree.opened;
      if(beforeClick){
       // The AX read can outlive a grant. Revalidate both the host and
@@ -1949,10 +1949,13 @@ export function createAssistCapture(){
         !tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
      await watch.check();
      check(live);
-     return {target:tree.target,snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed};
+     return {target:tree.target,offer:tree.offer,bound:tree.bound,snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed};
     };
     const first=await read();
+    if(first.offer)return {frame:undefined,status:first.offer};
     const target=first.target;
+    if(preview&&first.bound)return {frame:undefined,status:{status:'bound' as const,choice:first.bound}};
+    if(preview)return {frame:undefined,status:target?.status??('unavailable' as const)};
     if(target&&target.status!=='unique')return {frame:undefined,status:target.status};
     const current=await read(true);
     if(first.snapshot===current.snapshot)return fail('assist_changed');

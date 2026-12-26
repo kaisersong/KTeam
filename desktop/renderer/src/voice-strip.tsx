@@ -368,7 +368,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
  const responseName=!answer?'转写':state?.control?'结果':'草稿';
  const action=active?'停止语音':stage==='checking'||stage==='confirm'?'取消开启':stage==='stopping'?'正在停止':'开启语音协作';
  const executing=live&&!draftOnly&&(!!progress||pending||state?.phase==='acting'||state?.phase==='checking');
- const status=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?'已完成 · 已核对':labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
+ const status=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?(state.awaitingReply?'等你回答':state.localReply?'继续说':'已完成 · 已核对'):labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
  const title=draftOnly?'仅起草，不操作窗口':windowName??target.name;
  return <section className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
   <div className="strip-head">

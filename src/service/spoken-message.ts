@@ -53,6 +53,22 @@ function messageParts(speech:string){
 
 const inquiry=/^(?:吗|呢|了|的|时|是什么意思|之前|之后|[？?]|[，,]?\s*(?:怎么|如何|能否|是否|为什么|为何|能不能|能撤回|可以撤回|有没有|给谁))/u;
 
+// Replace only an unambiguous, single time in a self-corrected dictation.
+// Never rewrite a quoted message, an app, a contact or an earlier turn.
+const clockTime=/(?:[01]?\d|2[0-3]|[零〇一二两三四五六七八九十]{1,3})点(?:半|[一三]刻|(?:[0-5]?\d|[零一二三四五六七八九十]{1,3})分)?/gu;
+export function reviseDictation(text:string){
+ if(!/(?:不对|说错了)/u.test(text)||/["“”「」『』]/u.test(text))return text;
+ const match=/^(.+?)[，,。…\s]+(?:不对|说错了)[，,。…\s]*(?:改成|改为)([^，,。!！\s]+)([。!！]?)$/u.exec(text);
+ if(!match)return text;
+ const [,original,replacement,end]=match;
+ const times=[...original!.matchAll(clockTime)];
+ if(times.length!==1||replacement!.match(clockTime)?.[0]!==replacement)return text;
+ const time=times[0]!;
+ const before=original!.slice(0,time.index),after=original!.slice(time.index+time[0].length);
+ if(/[\d零〇一二两三四五六七八九十]$/u.test(before)||/^[\d零〇一二两三四五六七八九十]|^[半刻分]/u.test(after))return text;
+ return before+replacement+after+end;
+}
+
 function parseDraft(parts:NonNullable<ReturnType<typeof messageParts>>):MessageDraft|undefined{
  const {here,where,match}=parts;
  if(here&&match[1])return;
@@ -81,7 +97,7 @@ function parseDraft(parts:NonNullable<ReturnType<typeof messageParts>>):MessageD
  }
  if(/^(?:吧)?[。.!！]?$/u.test(tail))return draft;
  const rest=tail.replace(/^[。，,：:]\s*/u,'');
- const body=rest.replace(intro,'');
+ const body=reviseDictation(rest.replace(intro,''));
  const explicit=rest!==body||/^[:：]/u.test(tail)||quoted.test(rest);
  // ASR may omit punctuation. Accept continuous dictation only after a
  // named recipient, never interpret a question about sending as a body.

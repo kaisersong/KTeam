@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {localVoiceSummary} from './voice-local-model.js';
 import {nativeTurn} from '../runtime/native.js';
 import {appendVoiceMetrics,outboundSnapshot} from './voice-diagnostics.js';
@@ -25,6 +25,7 @@ export class VoiceObserver{
  private controller=new AbortController();
  private budget={id:'assist:'+randomUUID(),calls:0};
  private last?:string;
+ private lastPicture?:string;
  private failed=false;
  private ended=false;
  private lastSent=-Infinity;
@@ -35,8 +36,8 @@ export class VoiceObserver{
  get start(){return this.input.start;}
  get unavailable(){return this.failed;}
  get summary(){return this.input.signal.aborted||this.controller.signal.aborted?undefined:this.last;}
- finish(){this.ended=true;}
- close(){this.controller.abort();this.last=undefined;}
+ finish(){this.ended=true;this.lastPicture=undefined;}
+ close(){this.controller.abort();this.last=undefined;this.lastPicture=undefined;}
  // Only background layout summaries need a smaller image. The frame chain
  // and the coordinates of its lossless tiles stay in original pixels.
  private async prepare({bytes,media}:CheckedPicture){
@@ -58,6 +59,11 @@ export class VoiceObserver{
  }
  async enqueue(picture:CheckedPicture){
   if(!this.ready)return false;
+  // Retransmitted key frames and patches can match even after the
+  // desktop has renewed its base. Reuse only an answered, immediately
+  // preceding view in this clip. Moving a patch changes its meaning.
+  const key=createHash('sha256').update(JSON.stringify([picture.media,picture.position])).update(picture.bytes).digest('hex');
+  if(this.last&&this.lastPicture===key)return true;
   this.active=true;
   const started=performance.now();
   let queued=false;
@@ -65,6 +71,7 @@ export class VoiceObserver{
    const tile=picture.media==='image/png';
    const image=await this.prepare(picture);
    if(!image||image.resized||!this.open||tile&&!this.last)return false;
+   this.lastPicture=key;
    this.lastSent=performance.now();
    // No frame bytes outlive prepare. A new delta is blocked until the
    // selected provider has answered, independently of the control path.
