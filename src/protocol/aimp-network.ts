@@ -28,7 +28,7 @@ export type AimpProgress={
   to:string;
   canReply:boolean;
   last?:{id?:string;at:string;status:'waiting'|'delivered'|'held_for_review'|'expired'|'unknown'|'rejected'};
-  incoming?:{id:string;at:string;thread?:string;body:string}[];
+  incoming?:{id:string;at:string;thread?:string;act?:AimpAct;body:string}[];
   limited?:boolean;
 };
 export type AimpMessageRequest={revision:string;to:string}&(
@@ -39,6 +39,7 @@ export type AimpMessageRequest={revision:string;to:string}&(
 export type AimpLetter={
  id:string;
  address:string;
+ act?:AimpAct;
  at:string;
  thread?:string;
  body:string;

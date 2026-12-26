@@ -24,7 +24,7 @@ export class AimpNotices{
   for(const mail of batch.items){
    const event=normalizeAimpMessage('AIMP Network',{
     envelope_id:mail.id,thread_id:mail.thread,from:mail.from,to:batch.address,
-    act:'chat',received_at:new Date(mail.at).toISOString(),body:mail.body
+    act:mail.act??'chat',received_at:new Date(mail.at).toISOString(),body:mail.body
    });
    if(!event)continue;
    const {row,created}=this.inbox.claim(event,batch.scope);

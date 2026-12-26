@@ -13,7 +13,7 @@ const handleName=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const tokenPattern=/^frd_[a-f0-9]{48}$/;
 type Session={key:string; fingerprint:string} & (
   | {status:'pending'; secret:string; code:string; expires:number; paused:boolean}
-  | {status:'connected'; device:string; address:string; handle:string;sent?:{to:string;body?:string;thread?:string;last:NonNullable<AimpProgress['last']>}[]}
+  | {status:'connected'; device:string; address:string; handle:string;sent?:{to:string;body?:string;thread?:string;act?:AimpAct;last:NonNullable<AimpProgress['last']>}[]}
 );
 type Connected=Extract<Session,{status:'connected'}>;
 function signature(key:string,domain:string,payload:string){
@@ -126,8 +126,8 @@ export class AimpNetwork{
   }
   conversation(){
     const s=this.session();
-    const outgoing:AimpLetter[]=s?.status==='connected'?(s.sent??[]).flatMap(({to,body,thread,last})=>
-      body?[{id:last.id??'local-'+last.at,address:to,body,thread,at:last.at,status:last.status}]:[]):[];
+    const outgoing:AimpLetter[]=s?.status==='connected'?(s.sent??[]).flatMap(({to,body,thread,act,last})=>
+      body?[{id:last.id??'local-'+last.at,address:to,body,thread,act,at:last.at,status:last.status}]:[]):[];
     return {revision:this.revision,outgoing};
   }
   private async progress(s:Connected,to:string,friends:Record<string,unknown>,send?:string,thread?:string,act:AimpAct='chat'):Promise<AimpProgress>{
@@ -142,7 +142,7 @@ export class AimpNetwork{
       if((act==='request'&&tier!=='L3')||(act!=='chat'&&tier==='L1'))throw new KTeamError('aimp_permission_required',403);
       const message=envelope(s,to,send,at,thread,act);
       const others=(s.sent??[]).slice(-99);
-      const content={to,body:send,thread:message.payload.thread_id};
+      const content={to,act,body:send,thread:message.payload.thread_id};
       last={at,status:'unknown'};
       // Persist uncertainty before external I/O. Never retry a lost send on read or restart.
       this.save({...s,sent:[...others,{...content,last}]});

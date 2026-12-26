@@ -111,7 +111,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
    slots[index].push(<article key={id} id={id} className={'message-row aimp-message '+(m.status?'from-user':'from-bot')} data-origin={!m.status&&focus===m.id||undefined}>
     <Avatar name={m.status?'我':m.address} human={!!m.status}/>
     <div className="message-content">
-     <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong><time>{new Date(m.at).toLocaleString()}</time></div>
+     <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong>{m.act&&m.act!=='chat'&&<span>{{deliver:'交付 · L2',propose:'任务提案 · L2',request:'执行请求 · 需审批'}[m.act]}</span>}<time>{new Date(m.at).toLocaleString()}</time></div>
      <div className="message-text" dir="auto">{m.body}</div>
      <div className="aimp-actions">
       {m.status?<><span>AIMP · {receipts[m.id]??labels[m.status]}</span>

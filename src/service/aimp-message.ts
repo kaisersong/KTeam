@@ -32,6 +32,7 @@ export function incoming(messages:unknown,from:string,to:string):AimpProgress['i
     p?.from!==uri(from)||p.to?.length!==1||p.to[0]!==uri(to)||typeof p.body!=='string'||typeof p.ts!=='string'||
     !Number.isFinite(Date.parse(p.ts))||!(Date.parse(e.expires_at)>Date.now()))return [];
   seen.add(id);
-  return [{id,at:p.ts,thread:typeof p.thread_id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(p.thread_id)?p.thread_id:undefined,body:p.body.slice(0,4000)+(p.body.length>4000?'…':'')}];
+  const act:AimpAct=p.act==='deliver'||p.act==='propose'||p.act==='request'?p.act:'chat';
+  return [{id,act,at:p.ts,thread:typeof p.thread_id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(p.thread_id)?p.thread_id:undefined,body:p.body.slice(0,4000)+(p.body.length>4000?'…':'')}];
  }).slice(-10);
 }
