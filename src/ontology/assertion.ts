@@ -3,7 +3,7 @@ import type {EvidenceEvent} from './types.js';
 // Require a completed action, not just a perfective auxiliary. In particular,
 // deciding, approving or scheduling an action does not establish its execution.
 const action = /完成|交付|发布|上线|启用|投产|执行|落实|启动|开放|开通|部署|生效|落地|验收|修复|实施|召开|举行/gu;
-const qualified = /是否|有无|能否|如果|假如|一旦|若|假设|据称|可能|预计|疑似|未|没有|并非|不(?:能|足|代表|等于|确定|确认)|无法|尚无|缺乏|待(?:定|核实|确认)/;
+const qualified = /是否|有无|能否|如果|假如|一旦|若|假设|据称|可能|预计|疑似|未|没有|并非|不(?:能|足|代表|等于|确定|确认|证明|意味着|表明|说明|支持)|无法|尚无|缺乏|待(?:定|核实|确认)/;
 const intention = /计划|目标|拟于|预计|准备|提议|建议|希望|决定|决议|同意|批准|安排|要求|应当|务必|将于|将会|即将/;
 
 export function reportsExecution(text:string):boolean {

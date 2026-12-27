@@ -47,3 +47,12 @@ test('行文复述同一编号时还原编号，保护正文中的标识符且�
   assert.deepEqual(decode('E1 提到 E2，另见 E3 [E1][E2]。'),{answer:'H4 提到 E2，另见 E3 [H4][G8]。',invalidRefs:[]});
   assert.equal(decode('E1abc E1_F CE1 E14 e1 [E1]').answer,'E1abc E1_F CE1 E14 e1 [H4]');
 });
+
+test('只按本轮连续且同类的临时编号展开区间，拒绝跨类、倒序、缺前缀和越界',()=>{
+  const {decode}=evidenceCitations(['G43','G87','G9','G50','H71','H3','G57']);
+  assert.equal(decode('【E2】至【E4】及 [E5–E6]').answer,'[G87] [G9] [G50]及 [H71] [H3]');
+  for (const bad of ['E4-E7','E1-E6','E0-E2','E3-E1','E2-E2','E3-4','G43-G50','E1-E99999999999999999999'])
+    assert.deepEqual(decode('['+bad+']').invalidRefs,[bad]);
+  assert.deepEqual(decode('[E1-E4]'.repeat(33)).invalidRefs,['E1-E4']);
+  assert.deepEqual(decode('[E1-E4]').invalidRefs,[]);
+});

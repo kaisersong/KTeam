@@ -53,3 +53,10 @@ test('否定、假设、问题、转述、安排和缺乏引用均不触发完�
   assert.deepEqual(reviewAssertions('已启用 [G8]',[]),[]);
   assert.equal(reviewAssertions('已启用 [G8]',entries).length,1);
 });
+
+test('不将明确限制证据效力的措辞再次标为肯定断言',()=>{
+  for (const verb of ['证明','意味着','表明','说明','支持']) {
+    assert.deepEqual(reviewAssertions('这并不'+verb+'已经部署 [G8]。',entries),[]);
+    assert.equal(reviewAssertions('可以'+verb+'已经部署 [G8]。',entries).length,1);
+  }
+});

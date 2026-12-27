@@ -51,6 +51,20 @@ export function evidenceCitations(refs:readonly string[],literals?:string) {
       const ref=sources.get(label);
       return ref?'['+ref+']':unknown(label);
     }
+    // Ranges are defined only over the dense ordinals in this request.
+    // Never interpolate persistent IDs or bridge different source kinds.
+    let remaining=128;
+    function interval(text:string) {
+      const span=/^E([1-9]\d*)\s*[-~～至到–—]\s*E([1-9]\d*)$/.exec(text);
+      if (!span) return;
+      const start=Number(span[1]),stop=Number(span[2]),size=stop-start+1;
+      if (stop>keys.size || size<2 || size>remaining) return;
+      const labels=Array.from({length:size},(_,i)=>'E'+(start+i));
+      const kind=sources.get(labels[0]!)?.[0];
+      if (!kind || !labels.every(label=>sources.get(label)?.[0]===kind)) return;
+      remaining-=size;
+      return labels.map(resolve).join(' ');
+    }
     let fence:string|undefined;
     const result=answer.split('\n').map(line=>{
       const marker=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -73,7 +87,8 @@ export function evidenceCitations(refs:readonly string[],literals?:string) {
         if (!/^[EGHK]\d/.test(text)) return match;
         const parts=text.split(/[\s,，、;；/／|和及]+/);
         if (parts.every(part=>reference.test(part))) return parts.map(resolve).join(' ');
-        // A range or missing prefix does not prove any intermediate source.
+        const expanded=interval(text);
+        if (expanded) return expanded;
         if (/^[EGHK\d\s,，、;；/／|和及…~～至到.\-–—]+$/.test(text)) return unknown(text);
         return match;
       });
