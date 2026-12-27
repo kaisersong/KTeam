@@ -1,4 +1,25 @@
-import type {AimpLetter} from '../../../src/protocol/aimp-network.js';
+import type {AimpLetter,NetworkContact} from '../../../src/protocol/aimp-network.js';
+
+export function canAutoReply(contact:NetworkContact,self:string,address:string){
+ const granted=(mine:boolean,target:string)=>contact.grants?.some(g=>g.mine===mine&&g.peer===contact.handle&&
+  g.address===target&&(g.tier==='L2'||g.tier==='L3'));
+ return contact.agents.includes(address)&&!!granted(true,self)&&!!granted(false,address);
+}
+
+const autoLabels:Record<NonNullable<AimpLetter['autoStatus']>,string>={
+ queued:'排队中',running:'正在处理',ready:'待交付',sent:'已回传',blocked:'已停止',failed:'处理失败',uncertain:'处理或交付结果待核对，请勿重复发送',
+};
+
+export function autoReplyRefreshMs(incoming:AimpLetter[],now=Date.now()){
+ let recent=false;
+ for(const m of incoming){
+  if(m.act!=='propose')continue;
+  if(m.autoStatus==='queued'||m.autoStatus==='running'||m.autoStatus==='ready')return 3000;
+  if(!m.autoStatus&&Math.abs(now-Date.parse(m.at))<60000)recent=true;
+ }
+ // Recheck a newly received row, without polling unassigned history forever.
+ return recent?15000:0;
+}
 
 export function permissionError(reason:unknown){
  const detail=String(reason);
@@ -14,6 +35,7 @@ const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待�
 export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt?:AimpLetter['status']){
  if(!letter.status){
   if(letter.act==='deliver')return '已收到对方交付';
+  if(letter.act==='propose'&&letter.autoStatus)return '小K · '+autoLabels[letter.autoStatus];
   if(letter.act==='propose'||letter.act==='request')return '外部来信 · 本机未执行';
   return '外部来信';
  }
