@@ -1,3 +1,4 @@
+import {ReceiptSchedule,mergeReceipts,type DeliveryUpdate,type SentLetter} from './aimp-receipts.js';
 import {verifyProposal} from './aimp-verify-proposal.js';
 import {grants,permissionChange} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
@@ -15,7 +16,7 @@ const tokenPattern=/^frd_[a-f0-9]{48}$/;
 type AutoGrant={address:string;since:number;id:string};
 type Session={key:string; fingerprint:string} & (
   | {status:'pending'; secret:string; code:string; expires:number; paused:boolean}
-  | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:{to:string;body?:string;thread?:string;act?:AimpAct;last:NonNullable<AimpProgress['last']>}[]}
+  | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:SentLetter[]}
 );
 type Connected=Extract<Session,{status:'connected'}>;
 function signature(key:string,domain:string,payload:string){
@@ -64,6 +65,28 @@ function directory(data:Record<string,unknown>,self:string):NetworkDirectory{
 function bilateral(friends:NetworkDirectory,self:string,peer:string){
   const contact=friends.contacts.find(c=>c.agents.includes(peer));
   return [true,false].every(mine=>contact?.grants?.some(g=>g.mine===mine&&g.address===(mine?self:peer)&&(g.tier==='L2'||g.tier==='L3')));
+}
+
+// The Relay can ask for a second ACK for a retired queue entry. This
+// optional metadata must never become an incoming event or a task.
+function reconfirmRequests(value:unknown,messages:unknown[],self:string){
+  if(!Array.isArray(value)||value.length>100)return [];
+  // Exclude the entire ID if it is still in this pending page, if another
+  // candidate uses it, or if the supplied metadata is not canonical.
+  const seen=new Set(messages.map((row:any)=>row?.id));
+  const requests=new Map<string,string>();
+  for(const item of value){
+    const id=item?.id;
+    if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(id))continue;
+    if(seen.has(id)){requests.delete(id);continue;}
+    seen.add(id);
+    const from=item.sender_address;
+    if(typeof from!=='string'||from.length>138||from===self||Object.keys(item).length!==2)continue;
+    const [agent,owner]=from.split('@'),handle=owner?.split('.')[0];
+    if(!agent||!agentName.test(agent)||!handle||!handleName.test(handle)||from!==agent+'@'+handle+'.aimp.space')continue;
+    requests.set(id,from);
+  }
+  return Array.from(requests,([id,from])=>({id,from}));
 }
 
 export type AutoSource={scope:string;from:string;grant:string;outer:unknown};
@@ -152,6 +175,35 @@ export class AimpNetwork{
       body?[{id:last.id??'local-'+last.at,address:to,body,thread,act,at:last.at,status:last.status}]:[]):[];
     return {revision:this.revision,outgoing};
   }
+  private readonly receipts=new ReceiptSchedule();
+  private async readReceipt(s:Connected,letter:SentLetter):Promise<DeliveryUpdate>{
+    const {to,last:{id}}=letter;
+    if(!id)return {letter,status:'unknown'};
+    const path='/aimp/v1/messages/'+encodeURIComponent(id)+'/status?recipient='+encodeURIComponent(to);
+    const result=await this.request(path,undefined,s).catch(()=>undefined);
+    const valid=result&&result.id===id&&result.sender_address===s.address&&
+      (result.recipient===undefined||result.recipient===to);
+    return {letter,status:valid?delivery(result.status):'unknown'};
+  }
+  private persistReceipts(source:Connected,updates:DeliveryUpdate[]){
+    if(this.writing)return false;
+    const current=this.session();
+    if(current?.status!=='connected'||current.device!==source.device||current.address!==source.address||
+       current.fingerprint!==source.fingerprint||!mergeReceipts(current.sent??[],updates))return false;
+    // Synchronous read/merge/rename. Updating receipt metadata does not
+    // invalidate a user's in-progress review of the destination and grants.
+    writeFileAtomicallySync(this.file,JSON.stringify(current));
+    return true;
+  }
+  async refreshReceipts(now=Date.now()){
+    const s=this.session();
+    if(s?.status!=='connected')return false;
+    const batch=this.receipts.take(s.device,s.sent??[],now);
+    if(!batch.length)return false;
+    const updates=await Promise.all(batch.map(letter=>this.readReceipt(s,letter)));
+    while(this.writing)await this.writing;
+    return this.persistReceipts(s,updates);
+  }
   private async progress(s:Connected,to:string,friends:Record<string,unknown>,send?:string,thread?:string,act:AimpAct='chat'):Promise<AimpProgress>{
     const contact=directory(friends,s.handle).contacts.find(c=>c.agents.includes(to));
     if(!contact)throw new KTeamError('aimp_contact_changed',409);
@@ -177,12 +229,20 @@ export class AimpNetwork{
       this.save({...s,sent:[...others,{...content,last}]});
       return {to,last,canReply};
     }
-    const id=last?.id;
-    const [status,mail]=await Promise.all([
-      id?this.request('/aimp/v1/messages/'+encodeURIComponent(id)+'/status?recipient='+encodeURIComponent(to),undefined,s).catch(()=>undefined):undefined,
+    const [update,mail]=await Promise.all([
+      last?.id&&last.status!=='delivered'&&last.status!=='expired'&&last.status!=='rejected'
+        ?this.readReceipt(s,{last,to}):undefined,
       this.request('/aimp/v1/messages/pending',undefined,s).catch(()=>undefined)
     ]);
-    if(last&&id)last={...last,status:status?.id===id&&status.sender_address===s.address?delivery(status.status):'unknown'};
+    if(update){
+      this.persistReceipts(s,[update]);
+      const current=this.session();
+      if(current?.status==='connected'&&current.device===s.device&&current.address===s.address){
+        last=current.sent?.find(item=>item.to===to&&item.last.id===update.letter.last.id)?.last??last;
+        // Report a failed manual lookup without replacing a saved receipt.
+        if(last&&update.status==='unknown'&&last.status!=='delivered'&&last.status!=='expired')last={...last,status:'unknown'};
+      }
+    }
     return {to,last,canReply,incoming:incoming(mail?.messages,to,s.address),limited:Array.isArray(mail?.messages)&&mail.messages.length>=100};
   }
   async message(input:unknown):Promise<AimpProgress&{revision:string}>{
@@ -265,8 +325,11 @@ export class AimpNetwork{
     if(!scope)return;
     const s=this.session();
     if(s?.status!=='connected')return;
-    const {messages}=await this.request('/aimp/v1/messages/pending',undefined,s);
-    if(!Array.isArray(messages)||!messages.length||scope!==this.noticeScope())return;
+    const page=await this.request('/aimp/v1/messages/pending',undefined,s);
+    const {messages}=page;
+    if(!Array.isArray(messages)||scope!==this.noticeScope())return;
+    const reconfirm=reconfirmRequests(page.reconfirm,messages,s.address);
+    if(!messages.length)return reconfirm.length?{scope,address:s.address,items:[],reconfirm}:undefined;
     const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle);
     const owners=new Set(friends.contacts.map(c=>c.handle));
     const items=messages.flatMap(row=>{
@@ -284,7 +347,7 @@ export class AimpNetwork{
         return {...mail,from,complete,automatic};
       });
     });
-    return {scope,address:s.address,items};
+    return {scope,address:s.address,items,reconfirm};
   }
   async awareness(query:string){
     const s=this.session();

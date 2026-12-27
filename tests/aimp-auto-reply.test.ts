@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
-import {createHash,generateKeyPairSync} from 'node:crypto';
+import {createHash,generateKeyPairSync,verify} from 'node:crypto';
 import {createServer} from 'node:http';
 import {rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -23,7 +23,7 @@ function device(address:string){
 async function fixture(t:TestContext){
  const root=privateTempDir(join(tmpdir(),'kteam-receiver-'));
  const sender=device(address),recipient=device(self);
- const ctl={mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
+ const ctl={reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...recipient,handle:'receiver',status:'connected',device:'local'}),{mode:0o600});
  const server=createServer(async(req,res)=>{
@@ -37,8 +37,15 @@ async function fixture(t:TestContext){
   }
   if(req.url==='/aimp/v1/directory/resolve/'+encodeURIComponent(address))return reply({address,devices:[
    {key_fingerprint:sender.fingerprint,public_key_b64:sender.public_key_b64}]});
-  if(req.url==='/aimp/v1/messages/pending')return reply({messages:ctl.messages});
-  if(req.url==='/aimp/v1/messages/pending/ack'){ctl.ack+=JSON.parse(raw).ids.length;return reply({acked:1});}
+  if(req.url==='/aimp/v1/messages/pending')return reply({messages:ctl.messages,reconfirm:ctl.reconfirm});
+  if(req.url==='/aimp/v1/messages/pending/ack'){
+   const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],req.headers['x-aimp-nonce'],createHash('sha256').update(raw).digest('hex')].join('|');
+   assert.equal(req.method,'POST');
+   assert.equal(req.headers['x-aimp-device-id'],'local');
+   assert.ok(verify(null,Buffer.from(payload),recipient.key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
+   const {ids}=JSON.parse(raw);
+   ctl.acks.push(ids);ctl.ack+=ids.length;return reply({acked:ids.length});
+  }
   if(req.url==='/aimp/v1/messages'){
    ctl.send++;ctl.outbound.push(JSON.parse(raw));
    if(ctl.drop){res.destroy();return;}
@@ -54,7 +61,7 @@ async function fixture(t:TestContext){
  };
  const queue=()=>new AimpAutoReply(root,network,turn,()=>ctl.available,()=>{},()=>ctl.now);
  let worker=queue();
- const notices=()=>new AimpNotices(network,box,()=>{},worker);
+ const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
  let listener=notices();
  t.after(async()=>{await listener.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
  const policy=async(enabled:boolean,target=address)=>network.run({action:'autoReply',enabled,address:target,revision:network.conversation().revision});
@@ -72,7 +79,7 @@ async function fixture(t:TestContext){
   }
   worker=queue();listener=notices();
  }
- return {ctl,network,scan,policy,status,add,restart};
+ return {ctl,network,scan,policy,status,add,restart,box,root};
 }
 
 test('a local opt-in and two live grants are required, and earlier mail stays a notice',async t=>{
@@ -151,4 +158,64 @@ test('a truncated permission read keeps a computed answer for a later safe prefl
 test('a slightly fast sender waits for its signed time instead of losing the task',async t=>{
  const f=await fixture(t);await f.policy(true);f.add('ahead','propose',30000);
  await f.scan();assert.equal(f.status('ahead'),'queued');assert.equal(f.ctl.turns,0);
+});
+
+
+const hint=(id:string,sender_address=address)=>({id,sender_address});
+test('a signed re-ACK reads only durable Network mail, without replaying or creating a notice',async t=>{
+ const f=await fixture(t);
+ f.add('early','propose',-1000);
+ f.add('escaped','chat').envelope.payload.body='&'.repeat(4000);
+ f.add('partial','chat').envelope.payload.body='x'.repeat(4001);
+ await f.scan();
+ assert.deepEqual(f.ctl.acks,[['early','escaped']]);
+ await f.policy(true);
+ const before=f.box.listInboxItems(200,f.network.noticeScope());
+ const revision=f.network.conversation().revision;
+ await f.restart();
+ f.ctl.messages=[];
+ f.ctl.reconfirm=[hint('early'),hint('escaped'),hint('missing'),hint('partial')];
+ f.ctl.offline=true; // independent of directory availability
+ await f.scan();
+ assert.deepEqual(f.ctl.acks,[['early','escaped'],['early','escaped']]);
+ assert.deepEqual(f.box.listInboxItems(200,f.network.noticeScope()),before);
+ assert.equal(f.status('early'),undefined);
+ assert.equal(f.network.conversation().revision,revision);
+ assert.deepEqual([f.ctl.wakes,f.ctl.turns,f.ctl.send],[3,0,0]);
+});
+
+test('a re-ACK requires the exact stored agent pair, inbox scope, envelope and complete handoff',async t=>{
+ const f=await fixture(t);
+ const ids=['otherScope','otherSender','otherRecipient','otherServer','notRecorded','partialFence'];
+ for(const id of ids)f.add(id,'chat');
+ await f.scan();
+ const db=new DatabaseSync(join(f.root,'peer-inbox.sqlite'));
+ try{
+  db.exec(`UPDATE peer_inbox SET session_id='aimp-network:other' WHERE envelope_id='otherScope';
+   UPDATE peer_inbox SET to_agent='other@receiver.aimp.space' WHERE envelope_id='otherRecipient';
+   UPDATE peer_inbox SET server_name='other' WHERE envelope_id='otherServer';
+   UPDATE peer_inbox SET attention_created_at=NULL WHERE envelope_id='notRecorded';
+   UPDATE peer_inbox SET fenced_body='damaged' WHERE envelope_id='partialFence';`);
+ }finally{db.close();}
+ f.ctl.messages=[];f.ctl.reconfirm=ids.map(id=>hint(id,id==='otherSender'?'other@sender.aimp.space':address));
+ await f.scan();
+ assert.deepEqual(f.ctl.acks,[ids]);
+});
+
+test('invalid, excessive, duplicate or live re-ACK hints never acknowledge an absent row or block new mail',async t=>{
+ const f=await fixture(t);
+ f.add('old','chat');f.add('overlap','chat');await f.scan();
+ f.ctl.messages=[];f.ctl.reconfirm=[hint('old'),...Array(100).fill(null)];
+ f.add('new','chat');await f.scan();
+ assert.deepEqual(f.ctl.acks,[['old','overlap'],['new']]);
+ const item=f.add('overlap','chat');item.status='held_for_review';
+ f.ctl.messages=[item,item];
+ for(const value of [
+  'bad',[null,{},hint('old','bad'),hint('overlap')],[hint('old'),hint('old')],
+  [hint('old'),hint('old','other@sender.aimp.space')],[{...hint('old'),extra:'bad'},hint('old')],
+  [hint('a'.repeat(129)),hint('old '),hint('old',address+' '),{...hint('old'),extra:true}],
+ ]){
+  f.ctl.reconfirm=value;await f.scan();
+ }
+ assert.deepEqual(f.ctl.acks,[['old','overlap'],['new']]);
 });

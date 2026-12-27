@@ -1,4 +1,4 @@
-import type {AimpLetter,NetworkContact} from '../../../src/protocol/aimp-network.js';
+import type {AimpConversationView,AimpLetter,NetworkContact} from '../../../src/protocol/aimp-network.js';
 
 export function canAutoReply(contact:NetworkContact,self:string,address:string){
  const granted=(mine:boolean,target:string)=>contact.grants?.some(g=>g.mine===mine&&g.peer===contact.handle&&
@@ -21,6 +21,30 @@ export function autoReplyRefreshMs(incoming:AimpLetter[],now=Date.now()){
  return recent?15000:0;
 }
 
+// The host checks Relay receipts. This timer only reads the local projection
+// while the visible conversation has work that can still change in place.
+export function aimpConversationRefreshMs(view:AimpConversationView,now=Date.now()){
+ let delay=autoReplyRefreshMs(view.incoming,now);
+ for(const m of view.outgoing){
+  if(!m.id||m.id.startsWith('local-')||!(m.status==='waiting'||m.status==='held_for_review'||m.status==='unknown'))continue;
+  const interval=Math.abs(now-Date.parse(m.at))<120000?3000:15000;
+  delay=delay?Math.min(delay,interval):interval;
+ }
+ return delay;
+}
+
+// Keep only rows still present in the current account. A stale read must not
+// undo a confirmed delivery or transfer a receipt to another message.
+export function mergeAimpConversation(previous:AimpConversationView|undefined,next:AimpConversationView){
+ if(!previous)return next;
+ const delivered=new Map(previous.outgoing.filter(m=>m.status==='delivered').map(m=>[m.id,m]));
+ const outgoing=next.outgoing.map(m=>{
+  const prior=delivered.get(m.id);
+  return prior&&prior.address===m.address&&prior.at===m.at?{...m,status:prior.status}:m;
+ });
+ return {...next,outgoing};
+}
+
 export function permissionError(reason:unknown){
  const detail=String(reason);
  if(detail.includes('aimp_busy'))return '另一项操作正在处理，本次权限变更未提交。请稍后刷新再确认。';
@@ -39,7 +63,8 @@ export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt
   if(letter.act==='propose'||letter.act==='request')return '外部来信 · 本机未执行';
   return '外部来信';
  }
- const status=receipt??letter.status;
- if(receivedDelivery&&(status==='waiting'||status==='delivered'))return '同一会话已收到交付';
+ const status=letter.status==='delivered'?'delivered':receipt??letter.status;
+ if(receivedDelivery&&status==='delivered')return '已投递 · 同一会话已收到交付';
+ if(receivedDelivery&&status==='waiting')return '同一会话已收到交付';
  return labels[status];
 }
