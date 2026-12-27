@@ -15,10 +15,11 @@ export type NetworkDirectory = {
 export type NetworkView = {revision:string; invite?:string} & (
   | {status:'disconnected'}
   | {status:'pending'; code:string; fingerprint:string; expires:number; paused:boolean}
-  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; issue?:'offline'|'unauthorized'}
+  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; autoReply?:string[]; issue?:'offline'|'unauthorized'}
 );
 export type NetworkAction =
   | {action:'permission';change:PermissionChange}
+  | {action:'autoReply';address:string;enabled:boolean}
   | {action:'link'; agent:string}
   | {action:'poll'|'forget'|'invite'}
   | {action:'accept'; invite:string; share:boolean}
@@ -43,6 +44,7 @@ export type AimpLetter={
  at:string;
  thread?:string;
  body:string;
+ autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };
 export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};

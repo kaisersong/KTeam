@@ -1,22 +1,41 @@
 import {normalizeAimpMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
 import type {AimpNetwork} from './aimp-network.js';
+import type {AimpAutoReply} from './aimp-auto-reply.js';
 import type {PeerInbox} from './peer-inbox.js';
 
 /** Incoming text is an untrusted notice. Only a local inbox decision clears it. */
 export class AimpNotices{
  private timer?:NodeJS.Timeout;
  private running?:Promise<void>;
+ private checking?:Promise<void>;
  private closed=false;
- constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void){}
+ constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
-  this.timer=setInterval(tick,60000).unref();
+  // Outgoing receipts do not depend on new inbox mail or on opt-in
+  // to automatic replies. Never block inbox polling on a slow recipient.
+  const receipts=()=>{
+   this.checking??=this.network.refreshReceipts().then(updated=>{
+    if(updated&&!this.closed)this.changed();
+   }).catch(()=>{/* The next eligible read retries without sending. */})
+     .finally(()=>{this.checking=undefined;});
+  };
+  let cycles=0;
+  this.timer=setInterval(()=>{
+   receipts();
+   cycles=(cycles+1)%6;
+   try{if(!cycles||this.network.hasAutoReply())tick();}catch{/* A damaged account must not stop the desktop. */}
+  },10000).unref();
   tick();
+  receipts();
  }
  scan(){
   if(this.closed)return Promise.resolve();
-  return this.running??=this.collect().finally(()=>{this.running=undefined;});
+  return this.running??=this.collect().finally(()=>{
+   this.running=undefined;
+   if(!this.closed)void this.replies?.drain().catch(()=>{/* Retry preflight on the next scan. */});
+  });
  }
  private async collect(){
   const batch=await this.network.pendingNotices();
@@ -35,13 +54,24 @@ export class AimpNotices{
     this.inbox.handOffAttention(row);
     this.inbox.markAttentionCreated(row.id);
    }
-   if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from)ids.push(mail.id);
+   if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from){
+    // Persist before ACK so loss of network or process does not lose the proposal.
+    if(mail.automatic&&row.act==='propose'&&row.threadId===mail.thread)this.replies?.enqueue(row.id,mail.automatic);
+    ids.push(mail.id);
+   }
   }
   if(!this.closed)await this.network.acknowledgeNotices(batch.scope,ids);
+  // Historical ACKs stay separate from the live page. Do not claim mail,
+  // signal attention, or enqueue work for already-consumed messages.
+  if(this.closed||!batch.reconfirm.length||batch.scope!==this.network.noticeScope())return;
+  const confirmed=batch.reconfirm.filter(({id,from})=>
+   this.inbox.hasNetworkReceipt(batch.scope,batch.address,id,from));
+  if(confirmed.length)await this.network.acknowledgeNotices(batch.scope,confirmed.map(r=>r.id));
  }
  async close(){
   this.closed=true;
   clearInterval(this.timer);
   await this.running?.catch(()=>{});
+  await Promise.all([this.checking,this.replies?.close()]);
  }
 }

@@ -551,3 +551,89 @@ test('控制流合并连续的静音短包，恢复说话和最后一包不丢�
   assert.deepEqual(Buffer.concat(received),Buffer.concat(expected));
  }finally{socket.close();cancelled.close();for(const client of server.clients)client.terminate();server.close();await f.close();}
 });
+
+test("paired phone streams PCM to the configured SAUC socket without receiving credentials or sharing sessions", async () => {
+  const { MobileVoice } = await import("../src/mobile/voice.js");
+  const { MobileDevices, mobilePairFingerprint } = await import("../src/mobile/devices.js");
+  const { MobileGateway } = await import("../src/mobile/gateway.js");
+  const { MobileFacade } = await import("../src/mobile/facade.js");
+  const { mobileB64 } = await import("../src/protocol/mobile-wire.js");
+  const { mobileClient } = await import("./helpers/mobile-client.js");
+  const { TeamStore } = await import("../src/service/team-store.js");
+  const { WebSocketServer } = await import("ws");
+  const f = await fixture();
+  const wss = new WebSocketServer({ server: f.server });
+  const store = new TeamStore(f.root);
+  const devices = new MobileDevices(store);
+  devices.configure({ action: "enable" });
+  const facade = new MobileFacade({ conversations: { async owner(room: string) {
+    if (room !== "owned") throw Error("wrong room");
+  } } }, store, devices);
+  const gateway = new MobileGateway(devices, (p, method, input) => facade.call(p, method, input), p => facade.disconnect(p));
+  const packets: Buffer[] = [];
+  wss.on("connection", (socket, req) => {
+    assert.equal(req.headers["x-api-key"], "TEST_MOBILE_ASR");
+    socket.on("message", (raw: Buffer) => {
+      if ((raw[1]! >> 4) !== 2) return;
+      packets.push(gunzipSync(raw.subarray(8)));
+      const final = !!(raw[1]! & 2);
+      const data = gzipSync(Buffer.from(JSON.stringify({ result: { text: final ? "测试完成" : "预览" } })));
+      const prefix = Buffer.alloc(12);
+      prefix.set([0x11, final ? 0x93 : 0x91, 0x11, 0]);
+      prefix.writeInt32BE(final ? -1 : 1, 4);
+      prefix.writeUInt32BE(data.length, 8);
+      socket.send(Buffer.concat([prefix, data]));
+    });
+  });
+  let pair, phone, other;
+  try {
+    await gateway.start();
+    const { payload } = devices.invite(gateway.port);
+    const url = "ws://127.0.0.1:" + gateway.port + "/mobile/connect";
+    pair = await mobileClient(url, { credentialId: payload.inviteId, secret: payload.secret, publicKey: payload.publicKey });
+    const prepare = { action: "prepare", roomId: "owned" };
+    await assert.rejects(pair.call("voice.stream", prepare), /mobile_pair_required/);
+    await pair.call("pair", { name: "语音手机" });
+    devices.configure({ action: "approve", id: payload.inviteId, fingerprint: mobilePairFingerprint(mobileB64(pair.key.publicKey)), allowApprovals: false });
+    const auth = await pair.call("pair", { name: "语音手机" });
+    await pair.call("pair", { action: "finish" });
+    const saved = { credentialId: auth.deviceId, secret: auth.secret, publicKey: auth.publicKey };
+    phone = await mobileClient(url, saved, pair.key);
+    other = await mobileClient(url, saved, pair.key);
+    await assert.rejects(phone.call("voice.stream", prepare), /voice_asr_unconfigured/);
+    const voice = { ...integrationDefaults().voice, asrEnabled: true, defaultProfileId: "live", profiles: {
+      live: { name: "豆包", provider: "volcengine", baseUrl: f.baseUrl.replace("http:", "ws:"), apiKey: "TEST_MOBILE_ASR",
+        model: "bigmodel", resourceId: "volc.bigasr.sauc.duration" },
+    } };
+    await f.settings.save({ section: "voice", expectedRevision: (await f.settings.view()).revision, value: voice });
+    await assert.rejects(phone.call("voice.stream", { ...prepare, baseUrl: f.baseUrl }), /unknown_field/);
+    await assert.rejects(phone.call("voice.stream", { ...prepare, roomId: "foreign" }));
+    const ready = await phone.call("voice.stream", prepare);
+    assert.deepEqual(Object.keys(ready), ["session"]);
+    const start = { ...ready, action: "start" };
+    await assert.rejects(other.call("voice.stream", start), /voice_stream_closed/);
+    const { id } = await phone.call("voice.stream", start);
+    const bytes = Buffer.alloc(3200, 1);
+    const packet = { ...ready, action: "audio", id, sequence: 0, pcm: bytes.toString("base64") };
+    await phone.call("voice.stream", packet);
+    await assert.rejects(phone.call("voice.stream", packet), /voice_stream_closed/);
+    const result = await phone.call("voice.stream", { ...packet, action: "finish", sequence: 1 });
+    assert.equal(result.text, "测试完成");
+    assert.deepEqual(packets, [bytes, bytes]);
+    assert.equal(store.operationsWithPrefix("mobile-operation:").length, 0);
+    await phone.call("voice.stream", { ...ready, action: "stop" });
+    await assert.rejects(phone.call("voice.stream", start), /voice_stream_closed/);
+    const expired = new MobileVoice();
+    expired.close();
+    await assert.rejects(expired.handle(prepare, async () => {}), /voice_stream_closed/);
+  } finally {
+    pair?.close();
+    phone?.close();
+    other?.close();
+    await gateway.close();
+    store.close();
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    await f.close();
+  }
+});

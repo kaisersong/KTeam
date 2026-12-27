@@ -1,4 +1,6 @@
 import {PermissionRow} from './aimp-permission';
+import {loadAimpDirectory} from './aimp-directory';
+import {canAutoReply,permissionError} from './aimp-feedback';
 import {useEffect,useRef,useState} from 'react';
 import {Bot,Check,Copy,ExternalLink,Link2,Network,RefreshCw,UserPlus} from 'lucide-react';
 import type {NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
@@ -11,6 +13,30 @@ function CopyButton({value}:{value:string}){
  return <button className="aimp-copy" aria-label={'复制'+(value.startsWith('https:')?'邀请链接':value)} onClick={async()=>{
   try{await navigator.clipboard.writeText(value);setResult('已复制');}catch{setResult('请手动复制');}
  }}>{result||<Copy size={14}/>}</button>;
+}
+
+function AutoReplyControl({address,enabled,allowed,busy,change}:{
+ address:string;enabled:boolean;allowed:boolean;busy:boolean;change:(enabled:boolean)=>void;
+}){
+ const [confirm,setConfirm]=useState(false);
+ return <div className="aimp-auto">
+  <div className="aimp-row">
+   <div className="aimp-grow"><strong>小K自动处理提案</strong>
+    <span>{enabled?(allowed?'已开启 · 仅回传到原会话':'已授权 · 当前未核实双向权限'):
+     allowed?'已关闭':'需双方为这两个 Agent 分别授权 L2 或以上'}</span>
+   </div>
+   <button type="button" className="secondary" role="switch" aria-checked={enabled}
+    aria-label={(enabled?'关闭':'开启')+'小K自动处理提案 · '+address} disabled={busy||(!enabled&&!allowed)}
+    onClick={()=>{if(enabled)change(false);else if(allowed)setConfirm(true);}}>{enabled?'关闭':'开启'}</button>
+  </div>
+  {confirm&&allowed&&!enabled&&<div className="aimp-auto-confirm" role="group" aria-label="核对自动处理授权">
+   <div>允许本机小K今后自动处理 <bdi>{address}</bdi> 发来的纯文字任务提案，无需逐次确认。小K不使用工具，只将结果发回原会话。授权持续到你关闭，可随时关闭。</div>
+   <div className="aimp-row">
+    <button type="button" className="primary" disabled={busy} onClick={()=>{setConfirm(false);change(true);}}>确认开启</button>
+    <button type="button" className="secondary" disabled={busy} onClick={()=>setConfirm(false)}>取消</button>
+   </div>
+  </div>}
+ </div>;
 }
 
 export function AimpNetworkSettings(){
@@ -26,7 +52,7 @@ export function AimpNetworkSettings(){
   setBusy(true);
   setError('');
   try{
-   const next=action&&view?await api.changeAimpNetwork({...action,revision:view.revision}):await api.aimpNetwork();
+   const next=action&&view?await api.changeAimpNetwork({...action,revision:view.revision}):await loadAimpDirectory();
    setView(next);
    if(next.status==='pending'&&action?.action==='link')void open('/link?user_code='+next.code);
    if(next.invite)setLink(next.invite);
@@ -35,11 +61,16 @@ export function AimpNetworkSettings(){
    }
   }catch(reason){
    const detail=String(reason);
-   setError(detail.includes('aimp_invalid')?'请检查 Agent 名称或邀请链接。':
+   setError(action?.action==='autoReply'?'自动处理设置未确认，请刷新核对开关和双向权限。':
+    action?.action==='permission'?permissionError(reason):
+    detail.includes('aimp_busy')?'正在处理另一项操作，请稍后刷新。':
+    detail.includes('aimp_invalid')?'请检查 Agent 名称或邀请链接。':
     detail.includes('aimp_stale')?'连接状态已变化，请核对后再操作。':
     action?.action==='poll'?'授权查询中断，请在浏览器核对后重试。':
     action?'操作结果未确认，请先刷新核对。':'无法读取连接状态，请重试。');
-   if(action)try{setView(await api.aimpNetwork());}catch{setView(undefined);}
+   if(action)try{setView(await loadAimpDirectory());}catch{
+    // Keep the last visible directory and the error until an explicit refresh.
+   }
   }finally{lock.current=false;setBusy(false);}
  }
  useEffect(()=>{void run();},[]);
@@ -57,7 +88,14 @@ export function AimpNetworkSettings(){
   }
  },[view,busy]);
  const directory=view?.status==='connected'?view.directory:undefined;
+ const autoReply=new Set(view?.status==='connected'?view.autoReply:[]);
  const contacts=directory?.contacts??[];
+ const unavailable=[...autoReply].filter(address=>!contacts.some(c=>c.agents.includes(address)));
+ function control(address:string,allowed:boolean){
+  const enabled=autoReply.has(address);
+  return <AutoReplyControl key={[view?.revision,address,allowed,enabled].join(':')} address={address} enabled={enabled}
+   allowed={allowed} busy={busy} change={value=>void run({action:'autoReply',address,enabled:value})}/>;
+ }
  const filtered=contacts.filter(person=>[person.handle,...person.agents].some(value=>value.includes(query.trim().toLowerCase().replace(/^@/,''))));
  const total=contacts.reduce((sum,person)=>sum+person.agents.length,0);
  return <section className="settings-block aimp-panel">
@@ -94,6 +132,10 @@ export function AimpNetworkSettings(){
     <button disabled={busy} onClick={()=>{if(window.confirm('断开将删除本机连接密钥。账号和联系人会保留，如需撤销设备，请在 AIMP 中管理。'))void run({action:'forget'});}}>断开</button>
    </div>
    {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
+   {unavailable.map(address=><article className="aimp-person" key={address}>
+    <div className="aimp-address"><Bot size={16}/>{address}</div>
+    {control(address,false)}
+   </article>)}
    {directory&&<>
     <div className="aimp-row aimp-toolbar"><h3>已连接用户</h3><span className="aimp-grow">{contacts.length} 位用户 · {total} 个 Agent</span>
      <button className="primary" aria-expanded={adding} onClick={()=>{setAdding(!adding);setShare(false);setLink('');setPaste('');}}><UserPlus size={15}/>{adding?'收起':'添加用户'}</button>
@@ -119,7 +161,10 @@ export function AimpNetworkSettings(){
     {!filtered.length&&<p className="aimp-empty">{contacts.length?'没有匹配的用户或 Agent':'还没有已连接的用户。通过「添加用户」创建或接受邀请。'}</p>}
     {filtered.map(person=><article className="aimp-person" key={person.handle}>
      <div className="aimp-row"><span className="aimp-avatar">{person.handle[0]?.toUpperCase()}</span><strong>@{person.handle}</strong><span>{person.agents.length} 个 Agent</span></div>
-     {person.agents.length?person.agents.map(address=><div className="aimp-address" key={address}><Bot size={16}/>{address}<CopyButton value={address}/></div>):<p>对方暂未共享 Agent</p>}
+     {person.agents.length?person.agents.map(address=><div key={address}>
+      <div className="aimp-address"><Bot size={16}/>{address}<CopyButton value={address}/></div>
+      {control(address,canAutoReply(person,view.address,address))}
+     </div>):<p>对方暂未共享 Agent</p>}
      {person.grants?.map(g=><PermissionRow key={g.address+g.request?.id+g.request?.status+g.tier} grant={g} busy={busy} change={change=>void run({action:'permission',change})}/>)}
     </article>)}
    </>}
