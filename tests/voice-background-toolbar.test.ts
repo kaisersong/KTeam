@@ -335,3 +335,19 @@ test('反向重绑允许工具栏以外重绘，栏内变化要重新计数，�
   }
  }
 });
+
+test('后台反向按钮慢读算入帧间隔，只在末尾连续两帧相同才补最后一次核对',async t=>{
+ const {surface:plan}=await scene('before',7);
+ const queue=await Promise.all([1,2,3,4,4,4].map((v,i)=>scene('sample'+i,v)));
+ let now=0;
+ t.mock.method(performance,'now',()=>now);
+ const run=(readMs:number)=>{
+  let i=0;
+  return settleQuickInverse(plan,click,async()=>{
+   now+=readMs;
+   return queue[i++]!.surface;
+  },signal);
+ };
+ assert.equal(await run(120),queue[5]!.surface);
+ await assert.rejects(run(500),/assist_changed/);
+});

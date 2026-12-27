@@ -569,7 +569,7 @@ export async function dispatchVoiceStep(signal:AbortSignal,beforeDispatch:(()=>v
 }
 
 type ReceiptStage='driverAck'|'repaintWait'|'axRead'|'receiptCheck';
-type ReceiptMetric=(event:ReceiptStage|PanelStage|PanelReadStage|'accepted'|'nativePinned'|'nativeProven'|'webInverse'|'earlyReceipt'|'nativeDispatch',value:number)=>void;
+type ReceiptMetric=(event:ReceiptStage|PanelStage|PanelReadStage|'accepted'|'nativePinned'|'nativeProven'|'webInverse'|'earlyReceipt'|'nativeDispatch'|'nativeProbe'|'nativeDeclined',value:number)=>void;
 
 // Concurrent waits overlap. Each span belongs to one action and records no
 // text, control identity, coordinates or pixels. Never shift a dispatch mark.
@@ -1745,9 +1745,14 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
       client.receiptReader:undefined;
      const path=isolated&&candidate&&matchesReceiptTarget(candidate,surface,action,ref)?
       receiptPath(last.nodes,step.args.element_token):undefined;
-     const press=direct&&review.watch&&review.receipt&&stream&&revision!==undefined?
-      prepareDisclosure(ref,title,direct,{quick:review.quick===true,front:stream.frontmost,reader:stream.webReader,
-       authorized:review.beforeDispatch,signal}):undefined;
+     let press:ReturnType<typeof prepareDisclosure>;
+     if(direct&&review.watch&&review.receipt&&stream&&revision!==undefined&&review.quick===true){
+      const probeAt=performance.now();
+      press=prepareDisclosure(ref,title,direct,{quick:true,front:stream.frontmost,reader:stream.webReader,
+       authorized:review.beforeDispatch,signal});
+      review.metric?.('nativeProbe',performance.now()-probeAt);
+      if(!press)review.metric?.('nativeDeclined',1);
+     }
      const baseline=(isolated||ref.frontTitle!==undefined)&&stream?(await stream.check(signal,title)).revision:undefined;
      if(review.directEntry){
       if(ref.frontTitle!==title||!stream||!review.watch||!review.beforeDispatch||!review.receipt||
@@ -2040,10 +2045,15 @@ async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:Voice
  read:(inspect:Inspect,baseline?:VoiceSurface)=>Promise<AssistFrame>){
  if(!sameBackgroundInverse(before,action,first))return fail('assist_changed');
  const deadline=performance.now()+2400,seen=new Set([before,first]);
- let prior=first,stable=1;
+ let prior=first,stable=1,started=performance.now();
  for(let i=0;i<7&&performance.now()<deadline;i++){
-  await delay(60,undefined,{signal});
+  // Account for the previous AX walk without shortening the minimum
+  // interval between samples or extending the original deadline.
+  const wait=60-(performance.now()-started);
+  if(wait>0)await delay(Math.ceil(wait),undefined,{signal});
   check(signal);
+  started=performance.now();
+  if(started>=deadline)break;
   let sent=false;
   const frame=await read(async (surface,send,preceding)=>{
    check(signal);
@@ -2444,6 +2454,7 @@ export function createAssistCapture(){
        observed=undefined;
        let raw=receipt??await measure(receiptMetric,'axRead',sample);
        let panel:Awaited<ReturnType<typeof recipientPanelEvidence>>;
+       let sidebar:Awaited<ReturnType<typeof recipientSearchEvidence>>|undefined;
        if(opening&&allowPanel&&!dispatch){
         const until=performance.now()+500;
         let retained=false;
@@ -2455,19 +2466,29 @@ export function createAssistCapture(){
           if(panel)break;
           const prior=await recipientSearchEvidence(ref,raw,name,sidebarText);
           if(seen.has(prior.snapshot))return fail('assist_changed');
-          if(!retainedLauncher(opening,prior))break;
+          // Reuse only this final tree's parse. A retained launcher is
+          // never a receipt and must yield a new independently checked tree.
+          if(!retainedLauncher(opening,prior)){
+           sidebar=prior;
+           break;
+          }
           retained=true;
           seen.add(prior.snapshot);
          }
+         // Measure the repaint interval from the observed transition.
+         // The same window, binary and input checks must still all finish
+         // before the next read, even if they take longer than the interval.
+         const readyAt=transition?performance.now()+45:0;
          await checkpoint(call,false);
-         if(transition)await delay(45,undefined,{signal:live});
+         const remaining=readyAt-performance.now();
+         if(remaining>0)await delay(Math.ceil(remaining),undefined,{signal:live});
          raw=await measure(receiptMetric,'axRead',sample);
          if(seen.has(receiptSnapshot(raw)??''))return fail('assist_changed');
         }
         opening=undefined;
        }
-       if(allowPanel)panel??=await recipientPanelEvidence(ref,raw,name,panelText);
-       const site=panel??await recipientSearchEvidence(ref,raw,name,sidebarText);
+       if(allowPanel&&!sidebar)panel??=await recipientPanelEvidence(ref,raw,name,panelText);
+       const site=panel??sidebar??await recipientSearchEvidence(ref,raw,name,sidebarText);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
        seen.add(site.snapshot);
        if(dispatch){

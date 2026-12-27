@@ -394,6 +394,14 @@ do {
     }
     let valid = HostDisclosure.decode(payload())!
     precondition(valid.matches(row))
+    // A slow lookup or restarted inspection spends the original budget.
+    // The write scan cannot borrow that extra time or revive an expired guard.
+    let deadline = 0.175
+    for start in [0.0,0.035,0.130,0.175,0.190] {
+        precondition(HostDisclosure.Guard.scanDeadline(start:start,deadline:deadline,submit:false) == deadline)
+        let press = HostDisclosure.Guard.scanDeadline(start:start,deadline:deadline,submit:true)
+        precondition(press == (start < 0.060 ? start + 0.115 : deadline))
+    }
     // An incomplete, non-conflicting app record can be read again. A
     // replacement owner or document must not survive the second lookup.
     var partial = row

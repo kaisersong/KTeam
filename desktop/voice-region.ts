@@ -146,13 +146,20 @@ export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
  if(prior)seen.add(prior);
  const paired=prior&&prior!==before&&sameInversePaint(prior,action,before);
  let previous=paired?before:undefined,stable=paired?2:0;
- // Preserve the four original inter-read pauses even if a repaint
- // invalidates the pair at the post-plan read.
- for(let i=paired?1:0;i<5;i++){
-  if(i)await pause(60,undefined,{signal});
+ // Space the starts of independent samples. A complete read can
+ // already span several display frames. Allow one last check only
+ // when two samples agreed at the boundary, never on ongoing motion.
+ const deadline=performance.now()+2400;
+ let started=performance.now();
+ for(let i=paired?1:0;i<5||i===5&&stable===2;i++){
+  const wait=60-(performance.now()-started);
+  if(i&&wait>0)await pause(Math.ceil(wait),undefined,{signal});
   signal.throwIfAborted();
+  started=performance.now();
+  if(started>=deadline)throw Error('assist_changed');
   const current=await read();
   signal.throwIfAborted();
+  if(performance.now()>=deadline)throw Error('assist_changed');
   if(seen.has(current)||!sameBackgroundToolbar(before,action,current))throw Error('assist_changed');
   seen.add(current);
   stable=previous&&sameInversePaint(previous,action,current)?stable+1:1;

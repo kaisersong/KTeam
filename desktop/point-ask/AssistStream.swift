@@ -448,6 +448,13 @@ struct HostDisclosure:Decodable {
         let front:pid_t
         let input:[UInt32]
         let deadline:TimeInterval
+        // Cold read-only walks may use the remainder of the original
+        // guard, including a restart. A submission always walks afresh
+        // under the shorter scan limit and its own final input checks.
+        static func scanDeadline(start:TimeInterval,deadline:TimeInterval,submit:Bool) -> TimeInterval {
+            submit ? min(start + 0.115,deadline) : deadline
+        }
+
         private static func counters() -> [UInt32] {
             let events:[CGEventType] = [.keyDown,.keyUp,.flagsChanged,.scrollWheel,.mouseMoved,
                 .leftMouseDown,.leftMouseUp,.leftMouseDragged,.rightMouseDown,.rightMouseUp,.rightMouseDragged,
@@ -991,7 +998,7 @@ private struct PinnedButton {
         var preflight = false
         #if KTEAM_HOST_DISCLOSURE
         if case let .sidebar(_,gate,submit) = operation {
-            deadline = min(start + 0.115,gate.deadline)
+            deadline = HostDisclosure.Guard.scanDeadline(start:start,deadline:gate.deadline,submit:submit)
             preflight = !submit
         }
         #endif

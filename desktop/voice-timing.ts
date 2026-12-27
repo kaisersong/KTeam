@@ -132,6 +132,15 @@ export class VoiceTiming{
      if(dispatch!==undefined)values[event+'Ms']??=ms;
      break;
     case 'localReceipt':values.localReceiptMs??=ms;break;
+    // A declined eligibility probe precedes dispatch. Keep its cost out
+    // of both the driver acknowledgement and the effect interval.
+    case 'nativeProbe':case 'nativeDeclined':{
+     if(dispatch!==undefined||n.verified>=7)break;
+     const suffix=n.verified?String(n.verified+1):'';
+     if(event==='nativeProbe')values['nativeProbe'+suffix+'Ms']=ms;
+     else values['nativeDeclined'+suffix]=1;
+     break;
+    }
     case 'driverAck':case 'repaintWait':case 'axRead':case 'receiptCheck':case 'nativePinned':case 'nativeProven':case 'earlyReceipt':case 'nativeDispatch':{
      // These intervals may overlap. Keep the original keys for step one
      // and attribute subsequent probes only to their active dispatch.
