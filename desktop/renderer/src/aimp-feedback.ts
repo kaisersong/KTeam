@@ -6,6 +6,8 @@ export function canAutoReply(contact:NetworkContact,self:string,address:string){
  return contact.agents.includes(address)&&!!granted(true,self)&&!!granted(false,address);
 }
 
+export const ruleLabels={assistant:'小K',codex:'Codex',xiaok:'xiaok',webhook:'Webhook'};
+
 const autoLabels:Record<NonNullable<AimpLetter['autoStatus']>,string>={
  queued:'排队中',running:'正在处理',ready:'待交付',sent:'已回传',blocked:'已停止',failed:'处理失败',uncertain:'处理或交付结果待核对，请勿重复发送',
 };
@@ -59,7 +61,10 @@ const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待�
 export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt?:AimpLetter['status']){
  if(!letter.status){
   if(letter.act==='deliver')return '已收到对方交付';
-  if(letter.act==='propose'&&letter.autoStatus)return '小K · '+autoLabels[letter.autoStatus];
+  if(letter.act==='propose'&&letter.autoStatus){
+   const target=letter.autoTarget&&letter.autoTarget!=='assistant'?' → '+ruleLabels[letter.autoTarget]:'';
+   return '小K'+target+' · '+autoLabels[letter.autoStatus];
+  }
   if(letter.act==='propose'||letter.act==='request')return '外部来信 · 本机未执行';
   return '外部来信';
  }
