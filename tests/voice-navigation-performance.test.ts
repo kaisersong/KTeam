@@ -242,3 +242,108 @@ test('已接收首帧的导航用原生版本探测静止画面，采样不延�
   }finally{computer.close();}
  }
 });
+
+test('刷新没有稳定版本时保留本段原图，合并静音预查并在规划前重新核对',async t=>{
+ let now=100;
+ t.mock.method(performance,'now',()=>now);
+ for(const mode of ['current','expired','changed','denied','cancel','newClip']){
+  const frames:Buffer[]=[],checks:string[]=[];
+  let release!:()=>void;
+  const computer=new VoiceComputer({
+   controlList:picker,setVideoSink(){},
+   async observe(){
+    const index=frames.length,png=Buffer.from(String(index));
+    frames.push(png);
+    if(index===2)await new Promise<void>(resume=>{release=resume;});
+    return {app:'应用',native:true,revision:index===2?undefined:String(index),capturedAt:now,
+     frame:{png,width:32,height:16},surface:view([button],png)};
+   },
+   async checkControl(_id,_signal,revision){
+    checks.push(revision!);
+    if(mode==='denied')throw Error('assist_permission');
+    return mode!=='changed'||checks.length>1;
+   },
+   async perform(){assert.fail('不允许派发');},close(){}
+  });
+  try{
+   await computer.preview();
+   computer.setVideoSink(()=>{});
+   computer.prefetch(undefined,false,true);await tick();
+   now+=250;
+   computer.prefetch(undefined,false,true);
+   computer.prepareTurn(()=>true);
+   computer.prepareTurn(()=>true);
+   if(mode==='cancel')computer.interrupt();
+   if(mode==='newClip')computer.setVideoSink(()=>{});
+   release();await tick();
+   assert.ok(frames[2]!.every(v=>!v));
+   if(mode==='cancel'||mode==='newClip'){
+    assert.deepEqual(checks,[]);
+    continue;
+   }
+   assert.deepEqual(checks,['1']);
+   if(mode==='expired')now+=1100;
+   computer.setVideoSink();
+   const operation=computer.run({...input,localNavigation:false,async request(payload){
+    assert.equal(Buffer.from(String(payload.png),'base64').toString(),mode==='current'?'1':'3');
+    return {action:'answer',text:'已查看'};
+   }});
+   if(mode==='denied')await assert.rejects(operation,/assist_permission/);
+   else await operation;
+   assert.deepEqual(checks,mode==='denied'?['1']:['1',mode==='changed'?'3':'1']);
+   assert.ok(frames.every(png=>png.every(v=>v===0)));
+  }finally{computer.close();}
+ }
+});
+
+test('长停顿期间只增加一次同段版本检查，过期、接管、换段和权限错误不得复用或重试',async t=>{
+ let now=100;
+ t.mock.method(performance,'now',()=>now);
+ t.mock.timers.enable({apis:['setTimeout']});
+ for(const mode of ['stable','changed','cancel','newClip','inactive','denied']){
+  const frames:Buffer[]=[],checks:string[]=[];
+  let active=true;
+  const computer=new VoiceComputer({
+   controlList:picker,setVideoSink(){},
+   async observe(){
+    const index=frames.length,png=Buffer.from(String(index));
+    frames.push(png);
+    return {app:'应用',native:true,revision:String(index),capturedAt:now,
+     frame:{png,width:32,height:16},surface:view([button],png)};
+   },
+   async checkControl(_id,_signal,revision){
+    checks.push(revision!);
+    if(mode==='denied'&&checks.length===2)throw Error('assist_permission');
+    return mode!=='changed'||checks.length!==2;
+   },
+   async perform(){assert.fail('只允许检查');},close(){}
+  });
+  try{
+   await computer.preview();
+   computer.setVideoSink(()=>{});
+   computer.prefetch(undefined,false,true);await tick();
+   computer.prepareTurn(()=>active);await tick();
+   if(mode==='newClip')computer.setVideoSink(()=>{});
+   if(mode==='cancel')computer.interrupt();
+   if(mode==='inactive')active=false;
+   now+=420;t.mock.timers.tick(420);await tick();
+   if(['newClip','cancel','inactive'].includes(mode)){
+    assert.deepEqual(checks,['1']);assert.equal(frames.length,2);
+    continue;
+   }
+   assert.deepEqual(checks,['1','1']);
+   assert.equal(frames.length,mode==='changed'?3:2);
+   now+=500;t.mock.timers.tick(500);await tick();
+   assert.equal(checks.length,2);
+   computer.setVideoSink();
+   const operation=computer.run({...input,localNavigation:false,async request(payload){
+    assert.equal(Buffer.from(String(payload.png),'base64').toString(),mode==='changed'?'2':'1');
+    return {action:'answer',text:'已查看'};
+   }});
+   if(mode==='denied')await assert.rejects(operation,/assist_permission/);
+   else await operation;
+   assert.deepEqual(checks,mode==='denied'?['1','1']:['1','1',mode==='changed'?'2':'1']);
+   assert.ok(frames.every(png=>png.every(v=>v===0)));
+  }finally{computer.close();}
+ }
+});

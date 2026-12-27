@@ -31,7 +31,7 @@ type Capture=Pick<ReturnType<typeof createAssistCapture>,'controlList'|'observe'
 type Observation=Awaited<ReturnType<Capture['observe']>>;
 type Selection={windowId:string;windowKey?:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
 type Warm={selected:Selection;reading:boolean;capturedAt?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
- video?:symbol;queued?:symbol;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
+ video?:symbol;queued?:symbol;afterRefresh?:()=>void;recheck?:NodeJS.Timeout;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
 export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
 type Turn={generation:number;held?:Promise<void>;controller:AbortController;progress:Progress;decide?:(allow:boolean)=>void};
@@ -54,6 +54,7 @@ type Input={
  guard:()=>void;revalidate:()=>Promise<void>;
  request:(value:Record<string,unknown>,signalLocal?:(finalAction:boolean,visual?:boolean)=>void,claimImage?:(focus?:VoiceFocus)=>Promise<string>)=>Promise<unknown>;
 };
+const quietRefreshMs=420;
 const failure=(code:string)=>new KTeamError(code,409);
 // IDs and image bytes change as the UI redraws. A spoken turn may act on a
 // verified semantic target only once, even after navigation renumbers it.
@@ -91,6 +92,7 @@ export class VoiceComputer{
  private refresh?:Warm;
  private videoSink?:VideoSink;
  private videoClip?:symbol;
+ private checkedPause?:symbol;
  private lastWarm=-Infinity;
  // A pause can overlap recognition with a local read. It never authorizes a
  // plan. Use a single slot, no history, and discard on cancellation or expiry.
@@ -123,7 +125,7 @@ export class VoiceComputer{
   // The onset read of a short utterance can be stale by the time the
   // final transcript arrives. Refresh during the first pause, keeping
   // the same age and window-revision checks when a frame is claimed.
-  if(performance.now()-this.lastWarm<(videoSample?150:quiet?420:950))return;
+  if(performance.now()-this.lastWarm<(videoSample?150:quiet?quietRefreshMs:950))return;
   this.lastWarm=performance.now();
   // On a short phrase an already checked, native sample can still have
   // enough lifetime for the entire navigation pause. Verify its revision
@@ -138,7 +140,7 @@ export class VoiceComputer{
   if((quiet&&!videoSample||sameClip)&&!stage&&previous?.capturedAt!==undefined&&!previous.probe){
    const age=this.lastWarm-previous.capturedAt;
    if(age>=0&&age<800){
-    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video));
+    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video),false,sameClip?'sample':'quiet');
     return;
    }
   }
@@ -161,8 +163,17 @@ export class VoiceComputer{
      this.releaseWarm(warm);
      return;
     }
+    // A moving video frame may be suitable for read-only observation but
+    // lack a stable native revision. It cannot supersede a bound frame of
+    // this clip. The original timestamp and mandatory claim check remain.
+    if(video&&prior.video===video&&prior.capturedAt!==undefined&&!prior.invalid&&warm.capturedAt===undefined){
+     this.releaseWarm(warm);
+     warm.afterRefresh?.();
+     return;
+    }
     this.releaseWarm(prior);
     this.warm=warm;
+    warm.afterRefresh?.();
    }
    if(observation&&this.warm===warm&&this.selected===selected&&selected.identity===observation.surface.identity)stage?.(observation.frame.png);
   }).catch(()=>{});
@@ -172,19 +183,41 @@ export class VoiceComputer{
  // The full tree may have taken longer than a redraw. Check for a
  // superseded screenshot while final speech recognition is still running.
  // Nothing here can authorize a plan or deliver a frame to a model.
- prepareTurn(active:()=>boolean,final=false){
-  const {warm,selected}=this;
-  if(!selected||this.refresh||!this.capture.checkControl||!active())return;
+ prepareTurn(active:()=>boolean,final=false,phase:'quiet'|'sample'|'recheck'='quiet'){
+  const {warm,selected,refresh,videoClip}=this;
+  if(!selected||!this.capture.checkControl||!active())return;
+  if(refresh){
+   // Coalesce a quiet hint behind an already queued video read. A later
+   // clip, planning claim or failed read must never inherit this callback.
+   if(phase==='quiet'&&refresh.video&&refresh.video===videoClip&&(final||!refresh.afterRefresh)){
+    refresh.afterRefresh=()=>{
+     if(!this.turn&&this.selected===selected&&this.videoClip===videoClip&&this.ready)
+      this.prepareTurn(active,final);
+    };
+   }
+   return;
+  }
   if(!warm){this.prefetch();return;}
+  // A long pause can outlast a checked revision before ASR finishes.
+  // Probe once at the next quiet sampling interval, only for the same
+  // live clip. A new frame is requested only on a confirmed miss.
+  if(!final&&phase==='quiet'&&videoClip&&warm.video===videoClip&&warm.capturedAt!==undefined&&
+     !warm.probeFailed&&this.checkedPause!==videoClip){
+   this.checkedPause=videoClip;
+   warm.recheck=setTimeout(()=>{
+    if(this.warm===warm&&this.videoClip===videoClip&&this.selected===selected&&!this.turn&&
+       !warm.controller.signal.aborted&&this.quietChecks.has(warm))
+     this.prepareTurn(()=>this.videoClip===videoClip&&active(),false,'recheck');
+   },quietRefreshMs).unref();
+  }
   if(warm.probe){
-   // A quiet hint can precede the final boundary by several redraws.
-   // Recheck at most once after a successful hint. Never displace a
-   // pending probe or mask its failure. A recent result needs no repeat.
+   // Never displace a pending probe or mask its failure. The final
+   // boundary still rechecks the result independently of planning.
    const checked=this.quietChecks.get(warm);
-   if(!final||checked===undefined)return;
-   this.quietChecks.delete(warm);
+   if(!final&&phase!=='recheck'||checked===undefined)return;
    const now=performance.now();
    if(now-checked<150&&now-(warm.capturedAt??-Infinity)<1350)return;
+   this.quietChecks.delete(warm);
   }
   const live=()=>this.ready&&!this.turn&&!this.refresh&&this.selected===selected&&
    this.warm===warm&&!warm.controller.signal.aborted&&active();
@@ -227,6 +260,7 @@ export class VoiceComputer{
   },2400).unref();
  }
  private releaseWarm(warm:Warm){
+  clearTimeout(warm.recheck);
   clearTimeout(warm.expires);
   if(warm.reading||warm.probing)warm.controller.abort();
   void warm.read.then(result=>result?.frame.png.fill(0));
@@ -269,7 +303,7 @@ export class VoiceComputer{
  private async firstObservation(windowId:string,signal:AbortSignal,metric:Input['metric']){
   const {warm,refresh}=this;
   if(warm){
-   this.warm=undefined;clearTimeout(warm.expires);
+   this.warm=undefined;clearTimeout(warm.expires);clearTimeout(warm.recheck);
    // A revision probe queues behind an in-flight video sample. A miss
    // can use that completed sample instead of starting a third AX walk.
    // Never wait for video or accept a stale, unbound or unchecked result.

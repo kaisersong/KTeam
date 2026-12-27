@@ -1,4 +1,6 @@
 import {pinyin} from 'pinyin-pro';
+import {clean,end,keep,leaveUnchanged,question,stop} from '../protocol/voice-navigation-stop.js';
+export {pureNavigationStop} from '../protocol/voice-navigation-stop.js';
 import {controlStepLimit,dangerousVoiceControl,type VoiceControl,type ControlPlan} from '../protocol/voice-control.js';
 
 type Target={label:string;role:string;panelLauncher?:true;spelled?:true;checkbox?:string};
@@ -9,25 +11,7 @@ const direction=/^(?:左|右|上|下)(?:侧|边|方)(?:上方|下方)?(?:的)?/u
 const change=/^(?:点击|点按|单击|点一下|点|切换至|切换到|切换回|切回到|切到|切回|换到|换回|回到|恢复到|恢复|选中|选择)/u;
 const expand=/^(展开|收起|折叠|显示|隐藏|打开)(.+)$/u;
 const inverse:Record<string,string>={收起:'展开',展开:'收起',显示:'隐藏',隐藏:'显示'};
-const question=/[?？]|吗|什么|怎么|呢|如何|是否|如果|假如|能否|可否|哪个|哪些|哪里|在哪|怎样|能不能|可不可以|会不会|请问|教我|解释|告诉我|举例|复述|引用|这句话|的意思/u;
 const negative=/不要|不用|不必|不准|不能|不得|不许|不需要|不对|禁止|停止|暂停|保持(?:原样|不动|现状|现在这样)|先停|算了|(?:^|[,。!;])(?:请)?(?:先)?(?:勿|别|取消|等一下|等等|停|不是|说错|改口|不$)/u;
-const stop=/^(?:[嗯唔啊呃额哦噢]{1,4}[,。!]?)?(?:请)?(?:先)?(?:停下来|停下|停住|暂停|停止|停|取消|等一下|等等|等会儿?|别动|别操作|别再操作|算了|不用了|不对)(?:一下|操作|执行|吧)?(?=$|[,。!]|不要|别)/u;
-const end=/[。.!！]+$/u;
-const keep=/^(?:(?:改一下|改口|不对)[,。!])?(?:请)?(?:先)?保持(?:原样|不动|现状|(?:现在|目前)?这样)(?=$|[,。!])/u;
-// A prohibition alone may introduce a correction or a question. Require a
-// second, complete instruction to leave the current view unchanged. Neither
-// a named control nor a fragment of a longer utterance is evidence of a stop.
-function leaveUnchanged(text:string){
- const parts=text.split(/[,。!;]/u);
- if(parts.length!==2||/然后|接着|同时|改为|而是|帮我|告诉|读取|说明|解释|转述|引用|请问|再去|但是|并且|的话/u.test(text))return false;
- const [first,second]=parts;
- return /^(?:请)?(?:先)?(?:不要|不用|不必|不许|勿|别|禁止)(?:再|继续)?(?:点击|点按|单击|选择|切换|按下|操作|执行|打开|关闭|输入|填写|滚动|移动)[\p{L}\p{N}]{0,30}$/u.test(first!)&&
-  /^(?:请)?(?:继续)?保持(?:原样|现状|不动|(?:现在|目前)这样|(?:当前|现在|原来)的?(?:状态|页面|界面|窗口|视图)(?:不变)?)$/u.test(second!);
-}
-const noFurtherAction=/^(?:请)?(?:不要|不用|不必|勿|别)(?:再|继续|再继续)?(?:操作|执行)(?:了)?$/u;
-// Fold only ASCII case for matching. Receipts and refreshed controls still
-// have to carry the exact label originally observed in the window.
-const clean=(s:string)=>s.normalize('NFKC').replace(/\s+/gu,'').replace(/[A-Z]/gu,c=>c.toLowerCase());
 export function narrationOnly(speech:string){
  const text=clean(speech);
  return question.test(text)||stop.test(text)||negative.test(text)||
@@ -55,18 +39,6 @@ export function spokenButtonName(speech:string){
  const name=/^(.+?)(?:按钮|按键)$/u.exec(phrase.target)?.[1];
  if(!name||/^(?:这个|那个|哪个|任意|随便|一个|一下|一按|下|了|过)$|按钮|按键/u.test(name))return;
  return name;
-}
-
-// A prefix is sufficient to block an operation, but never sufficient to
-// skip observing a correction, an explanation or a second instruction.
-export function pureNavigationStop(speech:string){
- const text=clean(speech).replace(end,'');
- if(!text||text.length>320||question.test(text))return false;
- if(leaveUnchanged(text))return true;
- const prefix=keep.exec(text)?.[0]??stop.exec(text)?.[0];
- if(!prefix)return false;
- const rest=text.slice(prefix.length).replace(/^[,。!]/u,'');
- return !rest||keep.exec(rest)?.[0]===rest||noFurtherAction.test(rest);
 }
 
 // A visual planner may answer any question, but a missing question mark is

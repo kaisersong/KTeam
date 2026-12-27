@@ -1,6 +1,7 @@
 import type {VoicePacket} from '../../../src/protocol/assist-voice.js';
 import {controlStepLimit,dangerousVoiceControl,type PartialControlResult} from '../../../src/protocol/voice-control.js';
 import type {AssistText} from '../../../src/protocol/screen-assist.js';
+import {pureNavigationStop} from '../../../src/protocol/voice-navigation-stop.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,stripLeadingFillers,voiceStitchGapMs} from '../../../src/protocol/voice-utterance.js';
 import {encodeMonoWav,PauseDetector,PlaybackMeter,PlaybackSpeechFilter,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
 
@@ -24,13 +25,18 @@ type Turn={
  filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
- text:string;continuing?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
+ text:string;continuing?:boolean;haltRevised?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
 };
 
 // ASR commonly adds a sentence stop in its final packet. Question marks,
 // negations, numeric punctuation and other edits must invalidate a preview.
 function comparable(text:string){
  return text.replace(/(\p{L})[。.]$/u,'$1');
+}
+// A bare correction or an open clause can stop work but is not a complete
+// replacement utterance. Only the final recognition may retire the hold.
+function closedStop(text:string){
+ return !/(?:不对(?:一下|操作|执行|吧)?|[，,])(?:[。.!！]+)?$/u.test(text)&&pureNavigationStop(text);
 }
 // Endpoints affect only the wait for silence. No label or action inferred
 // here is used to plan or authorize a step.
@@ -292,6 +298,8 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    // neither a word nor a correction. Keep the exact text for the host.
    const spoken=(s:string)=>s.replace(/(\p{L})[。.!！]$/u,'$1');
    const changed=spoken(text)!==spoken(turn.text);
+   if(held&&changed&&turn.text&&(!spoken(text).startsWith(spoken(turn.text))||
+      sentThrough>lastVoice&&closedStop(turn.text)))turn.haltRevised=true;
    if(!recent){
     if(sentThrough>lastVoice&&turn.text)turn.tailRevised=true;
     turn.grewAt=undefined;
@@ -318,9 +326,9 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    const freshWord=grew&&!turn.tailRevised&&turn.grewAt!==undefined&&
     (turn.grewAt<=lastVoice?unchanged>=4:turn.grewAt===turn.quietStableFrom&&unchanged>=2);
    const hint=boundary(text,stable||freshWord,grew,turn.resumedAt!==undefined);
-   // A one-word stop may never produce an incremental transcript. It can
-   // shorten only a held turn, where dispatch is already suspended.
-   turn.boundary=held&&stable&&!turn.resumedAt&&isVoiceStop(text)?
+   // A complete standalone or compound stop may shorten only a held turn,
+   // after unchanged snapshots in the same stretch of actual silence.
+   turn.boundary=held&&stable&&!turn.resumedAt&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    turn.boundaryFrame=sentThrough;
   }
@@ -454,7 +462,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
   // A delayed partial may describe an earlier clause. Keep listening
   // when acknowledgements stop or the unsent queue covers a full packet.
   let hint=current?.ended?undefined:current?.boundary;
-  if(navigationHint(hint)&&current?.sending)hint=undefined;
+  if((navigationHint(hint)||hint==='halt')&&current?.sending)hint=undefined;
   if(hint&&hint!=='open'&&current&&(current.frames.length>=5||
      current.count-(current.boundaryFrame??0)>=(hint==='sentence'?15:8)))hint=undefined;
   // Keep a breath after a trailing connector in the same recording. Do
