@@ -727,6 +727,11 @@ if #available(macOS 14.2,*) {
     precondition(HeadingRead.node([kAXGroupRole,"",absentAttribute(.cannotComplete)]) == nil)
     precondition(HeadingRead.node([kAXGroupRole,""]) == nil)
     precondition(HeadingRead.node([NSNull(),"",noNodes]) == nil)
+    precondition(HeadingRead.fits(64,queued:511,remaining:1000))
+    precondition(HeadingRead.fits(1,queued:999,remaining:1000))
+    precondition(!HeadingRead.fits(2,queued:999,remaining:1000))
+    precondition(!HeadingRead.fits(1,queued:Int.max,remaining:1))
+    precondition(!HeadingRead.fits(0,queued:0,remaining:2001))
     var walk = HeadingRead()
     precondition(!walk.retry(.invalidUIElement,remaining:sectionBudget))
     precondition(!walk.retry(.apiDisabled,remaining:sectionBudget))
@@ -841,6 +846,8 @@ if #available(macOS 14.2,*) {
         precondition(local.sectionWake(heading.offsetBy(dx:-30,dy:0),window:window) == nil)
         precondition(local.sectionWake(heading.offsetBy(dx:0,dy:90),window:window) == nil)
         let hint = local.sectionWake(heading,window:window)!
+        let collapse = local.sectionWake(heading,window:window,collapsing:true)!
+        precondition(collapse.changed(first) == false && collapse.changed(nil) == nil)
         precondition(hint.changed(first) == false)
         precondition(hint.changed(nil) == nil && hint.changed(first,now:.infinity) == nil)
         let baseline = local.revision
@@ -865,6 +872,8 @@ if #available(macOS 14.2,*) {
         precondition(panel.filter { $0.changed(next) == true }.count == 1)
         precondition(hint.changed(next) == true)
         local.offer(.complete,at:2,image:next)
+        precondition(collapse.changed(next) == true)
+        try local.waitForChange(since:baseline,section:collapse)
         try local.waitForChange(since:baseline,section:hint)
         flip(0)
         flip(nextStride+4)

@@ -192,7 +192,7 @@ enum AssistStream {
                         if target.launcher == true {
                             panelWake = feed.frames.panelWake(target.frame,window:window)
                         } else {
-                            sectionWake = feed.frames.sectionWake(target.frame,window:window)
+                            sectionWake = feed.frames.sectionWake(target.frame,window:window,collapsing:target.expanded == true)
                         }
                     }
                     pinned = PinnedButton.match(target,pid:pid,row:row)
@@ -570,6 +570,23 @@ struct HeadingRead {
     // per-node Swift key array and dictionary on long documents.
     static let structure = [kAXRoleAttribute,kAXSubroleAttribute,kAXChildrenAttribute] as CFArray
     typealias Node = (role:String,children:[AXUIElement])
+    // Keep native disclosure walks within the full accessibility snapshot
+    // limit. A partial traversal cannot establish a unique control.
+    static let maxNodes = 2000
+    static func fits(_ children:Int,queued:Int,remaining:Int) -> Bool {
+        remaining <= maxNodes && queued >= 0 && queued <= remaining &&
+            children >= 0 && children <= remaining - queued
+    }
+
+    static func layout(_ element:AXUIElement,until deadline:TimeInterval,
+                       failed:(AXError) -> Void) -> Node? {
+        let time = deadline - ProcessInfo.processInfo.systemUptime
+        guard time > 0, AXUIElementSetMessagingTimeout(element,Float(min(0.015,time))) == .success else { return nil }
+        var batch:CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(element,structure,[],&batch)
+        guard status == .success, let batch else { failed(status); return nil }
+        return node(batch as NSArray)
+    }
 
     static func node(_ values:NSArray) -> Node? {
         func absent(_ value:Any) -> Bool {
@@ -841,7 +858,7 @@ private struct PinnedButton {
         // Match the full-tree control budget for a document heading. No
         // partial scan can prove uniqueness, even when the hit was first.
         let heading = target.expanded != nil && target.launcher != true || target.choice != nil
-        var todo = [(window,false)], left = heading ? 2000 : 512, matched = false, pages = 0
+        var todo = [(window,false)], left = heading ? HeadingRead.maxNodes : 512, matched = false, pages = 0
         var document:Page?
         let names = [kAXTitleAttribute,"AXLabel",kAXDescriptionAttribute]
         // Most nodes on a long page are text. Read names only on buttons
@@ -849,14 +866,10 @@ private struct PinnedButton {
         let split = target.expanded == nil || heading
         let keys = [kAXRoleAttribute,kAXSubroleAttribute,kAXChildrenAttribute] + (split ? [] : names)
         func headingNode(_ element:AXUIElement) -> HeadingRead.Node? {
-            let time = deadline - ProcessInfo.processInfo.systemUptime
-            guard time > 0 else { return nil }
-            guard AXUIElementSetMessagingTimeout(element,Float(min(0.015,time))) == .success else { return nil }
-            var batch:CFArray?
-            let status = AXUIElementCopyMultipleAttributeValues(element,HeadingRead.structure,[],&batch)
-            if status != .success, retry(status) { return headingNode(element) }
-            guard status == .success, let batch else { return nil }
-            return HeadingRead.node(batch as NSArray)
+            var error:AXError?
+            let layout = HeadingRead.layout(element,until:deadline) { error = $0 }
+            if let error, retry(error) { return headingNode(element) }
+            return layout
         }
         func key(_ name:String) -> String {
             heading ? AssistStream.headingKey(name) : name.filter { !$0.isWhitespace }
@@ -1007,7 +1020,6 @@ private struct PinnedButton {
         }
         #endif
         let old = target.label.filter { !$0.isWhitespace }, new = target.inverse.filter { !$0.isWhitespace }
-        let structure = [kAXRoleAttribute,kAXSubroleAttribute,kAXChildrenAttribute]
         let names = [kAXTitleAttribute,"AXLabel",kAXDescriptionAttribute]
         let site = position + [kAXWindowAttribute,kAXIdentifierAttribute,kAXSubroleAttribute,"AXHidden","AXVisible"]
         func visible(_ attrs:[String:Any],container:Bool = false) -> Bool {
@@ -1044,7 +1056,7 @@ private struct PinnedButton {
             return true
         }
         var previous:AXUIElement?
-        var left = 512
+        var left = HeadingRead.maxNodes
         // Only a complete walk with the original, unchanged control may
         // request one further read. A failed or ambiguous walk returns nil.
         func scan() -> Bool? {
@@ -1055,10 +1067,8 @@ private struct PinnedButton {
             while let (node,ancestors) = todo.popLast() {
                 left -= 1
                 guard left >= 0, AXUIElementGetPid(node,&owner) == .success, owner == pid,
-                      let state = fields(node,structure,deadline), let role = state[kAXRoleAttribute] as? String,
-                      !["AXSheet","AXDialog","AXPopover","AXDrawer","AXSystemDialog","AXMenu"].contains(role),
-                      !["AXSecureTextField","AXDialog","AXSystemDialog"].contains(state[kAXSubroleAttribute] as? String ?? "")
-                else { return nil }
+                      let layout = HeadingRead.layout(node,until:deadline,failed:failed) else { return nil }
+                let (role,children) = layout
                 if role == "AXWebArea" {
                     guard page == nil, let ancestors, ancestors.count <= maxHostDepth else { return nil }
                     page = node
@@ -1086,8 +1096,8 @@ private struct PinnedButton {
                         }
                     }
                 }
-                if let raw = state[kAXChildrenAttribute] {
-                    guard let children = raw as? [AXUIElement], children.count + todo.count <= left else { return nil }
+                if !children.isEmpty {
+                    guard HeadingRead.fits(children.count,queued:todo.count,remaining:left) else { return nil }
                     // Stop retaining deep or non-layout paths, but still
                     // inspect every descendant for duplicates and dialogs.
                     var chain:[AXUIElement]?
@@ -1582,16 +1592,19 @@ final class WindowFrames:NSObject,SCStreamOutput,SCStreamDelegate,@unchecked Sen
         fileprivate let size:CGSize
         fileprivate let digest:SHA256.Digest
         fileprivate let expires:TimeInterval
+        fileprivate var collapsing = false
 
-        func changed(_ image:CVPixelBuffer?,now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool? {
+        fileprivate func sample(_ image:CVPixelBuffer?,now:TimeInterval) -> SHA256.Digest? {
             guard now < expires, let image,
-                  CVPixelBufferGetWidth(image) == Int(size.width), CVPixelBufferGetHeight(image) == Int(size.height),
-                  let current = WindowPixels.digest(image,in:rect) else { return nil }
-            return current != digest
+                  CVPixelBufferGetWidth(image) == Int(size.width), CVPixelBufferGetHeight(image) == Int(size.height) else { return nil }
+            return WindowPixels.digest(image,in:rect)
+        }
+        func changed(_ image:CVPixelBuffer?,now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool? {
+            sample(image,now:now).map { $0 != digest }
         }
     }
 
-    func sectionWake(_ heading:CGRect,window:CGRect) -> SectionWake? {
+    func sectionWake(_ heading:CGRect,window:CGRect,collapsing:Bool = false) -> SectionWake? {
         lock.lock()
         defer { lock.unlock() }
         guard !closed, let image, !heading.isEmpty, !window.isEmpty, window.contains(heading) else { return nil }
@@ -1604,7 +1617,7 @@ final class WindowFrames:NSObject,SCStreamOutput,SCStreamDelegate,@unchecked Sen
                           width:band.width*sx,height:band.height*sy).integral
         guard rect.minY >= (heading.maxY-window.minY)*sy,
               let digest = WindowPixels.digest(image,in:rect) else { return nil }
-        return SectionWake(rect:rect,size:size,digest:digest,expires:ProcessInfo.processInfo.systemUptime+1.35)
+        return SectionWake(rect:rect,size:size,digest:digest,expires:ProcessInfo.processInfo.systemUptime+1.35,collapsing:collapsing)
     }
 
     // An implicit launcher can open in any direction. Sample outside its
@@ -1632,9 +1645,23 @@ final class WindowFrames:NSObject,SCStreamOutput,SCStreamDelegate,@unchecked Sen
         let deadline = Date(timeIntervalSinceNow:section == nil ? 0.060 : 0.090)
         lock.lock()
         defer { lock.unlock() }
-        while !closed {
-            if let changed = section?.changed(image) {
-                if changed { break }
+        var settled:SHA256.Digest?
+        var checkAt = deadline
+        while !closed && Date() < deadline {
+            if let section, let sample = section.sample(image,now:ProcessInfo.processInfo.systemUptime) {
+                // A collapsing section moves the next heading into this
+                // strip. Let a transient paint settle within the same
+                // deadline, then require the usual independent AX proof.
+                if sample == section.digest { settled = nil }
+                else if !section.collapsing { break }
+                else if sample != settled {
+                    settled = sample
+                    checkAt = min(deadline,Date(timeIntervalSinceNow:0.016))
+                } else if Date() >= checkAt { break }
+                if settled != nil {
+                    if !lock.wait(until:checkAt) { break }
+                    continue
+                }
             } else if panel.isEmpty || panel.contains(where:{ $0.changed(image) != false }) {
                 if dirty { compare(image) }
                 if generation != revision { break }
