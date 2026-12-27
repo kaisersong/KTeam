@@ -1,3 +1,4 @@
+import type {AimpCollaboration} from './aimp-collaboration.js';
 import {normalizeAimpMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
 import type {AimpNetwork} from './aimp-network.js';
 import type {AimpAutoReply} from './aimp-auto-reply.js';
@@ -9,7 +10,7 @@ export class AimpNotices{
  private running?:Promise<void>;
  private checking?:Promise<void>;
  private closed=false;
- constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply){}
+ constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
@@ -34,6 +35,7 @@ export class AimpNotices{
   if(this.closed)return Promise.resolve();
   return this.running??=this.collect().finally(()=>{
    this.running=undefined;
+   if(!this.closed)void this.collaboration?.drain().catch(()=>{});
    if(!this.closed)void this.replies?.drain().catch(()=>{/* Retry preflight on the next scan. */});
   });
  }
@@ -57,6 +59,10 @@ export class AimpNotices{
    if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from){
     // Persist before ACK so loss of network or process does not lose the proposal.
     if(mail.automatic&&row.act==='propose'&&row.threadId===mail.thread)this.replies?.enqueue(row.id,mail.automatic);
+    if(mail.collaboration&&mail.thread&&row.act==='deliver'&&row.threadId===mail.thread){
+     try{await this.collaboration?.receive(batch.scope,mail.from,mail.thread,mail.collaboration);}
+     catch{continue;} // Re-read on the next scan; leave this envelope unacknowledged.
+    }
     ids.push(mail.id);
    }
   }
@@ -72,6 +78,6 @@ export class AimpNotices{
   this.closed=true;
   clearInterval(this.timer);
   await this.running?.catch(()=>{});
-  await Promise.all([this.checking,this.replies?.close()]);
+  await Promise.all([this.checking,this.replies?.close(),this.collaboration?.close()]);
  }
 }

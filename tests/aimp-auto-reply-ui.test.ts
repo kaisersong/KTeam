@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -26,7 +26,7 @@ test('auto reply requires grants for this pair of addresses in both directions',
  assert.ok(!canAutoReply({...contact,handle:'other'},self,first));
 });
 
-test('settings require confirmation per address and preserve the ability to turn off an unavailable agent',async t=>{
+async function settings(t:TestContext){
  const output=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
    "export {AimpNetworkSettings} from './aimp-network';export {api} from './api';"},
@@ -38,7 +38,11 @@ test('settings require confirmation per address and preserve the ability to turn
  t.after(()=>rmSync(directory,{recursive:true,force:true}));
  const file=join(directory,'settings.mjs');
  writeFileSync(file,output.outputFiles[0]!.text);
- const {api,AimpNetworkSettings}=await import(pathToFileURL(file).href);
+ return import(pathToFileURL(file).href);
+}
+
+test('settings require confirmation per address and preserve the ability to turn off an unavailable agent',async t=>{
+ const {api,AimpNetworkSettings}=await settings(t);
  let view:Extract<NetworkView,{status:'connected'}>={status:'connected',address:self,handle:'me',revision:'r1',directory:{contacts:[contact],pending:[]}};
  const writes:NetworkAction[]=[];
  api.aimpNetwork=async()=>view;
@@ -93,4 +97,48 @@ test('unattended statuses update the incoming proposal only and never claim succ
   assert.match(aimpMailLabel({...proposal,act:'request'},false),/本机未执行/);
   assert.equal(aimpMailLabel({...proposal,status:'waiting'},false),'等待投递');
  }
+});
+
+test('pairing requires confirmation and does not switch routing until a separate rule is saved',async t=>{
+ const {api,AimpNetworkSettings}=await settings(t);
+ const writes:NetworkAction[]=[];
+ const id='e'.repeat(32),code='abcdef001234',expires=Date.now()+600000;
+ const initial={...contact,agents:[first],grants:contact.grants!.slice(0,2)};
+ let view:Extract<NetworkView,{status:'connected'}>={status:'connected',address:self,handle:'me',revision:'r1',directory:{contacts:[initial],pending:[]}};
+ api.aimpNetwork=async()=>view;
+ api.changeAimpNetwork=async(action:NetworkAction)=>{
+  writes.push(action);
+  if(action.action==='ownerLink'&&action.change.action==='request'){
+   view={...view,revision:'r2',directory:{contacts:[{...initial,ownerLink:{id,status:'pending',requester:'me',expires}}],pending:[]}};
+   return {...view,pairCode:{id,peer:'peer',code,expires}};
+  }
+  if(action.action==='rule'){
+   view={...view,revision:'r3',autoReply:[first],rules:[{address:first,target:action.config.target}]};
+   return view;
+  }
+  throw Error('unexpected action');
+ };
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpNetworkSettings));
+  await dom.click('关联本人账号 · @peer');
+  assert.match(dom.markup(),/仅限本人控制/);assert.equal(writes.length,0);
+  await dom.click('确认生成配对码');
+  assert.deepEqual(writes[0],{action:'ownerLink',change:{action:'request',peer:'peer'},revision:'r1'});
+  assert.match(dom.markup(),new RegExp(code));
+  await dom.click('刷新');assert.match(dom.markup(),new RegExp(code));
+  view={...view,directory:{contacts:[{...initial,grants:initial.grants.map(g=>({...g,tier:'L3'})),ownerLink:{id,requester:'me',status:'active'}}],pending:[]}};
+  await dom.click('刷新');assert.doesNotMatch(dom.markup(),new RegExp(code));
+  assert.match(dom.markup(),/已关联本人账号/);assert.doesNotMatch(dom.markup(),/降为 L1/);
+  await dom.click('自动处理规则 · '+first);
+  await dom.click('Webhook');
+  assert.match(dom.markup(),/签名密钥/);
+  await dom.click('Codex');
+  assert.doesNotMatch(dom.markup(),/签名密钥/);
+  assert.equal(writes.length,1);
+  await dom.click('确认保存并开启');
+  assert.deepEqual(writes[1],{action:'rule',address:first,revision:'r2',expectedOwnerId:id,config:{target:'codex'}});
+  assert.match(dom.markup(),/处理方 · Codex/);assert.match(dom.markup(),/已开启/);
+ });
+ const label=aimpMailLabel({id:'x',at:'',address:first,act:'propose',body:'proposal',autoStatus:'sent',autoTarget:'codex'},false);
+ assert.equal(label,'小K → Codex · 已回传');
 });

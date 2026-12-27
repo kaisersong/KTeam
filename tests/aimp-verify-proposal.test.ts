@@ -77,3 +77,24 @@ test('proposal timestamps must be valid, current and bounded even when signed',(
  }
  assert.equal(verifyProposal({...original,id:'x'.repeat(256*1024)},directory,self,sent),undefined);
 });
+
+test('a collaboration delivery needs its own valid signature and can never become a proposal', async()=>{
+ const {verifyDelivery}=await import('../src/service/aimp-verify-proposal.js');
+ const answer=envelope(sender,self,'AIMP-COLLAB/1\n{"kind":"result"}',at,'collab_abc_a','deliver');
+ assert.equal(verifyDelivery(answer,directory,self,sent)?.thread,'collab_abc_a');
+ assert.equal(verifyDelivery(original,directory,self,sent),undefined);
+ assert.equal(verifyProposal(answer,directory,self,sent),undefined);
+ assert.equal(verifyDelivery({...answer,payload:{...answer.payload,body:'modified'}},directory,self,sent),undefined);
+ assert.equal(verifyDelivery(answer,{...directory,devices:[]},self,sent),undefined);
+});
+
+test('collaboration binds both the local authorization and unique live remote device',async()=>{
+ const {collaborationBinding}=await import('../src/service/aimp-network.js');
+ const grant={id:'grant',ownerId:'paired',since:sent,address:from};
+ const binding=collaborationBinding(grant,directory);
+ assert.ok(binding);
+ assert.notEqual(collaborationBinding({...grant,ownerId:'relinked'},directory),binding);
+ assert.notEqual(collaborationBinding(grant,{...directory,devices:[{...device,device_id:'changed'}]}),binding);
+ assert.equal(collaborationBinding(grant,{...directory,devices:[device,device]}),undefined);
+ assert.equal(collaborationBinding(grant,{...directory,devices:[{...device,status:'revoked'}]}),undefined);
+});

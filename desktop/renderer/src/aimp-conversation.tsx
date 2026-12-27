@@ -1,3 +1,4 @@
+import {collaborationPreview} from './aimp-collab-model';
 import {loadAimpDirectory} from './aimp-directory';
 import {PermissionRow} from './aimp-permission';
 import type {NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
@@ -161,11 +162,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   const slots=Array.from({length:items.length+1},()=>[] as React.ReactNode[]);
   if(!active||!view)return slots;
   for(const {index,id,m,receivedDelivery} of aimpTimeline(items,view)){
+   const preview=collaborationPreview(m);
    slots[index].push(<article key={id} id={id} className={'message-row aimp-message '+(m.status?'from-user':'from-bot')} data-origin={!m.status&&focus===m.id||undefined}>
     <Avatar name={m.status?'我':m.address} human={!!m.status}/>
     <div className="message-content">
      <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong>{m.act&&m.act!=='chat'&&<span>{{deliver:'交付 · L2',propose:'任务提案 · L2',request:'执行请求 · 需审批'}[m.act]}</span>}<time>{new Date(m.at).toLocaleString()}</time></div>
-     <div className="message-text" dir="auto">{m.body}</div>
+     <div className="message-text" dir="auto">{preview?<>
+      <strong>{preview.title}</strong><div>{preview.text}</div>
+      <details className="ac-envelope"><summary>查看原始消息</summary><div className="ac-text" dir="auto">{m.body}</div></details>
+     </>:m.body}</div>
      <div className="aimp-actions">
       <span>AIMP · {aimpMailLabel(m,receivedDelivery)}</span>
       {m.status?<>

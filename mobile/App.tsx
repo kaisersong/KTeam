@@ -1,3 +1,5 @@
+import { confirmVoice, VoiceConversation } from "./src/voice-conversation";
+import { canSubmitMessage, DraftQueue, edgeSwipe, incomingCount, matchesSentDraft } from "./src/chat-interaction";
 import {ActiveConversationWork,MobileReferencePicker,MobileWorkInput} from "./src/conversation-work";
 import {messageAnchors,type MessageAnchor} from "../src/protocol/message-reference";
 import {AssistantDailyPanel} from "./src/assistant-daily";
@@ -76,6 +78,7 @@ import {
   FolderOpen,
   ImagePlus,
   Monitor,
+  Mic,
   MoreHorizontal,
   Search,
   Settings,
@@ -414,29 +417,38 @@ const MessageRow = memo(function MessageRow({
     </View>
   );
 });
-function LeftEdgeBack({ onBack }: { onBack: () => void }) {
+function useEdgeBack(onBack?: () => void) {
   const back = useRef(onBack);
   back.current = onBack;
-  const handlers = useMemo(() => {
+  return useMemo(() => {
     let singleTouch = false;
+    let startX = 0, startY = 0;
     return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onPanResponderGrant: (_, gesture) => { singleTouch = gesture.numberActiveTouches === 1; },
+      onStartShouldSetPanResponderCapture: ({ nativeEvent }, gesture) => {
+        singleTouch = gesture.numberActiveTouches === 1;
+        startX = nativeEvent.pageX;
+        startY = nativeEvent.pageY;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: ({ nativeEvent }, gesture) => {
+        const dx = nativeEvent.pageX - startX, dy = nativeEvent.pageY - startY;
+        if (Math.abs(dy) >= 10 && Math.abs(dy) >= Math.abs(dx)) singleTouch = false;
+        return !!back.current && singleTouch && edgeSwipe(startX, dx, dy, gesture.numberActiveTouches);
+      },
       onPanResponderStart: (_, gesture) => { if (gesture.numberActiveTouches > 1) singleTouch = false; },
-      onPanResponderRelease: (_, { dx, dy }) => {
-        if (singleTouch && dx >= 48 && dx > Math.abs(dy) * 1.5) back.current();
+      onPanResponderRelease: ({ nativeEvent }) => {
+        const dx = nativeEvent.pageX - startX, dy = nativeEvent.pageY - startY;
+        if (singleTouch && dx >= 48 && edgeSwipe(startX, dx, dy, 1)) back.current?.();
       },
     }).panHandlers;
   }, []);
-  // Keep the gesture available over native scroll views and file previews.
-  return <View {...handlers} collapsable={false} style={s.leftEdgeBack} />;
 }
 
 const roomTitle = (target: { kind: string; title: string }) => target.kind === "assistant" ? "小K助理" : target.title;
 
 function AppBody() {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [foreground, setForeground] = useState(AppState.currentState === "active" || AppState.currentState == null);
   const [motionAllowed, setMotionAllowed] = useState(false);
   useEffect(() => {
@@ -469,7 +481,7 @@ function AppBody() {
     [inbox, setInbox] = useState<any>(),
     [files, setFiles] = useState<any[]>([]),
     [text, setText] = useState(""),
-    [draftReady, setDraftReady] = useState(false),
+    [loadedDraft, setLoadedDraft] = useState<string>(),
     [tokens, setTokens] = useState<MentionToken[]>([]),
     [queryText, setQueryText] = useState(""),
     [roomMembers, setRoomMembers] = useState<any[]>([]),
@@ -518,6 +530,12 @@ function AppBody() {
   const [attentionSelection, setAttentionSelection] = useState<{id:string; kind:"approval"|"question"}>();
   const [openApprovalDetails,setOpenApprovalDetails] = useState<string>();
   const [attentionRoom, setAttentionRoom] = useState(false);
+  const draftKey = computer && room ? JSON.stringify([computer.credentialId, room.roomId]) : undefined;
+  const draftReady = !!draftKey && draftKey === loadedDraft;
+  const [draftQueue] = useState(() => new DraftQueue());
+  const [voiceRoom, setVoiceRoom] = useState<string>();
+  const sending = useRef(false);
+  const [readingFrom, setReadingFrom] = useState<number>();
   const composer = useRef<React.ComponentRef<typeof TextInput>>(null);
   const focusQuotedDraft = useRef<{ roomId: string; credentialId: string | undefined } | undefined>(undefined);
   const inboxScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -1180,6 +1198,7 @@ function AppBody() {
       const wasActive = active.current;
       active.current = state === "active";
       setForeground(active.current);
+      if (!active.current) void draftQueue.flush();
       if (!wasActive && active.current) {
         verifyConnection.current = true;
         void refresh();
@@ -1358,7 +1377,9 @@ function AppBody() {
     setRoomCacheReady(!room);
     setStaleWork(false);
     setCatchingUp(false);
-    setDraftReady(false);
+    setLoadedDraft(undefined);
+    setAttachmentMenu(false);
+    setReadingFrom(undefined);
     followLatest.current = true;
     followAfterLayout.current = true;
     setLatest(true);
@@ -1392,7 +1413,7 @@ function AppBody() {
     }).finally(() => {
       if (current()) setRoomCacheReady(true);
     });
-    void readCache(computer, "draft:" + key)
+    void draftQueue.flush().then(() => current() ? readCache(computer, "draft:" + key) : undefined)
       .then((v) => {
         if (!current()) return;
         const seeded=initialDraft.current?.roomId===key?initialDraft.current:undefined;
@@ -1403,31 +1424,23 @@ function AppBody() {
         if (v?.replyToMessageId) setReply({ messageId: v.replyToMessageId, text: "已引用消息" });
       })
       .catch(() => {})
-      .finally(() => { if (current()) setDraftReady(true); });
+      .finally(() => { if (current()) setLoadedDraft(draftKey); });
     void refresh();
   }, [room?.roomId, computer?.credentialId, refresh, updateEarlier]);
   useEffect(() => {
     if (!computer || !room || !draftReady) return;
     const c = computer,
       r = room;
-    const id = setTimeout(() => {
-      void writeCache(c, "draft:" + r.roomId, {
-        text,
-        tokens,
-        uploads,
-        replyToMessageId: reply?.messageId,
-      }).catch(() => {});
-    }, 400);
-    return () => clearTimeout(id);
-  }, [
-    computer?.credentialId,
-    room?.roomId,
-    draftReady,
-    text,
-    tokens,
-    uploads,
-    reply?.messageId,
-  ]);
+    const token = writeBarrier.current.token();
+    const allowed = () => writeBarrier.current.accepts(token) && computerRef.current?.credentialId === c.credentialId &&
+      !blockedAssetRooms.current.has(r.roomId);
+    draftQueue.schedule(async () => {
+      if (allowed()) await writeCache(c, "draft:" + r.roomId, {
+        text, tokens, uploads, replyToMessageId: reply?.messageId,
+      }, allowed);
+    });
+  }, [draftKey, draftReady, text, tokens, uploads, reply?.messageId]);
+  useEffect(() => () => { void draftQueue.flush(); }, [draftKey, draftQueue]);
   useEffect(() => {
     const handler = ({ url }: { url: string }) => {
       if (url.startsWith("kteam://pair")) {
@@ -1475,8 +1488,7 @@ function AppBody() {
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (room) {
-        if (attentionRoom) returnToAttention();
-        else setRoom(undefined);
+        leaveRoom();
         return true;
       }
       if (tab === "收件箱") {
@@ -1492,10 +1504,11 @@ function AppBody() {
         setTab("会话");
         return true;
       }
+      if (queryText) { setQueryText(""); return true; }
       return false;
     });
     return () => sub.remove();
-  }, [room, tab, attentionRoom, attentionSelection]);
+  }, [room, tab, attentionRoom, attentionSelection, attachmentMenu, queryText]);
   const pair = async (link: string) => {
     if (pairingActive.current) return;
     pairingActive.current = true;
@@ -1642,6 +1655,7 @@ function AppBody() {
     }catch(error){setError(errorText(error));}
   },[call]);
   const openRoom = (r: any) => {
+    Keyboard.dismiss();
     setAttentionRoom(false);
     setRoom(r);
     setTab("会话");
@@ -1836,31 +1850,35 @@ function AppBody() {
     const timer = setTimeout(() => setSendFeedback(current => current === sendFeedback ? undefined : current), 10000);
     return () => clearTimeout(timer);
   }, [sendFeedback]);
-  const send = async () => {
-    if (!room || !computer || (!text.trim() && !uploads.length)) return;
-    if(isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
+  const send = async (voice?: { text: string; active: () => boolean }) => {
+    if (!room || !computer || sending.current) return;
+    if (voice ? !voiceAllowed || !voice.active() || !voice.text.trim() || voice.text.trimStart().startsWith("/") : !canSend) return;
+    if(!voice && isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
     const currentComputer = () => computerRef.current?.credentialId === computer.credentialId;
     const currentRoom = () => currentComputer() && roomRef.current?.roomId === room.roomId;
+    sending.current = true;
+    setAttachmentMenu(false);
     setBusy(true);
     const operationId = uid(),
       id = "msg_" + uid(),
-      mentions = selectedMentions(text, tokens, mentionOptions),
-      method = uploads.length ? "attachments.send" : "messages.send",
+      mentions = voice ? [] : selectedMentions(text, tokens, mentionOptions),
+      method = !voice && uploads.length ? "attachments.send" : "messages.send",
       input: any = {
         roomId: room.roomId,
         id,
-        text,
+        text: voice?.text ?? text,
         mentions,
-        ...(reply ? { replyToMessageId: reply.messageId } : {}),
+        ...(!voice && reply ? { replyToMessageId: reply.messageId } : {}),
       };
-    if (uploads.length) input.uploadIds = uploads.map((v) => v.id);
+    if (!voice && uploads.length) input.uploadIds = uploads.map((v) => v.id);
     else input.createdAt = new Date().toISOString();
     const item = { operationId, method, input };
+    const scope = writeBarrier.current.token();
     const feedback = { credentialId: computer.credentialId, roomId: room.roomId, messageId: id, phase: "sending" as const };
     setSendFeedback(feedback);
     try {
       await savePending(computer, operationId, item);
-      if (!currentComputer()) {
+      if (!currentComputer() || (voice && (!currentRoom() || !voice.active() || !writeBarrier.current.accepts(scope)))) {
         await clearPending(computer, operationId);
         setSendFeedback(current => current === feedback ? undefined : current);
         return;
@@ -1870,20 +1888,34 @@ function AppBody() {
         ? { ...feedback, messageId: delivered?.message?.messageId ?? delivered?.messageId ?? id, phase: "sent" }
         : current);
       await clearPending(computer, operationId);
-      if (currentRoom()) {
-        setText("");
-        setTokens([]);
-        setUploads([]);
-        setReply(undefined);
+      if (!voice && currentRoom()) {
+        setText(value => value === text ? "" : value);
+        setTokens(value => value === tokens ? [] : value);
+        setUploads(value => value.filter(file => !input.uploadIds?.includes(file.id)));
+        setReply((value: any) => value === reply ? undefined : value);
+      } else if (!voice && currentComputer()) {
+        // The user left while the network was busy. Do not restore the sent draft on return.
+        const allowed = () => currentComputer() && writeBarrier.current.accepts(scope) &&
+          !blockedAssetRooms.current.has(room.roomId);
+        await draftQueue.enqueue(async () => {
+          if (!allowed()) return;
+          const key = "draft:" + room.roomId;
+          const saved = await readCache(computer, key);
+          if (saved && matchesSentDraft(saved, input) && allowed()) {
+            await writeCache(computer, key, { text: "", tokens: [], uploads: [] }, allowed);
+          }
+        });
       }
       if (!currentComputer()) return;
       await getPending(computer);
       await refresh();
       if (!currentRoom()) return;
       followLatest.current = true;
+      setReadingFrom(undefined);
       followAfterLayout.current = true;
       setLatest(true);
       list.current?.scrollToOffset({ offset: 0 });
+      return delivered?.message?.messageId ?? delivered?.messageId ?? id;
     } catch (e) {
       setSendFeedback(current => current === feedback ? undefined : current);
       if (!currentComputer()) return;
@@ -1892,16 +1924,22 @@ function AppBody() {
       else tell(e);
       await getPending(computer);
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
+  const draftGeneration = generation.current;
+  const stillEditing = () => generation.current === draftGeneration &&
+    computerRef.current?.credentialId === computer?.credentialId && roomRef.current?.roomId === room?.roomId;
   const upload = async (uri: string, name: string) => {
+    if (!stillEditing()) return;
     setBusy(true);
     try {
       const file = new File(uri);
       if (file.size > 4 * 1024 * 1024) throw Error("单个文件最多 4 MB");
       const data = Buffer.from(await file.arrayBuffer()).toString("base64"),
         id = "upload_" + uid();
+      if (!stillEditing()) return;
       await call("attachments.stage", {
         operationId: uid(),
         roomId: room.roomId,
@@ -1909,7 +1947,7 @@ function AppBody() {
         name,
         data,
       });
-      setUploads((v) => [...v, { id, name }]);
+      if (stillEditing()) setUploads((v) => [...v, { id, name }]);
     } catch (e) {
       tell(e);
     } finally {
@@ -1939,9 +1977,11 @@ function AppBody() {
     }
   };
   const paste = async () => {
+    setBusy(true);
     try {
       if (await Clipboard.hasImageAsync()) {
         const image = await Clipboard.getImageAsync({ format: "png" });
+        if (!stillEditing()) return;
         if (image) {
           const id = "upload_" + uid();
           await call("attachments.stage", {
@@ -1951,14 +1991,16 @@ function AppBody() {
             name: "image.png",
             data: image.data.replace(/^data:[^;]+;base64,/, ""),
           });
-          setUploads((v) => [...v, { id, name: "image.png" }]);
+          if (stillEditing()) setUploads((v) => [...v, { id, name: "image.png" }]);
           return;
         }
       }
       const pasted = await Clipboard.getStringAsync();
-      setText((t) => t + pasted);
+      if (stillEditing()) setText((t) => t + pasted);
     } catch (e) {
       tell(e);
+    } finally {
+      setBusy(false);
     }
   };
   const visibleDirectory = useMemo(() => visibleRooms(rooms), [rooms]);
@@ -2159,6 +2201,8 @@ function AppBody() {
           m.name.toLowerCase().includes(query.query.toLowerCase()),
         )
       : [];
+  const suggestedSkills = text.startsWith("/") && !text.includes(" ")
+    ? skills.filter(k => k.name.toLowerCase().includes(text.slice(1).toLowerCase())) : [];
   const selectMention = (m: any) => {
     if (!query) return;
     const before = text.slice(0, query.start),
@@ -2224,6 +2268,17 @@ function AppBody() {
     </TouchButton>
   );
   const pendingRoom = uncertain.filter((v) => v.input?.roomId === room?.roomId);
+  const voiceAllowed = !!draftKey && draftReady && foreground && !offline && !writesLocked &&
+    !pendingRoom.length && !preview && !toolPanel && !pairing && !scan && tab === "会话";
+  const voiceActive = voiceAllowed && voiceRoom === draftKey;
+  useEffect(() => {
+    if (!voiceActive) setVoiceRoom(undefined);
+  }, [voiceActive, draftKey]);
+  const canSend = canSubmitMessage({
+    ready: draftReady, busy, offline, locked: writesLocked, pending: pendingRoom.length,
+    text, attachments: uploads.length,
+  });
+  const newMessages = useMemo(() => incomingCount(messages, readingFrom), [messages, readingFrom]);
   const publishedCard = toolPanel?.kind === "published"
     ? messages.find(message => message.messageId === toolPanel.messageId)?.assistantDailyCard : undefined;
   const showInbox = () => {
@@ -2283,12 +2338,16 @@ function AppBody() {
             ? `${replyingName} 正在回复…`
             : awaitingJob ? "消息已发送，等待回复…" : undefined;
   const leaveRoom = () => {
+    if (attachmentMenu) { setAttachmentMenu(false); return; }
+    Keyboard.dismiss();
     if (attentionRoom) returnToAttention();
     else setRoom(undefined);
   };
+  const roomBack = useEdgeBack(room && !preview && !toolPanel && !pairing && !scan ? leaveRoom : undefined);
+  const previewBack = useEdgeBack(preview ? (diff ? closeDiff : closePreview) : undefined);
   return (
     <TouchMotion.Provider value={allowMotion}>
-    <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
+    <SafeAreaView {...roomBack} style={[s.safe, { backgroundColor: colors.bg }]}>
       <StatusBar style={dark ? "light" : "dark"} />
       <View
         pointerEvents="none"
@@ -2419,6 +2478,8 @@ function AppBody() {
                   accessibilityLabel="搜索会话"
                   placeholder="搜索团队与对话"
                   placeholderTextColor={colors.muted}
+                  returnKeyType="search"
+                  autoCorrect={false}
                   value={queryText}
                   onChangeText={setQueryText}
                   style={{
@@ -2428,6 +2489,10 @@ function AppBody() {
                     paddingVertical: 10,
                   }}
                 />
+                {!!queryText && <TouchButton accessibilityRole="button" accessibilityLabel="清空搜索"
+                  style={s.iconControl} onPress={() => setQueryText("")}>
+                  <X size={18} color={colors.muted} />
+                </TouchButton>}
               </View>
               <TouchButton
                 accessibilityRole="button"
@@ -2563,6 +2628,14 @@ function AppBody() {
                 paddingHorizontal: 18,
                 paddingBottom: 110,
               }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              ListEmptyComponent={search && !pinnedRooms.length && !directoryPlaceholder ? (
+                <View style={s.historyEmpty}>
+                  <Text style={{ color: colors.muted }}>没有匹配的会话</Text>
+                  {button("显示全部会话", () => { setQueryText(""); Keyboard.dismiss(); })}
+                </View>
+              ) : undefined}
               data={regularRooms}
               keyExtractor={(r) => r.roomId}
               ListHeaderComponent={pinnedRooms.length ? (
@@ -2653,7 +2726,9 @@ function AppBody() {
               initialNumToRender={12}
               maxToRenderPerBatch={6}
               windowSize={7}
-              scrollEventThrottle={100}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              scrollEventThrottle={64}
               inverted
               keyExtractor={(m) => m.messageId}
               ListFooterComponent={messages.length ? historyFooter ?? undefined : undefined}
@@ -2670,12 +2745,18 @@ function AppBody() {
                 </View>
               }
               onScrollBeginDrag={(event) => {
+                setAttachmentMenu(false);
+                followAfterLayout.current = false;
                 historyDrag.current = true;
                 loadNearHistoryEdge(event.nativeEvent);
               }}
               onScroll={(e) => {
                 const { contentOffset } = e.nativeEvent;
-                followLatest.current = contentOffset.y < 100;
+                const nearBottom = contentOffset.y < 100;
+                if (nearBottom !== followLatest.current) {
+                  setReadingFrom(nearBottom ? undefined : messagesRef.current.at(-1)?.roomSequence);
+                }
+                followLatest.current = nearBottom;
                 setLatest(followLatest.current);
                 loadNearHistoryEdge(e.nativeEvent);
               }}
@@ -2699,7 +2780,12 @@ function AppBody() {
                   work={work}
                   author={botById.get(m.sender.logicalAgentId)}
                   colors={colors}
-                  onReply={setReply}
+                  onReply={(message: any) => {
+                    if (!draftReady || roomRef.current?.roomId !== room.roomId) return;
+                    setReply(message);
+                    setAttachmentMenu(false);
+                    composer.current?.focus();
+                  }}
                   onFile={viewFile}
                   onAsset={openAsset}
                   readAsset={readAsset}
@@ -2728,9 +2814,11 @@ function AppBody() {
             />
             {!latest && (
               <TouchButton
-                accessibilityLabel="到最新消息"
+                accessibilityRole="button"
+                accessibilityLabel={newMessages ? `${newMessages} 条新消息，跳到最新` : "到最新消息"}
                 onPress={() => {
                   followLatest.current = true;
+                  setReadingFrom(undefined);
                   setLatest(true);
                   list.current?.scrollToOffset({ offset: 0 });
                 }}
@@ -2739,6 +2827,7 @@ function AppBody() {
                   { backgroundColor: colors.panel, borderColor: colors.line },
                 ]}
               >
+                {!!newMessages && <Text style={{ color: colors.green, fontWeight: "600" }}>{newMessages} 条新消息</Text>}
                 <ArrowDown size={22} color={colors.text} />
               </TouchButton>
             )}
@@ -2812,71 +2901,46 @@ function AppBody() {
               )}
             </View>
           )}
-          {uploads.map((u) => (
-            <View key={u.id} style={s.pending}>
-              <FileText size={16} color={colors.green} />
-              <Text style={{ color: colors.text, flex: 1 }}>{u.name}</Text>
-              {button("移除", () => {
-                void call("attachments.cancel", {
-                  operationId: uid(),
-                  roomId: room.roomId,
-                  id: u.id,
-                })
-                  .then(() => setUploads((v) => v.filter((a) => a.id !== u.id)))
-                  .catch(tell);
-              })}
-            </View>
-          ))}
+          {!!uploads.length && <ScrollView horizontal keyboardShouldPersistTaps="handled"
+            style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 10 }}>
+            {uploads.map((u) => (
+              <View key={u.id} style={[s.pending, { maxWidth: width * 0.8 }]}>
+                <FileText size={16} color={colors.green} />
+                <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: colors.text, flexShrink: 1 }}>{u.name}</Text>
+                {button("移除", () => {
+                  setBusy(true);
+                  void call("attachments.cancel", {
+                    operationId: uid(),
+                    roomId: room.roomId,
+                    id: u.id,
+                  })
+                    .then(() => { if (stillEditing()) setUploads((v) => v.filter((a) => a.id !== u.id)); })
+                    .catch(tell)
+                    .finally(() => setBusy(false));
+                }, undefined, busy || offline || writesLocked)}
+              </View>
+            ))}
+          </ScrollView>}
           {text.startsWith("/")&&("plugin".startsWith(text.slice(1).trim().toLowerCase())||isPluginCommand(text))&&
             <View style={s.pending}>{button("/plugin · 插件命令",()=>setToolPanel({kind:"commands",roomId:room.roomId}),undefined,offline||writesLocked)}</View>}
-          {text.startsWith("/") && !text.includes(" ") && skills.length > 0 && (
-            <View
-              style={[
-                s.mentions,
-                { backgroundColor: colors.panel, borderColor: colors.line },
-              ]}
-            >
-              {skills
-                .filter((k) =>
-                  k.name.toLowerCase().includes(text.slice(1).toLowerCase()),
-                )
-                .slice(0, 5)
-                .map((k) => (
-                  <TouchButton
-                    key={k.name}
-                    onPress={() => setText("/" + k.name + " ")}
-                    style={s.mention}
-                  >
-                    <Text style={{ color: colors.text, textAlign: "left" }}>
-                      /{k.name}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: colors.muted, fontSize: 12 }}
-                    >
-                      {k.description}
-                    </Text>
-                  </TouchButton>
-                ))}
-            </View>
-          )}
-          {choices.length > 0 && (
-            <View
-              style={[
-                s.mentions,
-                { backgroundColor: colors.panel, borderColor: colors.line },
-              ]}
-            >
-              {choices.slice(0, 6).map((m) => (
-                <TouchButton
-                  key={m.address}
-                  onPress={() => selectMention(m)}
-                  style={s.mention}
-                >
+          {!attachmentMenu && (suggestedSkills.length > 0 || choices.length > 0) && (
+            <ScrollView keyboardShouldPersistTaps="handled" style={[
+              s.mentions, { maxHeight: Math.min(176, height * 0.18), backgroundColor: colors.panel, borderColor: colors.line },
+            ]}>
+              {suggestedSkills.map(k => (
+                <TouchButton accessibilityRole="button" key={k.name} style={s.mention}
+                  onPress={() => { setText("/" + k.name + " "); composer.current?.focus(); }}>
+                  <Text style={{ color: colors.text }}>/{k.name}</Text>
+                  <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 12 }}>{k.description}</Text>
+                </TouchButton>
+              ))}
+              {choices.map(m => (
+                <TouchButton accessibilityRole="button" key={m.address} style={s.mention}
+                  onPress={() => { selectMention(m); composer.current?.focus(); }}>
                   <Text style={{ color: colors.text }}>@ {m.name}</Text>
                 </TouchButton>
               ))}
-            </View>
+            </ScrollView>
           )}
           {attachmentMenu && (
             <View
@@ -2889,7 +2953,7 @@ function AppBody() {
                   void chooseImage();
                 },
                 <ImagePlus size={20} color={colors.green} />,
-                busy || offline || uploads.length >= 4,
+                busy || offline || writesLocked || uploads.length >= 4,
               )}
               {button(
                 "文件",
@@ -2898,7 +2962,7 @@ function AppBody() {
                   void chooseFile();
                 },
                 <Paperclip size={20} color={colors.green} />,
-                busy || offline || uploads.length >= 4,
+                busy || offline || writesLocked || uploads.length >= 4,
               )}
               {button(
                 "粘贴图片",
@@ -2907,7 +2971,7 @@ function AppBody() {
                   void paste();
                 },
                 undefined,
-                busy || offline || uploads.length >= 4,
+                busy || offline || writesLocked || uploads.length >= 4,
               )}
             </View>
           )}
@@ -2919,22 +2983,25 @@ function AppBody() {
               <Text style={[s.caption, { color: colors.muted }]}>{replyProgress}</Text>
             </View>
           )}
-          <GlassSurface style={s.composer}>
+          {voiceActive ? <VoiceConversation key={draftKey} roomId={room.roomId} messages={messages}
+            jobs={work?.jobs ?? []} colors={colors} call={call} end={() => setVoiceRoom(undefined)}
+            submit={(text, active) => send({ text, active })} /> : <GlassSurface style={s.composer}>
             <TouchButton
               accessibilityRole="button"
-              accessibilityLabel="添加图片或文件"
+              accessibilityLabel={attachmentMenu ? "收起附件菜单" : "添加图片或文件"}
+              disabled={!draftReady || offline || writesLocked}
               accessibilityState={{ expanded: attachmentMenu }}
-              onPress={() => setAttachmentMenu(!attachmentMenu)}
-              style={s.iconControl}
+              onPress={() => { Keyboard.dismiss(); setAttachmentMenu(value => !value); }}
+              style={[s.iconControl, { opacity: !draftReady || offline || writesLocked ? 0.45 : 1 }]}
             >
-              <Plus size={22} color={colors.text} />
+              {attachmentMenu ? <X size={22} color={colors.green} /> : <Plus size={22} color={colors.text} />}
             </TouchButton>
             <TouchButton
               accessibilityRole="button"
               accessibilityLabel="引用其他会话"
-              disabled={offline || writesLocked}
-              onPress={() => { Keyboard.dismiss(); setToolPanel({ kind: "reference", roomId: room.roomId }); }}
-              style={[s.iconControl, { opacity: offline || writesLocked ? 0.45 : 1 }]}
+              disabled={!draftReady || offline || writesLocked}
+              onPress={() => { Keyboard.dismiss(); setAttachmentMenu(false); setToolPanel({ kind: "reference", roomId: room.roomId }); }}
+              style={[s.iconControl, { opacity: !draftReady || offline || writesLocked ? 0.45 : 1 }]}
             >
               <Quote size={20} color={colors.text} />
             </TouchButton>
@@ -2942,39 +3009,39 @@ function AppBody() {
               ref={composer}
               accessibilityLabel="消息"
               multiline
-              placeholder={"给" + room.title + "发消息…"}
+              editable={draftReady}
+              onFocus={() => setAttachmentMenu(false)}
+              placeholder={draftReady ? "给" + roomTitle(room) + "发消息…" : "正在恢复草稿…"}
               placeholderTextColor={colors.muted}
               value={text}
               onChangeText={(v) => {
                 setTokens(rebaseMentions(text, v, tokens));
                 setText(v);
               }}
-              style={[s.input, { color: colors.text }]}
+              style={[s.input, { color: colors.text, maxHeight: Math.min(144, height * 0.16) }]}
             />
-            <TouchButton
+            {!text && !uploads.length && !reply ? (
+              <TouchButton accessibilityRole="button" accessibilityLabel="开始语音对话"
+                disabled={!voiceAllowed || busy}
+                style={[s.send, { backgroundColor: colors.green, opacity: voiceAllowed && !busy ? 1 : 0.4 }]}
+                onPress={() => confirmVoice(roomTitle(room), () => {
+                  if (!stillEditing()) return;
+                  setAttachmentMenu(false);
+                  setVoiceRoom(draftKey);
+                })}>
+                <Mic size={22} color={colors.bg} />
+              </TouchButton>
+            ) : <TouchButton
               accessibilityRole="button"
               accessibilityLabel="发送"
-              disabled={
-                busy ||
-                offline ||
-                pendingRoom.length > 0 ||
-                (!text.trim() && !uploads.length)
-              }
-              onPress={() => {
-                Keyboard.dismiss();
-                void send();
-              }}
-              style={[
-                s.send,
-                {
-                  backgroundColor: colors.green,
-                  opacity: busy || offline ? 0.4 : 1,
-                },
-              ]}
+              accessibilityState={{ disabled: !canSend, busy: feedbackInRoom?.phase === "sending" }}
+              disabled={!canSend}
+              onPress={() => void send()}
+              style={[s.send, { backgroundColor: colors.green, opacity: canSend ? 1 : 0.4 }]}
             >
-              <ArrowUp size={20} color={colors.bg} />
-            </TouchButton>
-          </GlassSurface>
+              <ArrowUp size={22} color={colors.bg} />
+            </TouchButton>}
+          </GlassSurface>}
         </KeyboardAvoidingView>
       )}
       {tab === "收件箱" && !attentionSelection && (
@@ -3599,7 +3666,7 @@ function AppBody() {
         presentationStyle="fullScreen"
         onRequestClose={diff ? closeDiff : closePreview}
       >
-        <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
+        <SafeAreaView {...previewBack} style={[s.safe, { backgroundColor: colors.bg }]}>
           <View style={[s.header, { borderBottomColor: colors.line }]}>
             <FileText size={19} color={colors.green} />
             <Text
@@ -3734,10 +3801,8 @@ function AppBody() {
                 await Sharing.shareAsync(f.uri);
               })().catch(tell);
             })}
-          {!!preview && <LeftEdgeBack onBack={diff ? closeDiff : closePreview} />}
         </SafeAreaView>
       </Modal>
-      {!!room && !preview && !toolPanel && !pairing && !scan && <LeftEdgeBack onBack={leaveRoom} />}
     </SafeAreaView>
     </TouchMotion.Provider>
   );
@@ -3826,7 +3891,6 @@ export default function App() {
   );
 }
 const s = StyleSheet.create({
-  leftEdgeBack: { position: "absolute", top: 0, bottom: 0, left: 0, width: 20, zIndex: 2 },
   safe: { flex: 1 },
   pairingProgress: {
     flexGrow: 1,
@@ -4242,14 +4306,13 @@ const s = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 7,
     paddingVertical: 8,
-    fontSize: 15,
-    maxHeight: 160,
-    minHeight: 38,
+    fontSize: 16,
+    minHeight: 44,
   },
   send: {
-    height: 37,
-    width: 37,
-    borderRadius: 20,
+    height: 44,
+    width: 44,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -4266,19 +4329,23 @@ const s = StyleSheet.create({
     bottom: 12,
     right: 18,
     borderWidth: StyleSheet.hairlineWidth,
-    width: 42,
-    height: 42,
+    minWidth: 44,
+    height: 44,
+    flexDirection: "row",
+    paddingHorizontal: 10,
+    gap: 4,
     borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
   },
   mentions: {
+    flexGrow: 0,
     marginHorizontal: 15,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 15,
     padding: 4,
   },
-  mention: { padding: 12 },
+  mention: { padding: 12, minHeight: 44 },
   linkInput: {
     minHeight: 100,
     borderWidth: StyleSheet.hairlineWidth,

@@ -1,5 +1,6 @@
 import {assistantAnswer} from '../ontology/ask.js';
 import {OntologyHost} from '../ontology/host.js';
+import {AimpCollaboration} from './aimp-collaboration.js';
 import {AimpAutoReply} from './aimp-auto-reply.js';
 import {createAimpAssistantTurn,isAssistantAvailable} from './aimp-assistant-turn.js';
 import {AimpNotices} from './aimp-notices.js';
@@ -167,7 +168,9 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles,Date.now,aimpNetwork);
   const autoReply=new AimpAutoReply(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
-  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite,autoReply);
+  const aimpCollaboration=new AimpCollaboration(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
+    ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
+  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite,autoReply,aimpCollaboration);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const businessAdvice=new BusinessAdvice(businessFollowups,teamStore,automation.assistant);
@@ -294,7 +297,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   approvals.setMailAuthority(id=>mailConnectors.sendAuthority(id));
   approvals.setMailReplyNote(input=>mailConnectors.replyApprovalNote(input));
   const mobileFacade=new MobileFacade({coordinator,collaboration,sidebar,upstream,conversations,conversationUpdates,peerExchanges,workRecovery,automation,approvals,composerAttachments,artifactReview,mailConnectors,inboxSource,inboxState,statusBoard,sendHumanMessage,epoch:owner.epoch},teamStore,mobileDevices);
-  const mobileGateway=new MobileGateway(mobileDevices,(p,method,input)=>mobileFacade.call(p,method,input));
+  const mobileGateway=new MobileGateway(mobileDevices,(p,method,input)=>mobileFacade.call(p,method,input),p=>mobileFacade.disconnect(p));
   automation.setMobileListener(()=>mobileGateway.port);
   const directoryMembers=new Map<string,{revision:number;at:number;ids:string[]}>();
   const sourceChanges=new Set<string>();
@@ -351,8 +354,12 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         const incoming=peerInbox.listInboxItems(200,aimpNetwork.noticeScope()).flatMap(mail=>
           mail.networkText&&!inboxState.project('peer_mail',mail).inbox.deleted
-           ?[{id:mail.id,address:mail.from,act:mail.act,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText,autoStatus:mail.act==='propose'?autoReply.status(mail.id):undefined}]:[]);
+           ?[{id:mail.id,address:mail.from,act:mail.act,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText,...(mail.act==='propose'?autoReply.projection(mail.id):{})}]:[]);
         return send(res,200,{...aimpNetwork.conversation(),incoming});
+      }
+      if(url.pathname==='/v1/aimp-network/collaboration'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        return send(res,200,await aimpCollaboration.action(await body(req)));
       }
       if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
