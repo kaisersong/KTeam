@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openVoiceMicrophone} from '../desktop/renderer/src/voice-microphone.js';
-import {PlaybackMeter,PauseDetector} from '../desktop/renderer/src/voice-audio.js';
+import {PlaybackMeter,PauseDetector,PlaybackSpeechFilter} from '../desktop/renderer/src/voice-audio.js';
 
 function input(echoCancellation:boolean|string|undefined,state='live'){
  const requests:MediaStreamConstraints[]=[];
@@ -102,4 +102,23 @@ test('unsupported echo constraints are distinct from an OS microphone denial',as
   await assert.rejects(openVoiceMicrophone(devices,new AbortController().signal,'control',false),
    name==='NotAllowedError'?{name}:/voice_echo_unavailable/);
  }
+});
+
+test('外放转写抑制低频、限制峰值并跨数据包保持连续，不跨语段复用',()=>{
+ const tone=(hz:number,amplitude:number)=>Int16Array.from({length:3200},(_,i)=>Math.round(amplitude*Math.sin(2*Math.PI*hz*i/16000)));
+ const peak=(samples:Int16Array)=>Math.max(...samples.map(v=>Math.abs(v)));
+ const low=tone(40,1000),voice=tone(700,1000),packets=voice.slice();
+ new PlaybackSpeechFilter().apply(low);
+ new PlaybackSpeechFilter().apply(voice);
+ assert.ok(peak(low.slice(640))<300);
+ assert.ok(peak(voice)>2600);
+ const filter=new PlaybackSpeechFilter();
+ for(const p of [packets.subarray(0,640),packets.subarray(640,2240),packets.subarray(2240)])filter.apply(p);
+ assert.deepEqual(packets,voice);
+ const loud=tone(410,32767);
+ filter.apply(loud);
+ assert.ok(peak(loud)<=28501);
+ const quiet=new Int16Array(320);
+ new PlaybackSpeechFilter().apply(quiet);
+ assert.equal(peak(quiet),0);
 });

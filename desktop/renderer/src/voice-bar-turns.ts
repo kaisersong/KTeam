@@ -2,7 +2,7 @@ import type {VoicePacket} from '../../../src/protocol/assist-voice.js';
 import {controlStepLimit,dangerousVoiceControl,type PartialControlResult} from '../../../src/protocol/voice-control.js';
 import type {AssistText} from '../../../src/protocol/screen-assist.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,stripLeadingFillers,voiceStitchGapMs} from '../../../src/protocol/voice-utterance.js';
-import {encodeMonoWav,PauseDetector,PlaybackMeter,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
+import {encodeMonoWav,PauseDetector,PlaybackMeter,PlaybackSpeechFilter,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
 
 export type VoiceBarState={
  phase:'listening'|'checking'|'speaking'|'drafting'|'acting'|'preview'|'ready'|'interrupted'|'unanswered';
@@ -21,6 +21,7 @@ type Options={
 };
 type Draft={sequence?:number;answer?:AssistText;awaitingReply?:true;localReply?:true};
 type Turn={
+ filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
  text:string;continuing?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
@@ -132,10 +133,11 @@ function clear(frames:Int16Array[]){
  for(const frame of frames)frame.fill(0);
  frames.length=0;
 }
-function encode(frames:Int16Array[],wave:boolean){
+function encode(frames:Int16Array[],wave:boolean,filter?:PlaybackSpeechFilter){
  const samples=new Int16Array(frames.length*320);
  frames.forEach((frame,index)=>samples.set(frame,index*320));
  clear(frames);
+ filter?.apply(samples);
  const floats=wave?Float32Array.from(samples,x=>x/32768):undefined;
  const bytes=new Uint8Array(floats?encodeMonoWav(floats):samples.buffer);
  floats?.fill(0);
@@ -401,7 +403,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
        turn.frames.length<=packetFrames&&prepareRecognition(turn,quiet)){
      turn.quietTail=true;
     }
-    const pcm=encode(turn.frames.splice(0,packetFrames),false);
+    const pcm=encode(turn.frames.splice(0,packetFrames),false,turn.filter);
     const sentThrough=turn.count-turn.frames.length;
     const result=await request({action:'audio',packet:{
      action:final?'finish':'audio',id,sequence:turn.next++,pcm,...(turn.quietTail?{quietTail:true as const}:{})
@@ -437,7 +439,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
   if(current!==turn)return;
   try{
    const id=turn.id=crypto.randomUUID();
-   const audioBase64=encode(turn.frames,true);
+   const audioBase64=encode(turn.frames,true,turn.filter);
    const result=await request({action:'audio',packet:{action:'transcribe',id,audioBase64},...(held?{tentative:true}:{})});
    turn.id=undefined;
    transcript(turn,result,true);
@@ -482,7 +484,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    if(replacing&&current&&number!==undefined)hold(current,number);
    else discard();
    const frames=lead.splice(0);
-   current={segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
+   current={filter:playback?new PlaybackSpeechFilter():undefined,segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
    if(streaming)startStream(current);
    update({phase:held?'checking':'speaking',text:''});
   }

@@ -28,7 +28,7 @@ export type SpeechEndpoint=Exclude<SpeechBoundary,'halt'|'disclosure'|'continuat
 
 // Speaker playback uses fixed microphone gain with echo suppression off.
 // Measure pauses separately so amplified room noise cannot hold a turn
-// open. Never attenuate or trim the actual samples sent to recognition.
+// open. The detector never gates or truncates the audio sent to ASR.
 export class PlaybackMeter {
  private bass=0;
  private levels:number[]=[];
@@ -169,5 +169,36 @@ export class PauseDetector {
    else endpoint=Math.max(endpoint,boundary==='sentence'?800:1300);
   }
   if(this.started&&this.quiet>=endpoint)return kind;
+ }
+}
+
+// Applied only to the ASR copy of an opted-in speaker recording, after
+// endpoint detection. One 140 Hz second-order Butterworth high-pass at
+// 16 kHz. Keep the two delays across packets, never across utterances.
+export class PlaybackSpeechFilter {
+ private static readonly k=Math.tan(Math.PI*140/16000);
+ private static readonly b=1/(1+Math.SQRT2*this.k+this.k*this.k);
+ private static readonly a1=2*(this.k*this.k-1)*this.b;
+ private static readonly a2=(1-Math.SQRT2*this.k+this.k*this.k)*this.b;
+ private first=0;
+ private second=0;
+ private gain=2.8;
+ apply(samples:Int16Array){
+  const {b,a1,a2}=PlaybackSpeechFilter;
+  for(let start=0;start<samples.length;start+=320){
+   const end=Math.min(samples.length,start+320);
+   let peak=0;
+   for(let i=start;i<end;i++){
+    const x=b*samples[i]!,y=x+this.first;
+    this.first=this.second-2*x-a1*y;
+    this.second=x-a2*y;
+    peak=Math.max(peak,Math.abs(y));
+    samples[i]=Math.min(32767,Math.max(-32768,Math.round(y)));
+   }
+   // Bound distant speech gain. Reduce it before the loud frame itself,
+   // then recover slowly so syllable boundaries do not pump the signal.
+   this.gain=Math.min(2.8,this.gain*1.04,28500/Math.max(1,peak));
+   for(let i=start;i<end;i++)samples[i]=Math.round(samples[i]!*this.gain);
+  }
  }
 }
