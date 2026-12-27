@@ -213,4 +213,20 @@ precondition(clear([cursor(76,primary),target]))
 precondition(!clear([cursor(76,coverage),target]))
 precondition(!clear([cursor(75,primary),target]))
 precondition(!clear([row(76,2,primary),target]))
+let banner = CGRect(x:primary.maxX-275,y:primary.minY+20,width:256,height:90)
+let clearArea = CGRect(x:primary.midX-30,y:primary.midY,width:70,height:40)
+precondition(GuideVisibility.clearOfBanners([banner],display:primary,coverage:clearArea))
+for boxes in [[],[banner,clearArea],[.zero],[banner.offsetBy(dx:500,dy:0)]] {
+    precondition(!GuideVisibility.clearOfBanners(boxes,display:primary,coverage:clearArea))
+}
+precondition(!GuideVisibility.clearOfBanners([banner],display:primary,coverage:banner.offsetBy(dx:0,dy:100)))
+func bannerVisibility(_ owner:pid_t,_ layer:Int,_ known:Bool = true) -> Bool {
+    GuideVisibility.clear([row(owner,2,primary,layer),target],pid:50,id:1,original:bound.frame,title:"Title",
+        coverage:clearArea,helper:88,isCursor:{_,_ in false},isDock:{ _ in false },
+        banners:{ pid,screen,area in known && pid == 72 && screen == primary && area == clearArea })
+}
+precondition(bannerVisibility(72,dockLevel+1))
+precondition(!bannerVisibility(72,dockLevel+1,false))
+precondition(!bannerVisibility(72,dockLevel))
+precondition(!bannerVisibility(73,dockLevel+1))
 print("passed")

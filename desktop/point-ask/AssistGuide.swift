@@ -337,12 +337,74 @@ private final class GuideView:NSView {
 }
 
 enum GuideVisibility {
+    // The system hosts banners inside a transparent display-sized window.
+    // Resolve only its geometry. Neither the title nor any notification
+    // content is requested, and this exception is for drawing guides only.
+    static func bannersClear(_ pid:pid_t,_ display:CGRect,_ coverage:CGRect) -> Bool {
+        guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier:pid),
+              app.bundleIdentifier == "com.apple.notificationcenterui",
+              app.executableURL?.path == "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter",
+              !app.isTerminated, !app.isActive else { return false }
+        var displays = [CGDirectDisplayID](repeating:0,count:32)
+        var total:UInt32 = 0
+        guard CGGetActiveDisplayList(UInt32(displays.count),&displays,&total) == .success,
+              displays.prefix(Int(total)).contains(where:{CGDisplayBounds($0) == display}) else { return false }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.17
+        let ax = AXUIElementCreateApplication(pid)
+        let geometry = [kAXRoleAttribute,kAXSubroleAttribute,kAXPositionAttribute,kAXSizeAttribute]
+        var value:CFTypeRef?
+        guard AXUIElementSetMessagingTimeout(ax,0.12) == .success,
+              AXUIElementCopyAttributeValue(ax,kAXWindowsAttribute as CFString,&value) == .success,
+              let windows = value as? [AXUIElement], !windows.isEmpty, windows.count <= 32 else { return false }
+        var root:AXUIElement?
+        for window in windows {
+            guard let row = AssistCapture.fields(window,geometry,deadline),
+                  let frame = AssistCapture.bounds(row) else { return false }
+            if frame != display { continue }
+            guard root == nil, row[kAXRoleAttribute] as? String == kAXWindowRole,
+                  row[kAXSubroleAttribute] as? String == "AXSystemDialog" else { return false }
+            root = window
+        }
+        var count = 0, boxes:[CGRect] = []
+        func inspect(_ parent:AXUIElement,_ depth:Int) -> Bool {
+            guard depth < 6,
+                  let children = AssistCapture.fields(parent,[kAXChildrenAttribute],deadline)?[kAXChildrenAttribute] as? [AXUIElement],
+                  !children.isEmpty, children.count <= 16 else { return false }
+            for child in children {
+                count += 1
+                guard count <= 32, let row = AssistCapture.fields(child,geometry,deadline),
+                      let frame = AssistCapture.bounds(row), let role = row[kAXRoleAttribute] as? String else { return false }
+                let subrole = row[kAXSubroleAttribute] as? String
+                if role == kAXGroupRole && subrole == "AXNotificationCenterAlert" {
+                    boxes.append(frame)
+                    continue
+                }
+                guard (role == kAXGroupRole || role == kAXScrollAreaRole),
+                      subrole == nil || subrole == "AXHostingView" else { return false }
+                if frame.size == .zero && role == kAXGroupRole { continue }
+                guard !frame.isEmpty, display.contains(frame), inspect(child,depth+1) else { return false }
+            }
+            return true
+        }
+        guard let root, inspect(root,0), !app.isTerminated, !app.isActive,
+              ProcessInfo.processInfo.systemUptime <= deadline else { return false }
+        return clearOfBanners(boxes,display:display,coverage:coverage)
+    }
+
+    static func clearOfBanners(_ boxes:[CGRect],display:CGRect,coverage:CGRect) -> Bool {
+        !boxes.isEmpty && display.contains(coverage) && boxes.allSatisfy {
+            !$0.isEmpty && display.contains($0) && !$0.insetBy(dx:-24,dy:-24).intersects(coverage)
+        }
+    }
+
+
     // Entries are front-to-back. An unrelated overlay anywhere over the
     // guide, or a different front window of this app, invalidates the mark.
     static func clear(_ rows:[[String:Any]],pid:pid_t,id:CGWindowID,original:CGRect,title:String,
                       coverage:CGRect,helper:pid_t,
                       isCursor:(pid_t,CGRect)->Bool = AssistCapture.cursorSurface,
-                      isDock:(pid_t)->Bool = { NSRunningApplication(processIdentifier:$0)?.bundleIdentifier == "com.apple.dock" }) -> Bool {
+                      isDock:(pid_t)->Bool = { NSRunningApplication(processIdentifier:$0)?.bundleIdentifier == "com.apple.dock" },
+                      banners:(pid_t,CGRect,CGRect)->Bool = GuideVisibility.bannersClear) -> Bool {
         for row in rows {
             guard let owner = row[kCGWindowOwnerPID as String] as? pid_t,
                   let layer = row[kCGWindowLayer as String] as? Int,
@@ -366,6 +428,8 @@ enum GuideVisibility {
             // a tiny indicator must still suppress a mark it intersects.
             if layer == 0 && owner != pid && row[kCGWindowName as String] as? String == "" &&
                 isCursor(owner,rect) { continue }
+            if owner != pid && layer == CGWindowLevelForKey(.dockWindow)+1 &&
+                rect.intersects(coverage) && banners(owner,rect,coverage) { continue }
             let ordinary = layer == 0 && rect.width >= 100 && rect.height >= 64
             if (owner == pid && ordinary) || rect.intersects(coverage) { return false }
         }
