@@ -243,14 +243,15 @@ enum AssistCapture {
         }
         return nil
     }
+    private static func frontSnapshot(_ pid:pid_t) -> [[String:Any]]? {
+        guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
+            kCGNullWindowID) as? [[String:Any]]
+    }
     static func foreground(pid:pid_t,id:CGWindowID) -> Bool {
-        func sample() -> [[String:Any]]? {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
-            return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
-                kCGNullWindowID) as? [[String:Any]]
-        }
-        guard let rows = sample(), frontWindow(rows,pid:pid,resample:sample) == id else { return false }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        guard let rows = frontSnapshot(pid),
+              frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) }) == id else { return false }
+        return !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
     private static func controlList(frontOnly:Bool = false) -> [String:Any] {
         guard !IsSecureEventInputEnabled() else { return frontOnly ? ["sensitive":true] : ["failed":true] }
@@ -258,7 +259,12 @@ enum AssistCapture {
         if frontOnly && !CGPreflightScreenCaptureAccess() { return ["permission":false] }
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
             kCGNullWindowID) as? [[String:Any]] ?? []
-        let number = front.flatMap { frontWindow(rows,pid:$0) }
+        // Enumeration can race the same disappearing sharing indicator
+        // as dispatch. Reuse the identity and geometry proof, then verify
+        // the chosen window independently after listing it.
+        let number = front.flatMap { pid in
+            frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) })
+        }
         if frontOnly && number == nil { return ["windows":[]] }
         var choices = windows(target:frontOnly ? number : nil,pid:frontOnly ? front : nil,bind:frontOnly,
                               includeTitle:frontOnly,snapshot:rows)

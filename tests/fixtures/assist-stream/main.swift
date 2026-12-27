@@ -318,6 +318,11 @@ do {
             isIndicator:{ _,_,_ in false },resample:{ fresh })
     }
     precondition(disappearing([strip,actual,otherWindow]) == 21)
+    precondition(disappearing([placed(13,21,area)]) == nil)
+    precondition(AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+        isIndicator:{ _,_,_ in false },resample:{ nil }) == nil)
+    precondition(AssistCapture.frontWindow([otherWindow,actual],pid:12,isCursor:{ _,_ in false },
+        isIndicator:{ _,_,_ in false },resample:{ fatalError() }) == 25)
     for blocked in [[indicator,actual],[duplicate,actual],[actual,indicator],[otherWindow,actual],
                     [external,actual],[placed(12,21,area.offsetBy(dx:1,dy:0))],[front],[]] {
         precondition(disappearing(blocked) == nil)
