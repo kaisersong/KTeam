@@ -446,6 +446,18 @@ function recipientOrigin(tree:Tree,pane:Detail,name:string,emptySearch=false){
       passiveActions(child)&&rect&&inside(b,rect))coincident.add(child);
   }
  }
+ // The first visible line and the preceding clipped fragments can
+ // share the scroll edge. Allow only passive leaves of this same
+ // history when verifying an empty, independently bound search field.
+ // Never redact the visible line or transfer this to a row click.
+ if(emptySearch&&edge.size)for(const line of tree.children(history)){
+  const b=frame(line);
+  if(!b||b.h<=1||!inside(body,b)||!staticText(line)||tree.children(line).length||
+     line.editable===true||line.is_editable===true||line.focusable===true||line.focused===true||
+     line.is_secure===true||line.secure===true||line.is_password===true||
+     line.description&&line.description!==line.label)continue;
+  if(b.y===body.y||b.y+b.h===body.y+body.h)coincident.add(line);
+ }
  const indices=new Set<number>();
  for(const n of edge){
   // A URL in plain prose is not itself an actionable link. Never

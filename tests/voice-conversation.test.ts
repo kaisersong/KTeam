@@ -989,6 +989,28 @@ test('收件人不在列表时仅忽略经核对且完全裁切的旧历史行�
  await assert.rejects(read(),/assist_capture_sensitive/);
 });
 
+test('搜索入口允许同一历史框裁切残行与被动正文共边，正文仍须完整检查',async()=>{
+ const {add,history,nodes,name,ref,scan,search,main}=recipientFixture();
+ const clipped=add(history,'AXStaticText',510,149,108,1,{label:'裁切残行',value:'裁切残行'});
+ const line=add(history,'AXStaticText',511,149,86,18,{label:'可见行',value:'可见行'});
+ const lookup=()=>recipientSearch(nodes,name,scan().snapshot_id);
+ const read=()=>recipientSearchEvidence(ref,scan(),name);
+ assert.deepEqual(lookup()?.indices,new Set([clipped.element_index]));
+ search.value=search.placeholder;
+ assert.equal((await read()).state,'placeholder');
+ line.label=line.value='验证码';
+ await assert.rejects(read(),/assist_capture_sensitive/);
+ line.label=line.value='可见行';
+ for(const patch of [{parent_index:main.element_index},{actions:['AXPress']},{focusable:true},{editable:true}]){
+  const saved={...line};Object.assign(line,patch);
+  assert.equal(lookup(),undefined);
+  for(const key of Object.keys(patch))delete line[key];
+  Object.assign(line,saved);
+ }
+ search.value=name;
+ assert.equal(lookup(),undefined);
+});
+
 test('空顶栏搜索可与同一历史框紧贴边缘的可见链接共存，链接及子项仍须完整检查',async()=>{
  const f=recipientFixture();
  const {add,history,nodes,search,name,ref,scan}=f;
