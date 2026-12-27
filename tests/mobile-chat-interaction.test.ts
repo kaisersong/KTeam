@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canSubmitMessage, DraftQueue, edgeSwipe, incomingCount, matchesSentDraft } from "../mobile/src/chat-interaction.js";
+import { build } from "esbuild";
+
+const bundle = await build({
+  entryPoints: ["mobile/src/chat-interaction.ts"], bundle: true, platform: "node", format: "esm", write: false,
+});
+const { canSubmitMessage, DraftQueue, edgeSwipe, incomingCount, matchesSentDraft } = await import(
+  "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0]!.contents).toString("base64")
+) as typeof import("../mobile/src/chat-interaction.js");
 
 test("edge back leaves taps, vertical scrolls, off-edge and multi-touch gestures alone", () => {
   assert.ok(edgeSwipe(12, 48, -10, 1));
@@ -23,15 +30,16 @@ test("send availability respects recovery, write authority, pending results and 
 test("leaving immediately flushes only the latest edit, ordered before reopen and later saves", async () => {
   const queue = new DraftQueue();
   const events: string[] = [];
-  const gate = Promise.withResolvers<void>();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
   queue.schedule(async () => { events.push("old"); });
-  queue.schedule(async () => { await gate.promise; events.push("A"); });
+  queue.schedule(async () => { await gate; events.push("A"); });
   const leaving = queue.flush();
   queue.schedule(async () => { events.push("B"); });
   const reopening = queue.flush().then(() => events.push("read"));
   await Promise.resolve();
   assert.deepEqual(events, []);
-  gate.resolve();
+  release();
   await leaving;
   await reopening;
   await queue.flush();

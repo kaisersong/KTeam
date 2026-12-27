@@ -2624,7 +2624,7 @@ function AppBody() {
                   <Text style={{ color: colors.muted }}>没有匹配的会话</Text>
                   {button("显示全部会话", () => { setQueryText(""); Keyboard.dismiss(); })}
                 </View>
-              ) : null}
+              ) : undefined}
               data={regularRooms}
               keyExtractor={(r) => r.roomId}
               ListHeaderComponent={pinnedRooms.length ? (
