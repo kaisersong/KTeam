@@ -205,7 +205,10 @@ export async function choiceForConfirmation(plan:VoiceSurface,action:VoiceAction
   }
   // A visual plan can be older than the animation. Compare two post-plan
   // reads. A changed target must settle on two identical complete frames.
-  if((!visual||i>0)&&(current.revision===previous.revision||
+  // A floating launcher's appearance can still be transitioning when
+  // the speech ends. Never count the live planning sample as a settled
+  // still. Require the two prompt samples to agree on the target.
+  if((!visual&&!panel||i>0)&&(current.revision===previous.revision||
     sameControlRegion(plan,action,current)&&sameControlRegion(previous,action,current)))return current;
   previous=current;
  }

@@ -502,11 +502,11 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
 test('已确认入口消失才等待目标重绘，静帧仍读控件，等待中换窗或取消不采用旧回执',async()=>{
  const open={...show,label:'展开摘要'};
  const source=voiceSurface(ref.app,'单窗',ref,[root,open],Buffer.from('sample')).surface;
- const run=async(mode:'quiet'|'abort'|'changed'|'old'|'uncertain')=>{
+ const run=async(mode:'quiet'|'abort'|'changed'|'old'|'uncertain'|'slow')=>{
   const cancel=new AbortController();
   const events:string[]=[];
   const seen=new Set<PanelStage>(mode==='uncertain'?[]:['panelLauncherGone']);
-  const miss={source:'first',observed:'second',paint:'bound',timing:{start:0,priorRead:20,seen}};
+  const miss={source:'first',observed:'second',paint:'bound',timing:{start:0,priorRead:20,walkMs:mode==='slow'?120:15,seen}};
   const done=await verifyOpeningPanel(ref,source,click,cancel.signal,async()=>{
    events.push('read');
    const id=mode==='old'?'second':'new';
@@ -525,6 +525,7 @@ test('已确认入口消失才等待目标重绘，静帧仍读控件，等待�
  assert.deepEqual(await run('quiet'),{done:true,events:['bound','read']});
  assert.deepEqual(await run('old'),{done:false,events:['bound','read']});
  assert.deepEqual(await run('uncertain'),{done:true,events:['read']});
+ assert.deepEqual(await run('slow'),{done:true,events:['read']});
  await assert.rejects(run('abort'),/assist_cancelled/);
  await assert.rejects(run('changed'),/assist_changed/);
 });

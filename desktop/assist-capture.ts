@@ -604,7 +604,7 @@ export class AssistImageGuard{
  private readonly stills=new WeakSet<VoiceSurface>();
  noteStill(surface:VoiceSurface){this.stills.add(surface);}
  needsStill(before:VoiceSurface,intent:VoiceAction,quick=false){
-  if(quickNavigationTarget(before,intent))return !quick&&this.stills.has(before);
+  if(quickNavigationTarget(before,intent)||webPanelTarget(before,intent))return !quick&&this.stills.has(before);
   return disclosureControl(before,intent)&&!webPanelTarget(before,intent);
  }
  private readonly toolbars=new WeakMap<VoiceSurface,Set<number>>();
@@ -1278,13 +1278,13 @@ function panelToken(tree:ToolbarTree,token:string|undefined){
  return rows.length===1&&token===tree.entrySnapshot+':'+rows[0]!.element_index;
 }
 
-type PanelTiming={start:number;seen:Set<PanelStage>;priorRead?:number};
+type PanelTiming={start:number;seen:Set<PanelStage>;priorRead?:number;walkMs?:number};
 type PanelMiss={source:string;observed:string;paint:string;timing?:PanelTiming};
 type PanelWalk={start:number;end:number};
 function panelProgress(timing?:PanelTiming,metric?:ReceiptMetric,walk?:PanelWalk){
  if(!timing)return;
  const previous=timing.priorRead;
- if(walk)timing.priorRead=walk.start;
+ if(walk){timing.priorRead=walk.start;timing.walkMs=walk.end-walk.start;}
  return (event:PanelStage)=>{
   if(timing.seen.has(event))return;
   timing.seen.add(event);
@@ -1314,7 +1314,10 @@ export async function verifyOpeningPanel(ref:ToolbarWindow,before:VoiceSurface,a
  // While the launcher is gone but the content has not mounted, avoid a
  // second full AX walk on the same empty frame. A native wait has a short
  // deadline; an AX-only update must still be checked even without paint.
- if(miss&&mounting()&&miss.timing?.seen.size===1&&miss.timing.priorRead!==undefined){
+ // A slow walk itself spans the paint budget. Start the next walk now
+ // so a body mounted during that read is not delayed by another timeout.
+ if(miss&&mounting()&&miss.timing?.seen.size===1&&miss.timing.priorRead!==undefined&&
+    (miss.timing.walkMs??0)<60){
   check(signal);
   await wait(miss.paint);
  }
@@ -1360,7 +1363,7 @@ export async function verifyOpeningPanel(ref:ToolbarWindow,before:VoiceSurface,a
   const slow=performance.now()-start>=60;
   const waitingForBody=mounting()&&timing?.seen.size===1;
   const newContent=!!timing&&timing.seen.size!==seenBefore&&current.has('panelBody');
-  if(slow&&(advancingHeader||newContent||changedPaint)){
+  if(slow&&(advancingHeader||newContent||changedPaint||waitingForBody&&attempt===1)){
    // A newly mounted header or body can finish its layout during the
    // walk. Read again immediately. Never join controls across snapshots.
    continue;

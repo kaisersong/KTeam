@@ -1191,7 +1191,8 @@ export class VoiceComputer{
      const start=performance.now();
      // Confirmation and dispatch must sample a reversible button
      // through the same capture path, even with live video enabled.
-     const latest=await review(compared,undefined,section||!quick&&quickNavigationTarget(surface,action));
+     const latest=await review(compared,undefined,section||!quick&&
+      (quickNavigationTarget(surface,action)||webPanelTarget(surface,action)));
      try{
       if(reverse)await watch?.check();
       guard();
