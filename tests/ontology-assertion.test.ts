@@ -19,14 +19,14 @@ const entries=[plan,decision,calendar,result];
 
 test('计划、决定和日程不提供执行凭据，含多阶段的记录保留实际进展',()=>{
   assert.equal(evidenceStage(calendar),'仅日程');
-  assert.equal(evidenceStage(plan),'计划·未证实执行');
-  assert.equal(evidenceStage(decision),'决策表述·未证实执行');
+  assert.equal(evidenceStage(plan),'计划');
+  assert.equal(evidenceStage(decision),'决策表述');
   assert.equal(evidenceStage(result),'执行反馈');
   const combined=event('G13','观测站计划更换镜片，旧设备已完成拆卸。');
   assert.equal(evidenceStage(combined),'计划·含执行反馈');
   assert.deepEqual(reviewAssertions('已完成拆卸。[G13]',[combined]),[]);
-  assert.match(evidenceStage(event('G14','观测站已决定下周完成更换。')),/未证实执行/);
-  assert.match(evidenceStage(event('G15','观测站评审会上达成共识，周末启用。')),/未证实执行/);
+  assert.match(evidenceStage(event('G14','观测站已决定下周完成更换。')),/决策表述/);
+  assert.match(evidenceStage(event('G15','观测站评审会上达成共识，周末启用。')),/纪要共识/);
 });
 
 test('逐句核对引用，重复断言仅提示一次，实际执行和混合来源均不被降级',()=>{

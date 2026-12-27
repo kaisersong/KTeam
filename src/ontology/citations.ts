@@ -10,6 +10,7 @@ const wrappers=['[]','【】','［］','()','（）'];
 const range = /\s*[-~～至到–—]\s*(?=[\[【［（(]\s*[EGHK]\d)/;
 const inline = new RegExp([literal.source,link.source,
   '('+bracket.source+')(?:('+range.source+')('+bracket.source+'))?',
+  /(?<![A-Za-z0-9_])E[1-9]\d*(?![A-Za-z0-9_])/.source,
 ].join('|'),'gi');
 const original = /^[GHK](?:0|[1-9]\d*)$/;
 const reference = /^[EGHK]\d+$/;
@@ -23,7 +24,7 @@ function labels(value:string) {
 
 // Snapshot the authorized order for one request. Neither the kind nor the
 // original number can be inferred from an E label.
-export function evidenceCitations(refs:readonly string[]) {
+export function evidenceCitations(refs:readonly string[],literals?:string) {
   const keys=new Map<string,string>();
   const sources=new Map<string,string>();
   for (const ref of refs) {
@@ -60,7 +61,14 @@ export function evidenceCitations(refs:readonly string[]) {
       if (marker) { fence=marker; return line; }
       if (/^(?: {4}|\t| {0,3}\[[^\]]+\]:\s*(?:https?:|<|\/|#))/.test(line)) return line;
       return line.replace(inline,(match,_code,group:string|undefined,separator:string,end:string|undefined,offset:number)=>{
-        if (!group || example.test(line.slice(Math.max(0,offset-20),offset))) return match;
+        if (example.test(line.slice(Math.max(0,offset-20),offset))) return match;
+        // Prose can repeat an already cited alias. Preserve identifiers from
+        // the question or sources and never turn bare text into a citation.
+        if (!group) {
+          if (literals!==undefined && /^E[1-9]\d*$/.test(match) && !literals.includes(match)
+            && answer.includes('['+match+']')) return sources.get(match)??match;
+          return match;
+        }
         const text=labels(group)+(end?separator+labels(end):'');
         if (!/^[EGHK]\d/.test(text)) return match;
         const parts=text.split(/[\s,，、;；/／|和及]+/);

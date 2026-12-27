@@ -31,7 +31,7 @@ function limitedTo(entry:EvidenceEvent):string|undefined {
 export function evidenceStage(entry:EvidenceEvent):string {
   if (entry.source==='meeting') return '仅日程';
   if (limited.has(entry.stage))
-    return entry.stage+(limitedTo(entry)?'·未证实执行':'·含执行反馈');
+    return entry.stage+(limitedTo(entry)?'':'·含执行反馈');
   if (entry.stage==='开放' || entry.stage==='进展')
     return reportsExecution(entry.excerpt)?'执行反馈':entry.stage+'表述';
   return entry.stage;

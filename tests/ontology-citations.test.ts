@@ -41,3 +41,9 @@ test('普通数字、示例、代码、转义和链接中的文本不改写也�
   ].join('\r\n');
   assert.deepEqual(decode(literal+'\n核对 [E1]。'),{answer:literal+'\n核对 [G20]。',invalidRefs:[]});
 });
+
+test('行文复述同一编号时还原编号，保护正文中的标识符且不推断新引用',()=>{
+  const {decode}=evidenceCitations(['H4','G8','G25'],'设备 E2 停机');
+  assert.deepEqual(decode('E1 提到 E2，另见 E3 [E1][E2]。'),{answer:'H4 提到 E2，另见 E3 [H4][G8]。',invalidRefs:[]});
+  assert.equal(decode('E1abc E1_F CE1 E14 e1 [E1]').answer,'E1abc E1_F CE1 E14 e1 [H4]');
+});

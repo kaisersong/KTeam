@@ -22,7 +22,9 @@ test('同次检索已覆盖的段落只出现一次，缺项和截断仍会补�
   assert.match(result.prompt,/执行反馈/);
   const complete=answerContext('进展',timeline,timeline.entries);
   assert.deepEqual(complete.coverage,{covered:3,extended:0,added:0});
-  assert.equal(complete.prompt,answerContext('进展',timeline).prompt);
+  const original={...timeline,term:'',entries:timeline.entries.map(e=>({...e,stage:''}))};
+  assert.equal(complete.prompt,answerContext('进展',original,original.entries).prompt);
+  assert.match(complete.finish('已启用 [E1]。').answer,/无法据此确认/);
   const split=answerContext('进展',timeline,[{...plan,excerpt:'另有南门入口。'}]);
   assert.match(split.prompt,/"另有南门入口。" … "北岸码头计划启用新闸机。"/);
   assert.ok(split.prompt.length<complete.prompt.length+50);

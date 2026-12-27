@@ -28,11 +28,11 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
     known.set(row.ref,row.excerpt);
   }
   const refs=[...(t.official??[]).map((_,i)=>'K'+(i+1)),...entries.keys()];
-  const cites=evidenceCitations(refs);
+  const literals=[question,t.term,...(t.official??[]).map(x=>x.definition),
+    ...t.entries.map(e=>e.excerpt),...known.values()].join('\n');
+  const cites=evidenceCitations(refs,literals);
   const official=officialContext(t,cites.key);
   const lines:string[]=[];
-  const years=new Set(t.entries.map(e=>beijing(e.occurredAt).slice(0,4)));
-  const year=years.size===1?[...years][0]:undefined;
   const quoted=new Map<string,string>();
   let covered=0,extended=0;
   for (const e of entries.values()) {
@@ -43,19 +43,19 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
       if (excerpts.length===1 && excerpts[0]===matched) covered++;
       else extended++;
     }
-    const stamp=beijing(e.occurredAt);
-    const label=year?stamp.slice(5):stamp;
-    // The stage describes the focused excerpt. Preserve the distinction when
-    // a wider search hit also contains other statements.
-    const stage=e.stage?(e.source==='meeting'?'': '群·')+evidenceStage(e):e.source==='meeting'?'日程':'群消息';
+    const label=beijing(e.occurredAt);
+    // When the user already has the entire passage, keep the retrieval line
+    // unchanged. Only label new material with its inferred stage.
+    const annotate=e.stage && !(excerpts.length===1 && excerpts[0]===matched);
+    const stage=annotate?(e.source==='meeting'?'':'群·')+evidenceStage(e):e.source==='meeting'?'日程':'群消息';
     // Reposts still have independent times, stages and citation keys.
     const text=excerpts.map(x=>JSON.stringify(x)).join(' … ');
     const current='['+cites.key(e.ref)+']',first=quoted.get(text);
     lines.push(current+' '+label+' '+stage+' '+(first?'同文 '+first:text));
     if (!first && text.length>24) quoted.set(text,current);
   }
-  const subject=t.term&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
-  const prompt=['问题',question,'资料'+subject+'（'+(year?year+'年，':'')+'北京时间，摘录未经认证）',
+  const subject=t.term&&covered<entries.size&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
+  const prompt=['问题',question,'资料'+subject+'（北京时间，摘录未经认证）',
     ...t.warnings.filter(w=>w!==defaultEvidenceNotice),
     ...(official.length?['正式口径优先',...official]:[]),...lines].join('\n');
   return {
