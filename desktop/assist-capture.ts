@@ -1214,12 +1214,20 @@ export function conversationObservation(response:Item,ref:Pick<WindowRef,'pid'|'
     !record(packet)||packet.ok!==true||packet.tool!=='get_window_state'||!record(packet.state)||
     packet.error||packet.isError||packet.elements!=null||packet.screenshot_file_path)return;
  const raw=packet.state;
+ const snapshot=completeConversationTree(raw,ref);
+ if(snapshot&&!previous.includes(snapshot))return raw;
+}
+
+// The driver's schema can advertise inline observation even on windows
+// whose current trees are projected. Avoid requesting a second full walk
+// when the first one already shows we cannot use an inline readback.
+export function completeConversationTree(raw:Item,ref:Pick<WindowRef,'pid'|'window'|'frontTitle'|'x'|'y'|'width'|'height'>){
  if(raw.pid!==ref.pid||raw.window_id!==ref.window||raw.window_title!==ref.frontTitle||
     raw.elements_complete!==true||raw.truncated!==false||raw.degraded||raw.degraded_reason||
     raw.observations_truncated||raw.screenshot||raw.window_bounds!=null&&!sameFrame(raw.window_bounds,ref)||
     !Array.isArray(raw.elements)||!raw.elements.every(record)||raw.elements.length!==raw.total_element_count)return;
  const snapshot=receiptSnapshot(raw);
- if(snapshot&&!previous.includes(snapshot))return raw;
+ return snapshot;
 }
 
 // The same issuing connection can observe an approved final text entry
@@ -2330,7 +2338,7 @@ export function createAssistCapture(){
      if(!searchVerified)return fail('assist_control_blocked');
      let fastClick=false,fastSearch=false,web=!!lookup?.embedded&&!lookup.focused&&lookup.state==='empty';
      let launcher:{x:number;y:number;token:string}|undefined;
-     let opening=false,inline=false;
+     let opening=false,inline=false,inlineMiss=false;
      const seen=new Set<string>(lookup?[lookup.snapshot]:[]);
      let observed:Item|undefined;
      let receiptGuard:Awaited<ReturnType<typeof guardTools>>|undefined;
@@ -2346,6 +2354,7 @@ export function createAssistCapture(){
       const [response,checked]=await together(ack,guardTools(client,live,ack));
       receiptGuard=checked;
       observed=observe?conversationObservation(response,ref,[...seen]):undefined;
+      if(observe&&!observed)inlineMiss=true;
      };
      const status=await searchForRecipient({signal:live,preview,choice,lookup,searchVerified,
       read:async(dispatch,allowPanel)=>{
@@ -2374,7 +2383,10 @@ export function createAssistCapture(){
        const site=panel??await recipientSearchEvidence(ref,raw,name);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
        seen.add(site.snapshot);
-       if(dispatch){fastClick=call.fastClick;fastSearch=call.fastSearch;inline=call.fullObservation;}
+       if(dispatch){
+        fastClick=call.fastClick;fastSearch=call.fastSearch;
+        inline=!inlineMiss&&call.fullObservation&&completeConversationTree(raw,ref)===site.snapshot;
+       }
        if(dispatch&&site.state!=='matched'&&!call.searchInput)return fail('assist_control_blocked');
        await checkpoint(call,dispatch);
        const proof=await measure(receiptMetric,'receiptCheck',()=>verifySearchField(ref,site,name,live,reader));

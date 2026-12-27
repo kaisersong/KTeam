@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {checkedConversationSite,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
+import {checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -803,6 +803,7 @@ test('写入后的完整观察必须是本次单一派发产生的新快照，�
  const raw={...f.scan(),window_bounds:{...f.ref}};
  const packet={ok:true,tool:'get_window_state',state:raw};
  const ack={ok:true,executed:1,total:1,observation:packet};
+ assert.equal(completeConversationTree(raw,f.ref),raw.snapshot_id);
  const observed=conversationObservation(ack,f.ref,['old']);
  assert.equal(observed,raw);
  assert.equal((await readAssistTree(f.ref,async()=>observed!)).entrySnapshot,raw.snapshot_id);
@@ -811,6 +812,7 @@ test('写入后的完整观察必须是本次单一派发产生的新快照，�
   assert.equal(conversationObservation({...ack,...change},f.ref,[]),undefined);
  for(const change of [{window_id:19},{pid:21},{truncated:true},{elements_complete:false},{since:'old'},{tree_diff:{}},
   {elements:[null]},{window_bounds:{...f.ref,x:100}},{window_title:'另一个窗口'},{total_element_count:1}]){
+  assert.equal(completeConversationTree({...raw,...change},f.ref),undefined);
   assert.equal(conversationObservation({...ack,observation:{...packet,state:{...raw,...change}}},f.ref,[]),undefined);
  }
 });
