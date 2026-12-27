@@ -30,7 +30,7 @@ export function isAssistantAvailable(store:TeamStore):boolean{
  try{return !!scope(store);}catch{return false;}
 }
 
-function plain(value:string){
+export function plainAimpText(value:string){
  if(typeof value!=='string'||!value.trim()||value.length>4000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value))throw unavailable();
  const check=redactSecrets(value);
  if(check.redacted||check.warnings.length||/\baimp_own_|\b(?:bearer|basic)\s+[\w./+~-]{8,}|-----BEGIN [^\n]*PRIVATE KEY|\b(?:github_pat_|re_)[\w-]{20,}|(?:api[_-]?key|secret|token|authorization|cookie|password)["']?\s*[:=]/i.test(value))throw unavailable();
@@ -45,7 +45,7 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
    signal.throwIfAborted();
    const initial=scope(store);
    if(!initial)throw unavailable();
-   const proposal=plain(body);
+   const proposal=plainAimpText(body);
    const current=()=>{
     signal.throwIfAborted();
     if(scope(store)?.revision!==initial.revision)throw unavailable();
@@ -84,7 +84,7 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
     }
    });
    if(!done||budget.calls!==1||unexecutedModelToolOutput(text)||/<\/?(?:kteam-|think\b|analysis\b|tool\b|function_call\b)/i.test(text))throw unavailable();
-   const result=plain(text);
+   const result=plainAimpText(text);
    await check();
    return result;
   }catch{

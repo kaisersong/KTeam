@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
-import {createHash,generateKeyPairSync,verify} from 'node:crypto';
+import {createHash,generateKeyPairSync,verify,createHmac} from 'node:crypto';
 import {createServer} from 'node:http';
-import {rmSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
 import {AimpNetwork} from '../src/service/aimp-network.js';
@@ -20,19 +21,38 @@ function device(address:string){
  const fingerprint='SHA256:'+createHash('sha256').update(raw).digest('base64');
  return {address,fingerprint,key:pair.privateKey.export({format:'pem',type:'pkcs8'}).toString(),public_key_b64:raw.toString('base64')};
 }
-async function fixture(t:TestContext){
+async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  const root=privateTempDir(join(tmpdir(),'kteam-receiver-'));
  const sender=device(address),recipient=device(self);
- const ctl={reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
+ const ctl={owner:undefined as {id:string;status:'pending'|'active';expires_at:number|null;requester:string}|undefined,
+  own:[] as unknown[],links:[] as any[],reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...recipient,handle:'receiver',status:'connected',device:'local'}),{mode:0o600});
  const server=createServer(async(req,res)=>{
   let raw='';for await(const chunk of req)raw+=chunk;
   const reply=(value:unknown,status=200)=>{res.writeHead(status);res.end(JSON.stringify(value));};
+  if(req.url==='/aimp/v1/owner-links'){
+   const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],req.headers['x-aimp-nonce'],createHash('sha256').update(raw).digest('hex')].join('|');
+   assert.equal(req.method,'POST');
+   assert.ok(verify(null,Buffer.from(payload),recipient.key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
+   const input=JSON.parse(raw);ctl.links.push(input);
+   if(input.action==='request'){
+    ctl.owner={id:'8'.repeat(32),status:'pending',requester:'receiver',expires_at:Date.now()+600000};
+    return reply({...ctl.owner,code:'abcd1234abcd'});
+   }
+   if(input.action==='accept'){
+    if(input.code!=='abcd1234abcd')return reply({error:'owner_link_code_invalid'},403);
+    ctl.owner={id:input.id,status:'active',expires_at:null,requester:'sender'};
+    ctl.mine=ctl.theirs='L3';
+    return reply(ctl.owner);
+   }
+   ctl.owner=undefined;ctl.mine=ctl.theirs='L2';
+   return reply({id:input.id,status:'closed'});
+  }
   if(req.url==='/aimp/v1/friends'){
    if(ctl.offline)return reply({},503);
    if(ctl.broken){res.writeHead(200);res.end('{');return;}
-   return reply({friends:[{status:'active',handle:'sender',my_exposed_agents:[{address:self,agent_id:'desk',tier:ctl.mine}],
+   return reply({own_agents:ctl.own,friends:[{status:'active',handle:'sender',owner_link:ctl.owner,my_exposed_agents:[{address:self,agent_id:'desk',tier:ctl.mine}],
     peer_exposed_agents:[{owner_handle:'sender',agent_id:'bot',address,tier:ctl.theirs}]}]});
   }
   if(req.url==='/aimp/v1/directory/resolve/'+encodeURIComponent(address))return reply({address,devices:[
@@ -59,7 +79,7 @@ async function fixture(t:TestContext){
  const turn=async(body:string)=>{
   ctl.turns++;await ctl.during();if(ctl.fail)throw Error('private model detail');return 'reply to '+body;
  };
- const queue=()=>new AimpAutoReply(root,network,turn,()=>ctl.available,()=>{},()=>ctl.now);
+ const queue=()=>new AimpAutoReply(root,network,turn,()=>ctl.available,()=>{},()=>ctl.now,dispatch);
  let worker=queue();
  const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
  let listener=notices();
@@ -79,7 +99,13 @@ async function fixture(t:TestContext){
   }
   worker=queue();listener=notices();
  }
- return {ctl,network,scan,policy,status,add,restart,box,root};
+ const view=async()=>{
+  const current=await network.run();assert.ok(current.status==='connected');return current;
+ };
+ const rule=(config:unknown,target=address)=>network.run({action:'rule',address:target,config,revision:network.conversation().revision});
+ const owner=(change:unknown)=>network.run({action:'ownerLink',change,revision:network.conversation().revision});
+ const projection=(id:string)=>worker.projection(box.listInboxItems(200,network.noticeScope()).find(m=>m.envelopeId===id)!.id);
+ return {ctl,network,scan,policy,status,add,restart,box,root,view,rule,owner,projection};
 }
 
 test('a local opt-in and two live grants are required, and earlier mail stays a notice',async t=>{
@@ -218,4 +244,126 @@ test('invalid, excessive, duplicate or live re-ACK hints never acknowledge an ab
   f.ctl.reconfirm=value;await f.scan();
  }
  assert.deepEqual(f.ctl.acks,[['old','overlap'],['new']]);
+});
+
+test('desktop signs both ends of explicit pairing, never caches the pairing code and respects unlink',async t=>{
+ const f=await fixture(t);
+ await assert.rejects(f.owner({action:'request',peer:'receiver'}),/invalid_owner_link/);
+ await assert.rejects(f.owner({action:'accept',id:'e'.repeat(32),code:'x'.repeat(12)}),/invalid_owner_link/);
+ await assert.rejects(f.owner({action:'request',peer:'sender',tier:'L3'}),/unknown_field/);
+ assert.equal(f.ctl.links.length,0);
+ const out=await f.owner({action:'request',peer:'sender'});
+ assert.ok(out.status==='connected');
+ const {pairCode}=out;assert.ok(pairCode);
+ assert.equal(pairCode.peer,'sender');assert.equal(pairCode.code,'abcd1234abcd');
+ const current=await f.view();
+ assert.equal(current.directory?.contacts[0]?.ownerLink?.status,'pending');
+ assert.equal(current.pairCode,undefined);
+ assert.doesNotMatch(readFileSync(join(f.root,'aimp-network.json'),'utf8'),/abcd1234abcd/);
+ await f.owner({action:'withdraw',id:pairCode.id});
+ const id='4'.repeat(32);
+ f.ctl.owner={id,status:'pending',requester:'sender',expires_at:Date.now()+600000};
+ await assert.rejects(f.owner({action:'accept',id,code:'0'.repeat(12)}),/owner_link_code_invalid/);
+ const accepted=await f.owner({action:'accept',id,code:pairCode.code});
+ assert.ok(accepted.status==='connected');
+ assert.equal(accepted.directory?.contacts[0]?.ownerLink?.status,'active');
+ assert.deepEqual(accepted.directory?.contacts[0]?.grants?.map(g=>g.tier),['L3','L3']);
+ assert.equal(accepted.autoReply,undefined);
+ await f.rule({target:'assistant'});
+ await f.owner({action:'revoke',id});
+ const unlinked=await f.view();
+ assert.equal(unlinked.directory?.contacts[0]?.ownerLink,undefined);
+ assert.deepEqual(unlinked.directory?.contacts[0]?.grants?.map(g=>g.tier),['L2','L2']);
+ assert.ok(unlinked.rules?.[0]?.blocked);
+ await assert.rejects(f.network.run({action:'rule',address,config:{target:'codex'},revision:unlinked.revision,expectedOwnerId:id}),/aimp_stale/);
+ assert.ok((await f.view()).rules?.[0]?.blocked);
+ f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
+});
+
+test('own agents require authenticated exact addresses, are L3 and still require a local rule',async t=>{
+ const f=await fixture(t);
+ const other='other@receiver.aimp.space';
+ f.ctl.own=[{agent_id:'desk',address:self,tier:'L3'},{agent_id:'other',address:other,tier:'L3'},
+  {agent_id:'fake',address:'fake@other.aimp.space',tier:'L3'},null,{agent_id:'weak',address:'weak@receiver.aimp.space',tier:'L2'}];
+ const view=await f.view(),own=view.directory?.contacts.find(row=>row.own);
+ assert.deepEqual(own?.agents,[other]);
+ assert.deepEqual(own?.grants?.map(g=>g.tier),['L3','L3']);
+ assert.equal(view.autoReply,undefined);
+ await assert.rejects(f.policy(true,self),/permission_required/);
+ await assert.rejects(f.policy(true,'fake@other.aimp.space'),/permission_required/);
+ await f.rule({target:'codex'},other);
+ const sent=await f.network.message({revision:(await f.view()).revision,action:'send',to:other,body:'review only',act:'request'});
+ assert.equal(sent.canReply,true);
+ assert.equal(f.ctl.outbound[0].to,other);
+ f.ctl.own.pop();f.ctl.own.shift();
+ assert.ok((await f.view()).rules?.[0]?.blocked);
+});
+
+test('one signed matched proposal routes to the exact selected target, never falls back and keeps the original thread',async t=>{
+ const tasks:Parameters<typeof dispatchAimpTask>[0][]=[];
+ const f=await fixture(t,async task=>{tasks.push(task);return 'external answer';});
+ await assert.rejects(f.rule({target:'shell'}),/invalid_rule/);
+ await assert.rejects(f.rule({target:'codex',url:'https://example.org'}),/unknown_field/);
+ await assert.rejects(f.rule({target:'codex',keyword:'\u200d'}),/invalid_keyword/);
+ await f.rule({target:'codex',keyword:'match'});
+ f.add('skip');f.add('matchChat','chat');f.add('matchBack','deliver');f.add('matchReq','request');
+ f.add('matchOld','propose',-5000);f.add('matchTampered').envelope.payload.body='match edited';
+ const item=f.add('matchOnce');f.ctl.messages.push({...item,id:'another'});
+ await f.scan();await f.restart();await f.scan();
+ assert.equal(tasks.length,1);assert.equal(f.ctl.turns,0);assert.equal(f.ctl.send,1);
+ assert.deepEqual(f.projection('matchOnce'),{autoTarget:'codex',autoStatus:'sent'});
+ const [event]=tasks;assert.ok(event);
+ assert.deepEqual([event.id,event.thread,event.from,event.to,event.body,event.target],
+  [item.envelope.payload.id,'thread_matchOnce',address,self,'test matchOnce','codex']);
+ assert.equal(f.ctl.outbound[0].payload.thread_id,event.thread);
+ assert.equal(f.ctl.outbound[0].payload.body,'external answer');
+});
+
+test('in-flight re-pairing or a changed local rule cannot authorize a stale external answer',async t=>{
+ let swap=async()=>{};
+ const f=await fixture(t,async()=>{await swap();return 'old answer';});
+ const bind=async(id:string)=>f.owner({action:'accept',id,code:'abcd1234abcd'});
+ await bind('a'.repeat(32));await f.rule({target:'xiaok'});
+ swap=async()=>{await bind('b'.repeat(32));};
+ f.add('old');await f.scan();
+ assert.equal(f.status('old'),'blocked');assert.equal(f.ctl.send,0);
+ assert.ok((await f.view()).rules?.[0]?.blocked);
+ await f.rule({target:'xiaok'});
+ swap=async()=>{await f.rule({target:'codex'});};
+ f.add('changed');await f.scan();
+ assert.equal(f.status('changed'),'blocked');assert.equal(f.ctl.send,0);
+});
+
+test('a real signed local webhook receives just one matched proposal, secrets stay private',async t=>{
+ const key='private-signature-fixture'.repeat(2);
+ let callbacks=0;
+ const handler=createServer(async(req,res)=>{
+  let body='';for await(const part of req)body+=part;
+  assert.equal(req.url,'/private-callback');
+  const at=req.headers['x-aimp-timestamp'];
+  assert.equal(req.headers['x-aimp-signature'],'v1='+createHmac('sha256',key).update(at+'.'+body).digest('hex'));
+  const event=JSON.parse(body);
+  assert.equal(req.headers['idempotency-key'],event.event_id);
+  assert.deepEqual([event.from,event.to,event.thread,event.body],[address,self,'thread_invoice','test invoice']);
+  callbacks++;
+  res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({answer:'accepted invoice',event_id:event.event_id}));
+ });
+ await new Promise<void>(done=>handler.listen(0,'127.0.0.1',done));
+ t.after(()=>{handler.close();});
+ const addr=handler.address();assert.ok(addr&&typeof addr!=='string');
+ const origin='http://127.0.0.1:'+addr.port;
+ const f=await fixture(t);
+ const config={target:'webhook',keyword:'invoice',url:origin+'/private-callback',secret:key};
+ await assert.rejects(f.rule({...config,url:'http://10.0.0.1:3000'}),/invalid_webhook/);
+ await assert.rejects(f.rule({...config,secret:'short'}),/invalid_webhook/);
+ const updated=await f.rule(config);assert.ok(updated.status==='connected');
+ assert.equal(updated.rules?.[0]?.origin,origin);
+ for(const v of [updated,await f.view(),await f.network.awareness('sender')]){
+  assert.doesNotMatch(JSON.stringify(v),/private-callback|private-signature-fixture/);
+ }
+ f.add('skip');f.add('invoice');await f.scan();await f.restart();await f.scan();
+ assert.deepEqual(f.projection('invoice'),{autoTarget:'webhook',autoStatus:'sent'});
+ assert.equal(f.ctl.turns,0);assert.equal(callbacks,1);assert.equal(f.ctl.send,1);
+ assert.equal(f.ctl.outbound[0].payload.body,'accepted invoice');
+ assert.doesNotMatch(readFileSync(join(f.root,'aimp-auto-reply.sqlite'),'latin1'),/private-signature-fixture/);
 });

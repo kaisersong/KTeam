@@ -7,7 +7,19 @@ export type PermissionChange=
  | {action:'request';peer:string;agent:string;tier:'L2'|'L3';reason:string}
  | {action:'lower';peer:string;agent:string;tier:'L1'|'L2'}
  | {action:'accept'|'decline'|'withdraw';id:string};
-export type NetworkContact = {handle:string; agents:string[];grants?:Grant[]};
+export type OwnerChange=
+ | {action:'request';peer:string}
+ | {action:'accept';id:string;code:string}
+ | {action:'decline'|'withdraw'|'revoke';id:string};
+export type PairCode={peer:string;id:string;code:string;expires:number};
+export type OwnerLink={id:string;status:'pending'|'active';requester:string;expires?:number};
+export type RuleTarget='assistant'|'codex'|'xiaok'|'webhook';
+export type RuleConfig={keyword?:string}&(
+ | {target:'assistant'|'codex'|'xiaok'}
+ | {target:'webhook';url:string;secret:string}
+);
+export type RuleView={address:string;target:RuleTarget;keyword?:string;origin?:string;blocked?:boolean};
+export type NetworkContact = {handle:string; agents:string[];grants?:Grant[];own?:boolean;ownerLink?:OwnerLink};
 export type NetworkDirectory = {
   contacts:NetworkContact[];
   pending:{handle:string; canConfirm:boolean}[];
@@ -15,11 +27,13 @@ export type NetworkDirectory = {
 export type NetworkView = {revision:string; invite?:string} & (
   | {status:'disconnected'}
   | {status:'pending'; code:string; fingerprint:string; expires:number; paused:boolean}
-  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; autoReply?:string[]; issue?:'offline'|'unauthorized'}
+  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'}
 );
 export type NetworkAction =
   | {action:'permission';change:PermissionChange}
-  | {action:'autoReply';address:string;enabled:boolean}
+  | {action:'ownerLink';change:OwnerChange}
+  | {action:'rule';address:string;config:RuleConfig;expectedOwnerId?:string}
+  | {action:'autoReply';address:string;enabled:boolean;expectedOwnerId?:string}
   | {action:'link'; agent:string}
   | {action:'poll'|'forget'|'invite'}
   | {action:'accept'; invite:string; share:boolean}
@@ -44,6 +58,7 @@ export type AimpLetter={
  at:string;
  thread?:string;
  body:string;
+ autoTarget?:RuleTarget;
  autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };

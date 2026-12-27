@@ -1,6 +1,8 @@
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
-import type {AimpLetter} from '../protocol/aimp-network.js';
+import {dispatchAimpTask} from './aimp-dispatch.js';
+import {plainAimpText} from './aimp-assistant-turn.js';
+import type {AimpLetter,RuleTarget} from '../protocol/aimp-network.js';
 import type {AimpNetwork,AutoSource} from './aimp-network.js';
 import {KTeamError} from '../errors.js';
 
@@ -17,7 +19,8 @@ export class AimpAutoReply{
  private readonly stop=new AbortController();
  private active?:Promise<void>;
  constructor(root:string,private network:Network,private turn:Turn,private available:()=>boolean,
-             private changed:()=>void,private now:()=>number=Date.now){
+             private changed:()=>void,private now:()=>number=Date.now,
+             private dispatch:typeof dispatchAimpTask=dispatchAimpTask){
   this.db=new DatabaseSync(join(root,'aimp-auto-reply.sqlite'));
   this.db.exec(`PRAGMA busy_timeout=3000;
    CREATE TABLE IF NOT EXISTS proposals(
@@ -26,10 +29,18 @@ export class AimpAutoReply{
     due INTEGER NOT NULL,UNIQUE(scope,peer,event));
    CREATE INDEX IF NOT EXISTS proposals_due ON proposals(state,due);
    UPDATE proposals SET state='uncertain',source=NULL,answer=NULL WHERE state IN ('running','sending');`);
+  if(!this.db.prepare('PRAGMA table_info(proposals)').all().some(col=>col.name==='target')){
+   this.db.exec('ALTER TABLE proposals ADD COLUMN target TEXT');
+  }
  }
- status(mail:string):ViewState|undefined{
-  const state=this.db.prepare('SELECT state FROM proposals WHERE mail=?').get(mail)?.state;
-  return state==='sending'?'ready':state as ViewState|undefined;
+ projection(mail:string):Pick<AimpLetter,'autoStatus'|'autoTarget'>{
+  const row=this.db.prepare('SELECT state,target FROM proposals WHERE mail=?').get(mail);
+  if(!row)return {};
+  const autoStatus:ViewState=row.state==='sending'?'ready':row.state as ViewState;
+  return {autoStatus,...(row.target?{autoTarget:row.target as RuleTarget}:{})};
+ }
+ status(mail:string){
+  return this.projection(mail).autoStatus;
  }
  enqueue(mail:string,source:AutoSource){
   // A peer clock can lead by up to one minute. Delay admission, never
@@ -68,15 +79,27 @@ export class AimpAutoReply{
     const verified=await this.network.automaticProposal(source);
     if(signal.aborted)return;
     if(!verified||!this.available())return this.finish(mail,'blocked');
-    const {proposal}=verified;
+    const {proposal,rule,to}=verified;
+    const target=rule?.target??'assistant';
     event=proposal.eventId;
     // A replay with another Relay id still has the same signed event id.
-    const claim=this.db.prepare(`UPDATE OR IGNORE proposals SET state='running',event=?
-      WHERE mail=? AND state='queued'`).run(event,mail);
+    const claim=this.db.prepare(`UPDATE OR IGNORE proposals SET state='running',event=?,target=?
+      WHERE mail=? AND state='queued'`).run(event,target,mail);
     if(!claim.changes)return this.finish(mail,'blocked');
     phase='running';
     this.changed();
-    answer=await this.turn(proposal.body,AbortSignal.any([signal,AbortSignal.timeout(120000)]));
+    const budget=AbortSignal.any([signal,AbortSignal.timeout(120000)]);
+    if(!rule||rule.target==='assistant')answer=await this.turn(proposal.body,budget);
+    else{
+     // The sender supplies only the signed proposal. Never accept a URL, target
+     // or executable from incoming text, and never persist secrets in the queue.
+     const result=await this.dispatch({
+      target:rule.target,id:event,body:plainAimpText(proposal.body),thread:proposal.thread,from:proposal.from,to,signal:budget,
+      ...(rule.target==='webhook'?{url:rule.url,secret:rule.secret}:{})
+     });
+     budget.throwIfAborted();
+     answer=plainAimpText(result);
+    }
     if(!answer.trim()||answer.length>4000)return this.finish(mail,'failed');
     this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0 WHERE mail=?").run(answer,mail);
     phase='checking';
