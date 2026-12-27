@@ -448,9 +448,12 @@ struct HostDisclosure:Decodable {
         let front:pid_t
         let input:[UInt32]
         let deadline:TimeInterval
-        // Cold read-only walks may use the remainder of the original
-        // guard, including a restart. A submission always walks afresh
-        // under the shorter scan limit and its own final input checks.
+        // A cold read-only walk may need one more AX round trip. Any
+        // restart shares this absolute deadline. Never carry that extra
+        // time or an element handle into the separate submission guard.
+        static func operationDeadline(start:TimeInterval,submit:Bool) -> TimeInterval {
+            start + (submit ? 0.175 : 0.235)
+        }
         static func scanDeadline(start:TimeInterval,deadline:TimeInterval,submit:Bool) -> TimeInterval {
             submit ? min(start + 0.115,deadline) : deadline
         }
@@ -461,8 +464,8 @@ struct HostDisclosure:Decodable {
                 .otherMouseDown,.otherMouseUp,.otherMouseDragged]
             return events.map { CGEventSource.counterForEventType(.hidSystemState,eventType:$0) }
         }
-        init?(pid:pid_t) {
-            deadline = ProcessInfo.processInfo.systemUptime + 0.175
+        init?(pid:pid_t,submit:Bool) {
+            deadline = Self.operationDeadline(start:ProcessInfo.processInfo.systemUptime,submit:submit)
             input = Self.counters()
             guard let current = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                   current > 0, current != pid else { return nil }
@@ -538,7 +541,7 @@ struct HostDisclosure:Decodable {
     fileprivate func checkOrSubmit(_ submit:Bool) -> Bool {
         guard Self.lock.try() else { return false }
         defer { Self.lock.unlock() }
-        guard let gate = Guard(pid:pid) else { return false }
+        guard let gate = Guard(pid:pid,submit:submit) else { return false }
         if submit {
             guard let row = checked(gate,preflight:false) else { return false }
             return PinnedButton.checkedSidebar(self,gate,row:row,submit:true)

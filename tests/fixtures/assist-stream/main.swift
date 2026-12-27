@@ -396,9 +396,11 @@ do {
     precondition(valid.matches(row))
     // A slow lookup or restarted inspection spends the original budget.
     // The write scan cannot borrow that extra time or revive an expired guard.
-    let deadline = 0.175
-    for start in [0.0,0.035,0.130,0.175,0.190] {
-        precondition(HostDisclosure.Guard.scanDeadline(start:start,deadline:deadline,submit:false) == deadline)
+    let deadline = HostDisclosure.Guard.operationDeadline(start:0,submit:true)
+    let preflightDeadline = HostDisclosure.Guard.operationDeadline(start:0,submit:false)
+    precondition(deadline == 0.175 && preflightDeadline == 0.235)
+    for start in [0.0,0.035,0.130,0.175,0.190,0.235,0.250] {
+        precondition(HostDisclosure.Guard.scanDeadline(start:start,deadline:preflightDeadline,submit:false) == preflightDeadline)
         let press = HostDisclosure.Guard.scanDeadline(start:start,deadline:deadline,submit:true)
         precondition(press == (start < 0.060 ? start + 0.115 : deadline))
     }
