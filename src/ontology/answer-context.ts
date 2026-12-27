@@ -25,7 +25,6 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
   const extended=known.size-covered;
   const supplemented=covered<entries.length;
   const quoted=new Map<string,string>();
-  let lastSchedule:string|undefined;
   for (const {e,excerpts,covered:present} of windows) {
     const label=beijing(e.occurredAt);
     // When the user already has the entire passage, keep the retrieval line
@@ -36,13 +35,8 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
     // Reposts still have independent times, stages and citation keys.
     const text=excerpts.map(x=>JSON.stringify(x)).join(' … ');
     const current='['+cites.key(e.ref)+']';
-    // Only adjacent, identical schedule titles may share a line. Every
-    // occurrence still has its own full timestamp and citable identifier.
-    if (e.source==='meeting' && text===lastSchedule) {
-      lines[lines.length-1]+='、'+current+' '+label;
-      continue;
-    }
-    lastSchedule=e.source==='meeting'?text:undefined;
+    // A timestamp without a label can look like an untitled meeting.
+    // Even for repeated titles every occurrence gets its own line.
     const key=e.source+' '+text,first=quoted.get(key);
     lines.push(current+' '+label+' '+stage+' '+(first?'同文 '+first:text));
     if (!first && text.length>24) quoted.set(key,current);
