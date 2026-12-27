@@ -3,7 +3,8 @@ import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
 import {dangerousVoiceControl} from '../protocol/voice-control.js';
-import {prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
+import {prepareShortClip} from './voice-short-clip.js';
+import {isVoiceConfirmation,prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
 import {applyPersonalWords} from '../protocol/voice-personal-words.js';
 import {volcHeaders} from './voice.js';
 import {openVolcengine} from './voice-volcengine.js';
@@ -97,7 +98,7 @@ export class VoiceStream {
   clearTimeout(this.timeout);
   this.timeout=setTimeout(()=>this.end(capture),ms);
  }
- private async recognizeAgain(capture:Capture,tail:Tail){
+ private async recognizeAgain(capture:Capture,tail:Tail,short=false){
   // Charge the same utterance at most one extra recognition. Consume its
   // audio before awaiting a result; never replay a control or a model call.
   const revision=await integrationRevision();
@@ -106,6 +107,7 @@ export class VoiceStream {
   const clip=Buffer.concat(tail.audio);
   release(capture);
   try{
+   if(short&&!prepareShortClip(clip))throw new KTeamError('voice_no_speech',502);
    capture.socket=tail.open();
    for(let i=0;i<clip.length;i+=6400)capture.socket.write(clip.subarray(i,i+6400),i+6400>=clip.length);
   }finally{clip.fill(0);}
@@ -172,7 +174,16 @@ export class VoiceStream {
     catch(error){
      if(!tail||this.active!==capture||capture.bytes>8*32000)throw error;
      if(originalSocket.recoverable)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
-     if(!(error instanceof KTeamError)||error.code!=='voice_no_speech'||!originalSocket.blankPreview)throw error;
+     if(!(error instanceof KTeamError)||error.code!=='voice_no_speech')throw error;
+     if(originalSocket.explicitSilence&&capture.bytes<=3*32000&&!tail.sealed){
+      // An absent result, a retracted partial and an explicit empty
+      // result are different. Only the last can use acoustic recovery.
+      const raw=await this.recognizeAgain(capture,tail,true);
+      const text=this.deliver(raw,capture.personalWords);
+      if(!text||[raw,text].some(s=>dangerousVoiceControl.test(s)||isVoiceConfirmation(stripLeadingFillers(s))))throw error;
+      return {ok:true,text};
+     }
+     if(!originalSocket.blankPreview)throw error;
      result='';
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);

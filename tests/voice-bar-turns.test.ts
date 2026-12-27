@@ -647,3 +647,18 @@ test('上一轮等待时的持续噪声不压住答复后的第二句，恒定�
   assert.deepEqual(f.errors,[]);f.control.abort();
  }
 });
+
+test('控制语音保留起声前的轻辅音，不提前提交，也不带入被打断的片段',async()=>{
+ const f=fixture(true,undefined,true);
+ f.frames(18,52);f.interrupt();
+ f.frames(45,0);f.frames(16,104);
+ await flush();
+ assert.equal(f.audio().length,0);
+ f.speak(22);f.pause();await flush();
+ const packets=f.audio().filter(row=>'pcm' in row);
+ const pcm=Buffer.concat(packets.map(row=>Buffer.from(row.pcm,'base64')));
+ assert.equal(packets.filter(row=>row.action==='finish').length,1);
+ assert.ok(pcm.indexOf(Buffer.alloc(640*16).map((_,i)=>i%2?0:104))>=0);
+ assert.equal(pcm.indexOf(Buffer.alloc(640).map((_,i)=>i%2?0:52)),-1);
+ f.control.abort();
+});

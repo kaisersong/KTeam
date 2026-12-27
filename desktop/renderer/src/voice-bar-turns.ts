@@ -472,7 +472,9 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    lead.push(pcm);
    // Retain initial consonants while waiting for a voiced syllable. Trim
    // promptly if the old answer arrives before this becomes a correction.
-   while(lead.length>(replacing?25:12))lead.shift()!.fill(0);
+   // Five voiced frames can follow a long unvoiced onset. Keep the
+   // preceding half second for control speech, without delaying onset.
+   while(lead.length>(replacing||control?25:12))lead.shift()!.fill(0);
    return;
   }
   if(!started){

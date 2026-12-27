@@ -25,6 +25,7 @@ export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Rec
 export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary){
  const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
  const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
+ let hadWords=false,explicitSilence=false;
  let partial='',failure:KTeamError|undefined,ended=false;
  let opened=false,recoverable=false,blankPreview:string|undefined,finalPreview:string|undefined;
  const pending:Buffer[]=[];
@@ -75,6 +76,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
     if(text!==undefined&&(typeof text!=='string'||text.length>32000))throw Error();
     if(flags&2){
      if(!ended)throw Error();
+     explicitSilence=!hadWords&&typeof text==='string'&&!text.trim();
      // The quiet-tail candidate is still only an ASR preview. Its final
      // receipt stays gated by the actual finish packet in VoiceStream.
      // Only an explicit empty transcript may be checked against the last
@@ -85,7 +87,10 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
      finalPreview=partial.length<=320?partial:'';
      partial=text??'';
      finish(text?.trim()?undefined:new KTeamError('voice_no_speech',502),text);
-    }else if(text!==undefined)partial=text;
+    }else if(text!==undefined){
+     if(text.trim())hadWords=true;
+     partial=text;
+    }
    }catch{finish(new KTeamError('voice_transcription_failed',502));}
   });
   socket.on('unexpected-response',(_req:ClientRequest,response:IncomingMessage)=>{response.resume();finish(new KTeamError(response.statusCode===401||response.statusCode===403?'voice_auth_failed':response.statusCode===429?'voice_quota_exceeded':'voice_transcription_failed',502));});
@@ -101,7 +106,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  });
  // A disconnect may precede the next microphone packet.
  void result.catch(()=>{});
- return {result,close:close!,get recoverable(){return recoverable;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
+ return {result,close:close!,get explicitSilence(){return explicitSilence;},get recoverable(){return recoverable;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
   if(failure&&failure.code!=='voice_no_speech')throw failure;
   return partial;
  },write(bytes:Buffer,final:boolean,silent=false){

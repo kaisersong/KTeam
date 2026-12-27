@@ -453,9 +453,15 @@ test('控制短句只恢复临时服务错误、异常断线或有明确预览�
    if(final&&attempt===2&&mode==='twice'){socket.terminate();return;}
    let text:string|undefined=phrase;
    if(!final&&(mode==='empty'||mode==='withdraw'&&parts.length>1))text='';
+   if(attempt===1&&mode.startsWith('soft'))text=mode==='softWithdraw'&&parts.length===1?phrase:'';
    if(!final&&mode==='short')text='啊';
    if(!final&&mode==='unsafe')text='请发送短信';
    if(final&&attempt===1)text=mode==='missing'?undefined:mode==='punctuation'?'。':'';
+   if(final&&attempt===1&&mode==='softMissing')text=undefined;
+   if(final&&attempt===2&&mode==='soft')text='下一项。';
+   if(final&&attempt===2&&mode==='softConfirm')text='好。';
+   if(final&&attempt===2&&mode==='softDanger')text='请发送文件';
+   if(final&&attempt===2&&mode==='softEmpty')text='';
    if(final&&attempt===2&&mode==='conflict')text='请显示侧边栏。';
    if(final&&attempt===2&&mode==='different')text=phrase.slice(0,-1);
    const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
@@ -468,12 +474,20 @@ test('控制短句只恢复临时服务错误、异常断线或有明确预览�
   const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:profile}};
   const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
   const audio=new AssistVoiceAudio(state.revision,true,controller.signal);
-  for(mode of ['busy','busyTwice','processing','timeout','invalid','truncated','corrupt','mid','drop','twice','ordinary','long','auth','quota','malformed','provider','refused','blank','punctuation','short','unsafe','empty','withdraw','missing','conflict','different','cancel','changed']){
+  for(mode of ['soft','softMissing','softWithdraw','softConfirm','softDanger','softEmpty','softTone','busy','busyTwice','processing','timeout','invalid','truncated','corrupt','mid','drop','twice','ordinary','long','auth','quota','malformed','provider','refused','blank','punctuation','short','unsafe','empty','withdraw','missing','conflict','different','cancel','changed']){
    attempts=0;received=[];
    const enabled=mode!=='ordinary';
    const start=await audio.handle({action:'start'},enabled);
    assert.ok('id'in start&&start.id);
    const id=start.id,clip=[Buffer.alloc(6400,12),Buffer.alloc(640,15),Buffer.alloc(640,0)];
+   if(mode.startsWith('soft')){
+    const voiced=Buffer.alloc(6400);
+    for(let i=0;i<3200;i++){
+     const t=i/16000,phase=2*Math.PI*(168*t+(mode==='softTone'?0:226*t*t));
+     voiced.writeInt16LE(Math.round(880*Math.sin(phase)),2*i);
+    }
+    clip.splice(0,clip.length,Buffer.alloc(6400),voiced,Buffer.alloc(6400));
+   }
    if(mode==='long')clip.unshift(...Array.from({length:40},()=>Buffer.alloc(6400,12)));
    const run=async()=>{
     for(const [sequence,data] of clip.entries()){
@@ -489,12 +503,17 @@ test('控制短句只恢复临时服务错误、异常断线或有明确预览�
    };
    const errors:Record<string,RegExp>={auth:/voice_auth_failed/,quota:/voice_quota_exceeded/,cancel:/voice_stream_closed/,changed:/integration_changed/};
    const success=['busy','processing','timeout','mid','drop','blank','punctuation'].includes(mode);
-   if(success)assert.deepEqual(await run(),{ok:true,text:phrase},mode);
-   else await assert.rejects(run(),errors[mode]??(['empty','withdraw','missing','short','unsafe','conflict','different'].includes(mode)?/voice_no_speech/:/voice_transcription_failed/),mode);
+   if(mode==='soft')assert.deepEqual(await run(),{ok:true,text:'下一项。'});
+   else if(success)assert.deepEqual(await run(),{ok:true,text:phrase},mode);
+   else await assert.rejects(run(),errors[mode]??(mode.startsWith('soft')||['empty','withdraw','missing','short','unsafe','conflict','different'].includes(mode)?/voice_no_speech/:/voice_transcription_failed/),mode);
    await wait(()=>!server.clients.size);
-   const count=success||['busyTwice','twice','conflict','different'].includes(mode)?2:1;
+   const count=success||['soft','softConfirm','softDanger','softEmpty','busyTwice','twice','conflict','different'].includes(mode)?2:1;
    assert.equal(attempts,count,mode);
-   if(count===2)assert.deepEqual(Buffer.concat(received[1]!),Buffer.concat(clip),mode);
+   if(count===2&&mode.startsWith('soft')){
+    assert.deepEqual(Buffer.concat(received[0]!),Buffer.concat(clip));
+    assert.equal(Buffer.concat(received[1]!).length,Buffer.concat(clip).length);
+    assert.notDeepEqual(Buffer.concat(received[1]!),Buffer.concat(clip));
+   }else if(count===2)assert.deepEqual(Buffer.concat(received[1]!),Buffer.concat(clip),mode);
   }
  }finally{
   controller.abort();for(const socket of server.clients)socket.terminate();server.close();await f.close();
