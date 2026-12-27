@@ -84,6 +84,8 @@ function priorities<T extends {source:string}>(items:T[]) {
   return [...new Set([...latest.slice(0,1),...first,...new Map(items.map(x=>[x.source,x])).values(),...latest])];
 }
 
+export const defaultEvidenceNotice='自动关联的证据仅供核对。日程不证明参会或决议，提议和计划不证明获批或交付。';
+
 export async function buildTimeline(index:TopicIndex,term:string|undefined,question:string,
     partial:boolean,readBatch:ReadBatch,signal:AbortSignal):Promise<EvidenceTimeline> {
   const topic = resolve(index,term,question);
@@ -106,7 +108,7 @@ export async function buildTimeline(index:TopicIndex,term:string|undefined,quest
   }
   if (!entries.length) throw new KTeamError('ontology_source_changed',409);
   entries.sort((a,b)=>a.occurredAt-b.occurredAt || a.ref.localeCompare(b.ref));
-  const warnings = ['自动关联的证据仅供核对。日程不证明参会或决议，提议和计划不证明获批或交付。'];
+  const warnings = [defaultEvidenceNotice];
   const omitted = topic.edges.length-entries.length;
   if (topic.conflict) warnings.push('检测到不同定义，须核对适用范围和时间。');
   if (partial || omitted) warnings.push('材料不完整，不能据此统计总数或断定没有其他进展。');
@@ -116,7 +118,7 @@ export async function buildTimeline(index:TopicIndex,term:string|undefined,quest
   return {term:topic.term,entries,omitted,partial,warnings,...(trimmed.length?{trimmed}:{}),...(topic.conflict?{conflict:true}:{})};
 }
 
-const beijing = (at:number)=>new Date(at+8*3600000).toISOString().slice(0,16).replace('T',' ');
+export const beijing = (at:number)=>new Date(at+8*3600000).toISOString().slice(0,16).replace('T',' ');
 export function withKnowledge(t:EvidenceTimeline,pack:ReturnType<typeof contextPack>):EvidenceTimeline {
   if (!pack.items.length && !pack.omitted && !pack.conflict) return t;
   const warnings=[...pack.warnings,...t.warnings];
@@ -134,12 +136,16 @@ export function guardAnswer(answer:string,t:EvidenceTimeline) {
   return t.conflict ? '口径冲突尚未解决，请先核对适用范围和生效时间。\n'+answer : answer;
 }
 
-export function timelineContext(t:EvidenceTimeline) {
-  const official=t.official?.map((item,i)=>'[K'+(i+1)+'] '+JSON.stringify({
+export function officialContext(t:EvidenceTimeline,key:(ref:string)=>string) {
+  return t.official?.map((item,i)=>'['+key('K'+(i+1))+'] '+JSON.stringify({
     term:item.term,definition:item.definition,metric:item.metric,status:item.status,version:item.version,
     validFrom:beijing(item.validFrom),validUntil:item.validUntil?beijing(item.validUntil):null,
     stale:item.stale,confidence:item.confidence,
   }))??[];
+}
+
+export function timelineContext(t:EvidenceTimeline) {
+  const official=officialContext(t,ref=>ref);
   const lines = t.entries.map(e=>
     '['+e.ref+'] '+beijing(e.occurredAt)+' '+(e.source==='meeting'?'日程':'群消息')+' · '+e.stage+' · '+JSON.stringify(e.excerpt));
   return ['主题 '+t.term+'（北京时间，按记录时间排列）',...t.warnings,

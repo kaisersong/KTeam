@@ -1,3 +1,4 @@
+import {reportsExecution} from './assertion.js';
 import {safeSourceText} from './extract.js';
 import {mentionSpan} from './mentions.js';
 import type {Observation} from './types.js';
@@ -28,10 +29,10 @@ function classify(kind:Observation['kind'],heading:string,body:string) {
   if (/取消|撤销|停开|不再召开|暂停召开/.test(context)) return '取消';
   if (rescheduled.test(context) || (/改为|提前|调整为|变更为/.test(body)&&when.test(body))) return '改期';
   if (consensus.test(context)) return '纪要共识';
-  if (/决定|决议|已敲定|已拍板/.test(body)) return '决策表述';
-  if (planned.test(body)) return '计划';
+  if (/决定|决议|已(?:经)?(?:敲定|拍板|批准|同意)|获批/.test(body)) return '决策表述';
+  if (planned.test(body) || (/已(?:经)?安排|安排在|定于/.test(body) && !meeting.test(body))) return '计划';
   if (/已.{0,12}开放|正式开放|开放(?:申请|报名|试用|体验|使用)|现已开通|对外开放|全面开放/.test(body)) return '开放';
-  if (/已经|已(?:完成|上线|发布|交付|支持|开启|启动|更新|修复)|正式(?:上线|发布|启动)|进展|上线公告|发布公告|群公告|发布了|完成了|现已/.test(body)) return '进展';
+  if (/已经|已(?:完成|上线|发布|交付|支持|开启|启动|更新|修复)|正式(?:上线|发布|启动)|进展|上线公告|发布公告|群公告|发布了|完成了|现已/.test(body) || reportsExecution(body)) return '进展';
   if (minutes.test(context)) return '会议纪要';
   if (schedule.test(context) || meeting.test(context)&&when.test(context)) return '排期';
   if (period.test(context) && context.includes(':') && !/统计|总结|复盘|回顾|结果/.test(context)) return '计划';

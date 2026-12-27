@@ -72,14 +72,16 @@ export class OntologyHost {
       // Imported database structures require a separately approved local chain.
       if (timeline.official?.some(i=>i.source.policyVersion==='import-structure-v1' || i.source.collection))
         throw new KTeamError('ontology_requires_local_model',403);
-      const answer = guardAnswer(await this.answer(timeline,question,signal),timeline);
+      const completion=await this.answer(timeline,question,signal);
+      const answer=guardAnswer(typeof completion==='string'?completion:completion.answer,timeline);
       signal.throwIfAborted();
       // The model may have taken long enough for a revocation, withdrawal or
       // account switch. Only release its answer against the original versions.
       const fresh = await load();
       signal.throwIfAborted();
       if (JSON.stringify(fresh)!==JSON.stringify(timeline)) throw new KTeamError('ontology_source_changed',409);
-      return {answer,timeline,invalidRefs:invalidReferences(answer,timeline)};
+      const invalidRefs=typeof completion==='string'?invalidReferences(answer,timeline):completion.invalidRefs;
+      return {answer,timeline,invalidRefs,...(typeof completion!=='string'&&completion.usage?{usage:completion.usage}:{})};
     } finally { this.reading = false; }
   }
   private async collaboration(filter:(ref:WorkReference)=>boolean) {
