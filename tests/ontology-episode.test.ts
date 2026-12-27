@@ -114,3 +114,38 @@ test('季度计划里提到会议不推断排期，决策表述不等于交付',
   assert.equal(sample('订单服务本周决定先对内部开放。')?.stage,'决策表述');
   assert.doesNotMatch(sample('订单服务周会取消。1、其他议题。')!.excerpt,/其他议题/);
 });
+
+test('相邻限制和后续说明可解释命中句，但不改写其状态',()=>{
+  const before='已决定暂停维护电机';
+  for (const gap of ['。','；','；\n','\n']) {
+    const hit=sample(before+gap+'青松的电机在试车。电机是否符合要求？','青松');
+    assert.match(hit!.excerpt,/暂停维护电机.*青松.*电机是否符合要求/s);
+    assert.equal(hit?.stage,'讨论');
+  }
+  const scope=sample('温度升高时必须降低速度；速度恢复后，青松设备是否需要校准？','青松');
+  assert.match(scope!.excerpt,/降低速度;速度恢复/);
+  assert.equal(scope?.stage,'疑问');
+  assert.match(sample('滤芯只在低压下生效。青松会继续提供滤芯。','青松')!.excerpt,/只在低压/);
+  assert.match(sample('限已登记的车辆。此限制也适用于东门通道。','东门通道')!.excerpt,/限已登记/);
+});
+
+test('相邻语句不越过掩码、段落、不同列表项或无关的同类状态',()=>{
+  for (const gap of ['。\n\n','。…','。 https://example.test/link 。','。\n2、']) {
+    const hit=sample('电机已停产'+gap+'青松的电机已更新。','青松');
+    assert.doesNotMatch(hit!.excerpt,/停产|example/);
+    assert.equal(hit?.stage,'进展');
+  }
+  assert.equal(sample('物流会议已取消。订单服务已发布。')?.stage,'进展');
+  assert.equal(sample('运输项目评审取消。青松项目正在评审。','青松')?.excerpt,'青松项目正在评审。');
+  const label=sample('Q2:季节性工单。\n\n青松将检查电机。','青松');
+  assert.doesNotMatch(label!.excerpt,/Q2/);
+});
+
+test('保留命中句优先于邻句，预算不会截掉目标或产生重复标题',()=>{
+  const note='月度会议纪要：电机检查安排\n';
+  const hit=sample(note+'轮船电机将由青松维护。','青松');
+  assert.equal(hit?.excerpt.split('月度会议纪要').length,2);
+  const large=sample('电机限速。'+'电机'.repeat(108)+'青松已更新。电机应安排复检。','青松');
+  assert.ok(large && large.excerpt.length<=240);
+  assert.match(large.excerpt,/青松已更新/);
+});

@@ -119,3 +119,43 @@ test('超预算保留首尾和不同来源并说明遗漏，歧义或取消不�
   await assert.rejects(buildTimeline(index,term,'',false,read,AbortSignal.abort()),{name:'AbortError'});
   await assert.rejects(assistantAnswer(async()=>undefined)(t,'进展',signal),/assistant_unavailable/);
 });
+
+test('跨来源主语可带次要修饰语，多个并列实体仍须澄清，只读取选定主题的证据',async()=>{
+  const signal=new AbortController().signal;
+  const hit=(term:string,n:number,both=true)=>({term,conflict:false,edges:[
+    {source:'message' as const,ref:'G'+n,sourceId:'m'+n,occurredAt:start,version:'1'},
+    ...(both?[{source:'meeting' as const,ref:'H'+n,sourceId:'h'+n,occurredAt:start,version:'2'}]:[]),
+  ]});
+  const primary=hit('Harbors',1),other=hit('山岚工程',2),nested=hit('运输布局',3,false);
+  const idx:TopicIndex=new Map([['运输布局',nested],['布局',hit('布局',4,false)],
+    ['山岚工程',other],['harbors',primary],['harbor',hit('Harbor',5,false)]]);
+  let reads=0;
+  const ask=(q:string)=>buildTimeline(idx,undefined,q,false,async edges=>{
+    reads++;
+    assert.deepEqual(edges.map(e=>e.sourceId).sort(),['h1','m1']);
+    return new Map(edges.map(e=>[e.sourceId,'Harbors 航线预计下月启用。']));
+  },signal);
+  for(const q of ['Harbors 的运输布局有哪些风险？','关于「Ｈａｒｂｏｒｓ」，近期提到的运输布局有更新吗？']){
+    assert.equal((await ask(q)).term,primary.term);
+  }
+  for(const q of ['Harbors 和山岚工程','Harbors、运输布局','Harbors vs. 运输布局','Harbors 有消息吗？运输布局呢？',
+      'Harbors 在推进时是否影响山岚工程','无匹配','运输布局和 Harbors','Harbors 和 Harbor']){
+    await assert.rejects(ask(q),/topic_missing/);
+  }
+  assert.equal(reads,2);
+});
+
+test('实体名重叠时尊重词形与实际出现位置，识别不了多个主语就不读取',async()=>{
+  const signal=new AbortController().signal;
+  const edges=[{source:'meeting' as const,ref:'H0',sourceId:'h0',occurredAt:start,version:'1'}];
+  const index:TopicIndex=new Map(['Grand Valley','Valley','Valleys'].map(term=>[term.toLowerCase(),{term,edges,conflict:false}]));
+  let reads=0;
+  const ask=(q:string)=>buildTimeline(index,undefined,q,false,async()=>{
+    reads++;return new Map([['h0',q]]);
+  },signal);
+  assert.equal((await ask('Grand Valley 的议程')).term,'Grand Valley');
+  assert.equal((await ask('Valley 的议程')).term,'Valley');
+  assert.equal((await ask('Valleys 的议程')).term,'Valleys');
+  await assert.rejects(ask('Grand Valley 和 Valley 的议程'),/topic_missing/);
+  assert.equal(reads,3);
+});

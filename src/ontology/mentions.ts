@@ -36,7 +36,30 @@ function original(text:string,key:string,start:number,end:number):Span|undefined
   }
 }
 
-function locate(text:string,key:string,term:string): Span|undefined {
+// A reversible, final-word inflection is only a lookup hint. It must never
+// become a key for definitions, approvals or independently named versions.
+function inflection(label:string) {
+  const phrase = label.normalize('NFKC').trim().replace(/[\t\p{Zs}]+/gu,' ');
+  if (!/^(?:[A-Za-z]+ )*[A-Z]?[a-z]+$/.test(phrase)) return;
+  const at = phrase.lastIndexOf(' ')+1;
+  const word = phrase.slice(at).toLowerCase();
+  if (word.length<5 || !/[aeiou]/.test(word) || /(?:[iu]s|ics)$/.test(word)) return;
+  let other:string;
+  if (/[^aeiou]ies$/.test(word)) other = word.slice(0,-3)+'y';
+  else if (/(?:ss|sh|ch|x|zz)es$/.test(word)) other = word.slice(0,-2);
+  else if (/[^s]s$/.test(word)) other = word.slice(0,-1);
+  else if (/[^aeiou]y$/.test(word)) other = word.slice(0,-1)+'ies';
+  else other = word+(/(?:ss|sh|ch|x|zz)$/.test(word)?'es':'s');
+  if (other.length>=5) return phrase.slice(0,at).toLowerCase()+other;
+}
+
+// Don't reinterpret identifiers, possessives or neighbouring versions.
+function canInflectAt(key:string,start:number,end:number) {
+  return !/(?:[.\p{Script=Latin}\p{M}]|\bv\d+(?:\.\d+)*[ -])$/u.test(key.slice(0,start)) &&
+    !/^(?:[\p{Script=Latin}\p{M}’']|\.[a-z]|[ ._-]?v?\d)/u.test(key.slice(end));
+}
+
+function locate(text:string,key:string,term:string,inflectedFrom?:string): Span|undefined {
   if (term.length<2 || /[\r\n\u2028\u2029]|\.\.\.|\*{2,}/u.test(term)) return;
   let boundaries: Set<number>|undefined;
   for (let at=key.indexOf(term); at>=0; at=key.indexOf(term,at+1)) {
@@ -50,12 +73,28 @@ function locate(text:string,key:string,term:string): Span|undefined {
       if (!boundaries.has(at) || !boundaries.has(end)) continue;
     }
     const span = original(text,key,at,end);
-    if (span) return span;
+    if (!span) continue;
+    if (inflectedFrom) {
+      const token = text.slice(span.start,span.end);
+      if (inflection(token)!==entityKey(inflectedFrom) || !canInflectAt(key,at,end)) continue;
+      // Isolated capitalized names can identify different people or brands.
+      if (/^[A-Z][a-z]+$/.test(inflectedFrom) && /^[A-Z][a-z]+$/.test(token) &&
+          !/[a-z] $/.test(key.slice(0,at)) && !/^ [a-z]/.test(key.slice(end))) continue;
+    }
+    return span;
   }
 }
 
-export function mentionSpan(text:string,term:string):Span|undefined {
+export function exactMentionSpan(text:string,term:string):Span|undefined {
   return locate(text,folded(text),entityKey(term));
+}
+
+export function mentionSpan(text:string,term:string):Span|undefined {
+  const key = folded(text), name = entityKey(term);
+  const exact = locate(text,key,name);
+  if (exact) return exact;
+  const variant = inflection(term);
+  if (variant) return locate(text,key,variant,term);
 }
 
 // Candidate phrases must be contiguous whole words. Only spaces inside
@@ -82,7 +121,7 @@ function phrases(key:string, wanted?:Set<string>) {
   return found;
 }
 
-type Match = {meetings:Set<number>; messages:Set<number>; exact:boolean};
+type Match = {meetings:Set<number>; messages:Set<number>; exact:boolean; label?:string};
 
 function eligible(term:string,hit:Match) {
   if (!hit.messages.size) return false;
@@ -123,10 +162,33 @@ export function linkMentions(rows:EvidenceInput[],records:Observation[]) {
     return {text,key};
   });
   if (!index.size) return;
-  const wanted = new Set(index.keys());
+  // Build aliases once from this scan's actual titles. When both spellings
+  // have calendar anchors of their own, keep their evidence separate.
+  const variants = new Map<string,string>();
+  for (const [term,hit] of index) {
+    const variant = inflection(term);
+    if (!variant || inflection(variant)!==term || index.has(variant)) continue;
+    for (const i of hit.meetings) {
+      const {text,key} = texts[i]!;
+      const span = locate(text,key,term,variant);
+      if (!span) {
+        hit.label = undefined;
+        break;
+      }
+      hit.label ??= text.slice(span.start,span.end);
+    }
+    if (!hit.label) continue;
+    variants.set(variant,term);
+  }
+  const wanted = new Set([...index.keys(),...variants.keys()]);
   for (const [i,source] of texts.entries()) {
     if (!source || rows[i]!.source!=='message') continue;
-    for (const key of phrases(source.key,wanted)) index.get(key)!.messages.add(i);
+    for (const key of phrases(source.key,wanted)) {
+      const canonical = variants.get(key);
+      const hit = index.get(canonical ?? key)!;
+      if (canonical && !locate(source.text,source.key,key,hit.label)) continue;
+      hit.messages.add(i);
+    }
   }
 
   const matches = [...index].filter(([term,hit])=>eligible(term,hit));
@@ -144,11 +206,13 @@ export function linkMentions(rows:EvidenceInput[],records:Observation[]) {
         continue;
       }
       const {text,key} = texts[i]!;
-      const span = locate(text,key,term);
+      const exact = locate(text,key,term);
+      const span = exact ?? (hits.label && mentionSpan(text,hits.label));
       if (!span) continue;
       linked.set(i,[...prior,term]);
       const excerpt = text.slice(Math.max(0,span.start-40),span.end+40).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g,'');
-      row.signals.push({term:text.slice(span.start,span.end),excerpt,kind:'Concept',relation:'mentions',confidence:0.5});
+      row.signals.push({term:exact?text.slice(span.start,span.end):hits.label!,excerpt,
+        kind:'Concept',relation:'mentions',confidence:exact?0.5:0.4});
     }
   }
 }

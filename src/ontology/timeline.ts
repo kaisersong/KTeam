@@ -2,7 +2,7 @@ import {KTeamError} from '../errors.js';
 import type {Candidate, EvidenceEvent, EvidenceTimeline, Observation} from './types.js';
 import type {Snippet} from './evidence.js';
 import {episode} from './episode.js';
-import {entityKey, mentionSpan} from './mentions.js';
+import {entityKey, exactMentionSpan, mentionSpan} from './mentions.js';
 
 type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'>;
 type Topic = {term:string; edges:Edge[]; conflict:boolean};
@@ -27,13 +27,51 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
   return index;
 }
 
+type Hit = {topic:Topic; start:number; end:number; exact:boolean};
+
+function questionTopics(index:TopicIndex,question:string) {
+  const hits:Hit[] = [];
+  for (const topic of index.values()) {
+    if (!topic.edges.length) continue;
+    const exact = exactMentionSpan(question,topic.term);
+    const match = exact ?? mentionSpan(question,topic.term);
+    if (match) hits.push({...match,topic,exact:!!exact});
+  }
+  // Collapse only overlapping names. A shorter term mentioned independently
+  // elsewhere in the question is still a possible second subject.
+  hits.sort((a,b)=>a.start-b.start || b.end-a.end || Number(b.exact)-Number(a.exact));
+  const visible:Hit[] = [];
+  for (const hit of hits) {
+    const enclosing = visible.find(v=>v.start<=hit.start && v.end>=hit.end);
+    if (!enclosing) {visible.push(hit);continue;}
+    if (hit.end===enclosing.end && hit.start===enclosing.start) {
+      if (hit.exact===enclosing.exact) return [];
+      continue;
+    }
+    const repeat = exactMentionSpan(question.slice(enclosing.end),hit.topic.term);
+    if (repeat) visible.push({topic:hit.topic,exact:true,start:enclosing.end+repeat.start,end:enclosing.end+repeat.end});
+  }
+  return visible.sort((a,b)=>a.start-b.start);
+}
+
+const crossSource = (t:Topic)=>t.edges.some(e=>e.source==='meeting') && t.edges.some(e=>e.source==='message');
+const leadIn = /^(?:请问|请帮我看看|我想了解|请介绍|关于|针对|有关|说说|看看|问一下|\s|[:：,，"“「《【])*$/u;
+const parallel = /^(?:和|与|及|或|跟|同|以及|还有|对比|相比|比较|并且|and|or|versus|vs\.?|[、,，/&+]|[。？！?!;；])$/i;
+
 function resolve(index:TopicIndex,term:string|undefined,question:string) {
   if (term!==undefined) return index.get(entityKey(term));
-  const hits = [...index.values()].filter(t=>mentionSpan(question,t.term));
-  // Prefer the specific entity over a substring, but never merge two subjects
-  // just because the same question mentions them.
-  const longest = hits.sort((a,b)=>entityKey(b.term).length-entityKey(a.term).length)[0];
-  if (longest && hits.every(t=>entityKey(longest.term).includes(entityKey(t.term)))) return longest;
+  const [first,...others]=questionTopics(index,question);
+  if (!first || !others.length) return first?.topic;
+
+  // A cross-source subject at the head of the question can be qualified by
+  // incidental single-source terms. Never union their records into its answer.
+  if (!first.exact || !crossSource(first.topic) || !leadIn.test(question.slice(0,first.start))) return;
+  for (const hit of others) {
+    if (hit.start<first.end || crossSource(hit.topic)) return;
+    const gap = question.slice(first.end,hit.start).trim().replace(/^[”」》】"]|[“「《【"]$/gu,'').trim();
+    if (!gap || parallel.test(gap) || /[。？！?!;；]$/.test(gap)) return;
+  }
+  return first.topic;
 }
 
 // Keep both ends of the history and the latest of each source when the

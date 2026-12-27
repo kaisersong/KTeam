@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {observations} from '../src/ontology/evidence.js';
-import {entityKey,linkMentions,mentionSpan} from '../src/ontology/mentions.js';
+import {episode} from '../src/ontology/episode.js';
+import {entityKey,exactMentionSpan,linkMentions,mentionSpan} from '../src/ontology/mentions.js';
 import type {Observation} from '../src/ontology/types.js';
 
 const entry = (kind:Observation['kind'],text:string,sourceId:string):Observation =>
@@ -84,4 +85,65 @@ test('不跨账号扫描、文档、错位来源或凭据边界补全主题',()=
   }
   const redacted=scan(title,message('北斗项目验收标准已发至 demo@example.test'))[1]!.signals[0]!;
   assert.doesNotMatch(redacted.excerpt,/demo|example/);
+});
+
+test('英语普通名词单复数双向关联，复合短语中只取独立词，回查仍显示原文',()=>{
+  for (const [title,token] of [
+    ['Parcels','Parcel'],['Printer','Printers'],['Policies','Policy'],['Batches','Batch'],
+    ['Public Libraries','public library'],['Search Index','search indexes'],
+  ] as const) {
+    const text='🚩本周增加 '+token+' Gateway 的验证。';
+    const row=message(text);
+    const records=[calendar(title),row];
+    const rows=scan(...records);
+    const link=rows[1]!.signals.find(s=>s.term===title);
+    assert.ok(link,title);
+    assert.equal(link.relation,'mentions');
+    assert.equal(link.excerpt,text);
+    assert.notEqual(entityKey(token),entityKey(title));
+    assert.equal(exactMentionSpan(text,title),undefined);
+    const span=mentionSpan(text,title);
+    assert.ok(span);
+    assert.equal(text.slice(span.start,span.end),token);
+    assert.equal(episode(row,title)?.excerpt,text);
+    const before=structuredClone(rows);
+    linkMentions(rows,records);
+    assert.deepEqual(rows,before);
+  }
+});
+
+test('词形匹配没有跨越标识符、缩写、版本和掩码，凭据与错位来源仍被拒绝',()=>{
+  for (const [title,token] of [
+    ['Parcels','ParcelKit'],['Parcels','SubParcel'],['Parcels','Parcel_2'],
+    ['Parcels','Parcel v2.1'],['Parcels','Parcel-v5'],['Parcels','Parcel.1'],
+    ['Parcels','v3.2 Parcel'],['Parcels','Parcel.com'],['Parcels','Par…cel'],['Parcels','Parcel’s'],
+    ['Parcels','PARCEL'],['PARCELS','Parcel'],['MyFiles','MyFile'],
+    ['MQTTs','MQTT'],['Ticks','Tick'],['Status','Statu'],['Analysis','Analysi'],
+    ['Old Packages','Old\nPackage'],['Old Packages','Old ... Package'],
+  ] as const) {
+    assert.equal(mentionSpan(token,title),undefined,token);
+    const links=scan(calendar(title),message(token))[1]!.signals;
+    assert.ok(!links.some(s=>entityKey(s.term)===entityKey(title)),token);
+  }
+  const title=calendar('Parcels'),source=message('使用 Parcel Gateway。');
+  assert.deepEqual(scan(title,message(source.text+' 密码 123'))[1]!.signals,[]);
+  assert.deepEqual(scan(source)[0]!.signals,[]);
+  const rows=scan(title,message('无关内容'));
+  linkMentions(rows,[title,{...source,version:'v2'}]);
+  assert.deepEqual(rows[1]!.signals,[]);
+});
+
+test('相同词干的独立日程保留各自来源，原词优先于同一条消息中更早的变体',()=>{
+  assert.deepEqual(scan(calendar('Taylors'),message('请 Taylor 参加'))[1]!.signals,[]);
+  assert.deepEqual(scan(calendar('Parcels-v2'),message('Parcel Gateway'))[1]!.signals,[]);
+  const source=message('Parcel Gateway，Parcels Rules');
+  const span=mentionSpan(source.text,'Parcels');
+  assert.equal(span?.start,source.text.indexOf('Parcels'));
+  const rows=scan(calendar('Parcel','a'),calendar('Parcels','b'),message('Parcel Gateway'),message('Parcels Rules','n'));
+  assert.deepEqual(rows[2]!.signals.map(s=>s.term),['Parcel']);
+  assert.deepEqual(rows[3]!.signals.map(s=>s.term),['Parcels']);
+  const wide='🚩／Ｐａｒｃｅｌ　Gateway';
+  const word=mentionSpan(wide,'Parcels');
+  assert.ok(word);
+  assert.equal(wide.slice(word.start,word.end),'Ｐａｒｃｅｌ');
 });

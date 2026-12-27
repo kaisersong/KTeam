@@ -43,19 +43,54 @@ function classify(kind:Observation['kind'],heading:string,body:string) {
 const marker = /(?:^|[\s。;!?]|(?<!\d):)(?:\d{1,2}[、)]|\d{1,2}\.(?!\d)|[一二三四五六七八九十]{1,3}、|\((?:\d{1,2}|[一二三四五六七八九十]{1,3})\)|【\d{1,2}】|[-*•] )/gu;
 const continuation = /^(?:其中|目标|计划|口径|具体|对此|该项|预计|本季|下季|截至|截止|原定|现改|改期|后续|要求|负责人|时间|已确认|尚未|暂定|待确认|建议|调整为|增长|达到|提升|从\d|由\d|\d+%)/;
 const headingCue = (s:string) => minutes.test(s)||meeting.test(s)||period.test(s)||consensus.test(s);
-const endOfSentence = /[。!?;\n]|(?<!\.)\.(?=\s|$)/gu;
+const endOfSentence = /(?:[。!?;]+|(?<!\.)\.(?=\s|$)) *\n?|\n/gu;
+const cutsOf = (text:string) => Array.from(text.matchAll(endOfSentence),m=>m.index+m[0].length);
+const excerptLimit = 240;
+
+const words = new Intl.Segmenter('zh',{granularity:'word'});
+const boilerplate = /^(?:进展|进度|取消|上线|发布|开放|计划|延期|确认|决定|建议|安排|项目|服务|系统|平台|业务|产品|工作|需求|问题|方案|评审|讨论|支持|调整|完成|已经|正在|必须|需要|可以|仍然|相关|我们|他们|the|for|and|this|that|with|was|will|are)$/i;
+const refersBack = /^(?:上述|前述|以上|因此|为此|由此|这(?:一|项|些|个|种|条|部分)|此(?:项|条|限制|要求|条件)|在此基础上|否则)/;
+const masked = /…|\.{3,}|\*{2,}/;
+
+// Use word boundaries, including technical compounds that the segmenter
+// returns as two consecutive Han characters. Status words alone don't link text.
+function subjects(text:string) {
+  const found=new Set<string>();
+  let single='';
+  for (const {segment,isWordLike} of words.segment(text.toLowerCase())) {
+    if (/^\p{Script=Han}$/u.test(segment)) {
+      if (single && !boilerplate.test(single+segment)) found.add(single+segment);
+      single=segment;
+      continue;
+    }
+    single='';
+    if (!isWordLike || !/\p{L}/u.test(segment) || segment.length<2 || boilerplate.test(segment)) continue;
+    if (!meeting.test(segment) && !planned.test(segment) && !when.test(segment) && !rescheduled.test(segment))
+      found.add(segment);
+  }
+  return found;
+}
+
+function related(left:string,right:string) {
+  if (!left || !right || left.length+right.length>excerptLimit || masked.test(left) || masked.test(right)) return false;
+  if (refersBack.test(right)) return true;
+  const terms=subjects(left);
+  return terms.size>0 && [...subjects(right)].some(x=>terms.has(x));
+}
 
 function headingOf(prefix:string) {
-  const lines=prefix.trim().split(/(?<=[。!?;\n])/u);
+  const scope=prefix.split(/\n\n|…|\.{3,}|\*{2,}/u).at(-1)!;
+  const lines=scope.trim().split(/(?<=[。!?;\n])/u);
   let heading='';
   for (const raw of lines.slice(0,3)) {
     const line=raw.trim();
     if (!line || /^(?:各位|大家)(?:同事)?好[!,]?$/.test(line)) continue;
-    if (line.length+heading.length>84 || !headingCue(line)) break;
+    if (line.length+heading.length>84 || !headingCue(line) || masked.test(line)) break;
+    if (/[。!?;]$/.test(line) && !minutes.test(line) && !consensus.test(line)) break;
     heading+=line+' ';
   }
   // Semicolon-separated objectives can belong to a later quarter or half year.
-  const periods=Array.from(prefix.matchAll(/(?:^|[。;\n]) *([^。;\n:]{0,18}(?:Q[1-4]|[一二三四1-4]季度|[上本下]季度|[上下]半年)[^。;\n:]{0,8}:)/giu));
+  const periods=Array.from(scope.matchAll(/(?:^|[。;\n]) *([^。;\n:]{0,18}(?:Q[1-4]|[一二三四1-4]季度|[上本下]季度|[上下]半年)[^。;\n:]{0,8}:)/giu));
   const label=periods.at(-1)?.[1];
   return label&&!meeting.test(heading)?label+' ':heading;
 }
@@ -64,7 +99,7 @@ function headingOf(prefix:string) {
 // sentence needs a character window. Both types of omission have a visible marker.
 function bounded(block:string, start:number, end:number, limit:number) {
   if (block.length<=limit) return block;
-  const cuts=[0,...Array.from(block.matchAll(endOfSentence),m=>m.index+1),block.length];
+  const cuts=[0,...cutsOf(block),block.length];
   const left=cuts.findIndex(n=>n>start)-1;
   const right=cuts.findIndex(n=>n>=end);
   let a=cuts[left]!,b=cuts[right]!;
@@ -107,30 +142,47 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
     hit={start:first+(detail?.start??0),end:first+(detail?.end??1)};
   }
 
-  let a=0,b=first;
+  let a=0,b=first,lead='',tail='';
   if (hit.start>=first) {
     const at=hit.start;
     const next=markers.findIndex(n=>n>at);
     a=markers[next===-1?markers.length-1:next-1]!;
     b=markers[next]??text.length;
   } else {
-    const sentences=Array.from(text.slice(0,first).matchAll(endOfSentence),m=>m.index+1);
+    const sentences=cutsOf(text.slice(0,first));
+    let prior=0;
     for (const cut of sentences) {
-      if (cut<=hit.start) a=cut;
+      if (cut<=hit.start) {prior=a;a=cut;}
       if (cut>=hit.end) {b=cut;break;}
+    }
+    const focus=text.slice(a,b).trim();
+    // Only look one sentence back. A paragraph break or a redaction terminates
+    // context even when a repeated noun would otherwise link both sides.
+    if (a>0) {
+      const previous=text.slice(prior,a);
+      if (related(previous.trim(),focus)) lead=previous;
     }
     // A separate goal, qualifier or rescheduling notice often follows the topic.
     for (const cut of [...sentences,first]) {
       if (cut<=b) continue;
-      const next=text.slice(b,cut).trim();
-      if (next&&!continuation.test(next)) break;
+      const next=text.slice(b,cut);
+      if (!next.trim() || masked.test(next)) break;
+      if (!continuation.test(next.trim())) {
+        if (related(focus,next.trim())) tail=next;
+        break;
+      }
       b=cut;
     }
   }
   const heading=a>=first?title:headingOf(text.slice(0,a));
   const block=text.slice(a,b);
   const clipped=b===text.length&&row.text.length>12000;
-  const body=bounded(block,hit.start-a,hit.end-a,240-heading.length-Number(clipped)).trim();
-  const excerpt=(heading+body+(clipped?'…':'')).trim();
-  return {excerpt,stage:classify(row.kind,heading,body)};
+  const limit=excerptLimit-heading.length-Number(clipped);
+  const body=bounded(block,hit.start-a,hit.end-a,limit);
+  // Neighbouring text explains the hit, but it cannot promote it to a decision,
+  // cancel it, or displace the matched sentence under the evidence budget.
+  if (heading.trim().endsWith(lead.trim()) || lead.length+body.length>limit) lead='';
+  if (lead.length+body.length+tail.length>limit) tail='';
+  const excerpt=(heading+lead+body+tail+(clipped?'…':'')).trim();
+  return {excerpt,stage:classify(row.kind,heading,body.trim())};
 }
