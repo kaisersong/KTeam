@@ -694,6 +694,7 @@ export class ControlStream{
  private epoch=randomUUID();
  private transportLost=false;
  private startup=true;
+ private deliveredClip?:symbol;
  private renewal?:{clip:symbol;until:number};
  // A new helper's frame counter starts over. A prefetch from the old
  // pipe must fail validation even if both counters happen to be equal.
@@ -702,7 +703,8 @@ export class ControlStream{
   // generation cannot go backwards, so never offer the old PNG for reuse.
   return this.stream&&revision!==undefined&&checked===revision?this.epoch+'/'+revision:undefined;
  }
- endStartup(){
+ endStartup(clip?:symbol){
+  if(clip)this.deliveredClip=clip;
   this.startup=false;
   this.renewal=undefined;
  }
@@ -724,9 +726,22 @@ export class ControlStream{
  async renewFirstVideo(clip:symbol,title:string,signal:AbortSignal){
   const next=this.renewal;
   this.renewal=undefined;
-  if(!next||next.clip!==clip||performance.now()>=next.until||!this.transportLost||this.pending!==undefined)return;
+  // A transport can die after the first frame, e.g. while an input is
+  // interrupted. A *different* live utterance may reconnect once, after
+  // the original binding has been checked again. Never recover a pending
+  // receipt, or use any pre-disconnect frame, tree or action as evidence.
+  const previous=this.deliveredClip;
+  if(previous&&previous!==clip)this.deliveredClip=undefined;
+  if(!this.transportLost||this.pending!==undefined)return;
+  const later=!next&&previous!==undefined&&previous!==clip;
+  if(!later&&(!next||next.clip!==clip||performance.now()>=next.until))return;
   check(signal);
   if(title!==this.title||this.document!==this.ref.document)fail('assist_changed');
+  if(later){
+   const current=await this.validate(this.ref,'control',signal);
+   check(signal);
+   if(!this.transportLost||this.pending!==undefined||current.document!==this.document)fail('assist_changed');
+  }
   this.transportLost=false;
   this.epoch=randomUUID();
   this.preparedVideo=false;
@@ -854,13 +869,15 @@ export class ControlStream{
  }
  close(){
   this.stream?.close();this.stream=undefined;this.transportLost=false;
-  this.renewal=undefined;this.inverseTiming=undefined;
+  this.renewal=undefined;this.inverseTiming=undefined;this.deliveredClip=undefined;
  }
  private fallback(error:unknown,signal:AbortSignal){
+  const prior=this.deliveredClip;
   this.close();
   check(signal);
   if(!(error instanceof Error)||error.message!=='assist_stream_unavailable')throw error;
   this.transportLost=true;
+  this.deliveredClip=prior;
  }
  async check(signal:AbortSignal,title?:string,target?:Parameters<WindowStream['webInverse']>[0]){
   if(this.stream){
@@ -1647,7 +1664,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
        }else if(shot.revision!==undefined){
         const moving=revision!==shot.revision;
         if(!moving||first&&checkedMotionFrame(ref,first,last,surface,performance.now()-capturedAt)){
-         stream?.endStartup();
+         stream?.endStartup(clip);
          sink({...shot.video,stableHash:surface.image,identity:surface.identity,
           axRevision:surface.axRevision,source:frame,...(moving?{moving:true}:{}),
           ...videoChoiceHint(stream?.frontmost,surface.controls)});

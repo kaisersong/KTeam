@@ -327,3 +327,38 @@ test('收音开始时已有的看屏通道可在排队期间就绪，过期、�
  send(frame);
  assert.equal(calls,1);
 });
+
+test('中断后仅新语音段可重新连接已供帧后失联的通道，换窗、撤权和未决操作仍停止',async()=>{
+ for(const mode of ['resume','pending','revoked','close','cancel','replaced','rename','lostAgain','differentDoc']){
+  const f=fixture(false,mode==='differentDoc'?'changed':undefined);
+  const original=Symbol(),next=Symbol();
+  await f.stream.check(signal);
+  const initial=f.stream.evidence('1');
+  f.stream.endStartup(original);
+  if(mode==='pending')f.stream.dispatched('1',false);
+  if(mode==='revoked'){
+   f.change();
+   await assert.rejects(f.stream.check(signal),/assist_changed/);
+  }else await f.stream.frame(title,signal,true);
+  await f.stream.renewFirstVideo(original,title,signal);
+  assert.equal(f.opened,1);
+  if(mode==='close')f.stream.close();
+  if(mode==='rename')f.rename();
+  const reconnect=f.stream.renewFirstVideo(next,mode==='replaced'?'other':title,mode==='cancel'?AbortSignal.abort():signal);
+  if(mode==='replaced'||mode==='rename')await assert.rejects(reconnect,/assist_changed/);
+  else if(mode==='cancel')await assert.rejects(reconnect,/assist_cancelled/);
+  else await reconnect;
+  if(mode==='lostAgain')await f.stream.frame(title,signal,true);
+  await f.stream.renewFirstVideo(next,title,signal);
+  await f.stream.renewFirstVideo(Symbol(),title,signal);
+  assert.equal(f.opened,['resume','lostAgain','rename'].includes(mode)?2:1,mode);
+  if(mode==='resume'){
+   assert.ok(f.stream.boundTitle);
+   assert.notEqual(f.stream.evidence('1'),initial);
+   assert.equal(f.events.filter(x=>x==='verify').length,2);
+   f.recover();
+   assert.equal((await f.stream.frame(title,signal,true))?.png.toString(),'fresh');
+  }
+  f.stream.close();
+ }
+});
