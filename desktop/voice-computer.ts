@@ -5,7 +5,7 @@ import type {ConversationOffer} from './voice-conversation.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {cornerButtonIds,planningImage} from './voice-focus.js';
 import type {VoiceFocus} from '../src/protocol/voice-focus.js';
-import {canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion,settleQuickInverse} from './voice-region.js';
+import {backgroundToolbarButton,canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion,settleQuickInverse} from './voice-region.js';
 import {actionGuide,answerGuide,type Guide} from './voice-guidance.js';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -953,8 +953,13 @@ export class VoiceComputer{
     const dispatched=pending;
     const settle=dispatched&&!dispatched.last&&navigating&&canVerifyLocally(dispatched.before,dispatched.action)&&
      dispatched.before.controls.some(c=>c.id===dispatched.action.id&&c.role==='AXButton');
-    const manualPair=!!settle&&approvalPair(dispatched.before,dispatched.action);
-    let observation=step===1?await observe(active=>this.firstObservation(windowId,active,input.metric)):await read(!!settle,manualPair);
+    // After a verified background press, mixing streamed and still
+    // rasterizers can make a stationary toolbar look like an animation.
+    // Sample the reversal through one source, including the final recheck.
+    const stillReverse=!!settle&&input.quickNavigation===true&&dispatched.verifiedByReceipt===true&&
+     dispatched.dispatchGeneration===turn.generation&&backgroundToolbarButton(dispatched.before,dispatched.action);
+    const stillPair=stillReverse||!!settle&&approvalPair(dispatched.before,dispatched.action);
+    let observation=step===1?await observe(active=>this.firstObservation(windowId,active,input.metric)):await read(!!settle,stillPair);
     input.metric?.('observe',performance.now()-observed);
     let settledInverse:number|undefined;
     let previousEffect:VoiceSurface|undefined,previousAt:number|undefined;
@@ -1037,7 +1042,7 @@ export class VoiceComputer{
       const overlap=confirmed&&settle&&wait>0&&!turn.held&&this.capture.reviewAfter;
       if(!overlap)await ready();
       const retry=performance.now();
-      observation=settle?await review(current,overlap?ready:undefined,manualPair):await follow(false,false);
+      observation=settle?await review(current,overlap?ready:undefined,stillPair):await follow(false,false);
       input.metric?.('observe',performance.now()-retry);
      }
     }finally{sample?.clear();}
@@ -1193,7 +1198,7 @@ export class VoiceComputer{
      const start=performance.now();
      // Confirmation and dispatch must sample a reversible button
      // through the same capture path, even with live video enabled.
-     const latest=await review(compared,undefined,section||!quick&&
+     const latest=await review(compared,undefined,section||reverse&&stillReverse||!quick&&
       (quickNavigationTarget(surface,action)||webPanelTarget(surface,action)));
      try{
       if(reverse)await watch?.check();

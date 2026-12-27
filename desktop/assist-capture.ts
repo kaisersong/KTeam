@@ -2,7 +2,7 @@ import {activeConversation,privateConversationRows} from './voice-conversation.j
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
-import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion,sameInversePaint,sameNavigationStrip} from './voice-region.js';
+import {backgroundToolbarButton,canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion,sameInversePaint,sameNavigationStrip} from './voice-region.js';
 import {prepareDisclosure} from './voice-disclosure.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {AssistGuide} from './assist-guide.js';
@@ -596,7 +596,7 @@ async function measure<T>(report:ReceiptMetric|undefined,event:ReceiptStage,star
 
 type Inspect=(surface:VoiceSurface,send:(action:VoiceAction)=>Promise<void>,preceding?:VoiceSurface)=>Promise<void>;
 type Review={observe:(surface:VoiceSurface)=>void;previous?:VoiceSurface;video?:VideoSink;clip?:symbol;expectedIdentity?:string;unavailable?:()=>void;settleDisclosure?:boolean;approval?:boolean;beforeRead?:()=>Promise<void>}|
- {inspect:Inspect;before:VoiceSurface;baseline?:VoiceSurface;intent:VoiceAction;quick?:boolean;directEntry?:boolean;beforeDispatch?:()=>void;watch?:InputWatch;receipt?:(elapsed:number)=>void;metric?:ReceiptMetric};
+ {inspect:Inspect;before:VoiceSurface;baseline?:VoiceSurface;intent:VoiceAction;quick?:boolean;verifiedInverse?:boolean;directEntry?:boolean;beforeDispatch?:()=>void;watch?:InputWatch;receipt?:(elapsed:number)=>void;metric?:ReceiptMetric};
 
 // Keep a failed read serialized until both local tasks are finished. In
 // particular, the image cannot be discarded while OCR is using its bytes.
@@ -617,7 +617,8 @@ export class AssistImageGuard{
  // inverse can originate in the live stream and needs no additional read.
  private readonly stills=new WeakSet<VoiceSurface>();
  noteStill(surface:VoiceSurface){this.stills.add(surface);}
- needsStill(before:VoiceSurface,intent:VoiceAction,quick=false){
+ needsStill(before:VoiceSurface,intent:VoiceAction,quick=false,verifiedInverse=false){
+  if(quick&&verifiedInverse&&backgroundToolbarButton(before,intent))return this.stills.has(before);
   if(quickNavigationTarget(before,intent)||webPanelTarget(before,intent))return !quick&&this.stills.has(before);
   return disclosureControl(before,intent)&&!webPanelTarget(before,intent);
  }
@@ -1630,7 +1631,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
   const requestVideo=!!sink&&sink.ready?.()!==false;
   const capturedAt=performance.now();
   const approval=!!review&&('inspect' in review?
-   images.needsStill(review.before,review.intent,review.quick):review.approval===true);
+   images.needsStill(review.before,review.intent,review.quick,review.verifiedInverse):review.approval===true);
   const shot=await stream?.frame(title,signal,requestVideo?sink.encoding??true:false,approval&&!requestVideo);
   let frame:AssistFrame|undefined=shot&&{png:shot.png,width:shot.width,height:shot.height};
   const native=!!frame;
@@ -2772,7 +2773,7 @@ export function createAssistCapture(){
    receipt?: (elapsed:number)=>void,metric?:ReceiptMetric,quick=false,directEntry=false,verifiedInverse=false){
    const ref=controlled(id),active=signalFor(signal);
    await performWithRecheck(before,action,active,async (inspect,baseline)=>{
-    const {frame}=await readControl(id,ref,active,{before,baseline,intent:action,beforeDispatch,watch,receipt,metric,quick,directEntry,inspect:async(current,send,preceding)=>{
+    const {frame}=await readControl(id,ref,active,{before,baseline,intent:action,beforeDispatch,watch,receipt,metric,quick,verifiedInverse,directEntry,inspect:async(current,send,preceding)=>{
      if(ref!==controlled(id))fail('assist_changed');
      await inspect(current,send,preceding);
     }});

@@ -214,6 +214,12 @@ test('可逆控件确认和复查使用相同采样路径，标记仅适用于�
  assert.equal(guard.needsStill(prompt,click),true);
  assert.equal(guard.needsStill(live,click),false);
  assert.equal(guard.needsStill(prompt,click,true),false);
+ assert.equal(guard.needsStill(prompt,click,true,true),true);
+ assert.equal(guard.needsStill(live,click,true,true),false);
+ assert.equal(other.needsStill(prompt,click,true,true),false);
+ const {surface:front}=await scene('front',10,true);
+ guard.noteStill(front);
+ assert.equal(guard.needsStill(front,click,true,true),false);
  assert.equal(other.needsStill(prompt,click),false);
  assert.equal(guard.needsStill(prompt,{action:'focus',id:1}),false);
 });
@@ -258,8 +264,9 @@ test('同轮反向操作可合并相邻原生观察，须另取计划图和派�
   const computer=new VoiceComputer({
    async controlList(){return [{id,app:ref.app,label:ref.app,frontmost:false}];},
    watchInput(_panel,takeover){stop=takeover;return {async check(){},close(){}};},
-   async observe(){
+   async observe(_id,_signal,_settle,_prefetch,_previous,_identity,_gate,still){
     const second=sent.length>0;
+    if(second)assert.equal(still,true);
     if(second)reviews++;
     const drift=mode==='drift'&&reviews===4;
     const hue=mode==='repaint'&&reviews>=4?74:36;
@@ -334,6 +341,19 @@ test('反向重绑允许工具栏以外重绘，栏内变化要重新计数，�
    assert.deepEqual(sent,[]);
   }
  }
+});
+
+test('相邻原生观察的工具栏重绘时仅保留末帧，仍须两次新读取，内容再变则重新计数',async()=>{
+ const {surface:prior}=await scene('prior',12);
+ const {surface:before}=await scene('before',13);
+ for(const hues of [[13,13],[13,14,14,14]]){
+  const queue=await Promise.all(hues.map((r,i)=>scene('fresh'+i,r)));
+  let reads=0;
+  const result=await settleQuickInverse(before,click,async()=>queue[reads++]!.surface,signal,prior);
+  assert.equal(result,queue.at(-1)!.surface);
+  assert.equal(reads,hues.length);
+ }
+ await assert.rejects(settleQuickInverse(before,click,async()=>before,signal,prior),/assist_changed/);
 });
 
 test('后台反向按钮慢读算入帧间隔，只在末尾连续两帧相同才补最后一次核对',async t=>{

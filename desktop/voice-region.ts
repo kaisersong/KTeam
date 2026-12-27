@@ -101,6 +101,12 @@ export function canAwaitApprovedRevision(before:VoiceSurface,action:VoiceAction,
   !renewed&&sameBinding(before,action,current)&&disclosureControl(before,action)&&disclosureControl(current,action);
 }
 
+// This is a capture-source hint, not evidence that the next target
+// belongs to this toolbar. Every new tree must establish that again.
+export function backgroundToolbarButton(surface:VoiceSurface,action:VoiceAction){
+ return action.action==='click'&&backgroundBars.get(surface)?.has(action.id)===true&&quickNavigationTarget(surface,action);
+}
+
 export function sameBackgroundToolbar(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
  return action.action==='click'&&!!backgroundBars.get(before)?.has(action.id)&&!!backgroundBars.get(current)?.has(action.id)&&
   sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
@@ -145,7 +151,11 @@ export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
  const seen=new Set([before]);
  if(prior)seen.add(prior);
  const paired=prior&&prior!==before&&sameInversePaint(prior,action,before);
- let previous=paired?before:undefined,stable=paired?2:0;
+ // If the paint changed between adjacent, fresh native reads, only the
+ // newer frame starts the streak. Still require two new samples after the
+ // plan. A missing, aged or differently bound pair cannot seed a streak.
+ const fresh=prior&&prior!==before&&sameBackgroundToolbar(prior,action,before);
+ let previous=fresh?before:undefined,stable=paired?2:fresh?1:0;
  // Space the starts of independent samples. A complete read can
  // already span several display frames. Allow one last check only
  // when two samples agreed at the boundary, never on ongoing motion.
