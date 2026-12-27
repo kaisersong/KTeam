@@ -73,6 +73,13 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   else {setView(undefined);setFocus('');setReview(undefined);}
   return ()=>{generation.current++;};
  },[active,inboxVersion]);
+ // An occluded desktop may throttle timers and pause ordinary inbox sync.
+ // A host change is a hint only. Never send a message, fetch the external
+ // directory, or change a draft in response to this event.
+ useEffect(()=>{
+  if(!active||!window.kteam?.onAimpChanged)return;
+  return api.onAimpChanged?.(()=>{void refresh(true);});
+ },[active]);
  // Processing and receipt updates can both arrive without a new inbox ID.
  const refreshMs=active&&view?aimpConversationRefreshMs(view):0;
  useEffect(()=>{

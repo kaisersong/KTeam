@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {rmSync,writeFileSync} from 'node:fs';
+import {watchAimpUpdates} from '../desktop/aimp-updates.js';
+import {setTimeout as wait} from 'node:timers/promises';
+import {renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
@@ -75,6 +77,8 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
  const file=join(dir,'receipts.mjs');
  writeFileSync(file,output.outputFiles[0]!.text);
  const {Messages,api,controls:{ticks,page}}=await import(pathToFileURL(file).href);
+ let notify:(()=>void)|undefined;
+ api.onAimpChanged=(fn:()=>void)=>{notify=fn;return ()=>{notify=undefined;};};
  let current=snapshot(old,{...recent,at:new Date().toISOString()}),reads=0,queries=0;
  api.aimpNetwork=async()=>({revision:'r',status:'disconnected'});
  api.aimpConversation=async()=>{reads++;return current;};
@@ -89,6 +93,10 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
   await act(async()=>{ticks.get(3000)();});
   assert.equal(reads,1);
   current=snapshot(delivered,{...current.outgoing[1]!,status:'delivered'});
+  await act(async()=>{notify!();});
+  assert.equal(reads,2);
+  assert.match(dom.markup(),/保留这份草稿/);
+  assert.equal(dom.markup().match(/已投递/g)?.length,2);
   page.visibilityState='visible';
   await act(async()=>{page.dispatchEvent(new Event('visibilitychange'));});
   assert.equal(queries,0);
@@ -103,4 +111,28 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
   assert.equal(dom.markup().match(/已投递/g)?.length,2);
  });
  assert.equal(ticks.size,0);
+ assert.equal(notify,undefined);
+});
+
+test('desktop observes replacement of the host receipt file and unsubscribes on quit',async t=>{
+ const dir=privateTempDir(join(process.cwd(),'node_modules/.kteam-receipts-'));
+ const names=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite'];
+ for(const name of names)writeFileSync(join(dir,name),'initial');
+ let calls=0;
+ const stop=watchAimpUpdates(dir,()=>{calls++;},25);
+ t.after(()=>{stop();rmSync(dir,{recursive:true,force:true});});
+ writeFileSync(join(dir,'other'),'unrelated');
+ await wait(240);
+ assert.equal(calls,0);
+ for(const name of names){
+  const before:number=calls;
+  writeFileSync(join(dir,'temp'),'new metadata');
+  renameSync(join(dir,'temp'),join(dir,name));
+  for(let i=0;i<150&&calls===before;i++)await wait(20);
+  assert.equal(calls,before+1);
+ }
+ stop();
+ writeFileSync(join(dir,names[0]!), 'after quit');
+ await wait(240);
+ assert.equal(calls,3);
 });
