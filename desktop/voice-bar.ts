@@ -220,7 +220,7 @@ export class VoiceBar{
   const ready=()=>!!s.stream?.id&&s.stream.speech===speech&&valid()&&!video.busy&&media.ready;
   const sample=()=>{
    if(!valid())return stop();
-   if(ready())computer.prefetch(undefined,false,true);
+   if(ready())computer.prefetch(undefined,false,policy.canProbe?'probe':true);
    timer=setTimeout(sample,acknowledged?policy.delay(cadence.nextDelay(changed,video.busy)):160).unref();
    changed=false;
   };

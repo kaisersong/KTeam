@@ -192,3 +192,53 @@ test('版本复核失效时只复用本次排队期间已完成且重新核验�
   }finally{computer.close();}
  }
 });
+
+test('已接收首帧的导航用原生版本探测静止画面，采样不延长图龄且规划仍独立检查',async t=>{
+ let now=100;
+ t.mock.method(performance,'now',()=>now);
+ for(const mode of ['stable','changed','expired','late','denied','newClip','unbound'] as const){
+  const frames:Buffer[]=[],checked:string[]=[];
+  const computer=new VoiceComputer({
+   controlList:picker,setVideoSink(){},
+   async observe(){
+    const index=frames.length,png=Buffer.from(String(index));
+    frames.push(png);
+    return {app:'应用',native:true,revision:mode==='unbound'&&index===1?undefined:String(index),
+     capturedAt:now,frame:{png,width:32,height:16},surface:view([button],png)};
+   },
+   async checkControl(_id,_signal,revision){
+    checked.push(revision!);
+    if(mode==='denied')throw Error('assist_permission');
+    return !(mode==='changed'&&checked.length===1||mode==='late'&&checked.length===2);
+   },
+   async perform(){assert.fail('不允许派发');},close(){}
+  });
+  try{
+   await computer.preview();
+   computer.setVideoSink(()=>{});
+   computer.prefetch(undefined,false,true);
+   await tick();
+   if(mode==='newClip')computer.setVideoSink(()=>{});
+   now+=420;
+   computer.prefetch(undefined,false,'probe');
+   computer.prefetch(undefined,false,'probe');
+   await tick();
+   assert.equal(frames.length,['newClip','unbound','changed'].includes(mode)?3:2);
+   if(mode==='expired')now+=931;
+   if(mode==='denied'){
+    now+=450;computer.prefetch(undefined,false,'probe');await tick();
+    assert.equal(frames.length,2);
+   }
+   computer.setVideoSink();
+   const operation=computer.run({...input,localNavigation:false,async request(payload){
+    assert.equal(Buffer.from(String(payload.png),'base64').toString(),mode==='stable'?'1':'2');
+    return {action:'answer',text:'已查看'};
+   }});
+   if(mode==='denied')await assert.rejects(operation,/assist_permission/);
+   else await operation;
+   assert.deepEqual(checked,mode==='denied'?['1']:mode==='newClip'||mode==='unbound'?['2']:
+    mode==='changed'?['1','2']:['1','1']);
+   assert.ok(frames.every(png=>png.every(v=>v===0)));
+  }finally{computer.close();}
+ }
+});

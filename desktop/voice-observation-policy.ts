@@ -13,6 +13,9 @@ export class VoiceObservationPolicy{
   this.intent=!value?'unknown':narrationOnly(value)?'watch':operationRequested(value,1)?'navigate':'watch';
   return this.sampled&&previous!==this.intent&&this.intent==='watch';
  }
+ // The first image must have been acknowledged by the ordinary observer.
+ // Never defer a live stream or a question about what the user is seeing.
+ get canProbe(){return this.sampled&&this.acceptedAt!==undefined&&this.intent==='navigate';}
  accepted(){this.acceptedAt=this.now();}
  expired(){this.acceptedAt=undefined;}
  delay(idleDelay:number){

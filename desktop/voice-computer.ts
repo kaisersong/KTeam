@@ -31,7 +31,7 @@ type Capture=Pick<ReturnType<typeof createAssistCapture>,'controlList'|'observe'
 type Observation=Awaited<ReturnType<Capture['observe']>>;
 type Selection={windowId:string;windowKey?:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
 type Warm={selected:Selection;reading:boolean;capturedAt?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
- video?:symbol;queued?:symbol;probing?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
+ video?:symbol;queued?:symbol;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
 export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
 type Turn={generation:number;held?:Promise<void>;controller:AbortController;progress:Progress;decide?:(allow:boolean)=>void};
@@ -94,11 +94,11 @@ export class VoiceComputer{
  private lastWarm=-Infinity;
  // A pause can overlap recognition with a local read. It never authorizes a
  // plan. Use a single slot, no history, and discard on cancellation or expiry.
- prefetch(stage?:(png:Buffer)=>void,quiet=false,videoSample=false){
+ prefetch(stage?:(png:Buffer)=>void,quiet=false,videoSample:boolean|'probe'=false){
   if(!this.ready||!this.selected||this.applicationOnly||this.turn||!this.capture.checkControl)return;
   const video=this.videoSink?.ready?.()===false?undefined:this.videoClip;
   if(videoSample&&!video)return;
-  if(this.refresh||this.warm?.probing)return;
+  if(this.refresh||this.warm?.probing||this.warm?.probeFailed)return;
   if(this.warm?.reading){
    // A local warm read may predate the live clip. Coalesce its first
    // ready tick and re-enter the normal age and rate gates after the read.
@@ -130,10 +130,15 @@ export class VoiceComputer{
   // now instead of unconditionally queuing another capture and OCR pass.
   // The planning read checks it again, including its original timestamp.
   const previous=this.warm;
-  if(quiet&&!videoSample&&!stage&&previous?.capturedAt!==undefined&&!previous.probe){
+  // After a sampled observer has acknowledged a navigation clip, a full
+  // duplicate video read can occupy the driver queue well past speech end.
+  // Probe the same native revision once instead. A miss starts a new read.
+  // No image is re-sent or re-dated, and the plan still needs its own check.
+  const sameClip=videoSample==='probe'&&video!==undefined&&previous?.video===video;
+  if((quiet&&!videoSample||sameClip)&&!stage&&previous?.capturedAt!==undefined&&!previous.probe){
    const age=this.lastWarm-previous.capturedAt;
    if(age>=0&&age<800){
-    this.prepareTurn(()=>this.warm===previous);
+    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video));
     return;
    }
   }
@@ -206,7 +211,11 @@ export class VoiceComputer{
    // single use, under the same timeout and final validation as any read.
    this.lastWarm=-Infinity;
    this.prefetch();
-  }).then(()=>undefined,error=>({error}));
+  }).then(()=>undefined,error=>{
+   // A later timer tick must not replace a failed authorization probe.
+   warm.probeFailed=true;
+   return {error};
+  });
  }
  private expireWarm(warm:Warm){
   clearTimeout(warm.expires);
