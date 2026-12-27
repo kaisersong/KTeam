@@ -2233,14 +2233,23 @@ export function createAssistCapture(){
     };
     const search=async()=>{
      if(!searchVerified)return fail('assist_control_blocked');
-     let fastClick=false,web=false;
+     let fastClick=false,fastSearch=false,web=false;
      let launcher:{x:number;y:number;token:string}|undefined;
      let opening=false;
-     const invoke=(step:Item,phase?:'focus'|'enter')=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
-      arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
+     let receiptGuard:Awaited<ReturnType<typeof guardTools>>|undefined;
+     const invoke=async(step:Item,phase?:'focus'|'enter')=>{
+      const ack=dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
+       arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
+      if(!phase)return ack;
+      // Only the tool list can be refreshed in flight. The permission,
+      // recording and readback checks still follow a successful dispatch.
+      const [,checked]=await together(ack,guardTools(client,live,ack));
+      receiptGuard=checked;
+     };
      const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
       read:async(dispatch,allowPanel)=>{
-       const call=await guardTools(client,live);
+       const call=(!dispatch&&allowPanel&&receiptGuard)||await guardTools(client,live);
+       receiptGuard=undefined;
        // Capture locally only on the second, pre-dispatch read of a
        // verified web launcher. Do not retain the image or send it to a model.
        const locate=web&&dispatch&&!allowPanel;
@@ -2260,7 +2269,7 @@ export function createAssistCapture(){
        const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
        const site=panel??await recipientSearchEvidence(ref,raw,name);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
-       if(dispatch)fastClick=call.fastClick;
+       if(dispatch){fastClick=call.fastClick;fastSearch=call.fastSearch;}
        if(dispatch&&site.state!=='matched'&&!call.searchInput)return fail('assist_control_blocked');
        await checkpoint(call,dispatch);
        const proof=await verifySearchField(ref,site,name,live,reader);
@@ -2284,7 +2293,8 @@ export function createAssistCapture(){
        await invoke({tool:'click',args:{...target,delivery_mode:'background',
         ...(fastClick?{post_action_wait:'none'}:{})}},'focus');
       },
-      enter:async token=>{await invoke({tool:'type_text',args:{element_token:token,text:name,delivery_mode:'foreground'}},'enter');},
+      enter:async token=>{await invoke({tool:'type_text',args:{element_token:token,text:name,delivery_mode:'foreground',
+        ...(fastSearch?{post_action_wait:'none'}:{})}},'enter');},
       choose:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}});},
       receipt:async(row,duplicate)=>{
        const call=await guardTools(client,live);
