@@ -123,6 +123,11 @@ async function ensureHostBody(){
  throw Error('host_start_timeout');
  }finally{generation?.close();}
 }
+function refreshAimpWindow(){
+ if(!window||window.isDestroyed()||window.webContents.isDestroyed()||window.webContents.isCrashed())return;
+ window.webContents.send('kteam:aimp-changed');
+ if(window.isVisible()&&!window.isMinimized())window.webContents.invalidate();
+}
 async function show(){
  if(window&&!window.isDestroyed()){window.show();window.focus();return;}
  window=new BrowserWindow({width:1440,height:960,minWidth:950,minHeight:650,title:'KTeam',backgroundColor:'#ffffff',titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},show:false,
@@ -138,6 +143,9 @@ async function show(){
  window.webContents.on('before-input-event',(_event,input)=>{
   if(input.type==='keyDown'&&input.key==='Escape'&&!input.isComposing)assist?.close();
  });
+ window.on('show',refreshAimpWindow);
+ window.on('restore',refreshAimpWindow);
+ window.on('focus',refreshAimpWindow);
  window.on('hide',()=>assist?.close());
  window.on('minimize',()=>assist?.close());
  window.webContents.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument){floating?.resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();}});
@@ -152,9 +160,13 @@ if(locked){
   try{desktopBuildInfo=JSON.parse(readFileSync(join(app.getAppPath(),'build','build-info.json'),'utf8'));}catch{}
   try{await ensureHost();}catch(error){console.error('KTeam host unavailable:',(error as {code?:string}).code??'startup_failed');}
   const buildInfo=desktopBuildInfo;
-  app.once('before-quit',watchAimpUpdates(root,()=>{
-   if(window&&!window.isDestroyed()&&!window.webContents.isCrashed())window.webContents.send('kteam:aimp-changed');
-  }));
+  app.once('before-quit',watchAimpUpdates(root,refreshAimpWindow));
+  powerMonitor.on('resume',refreshAimpWindow);
+  powerMonitor.on('unlock-screen',refreshAimpWindow);
+  app.once('before-quit',()=>{
+   powerMonitor.off('resume',refreshAimpWindow);
+   powerMonitor.off('unlock-screen',refreshAimpWindow);
+  });
   const connectedRequest=hostConnection({request:(route,value)=>hostRequest(root,'kteam-main',route,value),ensureHost});
   const stopGitHubBridge=startGitHubMemberBridge(github,()=>!!window&&!window.isDestroyed()&&!window.webContents.isCrashed(),
    input=>connectedRequest('/v1/app/github-member/bridge',input));

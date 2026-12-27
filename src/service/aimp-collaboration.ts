@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
 import type {CollaborationJob,CollaborationView} from '../protocol/aimp-network.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
+import {collaborationSummary} from './aimp-synthesis.js';
 import type {AimpNetwork} from './aimp-network.js';
 
 const prefix='AIMP-COLLAB/1\n';
@@ -203,7 +204,8 @@ export class AimpCollaboration{
   };
   await recheck();
   job.phase='summarizing';job.inFlight='summary';this.persist(job);
-  const summary=plainAimpText(await this.turn(JSON.stringify({goal:job.goal,members:job.members}),signal,'summary'));
+  const synthesis=collaborationSummary(job);
+  const summary=synthesis.render(await this.turn(synthesis.input,signal,'summary'));
   await recheck();
   job.summary=summary;job.phase='complete';this.persist(job);
  }

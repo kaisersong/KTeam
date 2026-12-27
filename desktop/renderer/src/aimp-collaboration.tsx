@@ -108,20 +108,47 @@ export function AimpCollaboration(){
  const [busy,setBusy]=useState(false),writing=useRef(false);
  const epoch=useRef(0),lookup=useRef(0);
  const running=jobs.find(isActive),job=jobs.find(j=>j.id===selected);
- async function read(){
-  if(writing.current)return;
-  const token=++epoch.current;
-  try{
-   const response=await api.aimpCollaboration({action:'list'});
-   if(token!==epoch.current)return;
-   setJobs(newest(response.jobs));failed(false);
-  }catch{if(token===epoch.current)failed(true);}
- }
+ const refresh=useRef<()=>void>(()=>{});
  useEffect(()=>{
-  void read();
-  const timer=running||open&&page!=='new'?setInterval(()=>void read(),3000):undefined;
-  return ()=>{clearInterval(timer);epoch.current++;};
- },[!!running,open,page]);
+  // Only a write invalidates an outstanding snapshot. A slow read must not
+  // lose every response to a faster timer or a burst of host notifications.
+  let live=true,reading=false,pending=false;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  async function read(){
+   if(!live||writing.current)return;
+   if(reading){pending=true;return;}
+   clearTimeout(timer);reading=true;pending=false;
+   const token=epoch.current;
+   let poll=false;
+   try{
+    const response=await api.aimpCollaboration({action:'list'});
+    if(live&&token===epoch.current){
+     setJobs(newest(response.jobs));failed(false);
+     poll=response.jobs.some(isActive);
+    }
+   }catch{
+    if(live&&token===epoch.current){failed(true);poll=true;}
+   }finally{
+    reading=false;
+    if(live&&!writing.current){
+     if(pending)void read();
+     else if(poll)timer=setTimeout(requestList,3000);
+    }
+   }
+  }
+  function requestList(){void read();}
+  const resume=()=>{if(document.visibilityState==='visible')requestList();};
+  const unsubscribe=window.kteam?.onAimpChanged?.(requestList);
+  window.addEventListener('focus',resume);
+  document.addEventListener('visibilitychange',resume);
+  refresh.current=requestList;
+  requestList();
+  return ()=>{
+   live=false;refresh.current=()=>{};clearTimeout(timer);unsubscribe?.();
+   window.removeEventListener('focus',resume);
+   document.removeEventListener('visibilitychange',resume);
+  };
+ },[]);
  async function directory(){
   const token=++lookup.current;
   setNetwork(undefined);
@@ -131,7 +158,7 @@ export function AimpCollaboration(){
   }catch{if(token===lookup.current)setNetwork({status:'disconnected',revision:''});}
  }
  function show(next:Page,item?:CollaborationJob){
-  setPage(next);select(item?.id??'');setOpen(true);setError('');
+  setPage(next);select(item?.id??'');setOpen(true);setError('');refresh.current();
   if(next==='new')void directory();
  }
  async function change(request:Exclude<CollaborationAction,{action:'list'}>){
@@ -154,7 +181,7 @@ export function AimpCollaboration(){
    }else{
     setError('操作结果待核对。请先查看历史任务，避免重复发送。');setPage('history');
    }
-  }finally{writing.current=false;setBusy(false);void read();}
+  }finally{writing.current=false;setBusy(false);refresh.current();}
  }
  return <>
   <div className="ac-toolbar">
@@ -171,7 +198,7 @@ export function AimpCollaboration(){
     <button type="button" aria-pressed={page==='history'} disabled={busy} onClick={()=>show('history')}><History size={15}/>历史任务 · {jobs.length}</button>
    </div>
    {error&&<p role="alert" className="ac-error">{error}</p>}
-   {listError&&<div className="ac-error" role="alert">暂时无法读取历史任务。<button type="button" onClick={()=>void read()}>重新读取</button></div>}
+   {listError&&<div className="ac-error" role="alert">暂时无法读取历史任务。<button type="button" onClick={()=>refresh.current()}>重新读取</button></div>}
    {page==='new'&&running&&<p className="ac-hint">已有任务正在进行。请等待小K汇总，或在历史任务中取消本轮。</p>}
    {page==='new'&&<CollaborationForm key={network?.revision??'checking'} network={network} goal={goal} setGoal={setGoal}
     busy={busy||listError||!!running} refresh={()=>void directory()} start={request=>void change(request)}/>}

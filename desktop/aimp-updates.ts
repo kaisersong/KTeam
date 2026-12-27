@@ -14,7 +14,7 @@ export function watchAimpUpdates(root:string,changed:()=>void,interval=2000){
   },100);
   scheduled.unref();
  };
- const paths=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite'].map(name=>join(root,name));
+ const paths=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite','aimp-collaboration.sqlite'].map(name=>join(root,name));
  for(const path of paths)watchFile(path,{persistent:false,interval},notify);
  return ()=>{
   closed=true;

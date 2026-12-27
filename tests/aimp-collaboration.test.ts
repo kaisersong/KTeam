@@ -34,8 +34,9 @@ function fixture(t:TestContext){
   calls.push(purpose);
   if(purpose==='plan')return state.plan;
   const data=JSON.parse(input);
-  assert(data.members[0].revision==='A2'&&data.members[1].review==='comments on b');
-  return 'Combined text';
+  assert.deepEqual(data.finalPositions,[{slot:'A',lines:['A2']},{slot:'B',lines:['B2']}]);
+  assert.ok(!input.includes('comments on b'));
+  return JSON.stringify({A:[1],B:[1],decision:'Combined text'});
  }
  const open=()=>new AimpCollaboration(dir,transport,turn,()=>state.active,()=>{},()=>state.now);
  let host=open();
@@ -63,7 +64,7 @@ test('one user grant, two distinct tasks, verified results only and one synthesi
  assert.equal((await f.current()).phase,'waiting');
  await f.restart();
  await f.give(1);await Promise.all([f.host.drain(),f.host.drain()]);
- assert.equal((await f.current()).summary,'Combined text');
+ assert.match((await f.current()).summary!,/Combined text[\s\S]*「A2」[\s\S]*「B2」/);
  await f.restart();await f.give(0);await f.host.drain();
  assert.equal(f.sent.length,2);
  assert.deepEqual(f.calls,['plan','summary']);

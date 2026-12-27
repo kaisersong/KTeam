@@ -74,10 +74,13 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
 async function renderer(t:TestContext){
  const buildResult=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
-   "export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks;"},
+   "export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
   bundle:true,platform:'node',packages:'external',jsx:'automatic',format:'esm',write:false,loader:{'.css':'empty'},
-  define:{window:'desktopWindow',setInterval:'schedule',clearInterval:'cancel'},
-  banner:{js:'const desktopWindow={kteam:{}},ticks=new Set(),schedule=fn=>{ticks.add(fn);return fn;},cancel=fn=>ticks.delete(fn);'},
+  define:{window:'hostWindow',document:'hostDocument',setTimeout:'schedule',clearTimeout:'cancel'},
+  banner:{js:`
+   const hostWindow=Object.assign(new EventTarget(),{kteam:{}});
+   const hostDocument=Object.assign(new EventTarget(),{visibilityState:'visible'});
+   const ticks=new Set(),schedule=fn=>{const tick=()=>{ticks.delete(tick);fn();};ticks.add(tick);return tick;},cancel=fn=>ticks.delete(fn);`},
   plugins:[{name:'isolate-modal-frame',setup(b){
    b.onResolve({filter:/^\.\/components$/},()=>({path:'components',namespace:'screen'}));
    b.onLoad({filter:/.*/,namespace:'screen'},()=>({contents:'export function Modal({children}){return children;}'}));
@@ -107,7 +110,7 @@ test('one confirmation shares a multiline goal with exactly the selected pair',a
  });
 });
 
-test('history exposes each stage, reads fresh summaries, escapes markup and confirms cancellation',async t=>{
+test('history exposes each stage, reads fresh summaries and escapes markup',async t=>{
  const {api,timers:ticks,AimpCollaboration,CollaborationProgress}=await renderer(t);
  const job:CollaborationJob={id:'a'.repeat(32),phase:'waiting',goal:'sample',created:1200,until:5000,members:[
   {address:first,task:'one',sent:true,draft:'<script>hidden()</script>',review:'a comment',revision:'revised'},
@@ -131,10 +134,115 @@ test('history exposes each stage, reads fresh summaries, escapes markup and conf
   assert.match(dom.markup(),/final summary/);
   await dom.click('历史任务');await dom.click('sample');
   assert.match(dom.markup(),/final summary/);assert.doesNotMatch(dom.markup(),/取消联合任务/);
-  job.phase='waiting';delete job.summary;
-  await act(async()=>{for(const tick of ticks)tick();});
-  await dom.click('取消联合任务');await dom.click('确认取消任务');
-  assert.deepEqual(calls,[{action:'cancel',id:job.id}]);
+  assert.equal(ticks.size,0);assert.deepEqual(calls,[]);
  });
  assert.equal(ticks.size,0);
+});
+
+function activeJob():CollaborationJob{
+ return {id:'b'.repeat(32),phase:'waiting',goal:'review',created:100,until:8000,
+  members:[{address:first,task:'one',sent:true},{address:second,task:'two',sent:true}]};
+}
+
+test('host changes and foreground events coalesce behind a slow read without discarding it or replaying a write',async t=>{
+ const {api,timers,desktopWindow,desktopDocument,AimpCollaboration}=await renderer(t);
+ const job=activeJob(),calls:CollaborationAction[]=[];
+ let notify:(()=>void)|undefined;
+ api.onAimpChanged=(listener:()=>void)=>{notify=listener;return ()=>{notify=undefined;};};
+ const releases:Array<(phase:CollaborationJob['phase'])=>void>=[];
+ let slow=false;
+ api.aimpCollaboration=(req:CollaborationAction)=>{
+  calls.push(req);
+  if(!slow)return Promise.resolve({jobs:[job]});
+  return new Promise(resolve=>releases.push(phase=>resolve({jobs:[{...job,phase,summary:phase==='complete'?'resolved':undefined}]})));
+ };
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.equal(timers.size,1);
+  slow=true;
+  const initial=calls.length;
+  await act(async()=>{
+   for(const tick of timers)tick();
+   notify!();notify!();
+   desktopWindow.dispatchEvent(new Event('focus'));
+   desktopDocument.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(calls.length,initial+1);assert.equal(timers.size,0);
+  await act(async()=>releases.shift()!('summarizing'));
+  assert.match(dom.markup(),/小K正在汇总/);
+  assert.equal(calls.length,initial+2);
+  await act(async()=>releases.shift()!('complete'));
+  assert.match(dom.markup(),/汇总完成/);assert.match(dom.markup(),/resolved/);
+  assert.doesNotMatch(dom.markup(),/等待双方互评与修订/);
+  assert.equal(timers.size,0);assert.equal(calls.length,initial+2);
+ });
+ const count=calls.length;
+ assert.equal(notify,undefined);
+ desktopWindow.dispatchEvent(new Event('focus'));
+ desktopDocument.dispatchEvent(new Event('visibilitychange'));
+ assert.equal(calls.length,count);
+ assert.ok(calls.every(c=>c.action==='list'));
+});
+
+test('a visible view refreshes on focus, visibility and host changes, and resumes after a transient read error',async t=>{
+ const {api,timers,desktopWindow,desktopDocument,AimpCollaboration}=await renderer(t);
+ const job=activeJob(),calls:CollaborationAction[]=[];
+ let notify!:()=>void,fail=false;
+ api.onAimpChanged=(listener:()=>void)=>{notify=listener;return ()=>{};};
+ api.aimpCollaboration=async(req:CollaborationAction)=>{
+  calls.push(req);
+  if(fail)throw Error('offline');
+  return {jobs:[{...job}]};
+ };
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  desktopDocument.visibilityState='hidden';
+  const before=calls.length;
+  await act(async()=>{desktopDocument.dispatchEvent(new Event('visibilitychange'));});
+  assert.equal(calls.length,before);
+  job.phase='summarizing';
+  desktopDocument.visibilityState='visible';
+  await act(async()=>{desktopDocument.dispatchEvent(new Event('visibilitychange'));});
+  assert.match(dom.markup(),/小K正在汇总/);
+  fail=true;
+  await act(async()=>{desktopWindow.dispatchEvent(new Event('focus'));});
+  assert.match(dom.markup(),/暂时无法读取/);
+  assert.equal(timers.size,1);
+  fail=false;
+  await act(async()=>{for(const tick of timers)tick();});
+  assert.doesNotMatch(dom.markup(),/暂时无法读取/);
+  job.phase='complete';job.summary='fresh result';
+  await act(async()=>notify());
+  assert.match(dom.markup(),/fresh result/);
+  assert.equal(timers.size,0);
+  assert.ok(calls.every(c=>c.action==='list'));
+ });
+});
+
+test('a read started before confirmed cancellation cannot roll the view back to waiting',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job=activeJob(),writes:CollaborationAction[]=[];
+ let release!:()=>void,slow=false;
+ api.aimpCollaboration=async(req:CollaborationAction)=>{
+  if(req.action!=='list'){writes.push(req);job.phase='cancelled';}
+  const response={jobs:[{...job}]};
+  if(req.action==='list'&&slow){
+   slow=false;
+   await new Promise<void>(resolve=>{release=resolve;});
+  }
+  return response;
+ };
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));await dom.click('AIMP 联合任务');
+  slow=true;
+  await act(async()=>{for(const tick of timers)tick();});
+  await dom.click('取消联合任务');await dom.click('确认取消任务');
+  assert.match(dom.markup(),/已取消/);
+  await act(async()=>release());
+  assert.match(dom.markup(),/已取消/);assert.doesNotMatch(dom.markup(),/等待双方互评与修订/);
+  assert.equal(timers.size,0);
+  assert.deepEqual(writes,[{action:'cancel',id:job.id}]);
+ });
 });
