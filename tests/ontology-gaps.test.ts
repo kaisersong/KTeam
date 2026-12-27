@@ -182,3 +182,16 @@ test('弱匹配仅定位到月份时该月不得删减，未定位到时整批�
   assert.deepEqual(questionContext('lanterns 1 月有几次日程？2 月预算怎么用？',source).refs,['H0','G45','G46']);
   assert.equal(questionContext('lanterns 1 月有几次日程？2 月维修进展？',source).omitted,0);
 });
+
+test('完整检索逐月已有主题与独立对象词时，变体需有额外关联，订正和状态仍保留',()=>{
+  const exact=[row(0,'lanterns 巡检','会议日程'),row(2,'lanterns 灯罩申购。'),row(35,'lantern 年度预算调整。')];
+  const weak={...row(38,'lantern 建议埋设管道，哪家负责？','建议'),evidence:{status:'candidate' as const,version:'1',confidence:0.4,relation:'mentions' as const}};
+  const source={...t,term:'lanterns',entries:[...exact,weak]};
+  const q='lanterns 1月群里灯罩怎么申购？2月预算怎么定？';
+  assert.deepEqual(answerContext(q,source,exact).refs,['H0','G2','G35']);
+  for(const change of [row(38,'lantern 预算再确认。'),row(38,'lantern 更正为北站。'),row(38,'lantern 仅限团队。'),row(38,'lantern 已完成布展。','进展')])
+    assert.equal(answerContext(q,{...source,entries:[...exact,{...weak,...change}]},exact).omitted,0);
+  assert.equal(answerContext(q,source,exact.slice(0,2)).omitted,0);
+  assert.equal(answerContext(q.replace('预算','管道'),source,exact).omitted,0);
+  assert.equal(answerContext(q,{...source,conflict:true},exact).omitted,0);
+});

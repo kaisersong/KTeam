@@ -100,6 +100,14 @@ function supportedVariants(q:string,t:EvidenceTimeline,known:Map<string,string>)
   });
 }
 
+// Once every period has a specific witness, a spelling variant still
+// needs a matching facet of its own. An unrelated question or change of
+// state for a different object is not evidence about the exact subject.
+const generalWord=/^(?:什么|如何|怎么|消息|讨论|哪些|是否|情况|进展|相关|安排|时间|要求|建议|计划|支持|会议|哪个|问题|内部|已经|提到|记录|负责|可以|确认|需要|工作|后来|具体|上线)$/;
+function specificTerms(facets:string[],term:string) {
+  return facets.filter(w=>!generalWord.test(w) && /\p{L}/u.test(w) && !mentionSpan(w,term));
+}
+
 // Separate dated questions can have independent coverage. An interval,
 // missing month, mixed census or ambiguous year needs the full history.
 function datedEvidence(q:string,t:EvidenceTimeline,known:Map<string,string>) {
@@ -108,6 +116,8 @@ function datedEvidence(q:string,t:EvidenceTimeline,known:Map<string,string>) {
   const exact=t.entries.filter(e=>exactMentionSpan(e.excerpt,t.term));
   const months=new Set<string>(),uncertain=new Set<string>();
   const terms=new Set<string>();
+  const anchors=new Set<string>();
+  let covered=exact.length>0 && exact.every(e=>known.get(e.ref)?.includes(e.excerpt));
   for (const part of parts) {
     const spans=part.match(period);
     const month=spans?.length===1 && spans[0]!.match(/^(?:(\d{4})年\s*)?(\d{1,2})\s*月$/);
@@ -125,13 +135,17 @@ function datedEvidence(q:string,t:EvidenceTimeline,known:Map<string,string>) {
     const facets=[...segmenter.segment(entityKey(part.replace(period,'')))]
       .filter(w=>w.isWordLike && w.segment.length>=2 && !entityKey(t.term).includes(w.segment)).map(w=>w.segment);
     for (const word of facets) terms.add(word);
+    const specific=specificTerms(facets,t.term);
+    for (const word of specific) anchors.add(word);
     const matches=rows.filter(e=>exact.includes(e));
     if (calendar && !matches.some(e=>e.source==='meeting')) return t.entries;
+    const witness=rows.some(e=>e.source==='message' && known.get(e.ref)?.includes(e.excerpt) &&
+      specific.some(w=>entityKey(e.excerpt).includes(w)) && !!mentionSpan(e.excerpt,t.term));
+    if (!witness && (!calendar || group || !count.test(part))) covered=false;
     if (!matches.length || group && !matches.some(e=>e.source==='message')) {
       // A variant plus a separate query term can locate a period, but
       // cannot certify its contents. Keep every witness in that period.
-      if (!rows.some(e=>e.source==='message' && mentionSpan(e.excerpt,t.term) && facets.some(word=>
-          !/^(?:什么|如何|怎么|消息|讨论|哪些|是否|情况|进展|相关|安排)$/.test(word) && entityKey(e.excerpt).includes(word))))
+      if (!rows.some(e=>e.source==='message' && mentionSpan(e.excerpt,t.term) && specific.some(word=>entityKey(e.excerpt).includes(word))))
         return t.entries;
       uncertain.add(date);
     }
@@ -139,8 +153,14 @@ function datedEvidence(q:string,t:EvidenceTimeline,known:Map<string,string>) {
   if (months.size<2 || uncertain.size===months.size) return t.entries;
   return t.entries.filter(e=>{
     if (known.has(e.ref) || exact.includes(e) || e.source!=='message' || e.evidence?.relation!=='mentions' ||
-        !mentionSpan(e.excerpt,t.term) || !['讨论','建议'].includes(e.stage) || qualification.test(e.excerpt) ||
-        e.excerpt.match(period) || /改期|排期|例会|日程|会议|交付|延期|更换|负责|撤回/.test(e.excerpt)) return true;
+        !mentionSpan(e.excerpt,t.term) || !['讨论','建议'].includes(e.stage) || e.excerpt.match(period) ||
+        /改期|排期|例会|日程|会议|交付|延期|更换|撤回/.test(e.excerpt)) return true;
+    if (covered && anchors.size &&
+        !/更正|变更|取消|撤销|改为|否认|质疑|反问|尚未|并非|撤回|不可|不得|禁止|相反|限制|例外|以此为准|除非|仅限|未定|作废|上文|上述|前述|同上|这项|该项|另行|暂缓|决定|已完成|已上线|已交付|停用/.test(e.excerpt)) {
+      const text=entityKey(e.excerpt);
+      return [...anchors].some(word=>text.includes(word));
+    }
+    if (qualification.test(e.excerpt) || /负责/.test(e.excerpt)) return true;
     const text=entityKey(e.excerpt);
     const date=beijing(e.occurredAt).slice(0,7);
     if (uncertain.has(date) || months.has(date) && /由|是|为|[=:]|[0-9]/.test(text)) return true;

@@ -57,3 +57,11 @@ test('同一记录标题与条目都已出现则不再补，缺标题单独补�
   for(const material of [full+detail,head+'…说明。'+detail,head+'\n\n说明。'+detail,head+'另一方案:说明。'+detail])
     assert.deepEqual(combine(material,extra),[material,extra]);
 });
+
+test('混合陈述和质疑按各自分句保留立场，标题限定到列出的事项',()=>{
+  const text='【春季养护方案】应由园艺部修剪。为什么让物业自行修剪？';
+  const guidance=factBoundaries('谁负责？',[text]);
+  assert.match(guidance,/相邻陈述也不能改成疑问/);
+  assert.match(guidance,/只涵盖所列事项/);
+  assert.doesNotMatch(guidance,/物业|园艺部/);
+});

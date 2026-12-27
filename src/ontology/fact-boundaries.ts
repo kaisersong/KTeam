@@ -10,8 +10,8 @@ export function factBoundaries(question:string,passages:readonly string[]) {
   if (ordered.test(question.normalize('NFKC')) || texts.some(t=>ordered.test(t) && /[,;、。\n]/.test(t)))
     cues.push('只写明示的先后，并列、范围和方式不排成步骤');
   if (texts.some(t=>scope.test(t)))
-    cues.push('保留标题明示的范围，区分所属与责任');
+    cues.push('照录标题明示的范围，只涵盖所列事项，不推断责任或其他行动');
   if (texts.some(t=>challenge.test(t) || /[?]/.test(t) && /为何|为什么|吗|呢|是否/.test(t)))
-    cues.push('区分主张与被质疑的说法，问句不表明认同');
+    cues.push('分句照录主张、被质疑的说法和理由，问句不表示认同，相邻陈述也不能改成疑问');
   return cues.join('。');
 }
