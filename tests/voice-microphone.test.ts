@@ -145,3 +145,46 @@ test('外放转写仅从稳定的无声前导估计噪声，保留弱元音和�
  assert.ok(power(quiet.subarray(1600,6400))>0);
  assert.ok(power(quiet.slice(-180))>.95*power(full.slice(-180)));
 });
+
+test('外放前导的偶发周期不放大房间底噪，保留同音量的高频辅音，分包不改变结果',()=>{
+ let seed=29;
+ const noise=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**32-.5);
+ const lead=Array.from({length:25},(_,n)=>Int16Array.from({length:320},(_,i)=>
+  400*Math.sin(2*Math.PI*219*(320*n+i)/16000)+690*noise()));
+ const consonant=Int16Array.from({length:320},()=>1100*noise());
+ const raw=Int16Array.from([...lead.flatMap(frame=>Array.from(frame)),...consonant]);
+ const spoken=raw.slice(),split=raw.slice();
+ new PlaybackSpeechFilter(lead).apply(spoken);
+ const filter=new PlaybackSpeechFilter(lead);
+ for(let i=0;i<split.length;i+=640)filter.apply(split.subarray(i,i+640));
+ assert.deepEqual(spoken,split);
+ new PlaybackSpeechFilter().apply(raw);
+ const power=(x:Int16Array)=>x.reduce((a,v)=>a+v*v,0);
+ assert.ok(power(spoken.subarray(1600,6400))<.1*power(raw.subarray(1600,6400)));
+ assert.ok(power(spoken.slice(-180))>.9*power(raw.slice(-180)));
+});
+
+test('短促无调辅音接元音不抬高整句底噪，持续噪声与单次脉冲仍不开口',()=>{
+ for(const mode of ['word','noise','pulse','expired']){
+  let seed=42;
+  const meter=new PlaybackMeter(),detector=new PauseDetector(650);
+  const feed=(level:number,pitch=0)=>{
+   const raw=Int16Array.from({length:320},(_,i)=>{
+    seed=seed*16807%2147483647;
+    return level*(seed/2147483647*2-1)+(pitch?2580*Math.sin(2*Math.PI*i/pitch):0);
+   });
+   const copy=raw.slice();
+   detector.push(meter.measure(raw,detector.started),false,true);
+   assert.deepEqual(raw,copy);
+  };
+  for(let i=0;i<25;i++)feed(290);
+  for(let i=0;i<6;i++)feed(1640);
+  assert.equal(detector.started,false);
+  if(mode==='expired')for(let i=0;i<21;i++)feed(1640);
+  for(let i=0;i<10;i++){
+   if(mode==='word'||mode==='expired'||mode==='pulse'&&i===1)feed(50,72+2*i);
+   else feed(1640);
+  }
+  assert.equal(detector.started,mode==='word',mode);
+ }
+});

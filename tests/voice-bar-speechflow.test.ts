@@ -680,3 +680,31 @@ test('目标后的感叹号不重置稳定窗口，疑问与修订仍取消提�
   s.controller.abort();assert.deepEqual(s.errors,[]);
  }
 });
+
+test('反向口令等待第二个控件完整出现，半个名称不提前封包，终稿仍可撤回',async()=>{
+ for(const mode of ['complete','distinct','cancel']){
+  let text='先展开工具面板，然后收起';
+  const s=session(a=>{
+   if(a.action!=='audio')return;
+   if(a.packet.action==='audio')return Promise.resolve({text});
+   if(a.packet.action==='finish')return Promise.resolve({text:'停止。'});
+  });
+  await s.feed(36,1000);
+  text+='工具';await s.feed(6,1000);
+  for(let i=0;i<9;i++)await s.feed(1,0);
+  assert.ok(s.packets().every(p=>!p.quietTail),mode);
+  assert.deepEqual(s.ends,[]);
+  if(mode==='cancel')s.interrupt();
+  else{
+   text+=mode==='complete'?'面板':'选项';
+   for(let i=0;i<8;i++)await s.feed(1,0);
+   assert.equal(s.packets().some(p=>p.quietTail),mode==='complete',mode);
+  }
+  if(mode==='complete'){
+   assert.deepEqual(s.ends,[260]);
+   assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:'停止。'}]);
+  }else assert.deepEqual(s.model(),[]);
+  s.controller.abort();
+  assert.deepEqual(s.errors,[]);
+ }
+});
