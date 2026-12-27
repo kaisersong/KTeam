@@ -20,6 +20,8 @@ export class VoiceObserver{
  private active=false;
  private skipLocal=false;
  private tryingLocal=false;
+ private overviewMs?:number;
+ get recentLocalMs(){return this.summary&&!this.failed?this.overviewMs:undefined;}
  get localPending(){return this.tryingLocal;}
  get slowLocal(){return this.tryingLocal&&performance.now()-this.lastSent>=1500;}
  private controller=new AbortController();
@@ -49,7 +51,9 @@ export class VoiceObserver{
   if(!this.open||format!=='jpeg'||width>1152||height>1152)return;
   // This is a layout hint only. Read-only questions and actions still
   // get their own current independent planning frame. Keep lossless delta coordinates intact.
-  const edge=320;
+  // The local overview supplies a short layout hint only. Keep the
+  // independent planning and verification frames at full resolution.
+  const edge=this.input.local&&!this.skipLocal?256:320;
   if(Math.max(width,height)<=edge)return this.input.prepare(bytes,media);
   const overview=await source.resize(edge,edge,{fit:'inside',withoutEnlargement:true})
    .jpeg({quality:90,chromaSubsampling:'4:4:4'}).toBuffer();
@@ -99,6 +103,7 @@ export class VoiceObserver{
   try{
    if(local){
     this.tryingLocal=true;
+    const localStart=performance.now();
     const result=await localVoiceSummary(local.target,image,signal,async(witness,inTime)=>{
      if(calls)throw Error('assist_changed');
      await admit(witness,inTime);
@@ -112,6 +117,7 @@ export class VoiceObserver{
      reported++;
     }
     signal.throwIfAborted();
+    this.overviewMs=result.summary?performance.now()-localStart:undefined;
     local.settled(!!result.summary);
     if(result.summary){
      received++;

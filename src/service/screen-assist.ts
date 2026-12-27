@@ -749,10 +749,11 @@ export class ScreenAssistHost{
       const key=JSON.stringify(s.localTarget);
       const routes=l.localPace??={read:new VoiceLocalPace(),choice:new VoiceLocalPace()};
       pace=step.textRead?routes.read:routes.choice;
-      const timeout=pace.timeout(this.now());
+      const observer=l.visionSequence===input.sequence?l.observer:undefined;
+      const timeout=pace.timeout(this.now(),observer?.recentLocalMs);
       // Native video and missed samples may not have provided a preparation
       // hint. Only a bound choice can start the same rate-limited probe here.
-      const start=l.visionSequence===input.sequence?l.observer?.start:undefined;
+      const start=observer?.start;
       if(timeout&&step.textChoice)this.prepare(l,s.localTarget,start??0,()=>l.turn===turn&&!signal.aborted);
       const prepared=this.prepared?.stamp===l.stamp?this.prepared.work:undefined;
       if(timeout&&!l.observer?.localPending&&prepared?.ready(signal)&&(this.unavailable?.key!==key||this.unavailable.until<=this.now())){

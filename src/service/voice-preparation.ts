@@ -22,11 +22,15 @@ export class VoiceLocalPace{
    this.misses=0;
   }
  }
- timeout(now:number){
+ timeout(now:number,overviewMs?:number){
   if(now<this.retryAt)return;
   // Allow jitter and admission checks without spending the old fixed
   // 750 ms waiting for an endpoint that normally answers in tens of ms.
-  const warm=this.localMs===undefined?500:this.localMs*1.5+100;
+  // A completed overview on this very utterance is the only cold-start
+  // hint. Do not pre-empt the first text result at 500 ms on a busy GPU.
+  // A measured text or member latency still takes precedence.
+  const initial=overviewMs!==undefined&&Number.isFinite(overviewMs)?Math.max(500,overviewMs):500;
+  const warm=this.localMs===undefined?initial:this.localMs*1.5+100;
   const fallback=this.memberMs===undefined?750:this.memberMs*0.8;
   return Math.round(Math.max(200,Math.min(750,warm,fallback)));
  }

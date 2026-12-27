@@ -42,3 +42,18 @@ test('本地等待随当前会话实测变化，连续弃选只暂停相应类�
  read.local(11,800,true);
  assert.equal(read.timeout(12),750);
 });
+
+test('本段成功的本机画面耗时仅调整首个文本决策上限，已知云端速度、弃选和退避优先',()=>{
+ const route=new VoiceLocalPace();
+ for(const bad of [-1,0,NaN,Infinity,125])assert.equal(route.timeout(1,bad),500);
+ assert.equal(route.timeout(1,632),632);
+ assert.equal(route.timeout(1,1100),750);
+ assert.equal(route.timeout(2),500);
+ route.member(610);
+ assert.equal(route.timeout(3,978),488);
+ route.local(4,120,true);
+ assert.equal(route.timeout(5,978),280);
+ route.local(6,99,false);
+ route.local(7,99,false);
+ assert.equal(route.timeout(8,978),undefined);
+});
