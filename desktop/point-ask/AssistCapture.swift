@@ -201,7 +201,8 @@ enum AssistCapture {
     static func frontWindow(_ rows:[[String:Any]],pid:pid_t,
                             isCursor:(pid_t,CGRect)->Bool = cursorSurface,
                             isIndicator:(pid_t,CGRect,CGRect)->Bool = sharingIndicator,
-                            resample:() -> [[String:Any]]? = { nil }) -> CGWindowID? {
+                            resample:() -> [[String:Any]]? = { nil },
+                            waitForRemoval:() -> Bool = { false }) -> CGWindowID? {
         var candidate:(frame:CGRect,id:CGWindowID)?
         for row in rows {
             guard let layer = row[kCGWindowLayer as String] as? Int else { return nil }
@@ -219,16 +220,30 @@ enum AssistCapture {
                     // A sharing badge can vanish between the compositor and AX reads.
                     // Never ignore an unproven badge. Only a new, unobscured snapshot
                     // of the same window can establish focus, once the badge is gone.
-                    guard let fresh = resample(),
-                          fresh.allSatisfy({ row in
-                              guard let id = row[kCGWindowNumber as String] as? CGWindowID else { return false }
-                              return id != candidate.id
-                          }),
-                          frontWindow(fresh,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number,
-                          let target = fresh.first(where:{ $0[kCGWindowNumber as String] as? CGWindowID == number }),
-                          let frame = target[kCGWindowBounds as String] as? NSDictionary,
-                          CGRect(dictionaryRepresentation:frame) == rect else { return nil }
-                    return number
+                    // AX can detach before the compositor removes the badge.
+                    // While it is still present, only the identical pair in
+                    // the identical order can justify waiting, never a grant.
+                    for attempt in 0...8 {
+                        guard let fresh = resample(), fresh.allSatisfy({
+                            $0[kCGWindowNumber as String] as? CGWindowID != nil
+                        }), let target = fresh.firstIndex(where:{ $0[kCGWindowNumber as String] as? CGWindowID == number }),
+                              let frame = fresh[target][kCGWindowBounds as String] as? NSDictionary,
+                              CGRect(dictionaryRepresentation:frame) == rect else { return nil }
+                        let badges = fresh.indices.filter { fresh[$0][kCGWindowNumber as String] as? CGWindowID == candidate.id }
+                        if badges.isEmpty {
+                            return frontWindow(fresh,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number ? number : nil
+                        }
+                        guard attempt < 8, badges.count == 1, let index = badges.first, index < target,
+                              fresh[index][kCGWindowOwnerPID as String] as? pid_t == pid,
+                              fresh[index][kCGWindowLayer as String] as? Int == 0,
+                              let box = fresh[index][kCGWindowBounds as String] as? NSDictionary,
+                              CGRect(dictionaryRepresentation:box) == badge else { return nil }
+                        var behind = fresh
+                        behind.remove(at:index)
+                        guard frontWindow(behind,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number,
+                              waitForRemoval() else { return nil }
+                    }
+                    return nil
                 }
                 if rect.width > 0, rect.height > 0, rect.width <= 160, rect.height <= 44 {
                     candidate = (rect,number)
@@ -248,9 +263,17 @@ enum AssistCapture {
         return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
             kCGNullWindowID) as? [[String:Any]]
     }
+    private static func checkedFrontWindow(_ rows:[[String:Any]],pid:pid_t) -> CGWindowID? {
+        let end = ProcessInfo.processInfo.systemUptime + 0.24
+        return frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) },waitForRemoval:{
+            guard ProcessInfo.processInfo.systemUptime + 0.02 < end,
+                  !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            Thread.sleep(forTimeInterval:0.02)
+            return ProcessInfo.processInfo.systemUptime < end
+        })
+    }
     static func foreground(pid:pid_t,id:CGWindowID) -> Bool {
-        guard let rows = frontSnapshot(pid),
-              frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) }) == id else { return false }
+        guard let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid) == id else { return false }
         return !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
     private static func controlList(frontOnly:Bool = false) -> [String:Any] {
@@ -263,7 +286,7 @@ enum AssistCapture {
         // as dispatch. Reuse the identity and geometry proof, then verify
         // the chosen window independently after listing it.
         let number = front.flatMap { pid in
-            frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) })
+            checkedFrontWindow(rows,pid:pid)
         }
         if frontOnly && number == nil { return ["windows":[]] }
         var choices = windows(target:frontOnly ? number : nil,pid:frontOnly ? front : nil,bind:frontOnly,

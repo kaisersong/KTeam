@@ -327,6 +327,27 @@ do {
                     [external,actual],[placed(12,21,area.offsetBy(dx:1,dy:0))],[front],[]] {
         precondition(disappearing(blocked) == nil)
     }
+    // A disappearing overlay may outlive its AX node for a few ticks.
+    // Never wait across an intervening window, movement or takeover.
+    func delayRemoval(_ samples:[[[String:Any]]],allow:Bool = true) -> (CGWindowID?,Int) {
+        var count = 0
+        let id = AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+            isIndicator:{ _,_,_ in false },resample:{
+                guard count < samples.count else { return nil }
+                defer { count += 1 }
+                return samples[count]
+            },waitForRemoval:{ allow })
+        return (id,count)
+    }
+    let pending = [indicator,actual]
+    precondition(delayRemoval([pending,pending,[actual]]) == (21,3))
+    precondition(delayRemoval([pending,[actual]],allow:false) == (nil,1))
+    precondition(delayRemoval(Array(repeating:pending,count:10)) == (nil,9))
+    for blocked in [[indicator,external,actual],[actual,indicator],[indicator,otherWindow,actual],
+                    [duplicate,actual],[placed(12,22,badge.offsetBy(dx:1,dy:0)),actual],
+                    [indicator,placed(12,21,area.offsetBy(dx:1,dy:0))],[indicator,placed(13,21,area)]] {
+        precondition(delayRemoval([blocked,[actual]]) == (nil,1))
+    }
     // A short AX failure can recover. Losing focus during the read,
     // changed metadata or a mismatched binding never permits activation.
     let verified:[String:Any] = ["pid":pid_t(12),"window":CGWindowID(21),"title":"A","stamp":"old","width":CGFloat(960)]
