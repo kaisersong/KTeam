@@ -1,10 +1,11 @@
 import {KTeamError} from '../errors.js';
 import type {Candidate, EvidenceEvent, EvidenceTimeline, Observation} from './types.js';
 import type {Snippet} from './evidence.js';
+import type {contextPack} from './context.js';
 import {episode} from './episode.js';
 import {entityKey, exactMentionSpan, mentionSpan} from './mentions.js';
 
-type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'>;
+type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'|'evidence'>;
 type Topic = {term:string; edges:Edge[]; conflict:boolean};
 export type TopicIndex = Map<string,Topic>;
 type ReadBatch = (sources:Edge[],signal:AbortSignal)=>Promise<Map<string,string>>;
@@ -15,12 +16,13 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
   const sequence = new Map(records.map((v,i)=>[v.sourceId,i]));
   const index:TopicIndex = new Map();
   for (const {term,conflict} of candidates) index.set(entityKey(term),{term,conflict,edges:[]});
-  for (const {sourceId,version,occurredAt,source,term} of snippets) {
+  for (const {sourceId,version,occurredAt,source,term,confidence,relation} of snippets) {
     if (source!=='message' && source!=='meeting') continue;
     const number = sequence.get(sourceId);
     if (number===undefined) continue;
     const ref = (source==='message'?'G':'H')+number;
-    index.get(entityKey(term))?.edges.push({ref,sourceId,source,version,occurredAt});
+    index.get(entityKey(term))?.edges.push({ref,sourceId,source,version,occurredAt,
+      evidence:{confidence,relation,version:version.slice(0,16),status:'candidate'}});
   }
   for (const topic of index.values())
     topic.edges.sort((a,b)=>a.occurredAt-b.occurredAt || a.ref.localeCompare(b.ref));
@@ -91,12 +93,12 @@ export async function buildTimeline(index:TopicIndex,term:string|undefined,quest
   signal.throwIfAborted();
   const entries:EvidenceEvent[] = [];
   let bytes = 0;
-  for (const {sourceId,occurredAt,source,ref} of chosen) {
+  for (const {sourceId,occurredAt,source,ref,evidence} of chosen) {
     const text = fresh.get(sourceId);
     if (!text) throw new KTeamError('ontology_source_changed',409);
     const event = episode({sourceId,scope:'',kind:source,occurredAt,text},topic.term);
     if (!event) continue;
-    const entry = {ref,source,occurredAt,...event};
+    const entry = {ref,source,occurredAt,...event,...(evidence?{evidence}:{})};
     const size = Buffer.byteLength(JSON.stringify(entry))+1;
     if (bytes+size>16000) continue;
     bytes+=size;
@@ -108,19 +110,45 @@ export async function buildTimeline(index:TopicIndex,term:string|undefined,quest
   const omitted = topic.edges.length-entries.length;
   if (topic.conflict) warnings.push('检测到不同定义，须核对适用范围和时间。');
   if (partial || omitted) warnings.push('材料不完整，不能据此统计总数或断定没有其他进展。');
-  return {term:topic.term,entries,omitted,partial,warnings};
+  const trimmed:NonNullable<EvidenceTimeline['trimmed']>=[];
+  if (chosen.length<topic.edges.length) trimmed.push({reason:'source_limit',count:topic.edges.length-chosen.length});
+  if (chosen.length>entries.length) trimmed.push({reason:'context_budget',count:chosen.length-entries.length});
+  return {term:topic.term,entries,omitted,partial,warnings,...(trimmed.length?{trimmed}:{}),...(topic.conflict?{conflict:true}:{})};
 }
 
 const beijing = (at:number)=>new Date(at+8*3600000).toISOString().slice(0,16).replace('T',' ');
+export function withKnowledge(t:EvidenceTimeline,pack:ReturnType<typeof contextPack>):EvidenceTimeline {
+  if (!pack.items.length && !pack.omitted && !pack.conflict) return t;
+  const warnings=[...pack.warnings,...t.warnings];
+  // Compare explicit definitions only. Mere mentions, plans and meeting
+  // titles cannot supersede a published definition.
+  const normalizeDefinition=(s:string)=>entityKey(s).replace(/[。.!！]+$/u,'');
+  const conflict=t.conflict || pack.conflict || pack.items.some(item=>item.conflict || t.entries.some(e=>
+    e.evidence?.relation==='defines' && !normalizeDefinition(e.excerpt).includes(normalizeDefinition(item.definition))));
+  if (conflict && !pack.conflict && !t.conflict) warnings.unshift('来源中的定义可能与正式口径冲突，需核对适用范围。');
+  if (pack.omitted) warnings.push('部分正式口径未能放入本次上下文，不能据此确认唯一口径。');
+  return {...t,official:pack.items,warnings,conflict:!!conflict};
+}
+
+export function guardAnswer(answer:string,t:EvidenceTimeline) {
+  return t.conflict ? '口径冲突尚未解决，请先核对适用范围和生效时间。\n'+answer : answer;
+}
+
 export function timelineContext(t:EvidenceTimeline) {
+  const official=t.official?.map((item,i)=>'[K'+(i+1)+'] '+JSON.stringify({
+    term:item.term,definition:item.definition,metric:item.metric,status:item.status,version:item.version,
+    validFrom:beijing(item.validFrom),validUntil:item.validUntil?beijing(item.validUntil):null,
+    stale:item.stale,confidence:item.confidence,
+  }))??[];
   const lines = t.entries.map(e=>
     '['+e.ref+'] '+beijing(e.occurredAt)+' '+(e.source==='meeting'?'日程':'群消息')+' · '+e.stage+' · '+JSON.stringify(e.excerpt));
-  return ['主题 '+t.term+'（北京时间，按记录时间排列）',...t.warnings,...lines].join('\n');
+  return ['主题 '+t.term+'（北京时间，按记录时间排列）',...t.warnings,
+    ...(official.length?['优先引用有效正式口径 [K编号]，如有差异须明确说明。',...official]:[]),'自动关联的候选证据，未认证。按原始编号引用，区分计划、讨论和确认结果。',...lines].join('\n');
 }
 
 export function invalidReferences(answer:string,timeline:EvidenceTimeline) {
-  const allowed = new Set(timeline.entries.map(x=>x.ref));
-  const refs = Array.from(answer.matchAll(/\[([\sGH0-9,，、/…–—-]+)\]/gi))
-    .flatMap(m=>m[1]!.toUpperCase().match(/[GH]\d+/g)??[]);
+  const allowed = new Set([...timeline.entries.map(x=>x.ref),...(timeline.official??[]).map((_,i)=>'K'+(i+1))]);
+  const refs = Array.from(answer.matchAll(/\[([\sGHK0-9,，、/…–—-]+)\]/gi))
+    .flatMap(m=>m[1]!.toUpperCase().match(/[GHK]\d+/g)??[]);
   return [...new Set(refs.filter(ref=>!allowed.has(ref)))];
 }

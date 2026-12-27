@@ -310,7 +310,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       const incomingUrl=new URL(req.url??'/','http://kteam.local');
       if(incomingUrl.pathname==='/v1/ontology/tools' && req.method==='POST'){
         if(req.headers['x-kteam-api-version']!==String(API_VERSION)||req.headers['x-kteam-schema-version']!==String(SCHEMA_VERSION))throw new KTeamError('client_upgrade_required',409);
-        return send(res,200,{ok:true,result:ontology.tool(req.headers.authorization,await body(req,16384))});
+        return send(res,200,{ok:true,result:await ontology.tool(req.headers.authorization,await body(req,16384))});
       }
       if(incomingUrl.pathname.startsWith('/v1/agent/')){
         if(req.headers['x-kteam-api-version']!==String(API_VERSION)||req.headers['x-kteam-schema-version']!==String(SCHEMA_VERSION))throw new KTeamError('client_upgrade_required',409);

@@ -27,8 +27,8 @@ import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/prot
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
  ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
- ontologyDomains():Promise<{domains:string[]}>;
- ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean}>;
+ ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
+ ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
  previewOntology(input:OntologyScan):Promise<{previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
  ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
  askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
@@ -310,6 +310,9 @@ Object.assign(reasons,{
  daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
  daily_source_unavailable:'这个事项的原始来源暂不可用。',
  ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
+ ontology_managed_domain:'共享领域的审核和授权由领域管理员管理。',
+ ontology_requires_local_model:'关联了数据库结构，请通过已批准的本地模型链查询。',
+ ontology_postgres_operation_unknown:'共享知识库连接中断，请核对操作结果再继续。',
  ontology_domain_missing:'找不到这个领域，请刷新领域列表。',
  ontology_access_denied:'没有权限或来源已失效，请重新读取并核对。',
  ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',

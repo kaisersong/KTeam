@@ -215,3 +215,29 @@ test('同一中英文实体的不同间距沿用同一版本链和类型限制',
   assert.equal(f.admin('context',{query:'星桥 AI'}).items.length,1);
   assert.equal(f.admin('context',{query:'星桥AI',asOf:120}).items[0].version,1);
 });
+
+test('按来源、预算和授权隔离正式定义，裁剪来源可解释且小预算不消除冲突提示',async t=>{
+  const {contextPack}=await import('../src/ontology/context.js');
+  const {admin,call}=pilot(t);
+  const {token}=admin('grant',{propose:false});
+  const note=admin('document',{sourceId:'scope',text:'星阶是指内部测试。'});
+  assert.equal(note.candidates[0].suggestion,'星阶是指内部测试');
+  const item=admin('submit',target(admin('draft',{...draft,definition:'定义'.repeat(400)})));
+  admin('publish',review(item));
+  admin('submit',target(admin('draft',{...draft,definition:'未采纳的替代方案'})));
+  const body={query:'',tokenBudget:512};
+  const pack=call(token,'ontology_context_pack',body);
+  assert.equal(pack.omitted,1);
+  assert.equal(pack.trimmed.budget,1);
+  assert.ok(Buffer.byteLength(JSON.stringify(pack))<=512);
+  assert.match(pack.warnings.join(''),/冲突/);
+  assert.doesNotMatch(JSON.stringify(pack),/星阶|内部测试|未采纳/);
+  const official=admin('search',{query:''}).items[0];
+  const noSource=contextPack([{...official,source:{approval:'',steward:''}}]);
+  assert.equal(noSource.items.length,0);
+  assert.equal(noSource.trimmed.noSource,1);
+  assert.throws(()=>call(token,'ontology_context_pack',{...body,tokenBudget:511}),/budget/);
+  assert.throws(()=>call(token,'ontology_context_pack',{...body,domain:'another'}),/unknown_field/);
+  for (const tool of ['ontology_publish','ontology_certify','ontology_delete','ontology_execute','ontology_list_snippets'])
+    assert.throws(()=>call(token,tool,{}),/access_denied/);
+});

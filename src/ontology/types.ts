@@ -11,7 +11,7 @@ export type Observation = {
 export type Signal = {
   term: string;
   excerpt: string;
-  kind: 'Concept' | 'Rule' | 'Metric' | 'Page';
+  kind: import('./lifecycle.js').DefinitionKind;
   relation: 'mentions' | 'defines' | 'discusses' | 'decision_hint' | 'commitment_hint';
   confidence: number;
 };
@@ -32,6 +32,7 @@ export type Candidate = Signal & {
   occurredAt: number;
   version: string;
   count: number;
+  suggestion?: string;
   conflict: boolean;
   sources: string[];
   examples?: {source:string; occurredAt:number; excerpt:string; relation:string}[];
@@ -49,12 +50,12 @@ export type Definition = {
   id: string;
   concept: string;
   term: string;
-  kind: Signal['kind'];
+  kind: import('./lifecycle.js').DefinitionKind;
   definition: string;
   metric?: Metric;
   evidence?: string;
   author: string;
-  status: 'draft' | 'review' | 'published' | 'certified' | 'rejected' | 'deprecated';
+  status: 'draft' | 'review' | 'published' | 'certified' | 'rejected' | 'deprecated' | 'superseded';
   revision: number;
   version: number;
   recordedAt: number;
@@ -76,7 +77,8 @@ export type PackItem = {
   validFrom: number;
   validUntil?: number;
   recordedAt: number;
-  source: {approval: string; steward: string};
+  source: {approval: string; steward: string; policyVersion?:string;collection?:{link:'operator';snapshot:string;version:string;fingerprint:string}};
+  confidence: number;
   conflict: boolean;
   stale: boolean;
 };
@@ -86,6 +88,7 @@ export type EvidenceEvent = {
   source: 'message' | 'meeting';
   occurredAt: number;
   stage: string;
+  evidence?: {status:'candidate';version:string;confidence:number;relation:Signal['relation']};
   excerpt: string;
 };
 
@@ -95,4 +98,7 @@ export type EvidenceTimeline = {
   omitted: number;
   partial: boolean;
   warnings: string[];
+  official?: PackItem[];
+  conflict?:boolean;
+  trimmed?: {reason:'context_budget'|'source_limit';count:number}[];
 };

@@ -11,14 +11,22 @@ const asOf = z.int().positive().optional().describe('查询生效时间，Unix �
 const id = z.string().trim().min(1).max(200);
 const query = z.string().max(120);
 const content = z.string().trim().min(1).max(2000);
+const taskId=id.describe('关联任务引用，由 link-work 或承诺查询返回');
+const expectedVersion=z.int().positive();
 const tools:[string, string, z.ZodObject, boolean][] = [
   ['ontology_search', '搜索授权域内已发布的知识', z.strictObject({query, asOf}), true],
   ['ontology_get_concept', '按 ID 查询正式概念及来源', z.strictObject({id, asOf}), true],
-  ['ontology_get_metric', '按 ID 查询已认证的指标口径', z.strictObject({id, asOf}), true],
-  ['ontology_context_pack', '按 UTF-8 字节预算组装带出处的正式知识与冲突提示',
-    z.strictObject({query, asOf, budget:z.int().min(512).max(32000).optional()}), true],
+  ['ontology_get_metric', '按 ID 查询已认证的指标口径，可附任务引用', z.strictObject({id, asOf,taskId:taskId.optional()}), true],
+  ['ontology_context_pack', '按字节预算或 token 上限（UTF-8 保守估计）组装带出处的正式知识与冲突提示',
+    z.strictObject({query, asOf, budget:z.int().min(512).max(32000).optional(),tokenBudget:z.int().min(512).max(32000).optional()}), true],
+  ['collab_get_task','按正式知识 id 和任务引用读取当前获准状态',z.strictObject({id,taskId}),true],
+  ['collab_list_commitments','按正式知识 id 列出已关联工作的承诺与阻断情况',z.strictObject({id}),true],
+  ['collab_propose_decision','按正式知识 id 和版本提议决策，仅保存待审核草稿',
+    z.strictObject({id,expectedVersion,proposal:content}),false],
+  ['collab_report_deviation','按知识 id 与任务引用报告偏差，仅保存待审核草稿',
+    z.strictObject({id,expectedVersion,taskId,taskVersion:id,impact:content,remedy:content}),false],
   ['ontology_propose_page', '提交待审核的知识建议', z.strictObject({term:z.string().trim().min(1).max(80), definition:content}), false],
-  ['ontology_submit_feedback', '对正式知识提交反馈', z.strictObject({id, comment:content}), false],
+  ['ontology_submit_feedback', '对正式知识提交反馈', z.strictObject({id, comment:content,taskId:taskId.optional()}), false],
 ];
 
 const maxResponse = 2 * 1024 * 1024;

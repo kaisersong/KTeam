@@ -7,8 +7,8 @@ import {SettingField,SettingsLoading,SettingsSearch,SettingsTabs} from './settin
 import {TopicPanel,lostSource,matchesTopic} from './ontology-topic';
 import './ontology-settings.css';
 
-const kinds={Concept:'概念',Metric:'指标',Rule:'规则',Page:'知识页'};
-const labels={draft:'草稿',review:'待审核',published:'已发布',certified:'已认证',deprecated:'已停用',rejected:'已驳回'};
+const kinds={Concept:'概念',Metric:'指标',Rule:'规则',Page:'知识页',Term:'术语',Class:'类',Property:'属性',Relationship:'关系',SourceMapping:'数据映射',TypedPage:'结构化知识页'};
+const labels={draft:'草稿',review:'待审核',published:'已发布',certified:'已认证',deprecated:'已停用',rejected:'已驳回',superseded:'已替代'};
 const sources:Record<string,string>={meeting:'会议',message:'群消息',document:'文档',manual:'手工录入',ossie:'结构导入'};
 const metrics=[['formula','计算公式'],['grain','统计粒度'],['timeBasis','时间口径'],['filters','过滤条件'],['unit','单位'],['owner','负责人']] as const;
 const day=86_400_000;
@@ -43,13 +43,13 @@ function DraftEditor({domain,origin,save,cancel,renew}:{domain:string;origin:Ori
  return <form onSubmit={submit} className="ontology-editor">
   <h3>{base?'起草新版本':'新建定义'}</h3>
   {origin.expired&&<button type="button" className="secondary" onClick={renew}>按原范围重新预览</button>}
-  {candidate&&!origin.expired&&<><p className="form-note">请核对以下证据，用自己的话撰写定义。发布后，授权的智能体可以读取定义。</p>
+  {candidate&&!origin.expired&&<><p className="form-note">{candidate.conflict?'来源之间有冲突，已保留不同说法。请先核对适用范围。':'小K已提取来源，草稿仅供核对。'}发布后，授权的智能体可以读取定义。</p>
    <Evidence item={candidate}/></>}
   <div className="ontology-grid">
    <SettingField label="名称"><input name="term" autoFocus={!candidate&&!base} required maxLength={80} readOnly={!!(candidate||base)} defaultValue={candidate?.term??base?.term}/></SettingField>
    <SettingField label="类型"><select value={kind} disabled={!!base} onChange={e=>setKind(e.target.value as typeof kind)}>{Object.entries(kinds).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></SettingField>
   </div>
-  <SettingField label="定义"><textarea name="definition" required autoFocus={!!(candidate||base)} rows={4} maxLength={2000} defaultValue={base?.definition}/></SettingField>
+  <SettingField label="定义"><textarea key={origin.expired?'expired':candidate?.id} name="definition" required autoFocus={!!(candidate||base)} rows={4} maxLength={2000} defaultValue={base?.definition??candidate?.suggestion}/></SettingField>
   {kind==='Metric'&&<div className="ontology-grid">{metrics.map(([key,label])=>
    <SettingField key={key} label={label}><input required name={key} defaultValue={base?.metric?.[key]} maxLength={key==='formula'?1000:200}/></SettingField>)}</div>}
   <div className="integration-buttons"><button className="primary" disabled={origin.expired}>保存草稿</button><button className="secondary" type="button" onClick={cancel}>取消</button></div>
@@ -153,9 +153,9 @@ function DefinitionRow({item,list,domain,change,draft,evidence}:{item:Definition
   {revision&&<p className="form-note">{revision.author.startsWith('agent:')?'智能体提议':'人工起草'} · {date(revision.recordedAt)}{revision.evidence?' · 已关联来源':''}</p>}
   {revision?.reason&&<p>审核意见　{revision.reason}</p>}
   {candidate&&<Evidence item={candidate}/>}
-  {formal?<button className="secondary" onClick={()=>draft({base:item})}>起草新版本</button>:<>
+  {!list.shared&&(formal?<button className="secondary" onClick={()=>draft({base:item})}>起草新版本</button>:<>
    {active(item)&&<Review domain={domain} item={item} current={list.current.find(i=>i.id===item.concept)} change={change}/>}
-  </>}
+  </>)}
  </details>;
 }
 
@@ -178,7 +178,7 @@ function DomainPanel({domain}:{domain:string}){
   setPreview(undefined);
   setCrossOnly(false);
   setEditor(editor=>editor?.candidate&&value.candidates.includes(editor.candidate)
-   ?{...editor,expired:true,candidate:{...editor.candidate,excerpt:'',examples:[]}}:editor);
+   ?{...editor,expired:true,candidate:{...editor.candidate,excerpt:'',examples:[],suggestion:undefined}}:editor);
   if(message)setNotice(message);
   release(value);
  }
@@ -206,6 +206,7 @@ function DomainPanel({domain}:{domain:string}){
  }
  const load=async()=>{
   const data=await api.ontologyList({domain});
+  if (data.shared && (tab==='pending'||tab==='history')) setTab('current');
   setList(data);
  };
  useEffect(()=>{void run(load);},[]);
@@ -246,7 +247,7 @@ function DomainPanel({domain}:{domain:string}){
   if(!list)return;
   const offset=Math.max(list.items.length,list.current.length,list.candidates.length);
   const next=await api.ontologyList({domain,offset});
-  setList({items:list.items.concat(next.items),current:list.current.concat(next.current),
+  setList({...list,items:list.items.concat(next.items),current:list.current.concat(next.current),
    candidates:list.candidates.concat(next.candidates),truncated:next.truncated});
  });
  return <fieldset className="ontology-main" disabled={busy} aria-busy={busy}>
@@ -257,9 +258,11 @@ function DomainPanel({domain}:{domain:string}){
    <div className="ontology-tools">
     <SettingsSearch label="按名称筛选" value={query} onChange={setQuery}/>
     <button className="secondary" onClick={()=>void run(load)}><RefreshCw size={14}/>刷新</button>
-    <button className="primary" onClick={()=>setEditor({})}><Plus size={15}/>新建定义</button>
+    {!list.shared&&<button className="primary" onClick={()=>setEditor({})}><Plus size={15}/>新建定义</button>}
    </div>
-   <SettingsTabs<Tab> label="知识状态" value={tab} onChange={setTab} panelGroup="ontology" tabs={[
+   <SettingsTabs<Tab> label="知识状态" value={tab} onChange={setTab} panelGroup="ontology" tabs={list.shared?[
+    {id:'current',label:'当前生效',count:current.length},{id:'evidence',label:'候选证据',count:evidence.length},
+   ]:[
     {id:'pending',label:'草稿与审核',count:pending.length},{id:'current',label:'当前生效',count:current.length},
     {id:'evidence',label:'候选证据',count:evidence.length},{id:'history',label:'其他版本',count:history.length},
    ]}/>
@@ -275,7 +278,7 @@ function DomainPanel({domain}:{domain:string}){
       <button className="text-link" onClick={()=>clear(preview)}>清除预览</button></div>}
     </>}
     {!filtered.length&&<p className="settings-description">{query?'当前列表没有匹配的名称。':({
-     pending:'暂无待处理的定义。可手工新建，也可以从候选证据起草。',
+     pending:'暂无待审核的定义。小K会从文档、消息和会议中自动提取候选证据。',
      current:'已发布且在有效期内的定义会显示在这里。',evidence:'暂无候选证据。',history:'暂无待生效、已替代、停用或驳回的版本。',
     })[tab]}</p>}
     {filtered.map(item=>'excerpt' in item?<article className="ontology-row" key={item.id}>
@@ -283,10 +286,11 @@ function DomainPanel({domain}:{domain:string}){
       <small>{item.sources.map(s=>sources[s]).join('、')} · {item.count} 条 · {date(item.occurredAt)}</small></div>
      {preview?.candidates.includes(item)
       ?<TopicPanel key={preview.previewId} topic={{domain,previewId:preview.previewId,term:item.term}}
-        expire={e=>clear(preview,explain(e))} draft={()=>setEditor({candidate:item})}><Evidence item={item}/></TopicPanel>
+        expire={e=>clear(preview,explain(e))} draft={list.shared?undefined:()=>setEditor({candidate:item})}><Evidence item={item}/></TopicPanel>
       :<><Evidence item={item}/><button className="secondary" onClick={()=>setEditor({candidate:item})}>据此起草</button></>}
     </article>:<DefinitionRow key={item.id} item={item} domain={domain} list={list} draft={setEditor} change={change} evidence={evidence}/>)}
     {tab==='pending'&&!pending.length&&!query&&<button className="secondary" onClick={()=>setTab('evidence')}>从云之家预览候选</button>}
+    {list.limited&&tab==='current'&&<p className="form-note">此处仅展示前 500 条，可使用命令行按关键词查询更多口径。</p>}
     {list.truncated&&<button className="secondary" onClick={more}>加载更多记录</button>}
    </div>
   </>}
@@ -294,6 +298,7 @@ function DomainPanel({domain}:{domain:string}){
 }
 
 export function OntologySettings(){
+ const [shared,setShared]=useState(false);
  const [domains,setDomains]=useState<string[]>(),[domain,setDomain]=useState(''),[adding,setAdding]=useState(false);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  async function load(create?:string){
@@ -301,7 +306,7 @@ export function OntologySettings(){
   try{
    if(create)await api.changeOntology({action:'create',domain:create});
    const data=await api.ontologyDomains();
-   setDomains(data.domains);setDomain(create??data.domains[0]??'');setAdding(false);
+   setShared(!!data.shared);setDomains(data.domains);setDomain(create??data.domains[0]??'');setAdding(false);
   }catch(e){setError(explain(e));}finally{setBusy(false);}
  }
  useEffect(()=>{void load();},[]);
@@ -320,7 +325,8 @@ export function OntologySettings(){
    <div className="integration-buttons"><button className="primary" disabled={busy}>创建领域</button>{domain&&<button type="button" className="secondary" disabled={busy} onClick={()=>{setAdding(false);setError('');}}>取消</button>}</div>
   </form>:<div className="ontology-tools">
    <select aria-label="业务领域" value={domain} onChange={event=>setDomain(event.target.value)}>{domains.map(name=><option key={name}>{name}</option>)}</select>
-   <button className="text-link" onClick={()=>setAdding(true)}><Plus size={14}/>新建领域</button>
+   {shared?<span className="form-note">共享领域 · 由管理员审核发布。预览时仅同步匿名来源标识，不上传群消息或会议原文。</span>:
+    <button className="text-link" onClick={()=>setAdding(true)}><Plus size={14}/>新建领域</button>}
   </div>)}
   {domain&&!adding&&<DomainPanel key={domain} domain={domain}/>}
  </section>;

@@ -106,3 +106,76 @@ test('reject malformed YAML, anchors, duplicate keys, unsupported tags and exces
       {message:'ontology_ossie_invalid'});
   }
 });
+
+test('三份结构文件可作为一个压缩包导入，方言表达式和扩展中的计算指标仅保留来源与指纹',async()=>{
+  const {zipSync,strToU8}=await import('fflate');
+  const {readModelArchive,modelEntries}=await import('../src/ontology/ossie.js');
+  const files={...input,semantic_model:input.semantic_model
+    .replace('{sql: id}','{nonportable_dialects: [{dialect: ANSI_SQL, expression: original_key}]}')+
+    '\nnonportable_extensions:\n  - data:\n      native_document:\n        semantic_layer:\n'+
+    '          terms: [{id: t1, name: Term}]\n          sql_attributes:\n'+
+    '            manual: [{term_id: t1, name: Total, sql: SUM_PRIVATE, description: "certified only outside"}]'};
+  const build=(files:Record<string,string>)=>Buffer.from(zipSync(
+    Object.fromEntries(Object.entries(files).map(([key,v])=>[key+'.yaml',strToU8(v)]))));
+  const archive=build(files);
+  const rows=modelEntries(readModelArchive(archive));
+  assert.equal(rows.length,10);
+  assert.equal(rows.find(row=>row.signal.term==='Total')?.lineage.externalClaim,'mentioned');
+  assert.equal(rows.find(row=>row.signal.term==='orders.订单数')?.lineage.externalClaim,'declared');
+  assert.doesNotMatch(JSON.stringify(rows),/original_key|SUM_PRIVATE|PRIVATE|SAMPLE|certified only/);
+  assert.deepEqual(rows.find(row=>row.signal.term==='订单')!.lineage.fields,['orders.buyer','orders.id']);
+  for (const invalid of [archive.subarray(0,-3),Buffer.alloc(12),build({...files,other:'file'}),
+    build({...files,mapping:'X'.repeat(600000)}),build({...input,'../mapping':'fake'})])
+    assert.throws(()=>readModelArchive(invalid),/ontology_ossie_invalid/);
+  const broken=Buffer.from(archive);
+  const crc=broken.readUInt32LE(broken.length-6)+16;broken[crc]=broken[crc]!^1;
+  assert.throws(()=>readModelArchive(broken),/ontology_ossie_invalid/);
+});
+
+test('导入与认证隔离，重启重试不新增，异义进入冲突队列，受限令牌不能读取来源',async t=>{
+  const {OntologyStore}=await import('../src/ontology/store.js');
+  const {modelEntries}=await import('../src/ontology/ossie.js');
+  const {privateTempDir}=await import('./helpers/private-temp.js');
+  const {rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const root=privateTempDir(join(tmpdir(),'kt-model-'));
+  let db=new OntologyStore(root);
+  t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
+  const domain='blue', admin=(action:string,data:object={})=>db.admin({action,domain,...data}) as any;
+  admin('create');
+  const {token}=admin('grant',{propose:true});
+  const invoke=(tool:string,input:object)=>db.tool(token,{tool,input});
+  const entries=modelEntries(input);
+  assert.equal(db.importModel(domain,entries).added,9);
+  assert.deepEqual(admin('list').items,[]);
+  assert.deepEqual(admin('search',{query:''}).items,[]);
+  db.close();db=new OntologyStore(root);
+  assert.equal(db.importModel(domain,entries).added,0);
+  assert.equal(admin('import-review').total,9);
+  assert.throws(()=>invoke('import-review',{}),/denied/);
+  assert.doesNotMatch(JSON.stringify(invoke('ontology_context_pack',{query:''})),/ledger|订单|declared/);
+  const evidence=admin('list').candidates.find((c:any)=>c.term==='订单').id;
+  const draft=admin('draft',{term:'订单',definition:'经审批确认的业务记录',kind:'Concept',evidence});
+  const review=admin('submit',{id:draft.id,revision:1});
+  const current=admin('publish',{id:review.id,revision:2,reason:'测试通过'});
+  const queue=admin('import-review',{conflictsOnly:true});
+  assert.equal(queue.total,1);
+  assert.equal(queue.items[0].concept,current.concept);
+  const pack=admin('context',{query:'订单'});
+  assert.equal(pack.items[0].source.policyVersion,'import-structure-v1');
+  assert.equal(pack.items[0].confidence,0.8);
+  assert.equal(pack.conflict,true);
+  assert.equal(pack.items[0].conflict,true);
+  const candidate=admin('list').candidates.find((c:any)=>c.id===evidence);
+  assert.equal(candidate.conflict,true);
+  assert.equal(candidate.suggestion,undefined);
+  const {withKnowledge,guardAnswer}=await import('../src/ontology/timeline.js');
+  const clipped=admin('context',{query:'订单',budget:512});
+  assert.equal(clipped.items.length,0);
+  const timeline=withKnowledge({term:'订单',warnings:[],entries:[],partial:false,omitted:0},clipped);
+  assert.match(guardAnswer('答复',timeline),/冲突/);
+  assert.equal(pack.items.length,1);
+  assert.doesNotMatch(JSON.stringify(pack),/ledger|orders|declared/);
+  assert.equal(admin('import-review',{domain:(admin('create',{domain:'green'})).domain}).total,0);
+});

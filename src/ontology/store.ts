@@ -1,3 +1,7 @@
+import {definitionKinds,verifyTransition} from './lifecycle.js';
+import {Collaboration,needsWork} from './collab.js';
+import type {CollaborationFacts} from './collab-projection.js';
+import type {ModelEntry} from './ossie.js';
 import {randomBytes, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -7,12 +11,13 @@ import {ensurePrivateRoot} from '../service/config.js';
 import {entityKey} from './mentions.js';
 import {contextPack, normalize, timestamp} from './context.js';
 import {candidates, digest, evidenceSchema, ingest, observations, storedSnippets, type EvidenceInput, type Snippet} from './evidence.js';
-import type {Definition, Metric, Observation, PackItem, Signal} from './types.js';
+import type {Definition, Metric, Observation, PackItem} from './types.js';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS domains(name TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, steward TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name),
     hash TEXT UNIQUE NOT NULL, propose INTEGER NOT NULL, revoked INTEGER);
+  CREATE TABLE IF NOT EXISTS collab_grants(id TEXT PRIMARY KEY REFERENCES grants(id));
   CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name),
     principal TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL, detail TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS domain_events ON events(domain,action,seq DESC);
@@ -24,6 +29,20 @@ const schema = `
     SELECT r.*,e.detail FROM revisions r JOIN events e USING(seq)
     WHERE NOT EXISTS(SELECT 1 FROM revisions n WHERE n.domain=r.domain AND n.id=r.id AND n.seq>r.seq);
   ${evidenceSchema}
+  CREATE TABLE IF NOT EXISTS import_lineage(
+    id TEXT PRIMARY KEY REFERENCES snippets(id), detail TEXT NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS immutable_events BEFORE UPDATE ON events
+    BEGIN SELECT RAISE(ABORT,'immutable_ontology_event'); END;
+  CREATE TRIGGER IF NOT EXISTS permanent_events BEFORE DELETE ON events
+    BEGIN SELECT RAISE(ABORT,'immutable_ontology_event'); END;
+  CREATE VIEW IF NOT EXISTS rejected_snippets AS
+    SELECT r.domain,r.concept,r.id,r.detail,r.seq FROM current_pages r
+    WHERE r.status='rejected' AND EXISTS(
+      SELECT 1 FROM current_pages c WHERE c.domain=r.domain AND c.concept=r.concept AND c.id<>r.id
+        AND c.status IN ('review','published','certified','deprecated')
+        AND (json_extract(c.detail,'$.definition')<>json_extract(r.detail,'$.definition')
+          OR json_extract(c.detail,'$.kind')<>json_extract(r.detail,'$.kind')
+          OR json_extract(c.detail,'$.metric') IS NOT json_extract(r.detail,'$.metric')));
 `;
 const owner = LOCAL_HUMAN;
 type Input = Record<string,unknown>;
@@ -34,10 +53,16 @@ function name(value: unknown) {
   if (typeof value !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(value)) invalid();
   return value;
 }
-function kind(value: unknown): Signal['kind'] {
-  if (value === 'Metric' || value === 'Concept' || value === 'Rule' || value === 'Page') return value;
+function kind(value: unknown): Definition['kind'] {
+  for (const k of definitionKinds) if (k===value) return k;
   invalid();
 }
+// Legacy page kinds share their canonical entity, so a Page can never
+// downgrade a Metric. Schema declarations have independent identities.
+function namespace(value:unknown) {
+  return ['Concept','Page','Rule','Metric'].includes(String(value))?'definition':String(value);
+}
+const entityName=(item:Definition)=>JSON.stringify([namespace(item.kind),entityKey(item.term)]);
 function metric(value: unknown): Metric {
   const input = record(value);
   const keys = ['formula','grain','timeBasis','filters','unit','owner'];
@@ -116,16 +141,16 @@ export class OntologyStore {
       .run(seq,domain,item.id,item.concept,item.revision,item.status,item.validFrom ?? null);
     return item;
   }
-  private conceptFor(domain:string,term:string) {
+  private conceptFor(domain:string,term:string,type:Definition['kind']) {
     const name = entityKey(term);
     // Keep existing public URNs stable across upgrades, including references
     // from work items and previously submitted drafts.
-    const prior = this.db.prepare(`SELECT concept,json_extract(detail,'$.term') AS term FROM current_pages
+    const prior = this.db.prepare(`SELECT concept,json_extract(detail,'$.term') AS term,json_extract(detail,'$.kind') AS kind FROM current_pages
       WHERE domain=? AND status<>'rejected' ORDER BY status IN ('published','certified','deprecated') DESC,seq`)
-      .all(domain).find(row=>entityKey(String(row.term))===name);
+      .all(domain).find(row=>namespace(row.kind)===namespace(type) && entityKey(String(row.term))===name);
     if (prior) return String(prior.concept);
     const domainId = String(this.db.prepare('SELECT id FROM domains WHERE name=?').get(domain)!.id);
-    return 'urn:kteam:'+domainId+':business:definition:'+digest([domainId,name]).slice(0,32);
+    return 'urn:kteam:'+domainId+':business:'+namespace(type)+':'+randomUUID();
   }
 
   private draft(domain: string, principal: string, input: Input) {
@@ -137,12 +162,16 @@ export class OntologyStore {
       .get(domain,evidence,digest(normalize(term)),digest(entityKey(term)))) denied();
     if (input.metric !== undefined && type !== 'Metric') invalid();
     const spec = input.metric === undefined ? undefined : metric(input.metric);
-    const concept = this.conceptFor(domain,term);
+    const concept = this.conceptFor(domain,term,type);
     const drafts = this.db.prepare("SELECT detail FROM current_pages WHERE domain=? AND concept=? AND status IN ('draft','review')")
       .all(domain,concept).map(page);
     const existing = drafts.find(d => d.author === principal && d.kind === type && d.definition === definition
       && d.evidence === evidence && JSON.stringify(d.metric) === JSON.stringify(spec));
     if (existing) return existing;
+    if (evidence) {
+      verifyTransition(type,'snippet','candidate');
+      verifyTransition(type,'candidate','draft');
+    }
     const previous = this.latest(domain,concept);
     return this.save(domain,principal,'draft',{
       id: randomUUID(), concept, term, definition, kind:type, metric:spec, evidence, author:principal,
@@ -163,7 +192,7 @@ export class OntologyStore {
     if (item.revision !== input.revision) conflict();
     const now = this.now();
     const next = {...item,revision:item.revision+1, recordedAt:now};
-    if ((action==='publish'||action==='submit') && this.conceptFor(domain,item.term)!==item.concept) conflict();
+    if ((action==='publish'||action==='submit') && this.conceptFor(domain,item.term,item.kind)!==item.concept) conflict();
     if (action === 'submit') {
       if (item.status !== 'draft') conflict();
       const official = this.latest(domain,item.concept);
@@ -198,6 +227,8 @@ export class OntologyStore {
         next.version++;
       }
     }
+    verifyTransition(item.kind,item.status,next.status,next);
+    if (item.status==='review') verifyTransition('Approval','pending',action==='reject'?'rejected':'approved');
     return this.save(domain,owner,action,next);
   }
 
@@ -222,7 +253,9 @@ export class OntologyStore {
         WHERE n.domain=r.domain AND n.id=r.id AND n.seq>r.seq AND t.at<=?)
       AND (json_extract(e.detail,'$.definition')<>? OR json_extract(e.detail,'$.kind')<>?
         OR json_extract(e.detail,'$.metric') IS NOT ?) LIMIT 1`);
-    const variants = this.db.prepare(`SELECT COUNT(DISTINCT json_extract(s.content,'$.excerpt')) AS n
+    const variants = this.db.prepare(`SELECT COUNT(DISTINCT json_extract(s.content,'$.excerpt')) AS n,
+        MAX(CASE WHEN s.source='ossie' AND (json_extract(s.content,'$.excerpt')<>? OR
+          json_extract(s.content,'$.kind')<>?) THEN 1 ELSE 0 END) AS differs
       FROM snippets s JOIN sources v ON v.seq=s.source_seq
       WHERE v.domain=? AND s.content IS NOT NULL AND s.relation='defines' AND s.topic IN (?,?) AND v.recorded<=?
       AND NOT EXISTS(SELECT 1 FROM sources n WHERE n.domain=v.domain
@@ -231,18 +264,26 @@ export class OntologyStore {
     const active=rows.map(page).filter(item=>item.status!=='deprecated' && (item.validUntil===undefined || at<item.validUntil));
     const counts=new Map<string,number>();
     for (const item of active) {
-      const key=entityKey(item.term);
+      const key=entityName(item);
       counts.set(key,(counts.get(key)??0)+1);
     }
     for (const item of active) {
       if ((id && item.concept!==id) || !matches(item,q)) continue;
-      const conflict = counts.get(entityKey(item.term))!>1 || !!competing.get(domain,item.concept,recorded,recorded,item.definition,item.kind,
+      const evidence=variants.get(item.definition,item.kind,domain,digest(normalize(item.term)),digest(entityKey(item.term)),recorded,recorded);
+      const conflict = counts.get(entityName(item))!>1 || !!competing.get(domain,item.concept,recorded,recorded,item.definition,item.kind,
         item.metric?JSON.stringify(item.metric):null)
-        || Number(variants.get(domain,digest(normalize(item.term)),digest(entityKey(item.term)),recorded,recorded)?.n)>1;
+        || Number(evidence?.n)>1 || !!evidence?.differs;
+      const metadata=item.evidence?this.db.prepare(`SELECT s.confidence, json_extract(l.detail,'$.policyVersion') AS policy,
+          json_extract(l.detail,'$.collection') AS collection
+        FROM snippets s JOIN sources v ON v.seq=s.source_seq LEFT JOIN import_lineage l USING(id)
+        WHERE v.domain=? AND s.id=?`).get(domain,item.evidence):undefined;
       results.push({
         id:item.concept, kind:item.kind, term:item.term, definition:item.definition, metric:item.metric,
         status:item.status, version:item.version, validFrom:item.validFrom!, validUntil:item.validUntil,
-        recordedAt:item.recordedAt, source:{approval:item.id,steward:item.steward!},
+        confidence:item.evidence?Number(metadata?.confidence??0):1,
+        recordedAt:item.recordedAt, source:{approval:item.id,steward:item.steward!,
+          ...(metadata?.policy?{policyVersion:String(metadata.policy)}:{}),
+          ...(metadata?.collection?{collection:JSON.parse(String(metadata.collection))}:{})},
         conflict, stale:!!item.evidence && !this.currentSource(domain,item.evidence,recorded),
       });
     }
@@ -250,23 +291,57 @@ export class OntologyStore {
     return results.sort((a,b)=>rank(b)-rank(a) || b.recordedAt-a.recordedAt);
   }
 
-  private search(domain:string, principal:string, tool:string, input:Input) {
+  answerPack(domain:string,term:string) {
+    this.requireDomain(domain);
+    const at=this.now();
+    const items=this.formal(domain,at,at,normalize(term)).filter(row=>entityKey(row.term)===entityKey(term));
+    const pack=contextPack(items,12000,12000);
+    this.log(domain,owner,'answer_context',domain,{versions:pack.items.map(i=>[i.id,i.version]),omitted:pack.omitted});
+    return pack;
+  }
+
+  // A successor does not rewrite history or take effect before its valid time.
+  private history(domain:string,versions:Definition[]) {
+    const successors=new Set(this.db.prepare(`SELECT json_extract(e.detail,'$.replaces') AS prior
+      FROM revisions r JOIN events e USING(seq) WHERE r.domain=? AND r.valid_from<=?
+        AND r.status IN ('published','certified')`).all(domain,this.now()).map(row=>row.prior));
+    return versions.map(item=>successors.has(item.id) && (item.status==='certified'||item.status==='published')
+      ? {...item,status:'superseded' as const} : item);
+  }
+
+  private search(domain:string, principal:string, tool:string, input:Input, usage?:{taskId:string;taskVersion:string}) {
     const get = tool==='ontology_get_concept' || tool==='ontology_get_metric';
     const pack = tool==='ontology_context_pack';
     if (!get && !pack && tool!=='ontology_search') denied();
-    fields(input,[get?'id':'query','asOf',...(pack?['budget']:[]),...(principal===owner?['recordedAt']:[])]);
+    fields(input,[get?'id':'query','asOf',...(pack?['budget','tokenBudget']:[]),...(principal===owner?['recordedAt']:[])]);
     const id = get ? text(input.id,'id',200) : undefined;
     const q = get ? '' : query(input.query);
     const items = this.formal(domain,input.asOf===undefined?this.now():timestamp(input.asOf),
       input.recordedAt===undefined?this.now():timestamp(input.recordedAt),q,id);
-    const result = pack ? contextPack(items,input.budget) : {items:items.slice(0,50),total:items.length};
+    const result = pack ? contextPack(items,input.budget,input.tokenBudget) : {items:items.slice(0,50),total:items.length};
     if (get && (!items.length || (items[0]!.kind==='Metric') !== (tool==='ontology_get_metric')))
       throw new KTeamError('ontology_not_found',404);
-    this.log(domain,principal,tool,id ?? domain,{versions:result.items.map(i=>[i.id,i.version])});
+    this.log(domain,principal,tool,id ?? domain,{...usage,versions:result.items.map(i=>[i.id,i.version])});
     return result;
   }
 
-  tool(token:string, value:unknown) {
+  private collab(domain:string,principal:string,asOf?:unknown) {
+    const now=this.now();
+    return new Collaboration(this.db,domain,principal,now,this.formal(domain,asOf===undefined?now:timestamp(asOf),now,''));
+  }
+  workFilter(domain:string,asOf?:unknown) {
+    return this.collab(this.requireDomain(domain),owner,asOf).filter();
+  }
+  agentFilter(token:string) {
+    const grant=this.db.prepare('SELECT domain,id FROM grants JOIN collab_grants USING(id) WHERE hash=? AND revoked IS NULL').get(digest(token));
+    if (!grant) denied();
+    return this.collab(String(grant.domain),'agent:'+String(grant.id)).filter();
+  }
+  collabAdmin(domain:string,action:string,input:Input,facts:CollaborationFacts) {
+    this.requireDomain(domain);
+    return this.transaction(()=>this.collab(domain,owner,input.asOf).admin(action,input,facts));
+  }
+  tool(token:string, value:unknown, facts?:CollaborationFacts) {
     const request = record(value);
     fields(request,['tool','input']);
     const tool = text(request.tool,'tool',60);
@@ -275,6 +350,14 @@ export class OntologyStore {
       const grant = this.db.prepare('SELECT id,domain,propose FROM grants WHERE hash=? AND revoked IS NULL').get(digest(token));
       if (!grant) denied();
       const domain = String(grant.domain), principal = 'agent:'+String(grant.id);
+      let usage:{taskId:string;taskVersion:string}|undefined;
+      if (needsWork(tool,input)) {
+        if (!facts || !this.db.prepare('SELECT id FROM collab_grants WHERE id=?').get(String(grant.id))) denied();
+        const collab=this.collab(domain,principal);
+        if (tool.startsWith('collab_')) return collab.tool(tool,input,grant.propose===1,facts);
+        const {link}=collab.task(facts,text(input.id,'id',200),input.taskId);
+        usage={taskId:link.ref,taskVersion:link.workVersion};
+      }
       if (tool==='ontology_propose_page' || tool==='ontology_submit_feedback') {
         if (grant.propose!==1) denied();
         if (tool==='ontology_propose_page') {
@@ -282,13 +365,16 @@ export class OntologyStore {
           const item = this.draft(domain,principal,{...input,kind:'Page'});
           return {id:item.id,status:item.status};
         }
-        fields(input,['id','comment']);
+        fields(input,['id','comment','taskId']);
         const id = text(input.id,'id',200);
-        if (!this.formal(domain,this.now(),this.now(),'',id).length) denied();
-        this.log(domain,principal,'feedback',id,{comment:text(input.comment,'comment',2000)});
+        const version=this.formal(domain,this.now(),this.now(),'',id)[0]?.version;
+        if (!version) denied();
+        this.log(domain,principal,'feedback',id,{version,...usage,comment:text(input.comment,'comment',2000)});
         return {id};
       }
-      return this.search(domain,principal,tool,input);
+      if (!usage) return this.search(domain,principal,tool,input);
+      const {taskId,...query}=input;
+      return this.search(domain,principal,tool,query,usage);
     });
   }
 
@@ -321,7 +407,7 @@ export class OntologyStore {
       AND json_extract(detail,'$.ref')=? ORDER BY seq DESC LIMIT 1`).get(domain,id,ref);
     if (prior?.version!==item.version || prior.workVersion!==work.version)
       this.log(domain,owner,'about',id,{ref,version:item.version,workVersion:work.version});
-    return {id,version:item.version};
+    return {id,version:item.version,taskId:ref};
   }
   work(domain:string, facts:{items:{roomId:string;id:string;version:string}[];incomplete:boolean}, id?:string) {
     const refs = new Map(this.db.prepare(`SELECT detail FROM events WHERE domain=? AND action='about'
@@ -332,17 +418,50 @@ export class OntologyStore {
     const items = facts.items.flatMap(item=>{
       const ref = refs.get(digest([domain,item.roomId,item.id]));
       if (id && !ref) return [];
-      return [{...item,...(ref?{linkedVersion:ref.version,workChanged:ref.workVersion!==item.version}:{})}];
+      return [{...item,...(ref?{taskId:ref.ref,linkedVersion:ref.version,workChanged:ref.workVersion!==item.version}:{})}];
     });
     this.log(domain,owner,'work',id??domain,{count:items.length});
     return {items,incomplete:facts.incomplete};
   }
 
-  importModel(domain:string, rows: {sourceId:string;signal:Signal}[]) {
+  importModel(domain:string, rows:ModelEntry[]) {
     this.requireDomain(domain);
-    return this.transaction(() => this.capture(domain,rows.map(({sourceId,signal}) => ({
-      source:'ossie', scope:domain, sourceId, version:digest(signal), signals:[signal], occurredAt:this.now(),
-    }))));
+    return this.transaction(() => {
+      const bySource=new Map(rows.map(row=>[row.sourceId,row.lineage]));
+      const insert=this.db.prepare('INSERT OR IGNORE INTO import_lineage VALUES(?,?)');
+      const projection=this.capture(domain,rows.map(({sourceId,signal,lineage}) => ({
+        source:'ossie',scope:domain,sourceId,version:digest([signal,lineage]),signals:[signal],occurredAt:this.now(),
+      })),snippets=>{
+        for (const item of snippets) insert.run(item.id,JSON.stringify(bySource.get(item.sourceId)));
+      });
+      const review=this.importQueue(domain);
+      const conflicts=new Set(review.filter(row=>row.conflict).map(row=>entityKey(row.term)));
+      const candidates=projection.candidates.map(row=>conflicts.has(entityKey(row.term))?
+        {...row,conflict:true,suggestion:undefined}:row);
+      return {...projection,candidates,conflicts:conflicts.size};
+    });
+  }
+
+  // Re-evaluate links against the current approved version rather than
+  // trusting a vendor concept ID or writing to formal definitions on import.
+  private importQueue(domain:string) {
+    const now=this.now();
+    const formal=this.formal(domain,now,now,'');
+    const snippets=storedSnippets(this.db,domain);
+    const competing=new Set(candidates(snippets).filter(c=>c.conflict).map(c=>entityKey(c.term)));
+    const sources=this.db.prepare('SELECT detail FROM import_lineage WHERE id=?');
+    return snippets.flatMap(row=>{
+      if (row.source!=='ossie') return [];
+      const source=sources.get(row.id);
+      const lineage:ModelEntry['lineage']|undefined=source && JSON.parse(String(source.detail));
+      const match=formal.filter(item=>namespace(item.kind)===namespace(row.kind) && entityKey(item.term)===entityKey(row.term));
+      const [first]=match;
+      const conflict=competing.has(entityKey(row.term)) || match.length>1 ||
+        !!first && (first.kind!==row.kind || first.definition!==row.excerpt || first.conflict);
+      return [{id:row.id,sourceId:row.sourceId,version:row.version,term:row.term,kind:row.kind,status:'candidate',
+        occurredAt:row.occurredAt,lineage,conflict,
+        ...(match.length===1 && first?.kind===row.kind?{concept:first.id}:{})}];
+    }).sort((a,b)=>Number(b.conflict)-Number(a.conflict) || a.id.localeCompare(b.id));
   }
 
   admin(value:unknown):unknown {
@@ -364,11 +483,13 @@ export class OntologyStore {
       this.requireDomain(domain);
       switch (action) {
         case 'grant': {
-          fields(input,['propose']);
+          fields(input,['propose','collab']);
+          if (input.collab!==undefined && typeof input.collab!=='boolean') invalid();
           if (typeof input.propose !== 'boolean') invalid();
           const token = randomBytes(32).toString('hex'), id = randomUUID();
           this.db.prepare('INSERT INTO grants VALUES(?,?,?,?,NULL)').run(id,domain,digest(token),Number(input.propose));
-          this.log(domain,owner,action,id,{propose:input.propose});
+          if (input.collab) this.db.prepare('INSERT INTO collab_grants VALUES(?)').run(id);
+          this.log(domain,owner,action,id,{propose:input.propose,collab:input.collab===true});
           return {id,token};
         }
         case 'revoke': {
@@ -395,6 +516,14 @@ export class OntologyStore {
           return this.change(domain,action,input);
         case 'search': case 'context':
           return this.search(domain,owner,action==='search'?'ontology_search':'ontology_context_pack',input);
+        case 'import-review': {
+          fields(input,['offset','conflictsOnly']);
+          const {offset=0,conflictsOnly=false}=input;
+          if (typeof offset!=='number' || !Number.isSafeInteger(offset) || offset<0 || typeof conflictsOnly!=='boolean') invalid();
+          const queue=this.importQueue(domain).filter(item=>!conflictsOnly || item.conflict);
+          this.log(domain,owner,action,domain,{offset,conflictsOnly});
+          return {items:queue.slice(offset,offset+40),total:queue.length};
+        }
         case 'list': {
           fields(input,['query','offset']);
           const q = query(input.query ?? '');
@@ -403,10 +532,12 @@ export class OntologyStore {
           const items = this.db.prepare(`SELECT detail FROM current_pages WHERE domain=?
             ORDER BY status IN ('draft','review') DESC, seq DESC`).all(domain).map(page).filter(i=>matches(i,q));
           const current = this.formal(domain,this.now(),this.now(),q);
-          const groups = candidates(storedSnippets(this.db,domain)).filter(i=>entityKey(i.term).includes(entityKey(q)));
+          const conflicts=new Set(current.filter(i=>i.conflict).map(i=>entityKey(i.term)));
+          const groups = candidates(storedSnippets(this.db,domain)).filter(i=>entityKey(i.term).includes(entityKey(q)))
+            .map(i=>conflicts.has(entityKey(i.term))?{...i,conflict:true,suggestion:undefined}:i);
           this.log(domain,owner,action,domain,{offset});
           const end = offset+40;
-          return {items:items.slice(offset,end),current:current.slice(offset,end),candidates:groups.slice(offset,end),
+          return {items:this.history(domain,items.slice(offset,end)),current:current.slice(offset,end),candidates:groups.slice(offset,end),
             truncated:Math.max(items.length,current.length,groups.length)>end};
         }
         case 'trace': {
@@ -424,7 +555,14 @@ export class OntologyStore {
             return [{...row,content:JSON.parse(String(row.content))}];
           });
           this.log(domain,owner,action,id);
-          return {timeline,evidence};
+          // Rejected definitions are private, traceable snippets, never a
+          // source for automated promotion or an Agent's formal search.
+          const conflicts=this.db.prepare(`SELECT detail FROM rejected_snippets WHERE domain=? AND concept=?
+            ORDER BY seq DESC LIMIT 50`).all(domain,timeline[0]!.concept).map(page).map(row=>({
+              kind:'Snippet',source:row.id,revision:row.revision,at:row.recordedAt,conflict:true,
+              evidence:row.evidence,reason:row.reason,...(row.evidence?{referenceOnly:true}:{excerpt:row.definition}),
+            }));
+          return {timeline:this.history(domain,timeline),evidence,conflicts};
         }
         case 'audit': {
           fields(input,[]);

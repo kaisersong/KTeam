@@ -45,8 +45,8 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
     await desktop.changeOntology({action:'create', domain:'sales'});
     assert.deepEqual(await desktop.ontologyDomains(), {domains:['sales']});
     await assert.rejects(connect(root, 'invalid'));
-    const grant = async (propose:boolean) => {
-      const {id, token} = record(await admin('grant', {propose}));
+    const grant = async (propose:boolean,collab=false) => {
+      const {id, token} = record(await admin('grant', {propose,collab}));
       const client = await connect(root, text(token, 'token'));
       clients.push(client);
       const call = (name:string, args:Record<string,unknown>) => client.callTool({name, arguments:args});
@@ -55,6 +55,7 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
     const reader = await grant(false);
     const tools = (await reader.client.listTools()).tools;
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
+      'collab_get_task','collab_list_commitments','collab_propose_decision','collab_report_deviation',
       'ontology_context_pack', 'ontology_get_concept', 'ontology_get_metric',
       'ontology_propose_page', 'ontology_search', 'ontology_submit_feedback',
     ]);
@@ -95,6 +96,26 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
     assert.ok((await reader.call('ontology_submit_feedback', feedback)).isError);
     assert.ok(!(await writer.call('ontology_submit_feedback', feedback)).isError);
 
+    const query={id:approved.id};
+    const draftDecision={...query,expectedVersion:1,proposal:'讨论修改范围'};
+    const task={...query,taskId:'unlinked'};
+    const report={...task,taskVersion:'1',expectedVersion:1,impact:'估算偏差',remedy:'核实来源'};
+    assert.ok((await writer.call('collab_list_commitments',query)).isError);
+    assert.ok((await writer.call('collab_propose_decision',draftDecision)).isError);
+    const scopedReader=await grant(false,true);
+    const contributor=await grant(true,true);
+    assert.ok(!(await scopedReader.call('collab_list_commitments',query)).isError);
+    assert.ok((await scopedReader.call('collab_propose_decision',draftDecision)).isError);
+    assert.ok((await contributor.call('collab_get_task',task)).isError);
+    assert.ok((await contributor.call('collab_report_deviation',report)).isError);
+    assert.ok((await contributor.call('collab_propose_decision',{...draftDecision,status:'decided'})).isError);
+    const candidate=await contributor.call('collab_propose_decision',draftDecision);
+    assert.ok(!candidate.isError);
+    assert.deepEqual(candidate.content,(await contributor.call('collab_propose_decision',draftDecision)).content);
+    assert.equal((await admin('collab-inbox') as any).items.length,1);
+    assert.doesNotMatch(JSON.stringify(await reader.call('ontology_get_concept',query)),/讨论修改范围/);
+    await admin('revoke',{id:contributor.id});
+    assert.ok((await contributor.call('collab_list_commitments',query)).isError);
     await admin('revoke', {id:writer.id});
     for (const response of [await writer.call('ontology_search', {query:''}), await writer.call('ontology_propose_page', proposal)]) {
       assert.equal(response.isError, true);

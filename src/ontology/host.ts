@@ -1,10 +1,14 @@
+import {needsWork} from './collab.js';
+import type {WorkReference} from './collab-projection.js';
 import {randomUUID} from 'node:crypto';
-import {buildTimeline,indexTopics,invalidReferences,type TopicIndex} from './timeline.js';
-import type {Snippet} from './evidence.js';
+import {buildTimeline,indexTopics,invalidReferences,withKnowledge,guardAnswer,type TopicIndex} from './timeline.js';
+import {join} from 'node:path';
+import {configuredKnowledge,type PostgreSQLKnowledge} from './postgres-host.js';
+import {digest,type Snippet} from './evidence.js';
 import type {Answer} from './ask.js';
 import {fields, KTeamError, record, text} from '../errors.js';
 import type {EnterpriseConnectors} from '../service/enterprise-connectors.js';
-import type {ScanSummary} from './types.js';
+import type {PackItem,ScanSummary} from './types.js';
 import {OntologyStore} from './store.js';
 import type {WorkFacts} from '../service/work-facts.js';
 import {collectYunzhijia, yunzhijiaGroups, type YunzhijiaRange} from './yunzhijia.js';
@@ -20,11 +24,19 @@ export class OntologyHost {
   private preview?: ActiveScan;
   private reading = false;
   private expiry?: NodeJS.Timeout;
-  constructor(private readonly root:string, private readonly connector:Pick<EnterpriseConnectors,'dailyYzj'>, private readonly work:Pick<WorkFacts,'list'>,
-    private readonly answer?:Answer) {}
+  constructor(private readonly root:string, private readonly connector:Pick<EnterpriseConnectors,'dailyYzj'>, private readonly work:Pick<WorkFacts,'list'>&Partial<Pick<WorkFacts,'ontology'>>,
+    private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge()) {}
   private get knowledge() {
     this.lifetime.signal.throwIfAborted();
-    return this.store ??= new OntologyStore(this.root);
+    if (this.store) return this.store;
+    // A managed workspace caches private source links separately. No grants,
+    // definitions or agent credentials from an offline workspace carry over.
+    const root=this.shared?join(this.root,'ontology-'+digest([this.shared.tenant,this.shared.domain])):this.root;
+    const store=new OntologyStore(root);
+    try {
+      if (this.shared) store.admin({action:'create',domain:this.shared.domain});
+      return this.store=store;
+    } catch(error) { store.close(); throw error; }
   }
   close() {
     this.lifetime.abort();
@@ -49,27 +61,66 @@ export class OntologyHost {
     this.reading = true;
     try {
       const signal = AbortSignal.any([current.controller.signal,AbortSignal.timeout(180000)]);
-      const load = ()=>buildTimeline(current.index,term,question,current.partial,current.readBatch,signal);
+      const load = async()=>{
+        const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal);
+        return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term));
+      };
       const timeline = await load();
       signal.throwIfAborted();
       if (action==='timeline') return timeline;
       if (!this.answer) throw new KTeamError('ontology_assistant_unavailable',409);
-      const answer = await this.answer(timeline,question,signal);
+      // Imported database structures require a separately approved local chain.
+      if (timeline.official?.some(i=>i.source.policyVersion==='import-structure-v1' || i.source.collection))
+        throw new KTeamError('ontology_requires_local_model',403);
+      const answer = guardAnswer(await this.answer(timeline,question,signal),timeline);
       signal.throwIfAborted();
       // The model may have taken long enough for a revocation, withdrawal or
       // account switch. Only release its answer against the original versions.
-      await load();
+      const fresh = await load();
       signal.throwIfAborted();
+      if (JSON.stringify(fresh)!==JSON.stringify(timeline)) throw new KTeamError('ontology_source_changed',409);
       return {answer,timeline,invalidRefs:invalidReferences(answer,timeline)};
     } finally { this.reading = false; }
+  }
+  private async collaboration(filter:(ref:WorkReference)=>boolean) {
+    if (!this.work.ontology) throw new KTeamError('ontology_work_unavailable',409);
+    return this.work.ontology(filter);
   }
   tool(header:string|undefined, value:unknown) {
     const match = /^Ontology ([0-9a-f]{64})$/.exec(header ?? '');
     if (!match) throw new KTeamError('ontology_access_denied',401);
-    return this.knowledge.tool(match[1]!,value);
+    const token=match[1]!,request=record(value);
+    if (this.shared) {
+      fields(request,['tool','input']);
+      return this.shared.tool(token,text(request.tool,'tool',60),record(request.input));
+    }
+    if (needsWork(request.tool,request.input))
+      return this.collaboration(this.knowledge.agentFilter(token)).then(facts=>this.knowledge.tool(token,value,facts));
+    return this.knowledge.tool(token,value);
   }
   async admin(value:unknown) {
     const {action,domain,...input} = record(value);
+    this.lifetime.signal.throwIfAborted();
+    if (this.shared) {
+      if (action==='domains') {
+        fields(record(value),['action']);
+        return {domains:[this.shared.domain],shared:true};
+      }
+      if (domain!==this.shared.domain) throw new KTeamError('ontology_access_denied',403);
+      if (action==='search' || action==='context')
+        return this.shared.read(action==='search'?'ontology_search':'ontology_context_pack',input);
+      if (action==='list') {
+        fields(input,['offset','query']);
+        const {offset=0,query=''}=input;
+        if (typeof offset!=='number' || !Number.isSafeInteger(offset) || offset<0)
+          throw new KTeamError('ontology_invalid_input');
+        const {items,total}=await this.shared.read('ontology_search',{query}) as {items:PackItem[];total:number};
+        return {shared:true,items:[],current:items.slice(offset,offset+40),candidates:[],truncated:items.length>offset+40,limited:total>items.length};
+      }
+      // Publication and grants use the shared store's scoped administration path.
+      if (typeof action!=='string' || !['scan','groups','timeline','ask','clear'].includes(action))
+        throw new KTeamError('ontology_managed_domain',403);
+    }
     if (action==='timeline' || action==='ask' || action==='clear')
       return this.inspect(this.knowledge.requireDomain(domain),action,input);
     if (action==='groups') {
@@ -78,6 +129,13 @@ export class OntologyHost {
       const groups = await yunzhijiaGroups(this.connector,AbortSignal.timeout(30000));
       this.knowledge.recordGroupRead(name);
       return {groups};
+    }
+    if (action==='link-definition')
+      return this.knowledge.collabAdmin(this.knowledge.requireDomain(domain),action,input,{items:[],incomplete:false});
+    if (action==='graph' || action==='collab-inbox' || action==='collab-review') {
+      const name=this.knowledge.requireDomain(domain);
+      const facts=await this.collaboration(this.knowledge.workFilter(name,input.asOf));
+      return this.knowledge.collabAdmin(name,action,input,facts);
     }
     if (action==='work' || action==='link-work') {
       const name = this.knowledge.requireDomain(domain);
@@ -101,6 +159,10 @@ export class OntologyHost {
         signal.throwIfAborted();
         let snippets:Snippet[] = [];
         const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;});
+        if (this.shared) {
+          await this.shared.ingest(projection.candidates);
+          signal.throwIfAborted();
+        }
         const index = indexTopics(result.records,snippets,projection.candidates);
         const previewId = randomUUID();
         this.preview = {domain:name,id:previewId,index,controller:new AbortController(),
@@ -114,11 +176,26 @@ export class OntologyHost {
         return {...projection,previewId,partial:result.partial,stats:result.stats,summary};
       } finally { this.scan = undefined; }
     }
+    if (action==='ossie-zip') {
+      const name=this.knowledge.requireDomain(domain);
+      fields(input,['archive','snapshot']);
+      const {modelEntries,readModelArchive}=await import('./ossie.js');
+      const encoded=text(input.archive,'archive',240000);
+      const data=Buffer.from(encoded,'base64');
+      if (encoded!==data.toString('base64')) throw new KTeamError('ontology_ossie_invalid');
+      const rows=modelEntries(readModelArchive(data));
+      if (input.snapshot!==undefined) {
+        const {collectionReceipt}=await import('./collection.js');
+        const receipt=collectionReceipt(this.root,input.snapshot);
+        for (const row of rows) row.lineage.collection=receipt;
+      }
+      return this.knowledge.importModel(name,rows);
+    }
     if (action==='ossie') {
       const name = this.knowledge.requireDomain(domain);
       fields(input,['semantic_model','ontology','mapping']);
-      const {ossieCandidates} = await import('./ossie.js');
-      return this.knowledge.importModel(name,ossieCandidates({
+      const {modelEntries} = await import('./ossie.js');
+      return this.knowledge.importModel(name,modelEntries({
         semantic_model:text(input.semantic_model,'semantic_model',180000),
         ontology:text(input.ontology,'ontology',180000), mapping:text(input.mapping,'mapping',180000),
       }));

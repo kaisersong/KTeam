@@ -159,3 +159,55 @@ test('实体名重叠时尊重词形与实际出现位置，识别不了多个�
   await assert.rejects(ask('Grand Valley 和 Valley 的议程'),/topic_missing/);
   assert.equal(reads,3);
 });
+
+test('正式口径排在自动证据之前，冲突同时到达知识包和最终答复，回答期间变更版本需重新提问',async t=>{
+  const root=privateTempDir(join(tmpdir(),'kt-versions-'));
+  const connector={async dailyYzj(a:readonly string[]){
+    if (a[0]==='whoami') return {openId:'human',orgId:'org'};
+    if (a[1]==='group') return {list:[{groupId,groupType:2}]};
+    if (a[1]==='message') return {groupId,groupType:2,more:false,list:[
+      {msgId:'note',msgType:'text',sendTime:start,content:'蓝桥IM是指内测计划。'}]};
+    if (a[0]==='calendar') return {list:[]};
+    throw Error('unexpected read');
+  }};
+  let replace=false;
+  const host=new OntologyHost(root,connector,{list:async()=>({ok:true,items:[],incomplete:false})},async timeline=>{
+    const packed=timelineContext(timeline);
+    assert.match(packed,/口径冲突/);
+    assert.ok(packed.indexOf('[K1]')>=0 && packed.indexOf('[K1]')<packed.indexOf('[G0]'));
+    assert.doesNotMatch(packed,/草稿不可见/);
+    if (replace) await publish('调整后的业务定义');
+    return '请查阅 [K1] [G0]。';
+  });
+  t.after(()=>{host.close();rmSync(root,{recursive:true,force:true});});
+  const admin=(action:string,body:object={})=>host.admin({domain,action,...body}) as Promise<any>;
+  async function review(definition:string) {
+    const draft=await admin('draft',{term,definition,kind:'Concept'});
+    return admin('submit',{id:draft.id,revision:draft.revision});
+  }
+  async function publish(definition:string) {
+    const item=await review(definition);
+    return admin('publish',{id:item.id,revision:item.revision,reason:'测试审批'});
+  }
+  await admin('create');
+  const scan=await admin('scan',range);
+  assert.match(scan.candidates[0].suggestion,/内测计划/);
+  assert.deepEqual((await admin('list')).items,[]);
+  const first=await publish('已经发布的产品');
+  await review('草稿不可见');
+  const pack=await admin('context',{query:term,tokenBudget:2048});
+  assert.match(pack.warnings.join(' '),/冲突/);
+  assert.equal(pack.items[0].source.approval,first.id);
+  assert.equal(pack.items[0].version,1);
+  const params={previewId:scan.previewId,question:term+'代表什么？'};
+  const reply=await admin('ask',params);
+  assert.match(reply.answer,/口径冲突/);
+  assert.deepEqual(reply.invalidRefs,[]);
+  assert.deepEqual(invalidReferences('[K1] [K2] [G0]',reply.timeline),['K2']);
+  replace=true;
+  await assert.rejects(admin('ask',params),/source_changed/);
+  const history=(await admin('trace',{id:first.concept})).timeline;
+  assert.ok(history.some((r:any)=>r.id===first.id && r.status==='superseded'));
+  replace=false;
+  assert.equal((await admin('ask',params)).timeline.official[0].version,2);
+});

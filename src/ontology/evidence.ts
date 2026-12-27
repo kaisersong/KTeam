@@ -104,7 +104,15 @@ export function candidates(snippets: Snippet[]) {
     const selected = [...new Map([...group].reverse().map(s=>[s.source,s])).values()];
     const examples = [...new Set([group[0]!,...selected,...group])].slice(0,3)
       .map(({source,occurredAt,relation,excerpt})=>({source,occurredAt,relation,excerpt}));
-    items.push({...group[0]!, examples, count: group.length, conflict: definitions.size > 1,
+    // Draft only from attributed evidence. A mention or a meeting is not a decision.
+    // Private suggestions live just as long as the authorized preview.
+    const primary = group[0]!;
+    // The draft revalidates a single source ID. Keep the other sources in
+    // the preview only, so their text cannot be saved under that ID.
+    const suggestion = definitions.size===1 && primary.relation==='defines' ? primary.excerpt :
+      !definitions.size && group.length>1 ?
+        (primary.source==='meeting'?'会议日程':primary.source==='message'?'群消息':'材料')+'记录了「'+primary.excerpt+'」' : undefined;
+    items.push({...primary, ...(suggestion?{suggestion}:{}), examples, count: group.length, conflict: definitions.size > 1,
       sources: [...new Set(group.map(s => s.source))]});
   }
   return items.sort((a,b) => Number(b.conflict)-Number(a.conflict) || b.count-a.count || b.confidence-a.confidence);

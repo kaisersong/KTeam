@@ -20,6 +20,11 @@ export function Timeline({timeline}:{timeline:EvidenceTimeline}){
  return <section className="ontology-timeline" aria-label={timeline.term+'的证据时间线'}>
   <header>证据时间线 · {timeline.entries.length} 条 <span>北京时间</span></header>
   {!!notices.size&&<div role="status" className="ontology-note">{[...notices].map(text=><p key={text}>{text}</p>)}</div>}
+  {timeline.official?.map((item,i)=><blockquote key={item.id}>
+   <strong>[K{i+1}] {item.term} · {item.status==='certified'?'已认证':'已发布'} · 版本 {item.version}</strong>
+   <p>{item.definition}</p>
+   <small>生效于 {beijing.format(item.validFrom)}{item.validUntil?' 至 '+beijing.format(item.validUntil):''} · {item.source.steward}</small>
+  </blockquote>)}
   <ol>{timeline.entries.map(entry=><li key={entry.ref}>
    <div className="ontology-event">
     <strong>{entry.stage}</strong>
@@ -35,14 +40,14 @@ export function TopicAnswer({answer,invalidRefs}:Pick<Reply,'answer'|'invalidRef
  return <div className="ontology-answer" role="status">
   <strong>小K的回答</strong>
   {invalidRefs.length>0&&<p className="ontology-note">以下引用未能核对，请勿据此下结论。{invalidRefs.map(ref=>'['+ref+']').join('、')}</p>}
-  {!invalidRefs.length&&!/\[\s*[GH]\d+/i.test(answer)&&<p className="ontology-note">回答没有指明可核对的来源编号，请查看时间线。</p>}
+  {!invalidRefs.length&&!/\[\s*[GHK]\d+/i.test(answer)&&<p className="ontology-note">回答没有指明可核对的来源编号，请查看时间线。</p>}
   <p>{answer}</p>
  </div>;
 }
 
 // One instance per preview and candidate. A late reply cannot migrate to a different topic.
 export function TopicPanel({topic,expire,draft,children}:{
- topic:OntologyTopic;expire:(error:unknown)=>void;draft:()=>void;children:React.ReactNode;
+ topic:OntologyTopic;expire:(error:unknown)=>void;draft?:(()=>void)|undefined;children:React.ReactNode;
 }){
  const [open,setOpen]=useState<'timeline'|'question'>();
  const [timeline,setTimeline]=useState<EvidenceTimeline>(),[reply,setReply]=useState<Reply>();
@@ -86,7 +91,7 @@ export function TopicPanel({topic,expire,draft,children}:{
     disabled={!!pending} onClick={()=>toggle('question')}>
     <MessageCircleQuestion size={15}/>{open==='question'?'收起提问':'问小K'}
    </button>
-   <button type="button" className="text-link" disabled={!!pending} onClick={draft}>据此起草</button>
+   {draft&&<button type="button" className="text-link" disabled={!!pending} onClick={draft}>据此起草</button>}
   </div>
   {open&&<div id={id} aria-busy={!!pending}>
    {pending==='reading'&&<p role="status">正在核对证据来源…</p>}
@@ -100,7 +105,7 @@ export function TopicPanel({topic,expire,draft,children}:{
      placeholder="这个主题有哪些进展？哪些事项仍待确认？" aria-describedby={id+'-privacy'}
      onChange={e=>{setQuestion(e.target.value);setReply(undefined);setError('');}}/>
     <div className="ontology-send">
-     <p className="form-note" id={id+'-privacy'}>点击发送会将本主题的证据摘录和问题交给小K绑定的模型，可能使用云端服务。问答不写入会话。</p>
+     <p className="form-note" id={id+'-privacy'}>点击发送会将本主题的证据摘录、相关正式口径和问题交给小K绑定的模型，可能使用云端服务。问答不写入会话。</p>
      <button type="button" className="primary" disabled={!!pending||!question.trim()||!!reply}
       onClick={()=>void request('asking')}><Send size={14}/>{pending==='asking'?'小K正在回答…':'发送给小K'}</button>
     </div>
