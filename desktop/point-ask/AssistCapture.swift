@@ -456,19 +456,33 @@ enum AssistCapture {
 
     // Resolve the centre in the front window without pressing anything.
     // Text descendants may cover the editor after the write.
-    private static func entryElement(_ app:AXUIElement,_ role:String,_ frame:CGRect,_ deadline:TimeInterval) -> AXUIElement? {
-        var hit:AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app,Float(frame.midX),Float(frame.midY),&hit) == .success,
-              var node = hit else { return nil }
+    // Resolve one hit at a time. A conversation also needs the hit's window,
+    // bounds and subrole. Request them with the role, before any value read.
+    // Never retain these attributes for the next hit or final editor check.
+    static func entryAncestor(_ start:AXUIElement,role:String,conversation:Bool,
+                              read:(AXUIElement,[String])->[String:Any]?) -> (AXUIElement,[String:Any])? {
+        var keys = [kAXRoleAttribute,kAXParentAttribute]
+        if conversation { keys += [kAXSubroleAttribute,kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute] }
+        var node = start
         for _ in 0...6 {
-            guard let data = fields(node,[kAXRoleAttribute,kAXParentAttribute],deadline),
-                  let kind = data[kAXRoleAttribute] as? String else { return nil }
-            if kind == role { return node }
+            guard let data = read(node,keys), let kind = data[kAXRoleAttribute] as? String else { return nil }
+            if kind == role { return (node,data) }
             guard [kAXGroupRole,kAXStaticTextRole].contains(kind), let parent = data[kAXParentAttribute],
                   CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
             node = parent as! AXUIElement
         }
         return nil
+    }
+
+    private static func entryElement(_ app:AXUIElement,_ role:String,_ frame:CGRect,_ deadline:TimeInterval,
+                                     conversation:Bool = false,failed:()->Void = {}) -> (AXUIElement,[String:Any])? {
+        var hit:AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app,Float(frame.midX),Float(frame.midY),&hit) == .success,
+              let hit else { return nil }
+        return entryAncestor(hit,role:role,conversation:conversation) { element,keys in
+            guard let data = fields(element,keys,deadline) else { failed(); return nil }
+            return data
+        }
     }
 
     // Some web editors report a paragraph terminator for a blank document.
@@ -731,12 +745,13 @@ enum AssistCapture {
             var previous:AXUIElement?
             let stable = stableConversationHit(until:deadline) {
                 guard AXIsProcessTrusted(), freshWindow() != nil else { return nil }
-                guard let hit = entryElement(system,kAXTextAreaRole,frame,deadline) else {
+                var failed = false
+                guard let (hit,candidate) = entryElement(system,kAXTextAreaRole,frame,deadline,
+                                                       conversation:true,failed:{ failed = true }) else {
                     previous = nil
-                    return false
+                    return failed ? nil : false
                 }
                 guard AXUIElementGetPid(hit,&owner) == .success, owner == pid,
-                      let candidate = fields(hit,[kAXSubroleAttribute,kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute],deadline),
                       candidate[kAXSubroleAttribute] as? String != kAXSecureTextFieldSubrole,
                       let host = candidate[kAXWindowAttribute], CFEqual(host as CFTypeRef,window), bounds(candidate) == frame,
                       previous.map({ CFEqual($0,hit) }) ?? true else { return nil }
@@ -749,7 +764,7 @@ enum AssistCapture {
             guard entry, let role, let target = searchElement(window,role,frame,deadline) else { return ["windows":[]] }
             element = target
         } else if entry {
-            guard let role, let target = entryElement(app,role,frame,deadline) else { return ["windows":[]] }
+            guard let role, let (target,_) = entryElement(app,role,frame,deadline) else { return ["windows":[]] }
             element = target
         } else {
             // Missing focus data cannot prove a press is safe for an existing selection.

@@ -558,29 +558,31 @@ export class VoiceComputer{
   let navigating=false,completed=false;
   let ahead:Promise<Observation|{error:unknown}|undefined>|undefined;
   let reusable:Observation|undefined;
-  // A read-only review owns cancellation only while it is in flight. At
-  // an approval prompt, an interruption must revoke the action, not kill
-  // the idle connection of an already finished read. The next turn still
-  // needs its own window, permission and takeover checks.
-  const review=async (previous:VoiceSurface,beforeRead?:()=>Promise<void>,approval=false)=>{
+  // Scope cancellation to the lifetime of each actual read, including
+  // the initial plan and the first sample after dispatch. Interrupting
+  // a pending decision must revoke the action without closing an idle
+  // reader. The next turn still rechecks permission, window and takeover.
+  const observe=async (readFrame:(active:AbortSignal)=>Promise<Observation>)=>{
    guard();
    const active=new AbortController();
    const abort=()=>active.abort();
    signal.addEventListener('abort',abort,{once:true});
    try{
-    const fresh=beforeRead&&this.capture.reviewAfter?
-     await this.capture.reviewAfter(windowId,active.signal,previous,beforeRead,approval):
-     await this.capture.observe(windowId,active.signal,false,false,previous,undefined,undefined,approval);
+    const fresh=await readFrame(active.signal);
     if(signal.aborted){fresh.frame.png.fill(0);throw failure('assist_cancelled');}
     return fresh;
    }finally{signal.removeEventListener('abort',abort);}
   };
+  const review=(previous:VoiceSurface,beforeRead?:()=>Promise<void>,approval=false)=>
+   observe(active=>beforeRead&&this.capture.reviewAfter?
+    this.capture.reviewAfter(windowId,active,previous,beforeRead,approval):
+    this.capture.observe(windowId,active,false,false,previous,undefined,undefined,approval));
   // An inverse can become the next manual approval. Sample the complete
   // pair through the still channel, including read-ahead and deferred checks.
   const approvalPair=(before:VoiceSurface,action:VoiceAction)=>
    input.quickNavigation!==true&&quickNavigationTarget(before,action);
   const follow=(settle:boolean,approval:boolean)=>
-   this.capture.observe(windowId,signal,settle,false,undefined,undefined,undefined,approval);
+   observe(active=>this.capture.observe(windowId,active,settle,false,undefined,undefined,undefined,approval));
   const read=async(settleDisclosure:boolean,approval:boolean)=>{
    const next=ahead;
    ahead=undefined;
@@ -952,7 +954,7 @@ export class VoiceComputer{
     const settle=dispatched&&!dispatched.last&&navigating&&canVerifyLocally(dispatched.before,dispatched.action)&&
      dispatched.before.controls.some(c=>c.id===dispatched.action.id&&c.role==='AXButton');
     const manualPair=!!settle&&approvalPair(dispatched.before,dispatched.action);
-    let observation=step===1?await this.firstObservation(windowId,signal,input.metric):await read(!!settle,manualPair);
+    let observation=step===1?await observe(active=>this.firstObservation(windowId,active,input.metric)):await read(!!settle,manualPair);
     input.metric?.('observe',performance.now()-observed);
     let settledInverse:number|undefined;
     let previousEffect:VoiceSurface|undefined,previousAt:number|undefined;
@@ -1035,7 +1037,7 @@ export class VoiceComputer{
       const overlap=confirmed&&settle&&wait>0&&!turn.held&&this.capture.reviewAfter;
       if(!overlap)await ready();
       const retry=performance.now();
-      observation=settle?await review(current,overlap?ready:undefined,manualPair):await this.capture.observe(windowId,signal);
+      observation=settle?await review(current,overlap?ready:undefined,manualPair):await follow(false,false);
       input.metric?.('observe',performance.now()-retry);
      }
     }finally{sample?.clear();}

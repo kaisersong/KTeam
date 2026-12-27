@@ -1,7 +1,7 @@
 import {setTimeout as wait} from 'node:timers/promises';
 import type {ConversationChoice,ConversationOffer,RecipientPanelResults,RecipientSearchResults,RecipientSearchRow} from './voice-conversation.js';
 
-type Evidence={snapshot:string;key:string;token:string;state:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;panelScope?:string;box?:{w:number;h:number};
+type Evidence={snapshot:string;sampledAt?:number;key:string;token:string;state:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;panelScope?:string;box?:{w:number;h:number};
  results?:RecipientSearchResults|RecipientPanelResults};
 type Search={
  signal:AbortSignal;
@@ -13,11 +13,26 @@ type Search={
  enter:(token:string)=>Promise<void>;
  searchVerified:()=>void;
  choose:(token:string)=>Promise<void>;
- receipt:(row:RecipientSearchRow,duplicate:boolean)=>Promise<{snapshot:string;choice?:ConversationChoice}>;
+ receipt:(row:RecipientSearchRow,duplicate:boolean)=>Promise<{snapshot:string;sampledAt?:number;choice?:ConversationChoice}>;
 };
 type Outcome='searchOccupied'|'searchUnverified'|ConversationOffer|{status:'bound'|'located';choice:ConversationChoice};
 const changed=():never=>{throw Error('assist_changed');};
 const unknown=():never=>{throw Error('assist_effect_unknown');};
+
+// Only the local receipt of this exact tree starts its repaint interval.
+// AX, ownership and takeover checks still finish before the next read.
+// A missing or invalid timestamp keeps the full interval.
+export function receiptWaitMs(interval:number,sampledAt:number|undefined,now=performance.now()){
+ if(sampledAt===undefined||!Number.isFinite(sampledAt)||sampledAt<0||sampledAt>now)return interval;
+ return Math.max(0,Math.ceil(interval-(now-sampledAt)));
+}
+
+export async function waitForReceiptRead(interval:number,sampledAt:number|undefined,signal:AbortSignal){
+ signal.throwIfAborted();
+ const remaining=receiptWaitMs(interval,sampledAt);
+ if(remaining>0)await wait(remaining,undefined,{signal});
+ signal.throwIfAborted();
+}
 
 // Never retry either dispatch. A query readback only permits inspecting
 // its result list, never another write or a simulated Enter key.
@@ -49,7 +64,7 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
     if(!next.panel||next.panelScope!==typed.panelScope||next.state!=='matched'||!next.focused||!next.box||
        !(next.box.w>0&&next.box.w<=previous&&next.box.w<original.w&&original.w-next.box.w<=original.h))return changed();
     previous=next.box.w;
-    await wait(65,undefined,{signal});
+    await waitForReceiptRead(65,next.sampledAt,signal);
     next=await sample(false,true);
    }
    if(!next.panel||!next.focused||next.panelScope!==typed.panelScope||next.state!=='matched'||
@@ -85,7 +100,7 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
      if(ready.state!=='empty')return unknown();
      if(ready.focused===true)break;
      if(performance.now()>=until)return unknown();
-     await wait(55,undefined,{signal});
+     await waitForReceiptRead(55,ready.sampledAt,signal);
     }
     searchVerified();
     before=await fresh(true,true);
@@ -98,7 +113,7 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
   do{
    found=await fresh(false,true,before);
    if(!focus||found.state!=='empty'||found.focused!==true||performance.now()>=until)break;
-   await wait(65,undefined,{signal});
+   await waitForReceiptRead(65,found.sampledAt,signal);
   }while(true);
   if(found.state!=='matched')return unknown();
   searchVerified();
@@ -112,7 +127,7 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
  let steady=performance.now();
  for(;;){
   if(performance.now()>=until)return 'searchUnverified';
-  await wait(100,undefined,{signal});
+  await waitForReceiptRead(100,found.sampledAt,signal);
   const next=await fresh(false,!choice);
   if(next.state!=='matched'||choice&&choice.key!==next.results?.key)return changed();
   const stable=next.results?.key===found.results?.key;
@@ -151,7 +166,8 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
    return {status:'located',choice:result};
   }
   result=next.choice;
-  await wait(70,undefined,{signal});
+  // Positive identity proofs retain their independent settling window.
+  await waitForReceiptRead(70,result?undefined:next.sampledAt,signal);
  }while(performance.now()<deadline);
  return unknown();
 }

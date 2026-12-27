@@ -25,7 +25,7 @@ type Turn={
  filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
- text:string;continuing?:boolean;haltRevised?:boolean;haltPrefix?:string;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
+ text:string;continuing?:boolean;haltRevised?:boolean;haltPrefix?:string;haltExtended?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
 };
 
 // ASR commonly adds a sentence stop in its final packet. Question marks,
@@ -300,9 +300,21 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    // neither a word nor a correction. Keep the exact text for the host.
    const spoken=(s:string)=>s.replace(/(\p{L})[。.!！]$/u,'$1');
    const changed=spoken(text)!==spoken(turn.text);
-   const sameStopWords=held&&changed&&!!text&&stopWords(text)===stopWords(turn.text);
-   if(held&&changed&&!sameStopWords&&turn.text&&(!stopWords(text).startsWith(stopWords(turn.text))||
-      sentThrough>lastVoice&&closedStop(turn.text)))turn.haltRevised=true;
+   // Recognition can trail the breath between clauses. If no prefix was
+   // known at resumption, start tracking one now. It cannot by itself end
+   // the turn: a later, fresh packet must add words to that exact prefix.
+   const words=held?stopWords(text):'';
+   if(held&&turn.haltPrefix===''&&recent&&sentThrough>(turn.resumedAt??0)&&/[\p{L}\p{N}]/u.test(words)){
+    turn.haltPrefix=words;
+    turn.haltExtended=true;
+   }
+   const prior=held&&changed?stopWords(turn.text):'';
+   const sameStopWords=held&&changed&&!!text&&words===prior;
+   const appending=!!held&&changed&&recent&&!!prior&&words.startsWith(prior)&&words.length>prior.length;
+   if(held&&changed&&!sameStopWords&&turn.text){
+    if(!appending)turn.haltRevised=true;
+    else if(sentThrough>lastVoice&&closedStop(turn.text))turn.haltExtended=true;
+   }
    if(!recent){
     if(sentThrough>lastVoice&&turn.text)turn.tailRevised=true;
     turn.grewAt=undefined;
@@ -314,7 +326,10 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
     const clause=comparable(previous);
     const old=turn.resumedAt!==undefined&&clause!==previous&&next.startsWith(clause)&&
      /^[，,、。]?(?:然后|接着|再|最后)/u.test(next.slice(clause.length))?clause:previous;
-    if(sentThrough>lastVoice&&!next.startsWith(old)&&!sameStopWords)turn.tailRevised=true;
+    if(sentThrough>lastVoice&&!next.startsWith(old)&&!sameStopWords){
+     if(appending&&closedStop(text))turn.haltExtended=true;
+     else turn.tailRevised=true;
+    }
     if(sentThrough<=(turn.resumedAt??0)||old.length<2||!next.startsWith(old))turn.grewAt=undefined;
     else if(/[\p{L}\p{N}]/u.test(next.slice(old.length)))turn.grewAt=sentThrough;
    }
@@ -332,8 +347,12 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    // A complete standalone or compound stop may shorten only a held turn,
    // after unchanged snapshots in the same stretch of actual silence.
    const continuedStop=turn.haltPrefix&&sentThrough>(turn.resumedAt??0)&&
-    stopWords(text).startsWith(turn.haltPrefix)&&/[\p{L}\p{N}]/u.test(stopWords(text).slice(turn.haltPrefix.length));
-   turn.boundary=held&&stable&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
+    words.startsWith(turn.haltPrefix)&&/[\p{L}\p{N}]/u.test(words.slice(turn.haltPrefix.length));
+   // A delayed extension of a stop needs twice the normal stable silence
+   // after its last word. Replacements, withdrawals and late packets
+   // still cannot shorten the wait, even if the text later looks valid.
+   const stableStop=turn.haltExtended?unchanged>=20:stable;
+   turn.boundary=held&&stableStop&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    turn.boundaryFrame=sentThrough;
   }

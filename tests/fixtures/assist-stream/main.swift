@@ -4,6 +4,35 @@ import Darwin
 import ScreenCaptureKit
 
 do {
+    // One metadata read per ancestor, no text read. A second hit must
+    // obtain its own window binding even at the same screen position.
+    let leaf = AXUIElementCreateSystemWide(), editor = AXUIElementCreateApplication(getpid())
+    var reads = 0
+    for role in [kAXStaticTextRole,kAXGroupRole] {
+        let result = AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { node,keys in
+            reads += 1
+            precondition(Set(keys) == Set([kAXRoleAttribute,kAXParentAttribute,kAXSubroleAttribute,
+                                           kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute]))
+            if CFEqual(node,leaf) { return [kAXRoleAttribute:role,kAXParentAttribute:editor] }
+            return [kAXRoleAttribute:kAXTextAreaRole,kAXWindowAttribute:reads]
+        }
+        precondition(result != nil && CFEqual(result!.0,editor))
+        precondition(result!.1[kAXWindowAttribute] as? Int == reads)
+    }
+    precondition(reads == 4)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { _,_ in nil } == nil)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { _,_ in
+        [kAXRoleAttribute:kAXButtonRole,kAXParentAttribute:editor]
+    } == nil)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:false) { _,keys in
+        precondition(keys == [kAXRoleAttribute,kAXParentAttribute])
+        reads += 1
+        return [kAXRoleAttribute:kAXGroupRole,kAXParentAttribute:leaf]
+    } == nil)
+    precondition(reads == 11)
+}
+
+do {
     let frame = CGRect(x:-75,y:121.5,width:60,height:20)
     var point = frame.origin, size = frame.size
     let data:[String:Any] = [kAXRoleAttribute:kAXStaticTextRole,

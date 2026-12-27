@@ -490,10 +490,10 @@ test('正在暂挂时短叫停可以快速断句，仍须以终稿决定撤销�
 });
 
 test('暂挂中的完整叫停允许短断句，续说、改口、撤回及疑问仍保留原窗口',async()=>{
- for(const mode of ['stop','keep','negative','withdraw','reword','append','resume','continued','repunctuated','question','unfinished','correction','late']){
+ for(const mode of ['stop','keep','negative','withdraw','reword','append','resume','continued','repunctuated','question','unfinished','correction','late','latePrefix','noGrowth','changedTail']){
   const preview=mode==='keep'?'改口，请保持现状，别再执行。':mode==='negative'?'不要按下保存，保持原样。':
    mode==='question'?'停吗？':mode==='unfinished'?'停，':mode==='correction'?'不对。':mode==='append'||mode==='continued'?'停':'停，不要再执行。';
-  let partial=preview,delayed=false,release!:(reply:{text:string})=>void;
+  let partial=mode==='latePrefix'||mode==='noGrowth'?'':preview,delayed=false,release!:(reply:{text:string})=>void;
   const pending=new Promise<{text:string}>(resolve=>{release=resolve;});
   const s=session(a=>{
    if(a.action==='draft'&&a.sequence===1)return new Promise(()=>{});
@@ -518,6 +518,11 @@ test('暂挂中的完整叫停允许短断句，续说、改口、撤回及疑�
   if(mode==='continued'){
    await s.feed(5,1200);partial='停。不要再执行。';await s.feed(10,1200);
   }
+  if(mode==='latePrefix'||mode==='noGrowth'){
+   partial=mode==='latePrefix'?'请先':'请先停下。';
+   await s.feed(10,1200);partial='请先停下。';await s.feed(10,1200);
+  }
+  if(mode==='changedTail')partial='停，不要再执行。接着打开菜单。';
   if(mode==='repunctuated')partial='停。不要再执行。';
   if(mode==='late'){await s.feed(4,0);delayed=true;}
   await s.feed(mode==='late'?10:mode==='continued'?20:14,0);
@@ -528,7 +533,19 @@ test('暂挂中的完整叫停允许短断句，续说、改口、撤回及疑�
    else assert.deepEqual(s.ends,[1300,320],mode);
    release({text:mode==='keep'?'':partial});await flush();
    assert.deepEqual(s.model(),mode==='keep'?['draft','hold']:['draft','hold','interrupt','draft','accept'],mode);
-  }else assert.deepEqual(s.ends,[1300],mode);
+  }else{
+   assert.deepEqual(s.ends,[1300],mode);
+   if(['append','latePrefix','noGrowth','changedTail','withdraw','reword','resume'].includes(mode)){
+    await s.feed(14,0);
+    assert.deepEqual(s.model(),['draft','hold'],mode);
+    if(mode==='append'||mode==='latePrefix'){
+     assert.equal(s.ends.length,2,mode);
+     assert.ok(s.ends[1]!>=400&&s.ends[1]!<=760,mode);
+     release({text:mode==='append'?partial:''});await flush();
+     assert.deepEqual(s.model(),mode==='append'?['draft','hold','interrupt','draft','accept']:['draft','hold'],mode);
+    }else assert.deepEqual(s.ends,[1300],mode);
+   }
+  }
   s.controller.abort();release({text:''});await flush();
   assert.deepEqual(s.errors,[],mode);
  }

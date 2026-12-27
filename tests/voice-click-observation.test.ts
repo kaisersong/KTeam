@@ -66,7 +66,10 @@ test('补读只等具名面板展开，普通导航、收起和非按钮不额�
 test('具名面板首读可与重绘并行，提前重绘不能绕过回执，拒绝取消和失败回执',async()=>{
  const signal=new AbortController().signal;
  const blocked=new Promise<void>(()=>{});
- assert.equal(await panelReadStart(Promise.resolve(),blocked,signal),'primary');
+ // A completed ACK must not need another display tick or timer.
+ const first=await Promise.race([panelReadStart(Promise.resolve(),blocked,signal),
+  new Promise<void>(resolve=>setImmediate(resolve))]);
+ assert.equal(first,'primary');
  let accept!:()=>void;
  const pending=new Promise<void>(resolve=>{accept=resolve;});
  let count=0;
@@ -498,6 +501,57 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
  const menu=item('AXButton','分组',4,563,120,34,34);
  const body=item('AXTextArea','描述',5,400,230,230,32);
  const source=voiceSurface(ref.app,'单窗',ref,[root,page,link,button],Buffer.from('before')).surface;
+ // When content is mounting only preparation can overlap the prior
+ // window check. Neither stage timestamps nor a new AX read can escape.
+ for(const mode of ['complete','window','permission','cancel','final']){
+  now=0;
+  const cancel=new AbortController(),events:string[]=[];
+  let reads=0,release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const miss={source:'old',observed:'first',paint:'p0',timing:{start:0,seen:new Set<PanelStage>()}};
+  const result=verifyOpeningPanel(ref,source,click,cancel.signal,async()=>{
+   const n=++reads,start=now;
+   now+=85;
+   const snapshot='panel'+n;
+   const controls=n===1?[back,menu]:[back,menu,body];
+   const elements=[root,...[page,link,...controls].map(s=>({...s,element_token:snapshot+':'+s.element_index}))];
+   const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
+    returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
+   return {tree,walk:{start,end:now},binding:held.then(()=>{
+    if(n===1&&mode==='window'||n===2&&mode==='final')throw Error('assist_changed');
+    return {revision:'frame'+n};
+   }),prepare:async()=>{
+    events.push('prepare');
+    if(mode==='permission')throw Error('assist_permission');
+   }};
+  },async()=>assert.fail('slow mounting reads do not need an extra frame'),miss,()=>events.push('stage'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,['prepare']);
+  assert.equal(reads,1);
+  if(mode==='cancel')cancel.abort();
+  release();
+  if(mode==='complete')assert.equal(await result,true);
+  else await assert.rejects(result,mode==='cancel'?/assist_cancelled/:mode==='permission'?/assist_permission/:/assist_changed/);
+  assert.equal(reads,mode==='complete'||mode==='final'?2:1);
+  assert.equal(events.filter(event=>event==='prepare').length,1);
+  if(reads===1)assert.deepEqual(events,['prepare']);
+ }
+ // AX can publish content after a repeated toolbar-only frame, without
+ // another visual change. Require a new complete snapshot, not two waits.
+ {
+  now=0;
+  let reads=0,waits=0;
+  const miss={source:'old',observed:'first',paint:'p0',timing:{start:0,seen:new Set<PanelStage>()}};
+  const verified=await verifyOpeningPanel(ref,source,click,new AbortController().signal,async()=>{
+   const snapshot='fresh'+(++reads);
+   const controls=reads<3?[back,menu]:[back,menu,body];
+   const elements=[root,...[page,link,...controls].map(s=>({...s,element_token:snapshot+':'+s.element_index}))];
+   const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
+    returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
+   return {tree,revision:'p0'};
+  },async()=>{waits++;return false;},miss);
+  assert.deepEqual({verified,reads,waits},{verified:true,reads:3,waits:2});
+ }
  const run=async(mode:string)=>{
   now=0;
   const cancel=new AbortController(),marks:string[]=[];

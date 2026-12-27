@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
 import {AssistTreeText,checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,retainedLauncher,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
-import {searchForRecipient} from '../desktop/voice-recipient-search.js';
+import {receiptWaitMs,searchForRecipient,waitForReceiptRead} from '../desktop/voice-recipient-search.js';
 
 type Node=Record<string,unknown>;
 const contact='乐闻';
@@ -945,6 +945,34 @@ test('搜索重新读取姓名和有序分组，选择后要求选中行、原�
  final.second.row.identifier='outside';
  assert.equal(recipientLocated(final.nodes,name,binding,hit,true),undefined);
  assert.equal(conversationComposer(final.nodes,name,undefined,{...binding,choice}),undefined);
+});
+
+test('补读间隔扣除同一帧核对用时，失效时间戳保留完整间隔，取消后不能再读',async()=>{
+ assert.equal(receiptWaitMs(65,100,131.5),34);
+ assert.equal(receiptWaitMs(65,100,165),0);
+ assert.equal(receiptWaitMs(65,100,300),0);
+ for(const invalid of [undefined,NaN,Infinity,-1,301])
+  assert.equal(receiptWaitMs(65,invalid,300),65);
+ const controller=new AbortController();
+ controller.abort();
+ await assert.rejects(waitForReceiptRead(65,0,controller.signal),{name:'AbortError'});
+});
+
+test('即使上一帧核对已覆盖补读间隔，重复快照也不能确认聚焦或再次派发',async()=>{
+ let reads=0;
+ const calls:string[]=[];
+ await assert.rejects(searchForRecipient({
+  signal:new AbortController().signal,preview:false,
+  async read(){
+   const snapshot=String(Math.min(3,++reads));
+   return {snapshot,sampledAt:0,key:'field',token:snapshot+':1',state:'empty',focused:reads>3};
+  },
+  async focus(){calls.push('focus');},async enter(){calls.push('enter');},
+  searchVerified(){calls.push('verified');},async choose(){calls.push('click');},
+  async receipt(){throw Error('unexpected receipt');}
+ }),/assist_changed/);
+ assert.equal(reads,4);
+ assert.deepEqual(calls,['focus']);
 });
 
 test('先搜索再口述消歧，全程只写一次查询、点击一次结果，已有查询和过期选择不覆盖不重放',async()=>{
