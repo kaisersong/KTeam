@@ -1,6 +1,16 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {spawnSync} from 'node:child_process';import {pathToFileURL} from 'node:url';import {resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
 const {parseStats,assertFloor,partition,verifyReports,GROUPS}=await import(new URL('../../scripts/test-report.mjs',import.meta.url).href);
+test('Windows CI shards can run past 45 minutes and leave time for setup and cleanup in the 75 minute step',async()=>{
+ const {windowsTestWatchdog}=await import(new URL('../../scripts/run-tests.mjs',import.meta.url).href);
+ const minute=60_000;
+ assert.deepEqual(windowsTestWatchdog({index:1,count:1}),{timeout:45*minute,killSignal:'SIGKILL'});
+ for(const count of [2,4])for(let index=1;index<=count;index++){
+  const watchdog=windowsTestWatchdog({index,count});
+  assert.equal(watchdog.timeout,60*minute);
+  assert.equal(watchdog.killSignal,'SIGKILL');
+ }
+});
 test('declared test counts include platform skips and malformed summaries fail closed',()=>{
  const stats=parseStats('# tests 772\n# pass 752\n# fail 0\n# cancelled 0\n# skipped 20\n# todo 0\n');assert.equal(assertFloor(stats,772).tests,772);assert.equal(stats.skipped,20);assert.throws(()=>parseStats('# tests 772'));assert.throws(()=>assertFloor({...stats,fail:1},772));
 });
