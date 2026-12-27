@@ -250,3 +250,28 @@ test('completed meeting occurrences are separate from ordinary, uncertain and ca
   assert.notEqual(result.records[0]?.sourceId,result.records[1]?.sourceId);
   assert.ok(cli.calls.every(name=>!name.startsWith('im ')));
 });
+
+test('fresh activity can move a source behind the latest page but never substitute another message',async()=>{
+  let moved=false,changed=false;
+  const cli=fixture(a=>{
+    if(a[1]!=='message')return;
+    const next=a.includes('--msg-id');
+    if(next)assert.equal(a[a.indexOf('--msg-id')+1],'newer');
+    const newer={...message,msgId:'newer',sendTime:'2026-09-09 10:00:00'};
+    const item=changed?{...message,msgId:'replacement'}:message;
+    return {groupId:group.groupId,list:moved&&!next?[newer]:[item],more:moved&&!next};
+  });
+  const sample=await collectYunzhijia(range,cli);
+  moved=true;
+  await sample.verify(sample.records[0]!.sourceId,sample.records[0]!.version!);
+  changed=true;
+  await assert.rejects(sample.verify(sample.records[0]!.sourceId,sample.records[0]!.version!),/source_changed/);
+});
+
+test('版本号邻接日程日期时保留版本尾数，仍遮盖联系方式',async()=>{
+  const entry={...meeting,title:'星河评审 3.2 2026-09-05 联系 130-1234-5678'};
+  const cli=fixture(a=>a[0]==='calendar'?{list:[entry]}:undefined);
+  const r=await collectYunzhijia({...calendar,to:'2026-09-10'},cli);
+  assert.match(r.records[0]!.text,/3\.2 2026年09月05日/);
+  assert.doesNotMatch(r.records[0]!.text,/130|1234/);
+});

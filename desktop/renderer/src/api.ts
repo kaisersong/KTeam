@@ -1,5 +1,5 @@
-import type {Definition,Candidate,PackItem,ScanSummary} from '../../../src/ontology/types';
-import type {OntologyChange,OntologyScan} from '../../semantic-api';
+import type {Definition,Candidate,PackItem,ScanSummary,EvidenceTimeline} from '../../../src/ontology/types';
+import type {OntologyChange,OntologyScan,OntologyPreview,OntologyTopic} from '../../semantic-api';
 import type {AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
 import type {FollowupList,FollowupWrite,FollowupResponse} from '../../../src/protocol/business-followup';
 import type {PointAskSettings,PointPermission,PointShortcutChange} from '../../point-shortcut';
@@ -29,7 +29,10 @@ export interface KTeamAPI {
  ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
  ontologyDomains():Promise<{domains:string[]}>;
  ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean}>;
- previewOntology(input:OntologyScan):Promise<{candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ previewOntology(input:OntologyScan):Promise<{previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
+ askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
+ clearOntologyPreview(input:OntologyPreview):Promise<{ok:true}>;
  changeOntology(input:OntologyChange):Promise<{ok:true}>;
  openVoiceAssist?(roomId?:string):Promise<{ok:boolean;code?:string}>;
  assistVisible?(visible:boolean):void;
@@ -311,10 +314,12 @@ Object.assign(reasons,{
  ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',
  ontology_invalid_input:'请核对领域标识、定义和生效区间。新版本的生效日期不能早于上一版。',
  ontology_metric_incomplete:'请补全指标的公式、粒度、时间口径、过滤条件、单位和负责人。',
- ontology_scan_busy:'已有预览进行中，请稍后重试。',
+ ontology_scan_busy:'正在处理预览或提问，请稍后再试。',
  ontology_range_invalid:'请选择不超过 120 天的日期范围，并核对群 ID 和会议选项。',
- ontology_group_unverified:'无法确认工作群，请填写最近会话中的群 ID，不能使用私聊 ID。',
- ontology_source_changed:'读取期间帐号或来源已变化，请重新核对并预览。',
+ ontology_group_unverified:'无法确认群权限，请重新选择最近会话里的工作群。',
+ ontology_source_changed:'预览已过期，或账号、来源已变化。请重新预览并核对。',
+ ontology_topic_missing:'当前预览中找不到这个主题，请重新预览后选择。',
+ ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
  ontology_source_unavailable:'暂时无法读取云之家，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
  daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',

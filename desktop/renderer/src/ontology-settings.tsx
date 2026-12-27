@@ -1,9 +1,10 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {BookOpen,Plus,RefreshCw} from 'lucide-react';
 import type {Candidate,Definition,Metric,PackItem} from '../../../src/ontology/types';
 import type {OntologyChange,OntologyScan} from '../../semantic-api';
 import {api,explain} from './api';
 import {SettingField,SettingsLoading,SettingsSearch,SettingsTabs} from './settings-shared';
+import {TopicPanel,lostSource,matchesTopic} from './ontology-topic';
 import './ontology-settings.css';
 
 const kinds={Concept:'概念',Metric:'指标',Rule:'规则',Page:'知识页'};
@@ -62,7 +63,7 @@ function GroupPicker({domain,selected,setSelected}:{domain:string;selected:strin
   setBusy(true);setError('');setSelected([]);setGroups(undefined);setQuery('');
   try{setGroups((await api.ontologyGroups({domain})).groups);}catch(e){setError(explain(e));}finally{setBusy(false);}
  }
- const filtered=groups?.filter(g=>g.name.toLowerCase().includes(query.trim().toLowerCase()));
+ const filtered=groups?.filter(g=>matchesTopic(g.name,query));
  return <div className="ontology-groups">
   <div className="ontology-tools">
    <button type="button" className="secondary" disabled={busy} onClick={()=>void read()}>{busy?'正在读取…':groups?'刷新群列表':'选择工作群'}</button>
@@ -165,22 +166,43 @@ function DomainPanel({domain}:{domain:string}){
  const [tab,setTab]=useState<Tab>('pending'),[query,setQuery]=useState(''),[editor,setEditor]=useState<Origin>();
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const locked=useRef(false),alert=useRef<HTMLDivElement>(null);
+ const mounted=useRef(false),previewRef=useRef<Preview|undefined>(undefined);
+ function release(value:Preview){
+  void api.clearOntologyPreview({domain,previewId:value.previewId}).catch(e=>{
+   if(mounted.current&&!previewRef.current&&!lostSource(e))setError(explain(e));
+  });
+ }
+ function clear(value:Preview,message?:string){
+  if(previewRef.current!==value)return;
+  previewRef.current=undefined;
+  setPreview(undefined);
+  setCrossOnly(false);
+  setEditor(editor=>editor?.candidate&&value.candidates.includes(editor.candidate)
+   ?{...editor,expired:true,candidate:{...editor.candidate,excerpt:'',examples:[]}}:editor);
+  if(message)setNotice(message);
+  release(value);
+ }
+ useLayoutEffect(()=>{
+  mounted.current=true;
+  return ()=>{
+   mounted.current=false;
+   if(previewRef.current)release(previewRef.current);
+   previewRef.current=undefined;
+  };
+ },[]);
  useEffect(()=>{
   if(!preview)return;
-  const expiry=window.setTimeout(()=>{
-   setPreview(undefined);
-   setCrossOnly(false);
-   setEditor(value=>value?.candidate&&preview.candidates.includes(value.candidate)
-    ?{...value,expired:true,candidate:{...value.candidate,excerpt:'',examples:[]}}:value);
-   setNotice('预览已过期，请重新读取云之家。');
-  },30*60*1000);
+  const expiry=window.setTimeout(()=>clear(preview,'预览已过期，请重新读取云之家。'),30*60*1000);
   return ()=>window.clearTimeout(expiry);
  },[preview]);
  useEffect(()=>{if(error)alert.current?.scrollIntoView({block:'nearest'});},[error]);
  async function run(work:()=>Promise<void>){
   if(locked.current)return;
   locked.current=true;setBusy(true);setError('');setNotice('');
-  try{await work();}catch(e){setError(explain(e));}finally{locked.current=false;setBusy(false);}
+  try{await work();}catch(e){
+   if(lostSource(e)&&previewRef.current)clear(previewRef.current);
+   setError(explain(e));
+  }finally{locked.current=false;setBusy(false);}
  }
  const load=async()=>{
   const data=await api.ontologyList({domain});
@@ -196,12 +218,17 @@ function DomainPanel({domain}:{domain:string}){
   await load();
  });
  const scan=(range:OntologyScan)=>void run(async()=>{
-  setPreview(undefined);setQuery('');setCrossOnly(false);
+  if(previewRef.current)clear(previewRef.current);
+  setQuery('');setCrossOnly(false);
   setNotice('正在读取云之家…');
   rangeRef.current=range;
   try{
    const result=await api.previewOntology(range);
-   setPreview({...result,from:range.from,to:range.to});
+   if(!result.previewId)throw Error('ontology_source_changed');
+   const next={...result,from:range.from,to:range.to};
+   if(!mounted.current){release(next);return;}
+   previewRef.current=next;
+   setPreview(next);
    if(editor?.expired){
     const match=result.candidates.find(c=>c.id===editor.candidate?.id);
     if(!match)throw Error('ontology_source_changed');
@@ -214,7 +241,7 @@ function DomainPanel({domain}:{domain:string}){
  const history=list?.items.filter(i=>!active(i)&&!current.some(c=>c.source.approval===i.id))??[];
  const evidence=[...preview?.candidates??[],...list?.candidates??[]];
  const rows=tab==='evidence'?(crossOnly?evidence.filter(i=>i.sources.includes('meeting')&&i.sources.includes('message')):evidence):tab==='current'?current:tab==='history'?history:pending;
- const filtered=rows.filter(i=>i.term.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+ const filtered=rows.filter(i=>matchesTopic(i.term,query));
  const more=()=>void run(async()=>{
   if(!list)return;
   const offset=Math.max(list.items.length,list.current.length,list.candidates.length);
@@ -245,7 +272,7 @@ function DomainPanel({domain}:{domain:string}){
        <p>共找到 {preview.total} 个候选主题。{preview.total>preview.candidates.length&&<>仅显示前 {preview.candidates.length} 个。</>}{preview.partial&&'仅覆盖部分来源，请缩小范围再核对。'}</p>
       </div>
       {!!preview.summary?.links&&<label className="ontology-check"><input type="checkbox" checked={crossOnly} onChange={e=>setCrossOnly(e.target.checked)}/>只看群聊和会议都提到的主题（{preview.summary.links}）</label>}
-      <button className="text-link" onClick={()=>{setPreview(undefined);setCrossOnly(false);}}>清除预览</button></div>}
+      <button className="text-link" onClick={()=>clear(preview)}>清除预览</button></div>}
     </>}
     {!filtered.length&&<p className="settings-description">{query?'当前列表没有匹配的名称。':({
      pending:'暂无待处理的定义。可手工新建，也可以从候选证据起草。',
@@ -254,8 +281,10 @@ function DomainPanel({domain}:{domain:string}){
     {filtered.map(item=>'excerpt' in item?<article className="ontology-row" key={item.id}>
      <div className="ontology-tools"><strong>{item.term}</strong>{item.conflict&&<em>多种口径</em>}
       <small>{item.sources.map(s=>sources[s]).join('、')} · {item.count} 条 · {date(item.occurredAt)}</small></div>
-     <Evidence item={item}/>
-     <button className="secondary" onClick={()=>setEditor({candidate:item})}>据此起草</button>
+     {preview?.candidates.includes(item)
+      ?<TopicPanel key={preview.previewId} topic={{domain,previewId:preview.previewId,term:item.term}}
+        expire={e=>clear(preview,explain(e))} draft={()=>setEditor({candidate:item})}><Evidence item={item}/></TopicPanel>
+      :<><Evidence item={item}/><button className="secondary" onClick={()=>setEditor({candidate:item})}>据此起草</button></>}
     </article>:<DefinitionRow key={item.id} item={item} domain={domain} list={list} draft={setEditor} change={change} evidence={evidence}/>)}
     {tab==='pending'&&!pending.length&&!query&&<button className="secondary" onClick={()=>setTab('evidence')}>从云之家预览候选</button>}
     {list.truncated&&<button className="secondary" onClick={more}>加载更多记录</button>}

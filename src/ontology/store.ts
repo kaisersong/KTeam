@@ -4,8 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {fields, KTeamError, record, text} from '../errors.js';
 import {LOCAL_HUMAN} from '../service/collaboration.js';
 import {ensurePrivateRoot} from '../service/config.js';
+import {entityKey} from './mentions.js';
 import {contextPack, normalize, timestamp} from './context.js';
-import {candidates, digest, evidenceSchema, ingest, observations, storedSnippets, type EvidenceInput} from './evidence.js';
+import {candidates, digest, evidenceSchema, ingest, observations, storedSnippets, type EvidenceInput, type Snippet} from './evidence.js';
 import type {Definition, Metric, Observation, PackItem, Signal} from './types.js';
 
 const schema = `
@@ -49,7 +50,7 @@ function query(value: unknown) {
   return normalize(value);
 }
 function matches(row: Pick<Definition,'term'|'definition'>, q: string) {
-  return normalize(row.term).includes(q) || normalize(row.definition).includes(q);
+  return entityKey(row.term).includes(entityKey(q)) || normalize(row.definition).includes(q);
 }
 
 // One tenant per private host root. The authenticated main client is the local
@@ -87,9 +88,10 @@ export class OntologyStore {
     return domain;
   }
 
-  private capture(domain: string, rows: EvidenceInput[]) {
+  private capture(domain: string, rows: EvidenceInput[], index?: (snippets:Snippet[])=>void) {
     const {added,duplicates,snippets} = ingest(this.db,domain,rows,this.now());
     this.log(domain,owner,'ingest',domain,{added,duplicates,observed:rows.length});
+    index?.(snippets);
     const grouped = candidates(snippets);
     let bytes = 0;
     const preview = [];
@@ -102,10 +104,10 @@ export class OntologyStore {
     return {added, duplicates, observed:rows.length, total:grouped.length, candidates:preview, links, evidence:snippets.length};
   }
   // Trusted connector entrypoint. The host never accepts records or actors from the wire.
-  observe(domain: string, account: string, records: Observation[]) {
+  observe(domain: string, account: string, records: Observation[], index?: (snippets:Snippet[])=>void) {
     this.requireDomain(domain);
     const rows = observations(records,account);
-    return this.transaction(() => this.capture(domain,rows));
+    return this.transaction(() => this.capture(domain,rows,index));
   }
 
   private save(domain: string, principal: string, action: string, item: Definition) {
@@ -114,18 +116,28 @@ export class OntologyStore {
       .run(seq,domain,item.id,item.concept,item.revision,item.status,item.validFrom ?? null);
     return item;
   }
+  private conceptFor(domain:string,term:string) {
+    const name = entityKey(term);
+    // Keep existing public URNs stable across upgrades, including references
+    // from work items and previously submitted drafts.
+    const prior = this.db.prepare(`SELECT concept,json_extract(detail,'$.term') AS term FROM current_pages
+      WHERE domain=? AND status<>'rejected' ORDER BY status IN ('published','certified','deprecated') DESC,seq`)
+      .all(domain).find(row=>entityKey(String(row.term))===name);
+    if (prior) return String(prior.concept);
+    const domainId = String(this.db.prepare('SELECT id FROM domains WHERE name=?').get(domain)!.id);
+    return 'urn:kteam:'+domainId+':business:definition:'+digest([domainId,name]).slice(0,32);
+  }
+
   private draft(domain: string, principal: string, input: Input) {
     const term = text(input.term,'term',80).trim();
     const definition = text(input.definition,'definition',2000).trim();
     const type = kind(input.kind);
     const evidence = input.evidence === undefined ? undefined : text(input.evidence,'evidence');
-    if (evidence && !this.db.prepare('SELECT 1 FROM current_snippets WHERE domain=? AND id=? AND topic=?')
-      .get(domain,evidence,digest(normalize(term)))) denied();
+    if (evidence && !this.db.prepare('SELECT 1 FROM current_snippets WHERE domain=? AND id=? AND topic IN (?,?)')
+      .get(domain,evidence,digest(normalize(term)),digest(entityKey(term)))) denied();
     if (input.metric !== undefined && type !== 'Metric') invalid();
     const spec = input.metric === undefined ? undefined : metric(input.metric);
-    const domainId = String(this.db.prepare('SELECT id FROM domains WHERE name=?').get(domain)!.id);
-    const key = digest([domainId,normalize(term)]);
-    const concept = 'urn:kteam:'+domainId+':business:definition:'+key.slice(0,32);
+    const concept = this.conceptFor(domain,term);
     const drafts = this.db.prepare("SELECT detail FROM current_pages WHERE domain=? AND concept=? AND status IN ('draft','review')")
       .all(domain,concept).map(page);
     const existing = drafts.find(d => d.author === principal && d.kind === type && d.definition === definition
@@ -151,6 +163,7 @@ export class OntologyStore {
     if (item.revision !== input.revision) conflict();
     const now = this.now();
     const next = {...item,revision:item.revision+1, recordedAt:now};
+    if ((action==='publish'||action==='submit') && this.conceptFor(domain,item.term)!==item.concept) conflict();
     if (action === 'submit') {
       if (item.status !== 'draft') conflict();
       const official = this.latest(domain,item.concept);
@@ -202,7 +215,7 @@ export class OntologyStore {
       SELECT e.detail, row_number() OVER (PARTITION BY r.concept ORDER BY r.seq DESC) AS pos
       FROM revisions r JOIN events e USING(seq)
       WHERE r.domain=? AND r.status IN ('published','certified','deprecated') AND r.valid_from<=? AND e.at<=?
-      AND (? IS NULL OR r.concept=?)) WHERE pos=1`).all(domain,at,recorded,id ?? null,id ?? null);
+      ) WHERE pos=1`).all(domain,at,recorded);
     const competing = this.db.prepare(`SELECT 1 FROM revisions r JOIN events e USING(seq)
       WHERE r.domain=? AND r.concept=? AND r.status='review' AND e.at<=?
       AND NOT EXISTS (SELECT 1 FROM revisions n JOIN events t USING(seq)
@@ -211,16 +224,21 @@ export class OntologyStore {
         OR json_extract(e.detail,'$.metric') IS NOT ?) LIMIT 1`);
     const variants = this.db.prepare(`SELECT COUNT(DISTINCT json_extract(s.content,'$.excerpt')) AS n
       FROM snippets s JOIN sources v ON v.seq=s.source_seq
-      WHERE v.domain=? AND s.content IS NOT NULL AND s.relation='defines' AND s.topic=? AND v.recorded<=?
+      WHERE v.domain=? AND s.content IS NOT NULL AND s.relation='defines' AND s.topic IN (?,?) AND v.recorded<=?
       AND NOT EXISTS(SELECT 1 FROM sources n WHERE n.domain=v.domain
         AND n.origin=v.origin AND n.seq>v.seq AND n.recorded<=?)`);
     const results: PackItem[] = [];
-    for (const row of rows) {
-      const item = page(row);
-      if (item.status === 'deprecated' || (item.validUntil!==undefined && at>=item.validUntil) || !matches(item,q)) continue;
-      const conflict = !!competing.get(domain,item.concept,recorded,recorded,item.definition,item.kind,
+    const active=rows.map(page).filter(item=>item.status!=='deprecated' && (item.validUntil===undefined || at<item.validUntil));
+    const counts=new Map<string,number>();
+    for (const item of active) {
+      const key=entityKey(item.term);
+      counts.set(key,(counts.get(key)??0)+1);
+    }
+    for (const item of active) {
+      if ((id && item.concept!==id) || !matches(item,q)) continue;
+      const conflict = counts.get(entityKey(item.term))!>1 || !!competing.get(domain,item.concept,recorded,recorded,item.definition,item.kind,
         item.metric?JSON.stringify(item.metric):null)
-        || Number(variants.get(domain,digest(normalize(item.term)),recorded,recorded)?.n)>1;
+        || Number(variants.get(domain,digest(normalize(item.term)),digest(entityKey(item.term)),recorded,recorded)?.n)>1;
       results.push({
         id:item.concept, kind:item.kind, term:item.term, definition:item.definition, metric:item.metric,
         status:item.status, version:item.version, validFrom:item.validFrom!, validUntil:item.validUntil,
@@ -228,7 +246,7 @@ export class OntologyStore {
         conflict, stale:!!item.evidence && !this.currentSource(domain,item.evidence,recorded),
       });
     }
-    const rank = (item: PackItem) => Number(normalize(item.term)===q)*4 + Number(!item.stale)*2 + Number(item.kind==='Rule');
+    const rank = (item: PackItem) => Number(entityKey(item.term)===entityKey(q))*4 + Number(!item.stale)*2 + Number(item.kind==='Rule');
     return results.sort((a,b)=>rank(b)-rank(a) || b.recordedAt-a.recordedAt);
   }
 
@@ -385,7 +403,7 @@ export class OntologyStore {
           const items = this.db.prepare(`SELECT detail FROM current_pages WHERE domain=?
             ORDER BY status IN ('draft','review') DESC, seq DESC`).all(domain).map(page).filter(i=>matches(i,q));
           const current = this.formal(domain,this.now(),this.now(),q);
-          const groups = candidates(storedSnippets(this.db,domain)).filter(i=>normalize(i.term).includes(q));
+          const groups = candidates(storedSnippets(this.db,domain)).filter(i=>entityKey(i.term).includes(entityKey(q)));
           this.log(domain,owner,action,domain,{offset});
           const end = offset+40;
           return {items:items.slice(offset,end),current:current.slice(offset,end),candidates:groups.slice(offset,end),

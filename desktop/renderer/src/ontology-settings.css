@@ -35,3 +35,29 @@
 .ontology-examples blockquote {margin:8px 0;padding:5px 12px;border-left:2px solid var(--line);line-height:1.6}
 .ontology-examples p {margin:3px 0;white-space:pre-wrap}
 .ontology-examples small {color:var(--muted);font-size:11px}
+.ontology-topic-actions {gap:8px;margin:10px 0}
+.ontology-topic-actions .text-link {margin-left:auto}
+.ontology-topic-actions [aria-expanded=true] {border-color:var(--green);color:var(--green)}
+.ontology-timeline {margin:16px 0;line-height:1.6}
+.ontology-timeline header,.ontology-event,.ontology-send {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.ontology-timeline header,.ontology-question label {font-weight:600}
+.ontology-timeline header span,.ontology-event {font-weight:400;font-size:12px;color:var(--text-secondary,#58665b)}
+.ontology-timeline ol {padding:0 4px;margin:14px 0;max-height:360px;overflow-y:auto;list-style:none}
+.ontology-timeline li {position:relative;padding:0 0 12px 20px;margin-left:5px}
+.ontology-timeline li:last-child {padding-bottom:0}
+.ontology-timeline li:not(:last-child)::before {content:'';position:absolute;top:10px;bottom:-10px;left:0;border-left:1px solid var(--line)}
+.ontology-timeline li::after {content:'';position:absolute;top:6px;left:-3px;width:7px;height:7px;border-radius:50%;background:var(--green)}
+.ontology-event strong,.ontology-answer strong {color:var(--green)}
+.ontology-event time,.ontology-event span {font-variant-numeric:tabular-nums}
+.ontology-event span {margin-left:auto}
+.ontology-timeline li p,.ontology-note p {margin:4px 0}
+.ontology-question {padding:14px;border-radius:10px;background:var(--rail)}
+.ontology-question textarea {display:block;resize:vertical;width:100%;min-height:68px;margin:10px 0;padding:10px 12px;color:inherit;background:var(--settings-surface,#fff);border:1px solid var(--line);border-radius:7px;font:inherit;line-height:1.55}
+.ontology-send p {flex:1 1 250px;margin:0;font-size:12px}
+.ontology-answer {margin-top:14px;border-top:1px solid var(--line);padding-top:14px;user-select:text}
+.ontology-answer p:last-child {margin-bottom:0}
+.ontology-note {color:var(--danger,#9c522f);font-size:12px}
+@container (max-width:480px) {
+ .ontology-topic-actions .text-link,.ontology-event span {margin-left:0}
+ .ontology-send button {width:100%;margin-top:6px}
+}

@@ -80,3 +80,19 @@ export type PackItem = {
   conflict: boolean;
   stale: boolean;
 };
+
+export type EvidenceEvent = {
+  ref: string;
+  source: 'message' | 'meeting';
+  occurredAt: number;
+  stage: string;
+  excerpt: string;
+};
+
+export type EvidenceTimeline = {
+  term: string;
+  entries: EvidenceEvent[];
+  omitted: number;
+  partial: boolean;
+  warnings: string[];
+};

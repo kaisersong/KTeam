@@ -9,6 +9,9 @@ const help = `kteam ontology <操作> [业务域] [--stdin]
   document sales --stdin          从文档提取候选，传 sourceId 和 text
   groups sales                    查看可选的多人工作群
   scan sales --stdin              按 from、to、groupIds 和 meetings 读取云之家
+  timeline sales --stdin          按预览返回的 previewId 和 term 读取未认证的证据时间线
+  ask sales --stdin               传 previewId、question，可选 term。将相关证据送到小K绑定的模型
+  clear sales --stdin             传 previewId 清除本次预览
   ossie sales --stdin             导入 semantic_model、ontology、mapping 三个 YAML 字符串
   draft sales --stdin             传 term、kind、definition，可附 evidence 和 metric
   submit sales --stdin            提交审核，传 id 和 revision

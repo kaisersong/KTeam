@@ -1,3 +1,4 @@
+import {assistantAnswer} from '../ontology/ask.js';
 import {OntologyHost} from '../ontology/host.js';
 import {AimpNotices} from './aimp-notices.js';
 import {AimpNetwork} from './aimp-network.js';
@@ -179,7 +180,19 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const inboxState=new InboxState(teamStore);
   const projectReview=new ProjectReview(upstream,teamStore,businessFollowups);
   const workFacts=new WorkFacts(upstream,teamStore,(room,link)=>projectReview.evidenceCurrent(room,link));
-  const ontology=new OntologyHost(options.root,enterpriseConnectors,workFacts);
+  const ontology=new OntologyHost(options.root,enterpriseConnectors,workFacts,assistantAnswer(async()=>{
+    const identity=automation.assistant.identity();
+    if(!identity || teamStore.workPaused() || teamStore.settings(identity.roomId)?.paused)return;
+    await automation.assistant.verifyDailyScope();
+    const active=automation.assistant.identity();
+    if(active?.botId!==identity.botId || active.roomId!==identity.roomId)return;
+    const team=teamStore.settings(identity.roomId),binding=teamStore.binding(identity.botId);
+    if(!binding || team?.kind!=='assistant' || team.paused || team.delivery==='external-agent' ||
+      teamStore.state('source-changing:'+identity.botId))return;
+    const budget={calls:0,roomId:team.roomId};
+    return {binding,roomId:team.roomId,revision:team.revision,
+      reserve:(witness:unknown)=>teamStore.reserveCall(budget,team,false,witness)};
+  }));
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
   const inboxSource=(includeNetwork=false)=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems(200,includeNetwork?aimpNetwork.noticeScope():undefined)});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{

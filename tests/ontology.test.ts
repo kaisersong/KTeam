@@ -197,3 +197,21 @@ test('matching meeting titles never bring a rejected message or contact details 
   assert.equal(link?.count,2);
   assert.doesNotMatch(JSON.stringify(result),/保密内容|alice|13012345678/);
 });
+
+test('同一中英文实体的不同间距沿用同一版本链和类型限制',t=>{
+  const f=pilot(t);
+  const first=f.admin('draft',{...draft,term:'星桥 AI'});
+  const same=f.admin('draft',{...draft,term:'星桥ＡＩ'});
+  assert.equal(first.id,same.id);
+  const live=f.admin('publish',review(f.admin('submit',target(first))));
+  f.restart();
+  const rule=f.admin('draft',{...draft,term:'星桥ai',kind:'Rule'});
+  assert.throws(()=>f.admin('submit',target(rule)),/kind_conflict/);
+  f.now(250);
+  const update=f.admin('draft',{...draft,term:'星桥AI',definition:'限定本年'});
+  const v2=f.admin('publish',review(f.admin('submit',target(update))));
+  assert.equal(v2.concept,live.concept);
+  assert.equal(v2.version,2);
+  assert.equal(f.admin('context',{query:'星桥 AI'}).items.length,1);
+  assert.equal(f.admin('context',{query:'星桥AI',asOf:120}).items[0].version,1);
+});

@@ -1,0 +1,136 @@
+import {safeSourceText} from './extract.js';
+import {mentionSpan} from './mentions.js';
+import type {Observation} from './types.js';
+
+const minutes = /纪要|会议小结|会议结论|会上结论|会后同步|会议记录|会议要点|会议决议|会议共识/;
+const consensus = /达成(?:了)?(?:一致|共识)|形成(?:了)?(?:共识|决议)|一致(?:认为|决定|同意|通过)|共识|会议决定|会议决议|决议如下|一致意见|会上(?:决定|确定|敲定)/;
+const meeting = /例会|周会|月会|会议|会邀|开会|评审会|研讨会|沟通会|碰头会|对齐会|讨论会/;
+const period = /Q[1-4]|[一二三四1-4]季(?:度)?|本季度|下季度|上半年|下半年|年度/i;
+const question = /\?|是否|能否|可否|请问|有没有|是不是|何时|什么时候|[吗么呢](?:$|[。!;])/;
+const pending = /待(?:定|确认|敲定|批准|拍板|核实|讨论|评估)|暂定|还(?:没|未)定|未(?:定|确认|敲定|达成|形成)|尚无结论|征求意见|讨论稿|草案|请.{0,8}确认/;
+const proposal = /建议|提议|考虑|倾向于|要不|希望|如果|假如|不妨|可以尝试/;
+const negative = /(?:未|不|没|无|并非|禁止|不能|无需|不要|不再)(?:有|能|曾|予|再|计划|决定|对外|确认|正式|全面|同意|允许){0,3}(?:取消|改期|推迟|延期|延后|调整|开放|开通|发布|上线|完成|通过|决定|批准|授权|同意|采纳|达成|共识|结论|排期|启动|支持|执行)/;
+const planned = /计划|打算|预计|拟于|拟在|拟将|拟定|准备|即将|将于|将会|后续(?:会|将|可)|很快(?:就)?(?:会|可以)|尽快(?:上线|推进)|下一步|争取|有望|将.{0,12}(?:上线|发布|开放|开通|启动|完成|推进|取消|延期)/;
+const schedule = /定于|排期|安排在|召开|参会|会议通知|会议邀请|开会时间|会议时间|会邀/;
+const when = /今天|明天|后天|今晚|上午|下午|晚上|下周|周[一二三四五六日天]|星期|\d{1,2}(?:点|月|日|号|:\d\d)/;
+const rescheduled = /改期|改至|(?:会议|开会)时间(?:调整|变更)|调整到|调整至|延期|顺延|延后|推迟|延至|改到|提前(?:到|至)|改在/;
+
+// A stage describes the wording of one source, never a permission or an executed decision.
+function classify(kind:Observation['kind'],heading:string,body:string) {
+  if (kind==='meeting') return '会议日程';
+  if (kind==='document') return '文档';
+  const context = heading+' '+body;
+  if (question.test(context)) return '疑问';
+  if (pending.test(context)) return '待确认';
+  if (proposal.test(context)) return '建议';
+  if (negative.test(context)) return '否定';
+  if (/(?:计划|拟|打算|预计|准备|可能|将于).{0,12}(?:取消|改期|延期|推迟)/.test(body)) return '计划';
+  if (/取消|撤销|停开|不再召开|暂停召开/.test(context)) return '取消';
+  if (rescheduled.test(context) || (/改为|提前|调整为|变更为/.test(body)&&when.test(body))) return '改期';
+  if (consensus.test(context)) return '纪要共识';
+  if (/决定|决议|已敲定|已拍板/.test(body)) return '决策表述';
+  if (planned.test(body)) return '计划';
+  if (/已.{0,12}开放|正式开放|开放(?:申请|报名|试用|体验|使用)|现已开通|对外开放|全面开放/.test(body)) return '开放';
+  if (/已经|已(?:完成|上线|发布|交付|支持|开启|启动|更新|修复)|正式(?:上线|发布|启动)|进展|上线公告|发布公告|群公告|发布了|完成了|现已/.test(body)) return '进展';
+  if (minutes.test(context)) return '会议纪要';
+  if (schedule.test(context) || meeting.test(context)&&when.test(context)) return '排期';
+  if (period.test(context) && context.includes(':') && !/统计|总结|复盘|回顾|结果/.test(context)) return '计划';
+  return '讨论';
+}
+
+// NFKC normalizes parentheses and full-width punctuation. A decimal in a version
+// or target value is not a list marker. Some connectors flatten line breaks.
+const marker = /(?:^|[\s。;!?]|(?<!\d):)(?:\d{1,2}[、)]|\d{1,2}\.(?!\d)|[一二三四五六七八九十]{1,3}、|\((?:\d{1,2}|[一二三四五六七八九十]{1,3})\)|【\d{1,2}】|[-*•] )/gu;
+const continuation = /^(?:其中|目标|计划|口径|具体|对此|该项|预计|本季|下季|截至|截止|原定|现改|改期|后续|要求|负责人|时间|已确认|尚未|暂定|待确认|建议|调整为|增长|达到|提升|从\d|由\d|\d+%)/;
+const headingCue = (s:string) => minutes.test(s)||meeting.test(s)||period.test(s)||consensus.test(s);
+const endOfSentence = /[。!?;\n]|(?<!\.)\.(?=\s|$)/gu;
+
+function headingOf(prefix:string) {
+  const lines=prefix.trim().split(/(?<=[。!?;\n])/u);
+  let heading='';
+  for (const raw of lines.slice(0,3)) {
+    const line=raw.trim();
+    if (!line || /^(?:各位|大家)(?:同事)?好[!,]?$/.test(line)) continue;
+    if (line.length+heading.length>84 || !headingCue(line)) break;
+    heading+=line+' ';
+  }
+  // Semicolon-separated objectives can belong to a later quarter or half year.
+  const periods=Array.from(prefix.matchAll(/(?:^|[。;\n]) *([^。;\n:]{0,18}(?:Q[1-4]|[一二三四1-4]季度|[上本下]季度|[上下]半年)[^。;\n:]{0,8}:)/giu));
+  const label=periods.at(-1)?.[1];
+  return label&&!meeting.test(heading)?label+' ':heading;
+}
+
+// Keep complete sentences around the hit when possible. Only a single oversized
+// sentence needs a character window. Both types of omission have a visible marker.
+function bounded(block:string, start:number, end:number, limit:number) {
+  if (block.length<=limit) return block;
+  const cuts=[0,...Array.from(block.matchAll(endOfSentence),m=>m.index+1),block.length];
+  const left=cuts.findIndex(n=>n>start)-1;
+  const right=cuts.findIndex(n=>n>=end);
+  let a=cuts[left]!,b=cuts[right]!;
+  if (b-a>limit-2) {
+    a=Math.max(0,Math.min(start-48,block.length-limit+2));
+    if (a+limit-2<end) a=end-limit+2;
+    b=a+limit-2;
+  } else {
+    for (const n of cuts.slice(right+1)) {
+      if (n-a>limit-2) break;
+      b=n;
+    }
+    for (const n of cuts.slice(0,left).reverse()) {
+      if (b-n>limit-2) break;
+      a=n;
+    }
+  }
+  const piece=block.slice(a,b).trim().replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g,'');
+  return (a?'…':'')+piece+(b<block.length?'…':'');
+}
+
+export function episode(row:Observation,term:string):{excerpt:string;stage:string}|undefined {
+  // Use the unabridged title for the evidence, not the recurring-meeting grouping key.
+  let text=safeSourceText(row.text);
+  if (!text || !term.trim() || term.length>80) return;
+  // The number scrubber may absorb the last digit of a version next to a date.
+  // Reuse the title sanitizer in that case, never reinsert unsanitized text.
+  if (row.kind==='meeting' && /\d\. *…|… *\.\d/.test(text.split('\n',1)[0]!))
+    text=safeSourceText(row.text,true);
+  let hit=mentionSpan(text,term);
+  if (!hit) return;
+  const markers=Array.from(text.matchAll(marker),m=>m.index+Number(/^[\s。;!?:]/u.test(m[0])));
+  const first=markers[0]??text.length;
+  const title=headingOf(text.slice(0,first));
+  const governs=hit.start<first && first<text.length && minutes.test(title) && !!mentionSpan(title,term);
+  if (governs) {
+    // Prefer an explicit item. If the title is the only mention, the first item
+    // carries the substance, including any follow-up sentences within that item.
+    const detail=mentionSpan(text.slice(first),term);
+    hit={start:first+(detail?.start??0),end:first+(detail?.end??1)};
+  }
+
+  let a=0,b=first;
+  if (hit.start>=first) {
+    const at=hit.start;
+    const next=markers.findIndex(n=>n>at);
+    a=markers[next===-1?markers.length-1:next-1]!;
+    b=markers[next]??text.length;
+  } else {
+    const sentences=Array.from(text.slice(0,first).matchAll(endOfSentence),m=>m.index+1);
+    for (const cut of sentences) {
+      if (cut<=hit.start) a=cut;
+      if (cut>=hit.end) {b=cut;break;}
+    }
+    // A separate goal, qualifier or rescheduling notice often follows the topic.
+    for (const cut of [...sentences,first]) {
+      if (cut<=b) continue;
+      const next=text.slice(b,cut).trim();
+      if (next&&!continuation.test(next)) break;
+      b=cut;
+    }
+  }
+  const heading=a>=first?title:headingOf(text.slice(0,a));
+  const block=text.slice(a,b);
+  const clipped=b===text.length&&row.text.length>12000;
+  const body=bounded(block,hit.start-a,hit.end-a,240-heading.length-Number(clipped)).trim();
+  const excerpt=(heading+body+(clipped?'…':'')).trim();
+  return {excerpt,stage:classify(row.kind,heading,body)};
+}

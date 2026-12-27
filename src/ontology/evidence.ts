@@ -2,7 +2,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Candidate, Observation, Signal} from './types.js';
 import {normalize} from './context.js';
-import {linkMentions} from './mentions.js';
+import {entityKey, linkMentions} from './mentions.js';
 import {extractEvidence} from './extract.js';
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -62,11 +62,11 @@ export function ingest(db: DatabaseSync, domain: string, rows: EvidenceInput[], 
     if (source.version!==row.version) continue;
     const topics = new Set<string>();
     for (const signal of row.signals) {
-      const topic = digest(normalize(signal.term));
+      const topic = digest(entityKey(signal.term));
       if (topics.has(topic)) continue;
       topics.add(topic);
       let id: string;
-      const found = prior.get(source.seq!,topic);
+      const found = prior.get(source.seq!,topic) ?? prior.get(source.seq!,digest(normalize(signal.term)));
       if (!found) {
         id = randomUUID();
         insert.run(id, source.seq!, topic, row.source, row.sourceId, row.occurredAt, row.actor ?? null,
@@ -92,7 +92,7 @@ export function storedSnippets(db: DatabaseSync, domain: string): Snippet[] {
 export function candidates(snippets: Snippet[]) {
   const groups = new Map<string,Snippet[]>();
   for (const snippet of snippets) {
-    const topic = normalize(snippet.term);
+    const topic = entityKey(snippet.term);
     const group = groups.get(topic) ?? [];
     group.push(snippet);
     groups.set(topic,group);

@@ -106,7 +106,10 @@ function messageDigest(msg:Row) {
 
 async function meetingEvidence(connector:Connector,signal:AbortSignal|undefined,entry:Row) {
   const start = stamp(entry.startDate), finish = stamp(entry.endDate), id = value(entry.id);
-  const title = excerpt(entry.title);
+  // Disambiguate a separated calendar date from contact numbers before
+  // scrubbing. In particular, keep the version digit in "3.2 2027-01-22".
+  const title = excerpt(value(entry.title).replace(
+    /(?<!\S)(20\d\d)-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?!\S)/g,'$1年$2月$3日'));
   // Historical lists may use status 1 for both completed and cancelled occurrences.
   // Keep only completed meeting records. A calendar entry never proves attendance.
   if (!replyIdValid(id) || !title || !(finish>start && stamp(entry.doneTime)>=start) ||
@@ -128,23 +131,58 @@ type Locator = {id:string;fingerprint:string} & ({groupId:string;cursor:string}|
 
 // Keep this closure separate from collection: retain only identifiers, timestamps and digests.
 function verifier(connector:Connector, account:string, index:ReadonlyMap<string,Locator & {version:string}>) {
-  return async (sourceId:string,version:string,signal?:AbortSignal):Promise<void>=>{
-    const ref = index.get(sourceId);
-    if (!ref || ref.version!==version || await yunzhijiaAccount(connector,signal)!==account) throw changed();
-    if ('groupId' in ref) {
-      await recentGroups(connector,signal,new Set([ref.groupId]));
-      const {entries} = await history(connector,signal,ref.groupId,ref.cursor);
-      const hits = entries.filter(entry=>entry.id===ref.id);
-      if (hits.length!==1 || messageDigest(hits[0]!.msg)!==ref.fingerprint) throw changed();
-    } else {
-      const when = date(ref.start);
-      const page = await read(connector,signal,['calendar','event','list','--start',when,'--end',when],calendar);
-      const hits = rows(page).filter(entry=>entry.id===ref.id && stamp(entry.startDate)===ref.start);
-      if (hits.length!==1 || (await meetingEvidence(connector,signal,hits[0]!))?.fingerprint!==ref.fingerprint) throw changed();
+  type Source = {sourceId:string;version:string};
+  const readBatch = async (sources:Source[],signal?:AbortSignal)=>{
+    const refs = sources.map(({sourceId,version})=>{
+      const loc = index.get(sourceId);
+      if (!loc || loc.version!==version) throw changed();
+      return {sourceId,loc};
+    });
+    if (await yunzhijiaAccount(connector,signal)!==account) throw changed();
+    const ids = new Set(refs.flatMap(({loc})=>'groupId' in loc?[loc.groupId]:[]));
+    if (ids.size) await recentGroups(connector,signal,ids);
+    const messages = new Map<string,Awaited<ReturnType<typeof history>>>();
+    const meetings = new Map<string,Row[]>();
+    const result = new Map<string,string>();
+    for (const {sourceId,loc} of refs) {
+      signal?.throwIfAborted();
+      if ('groupId' in loc) {
+        // Newer activity can push the oldest hit off the original page.
+        // Re-anchor at most twice, never matching a replacement by text.
+        let cursor = loc.cursor;
+        for (let attempt=0;attempt<3;attempt++) {
+          const key = digest(loc.groupId,cursor);
+          if (!messages.has(key)) messages.set(key,await history(connector,signal,loc.groupId,cursor));
+          const {entries,more} = messages.get(key)!;
+          const hits = entries.filter(entry=>entry.id===loc.id);
+          if (hits.length) {
+            if (hits.length!==1 || messageDigest(hits[0]!.msg)!==loc.fingerprint) throw changed();
+            result.set(sourceId,excerpt(hits[0]!.msg.content));
+            break;
+          }
+          if (!entries.length || more!==true) break;
+          const earliest = entries.reduce((a,b)=>a.time<=b.time?a:b);
+          if (earliest.id===cursor) break;
+          cursor = earliest.id;
+        }
+        if (!result.has(sourceId)) throw changed();
+      } else {
+        const when = date(loc.start);
+        if (!meetings.has(when)) meetings.set(when,rows(await read(connector,signal,
+          ['calendar','event','list','--start',when,'--end',when],calendar)));
+        const hits = meetings.get(when)!.filter(entry=>entry.id===loc.id && stamp(entry.startDate)===loc.start);
+        const event = hits.length===1 ? await meetingEvidence(connector,signal,hits[0]!) : undefined;
+        if (!event || event.fingerprint!==loc.fingerprint) throw changed();
+        result.set(sourceId,event.text);
+      }
     }
     if (await yunzhijiaAccount(connector,signal)!==account) throw changed();
     signal?.throwIfAborted();
+    return result;
   };
+  return {readBatch, verify:async (sourceId:string,version:string,signal?:AbortSignal)=>{
+    await readBatch([{sourceId,version}],signal);
+  }};
 }
 
 export async function collectYunzhijia(input:YunzhijiaRange, connector:Connector, signal?:AbortSignal) {
@@ -222,5 +260,5 @@ export async function collectYunzhijia(input:YunzhijiaRange, connector:Connector
   await verifyAccount();
   signal?.throwIfAborted();
   return {account, records:[...found.values()].sort((a,b)=>a.occurredAt-b.occurredAt), partial, stats,
-    verify:verifier(connector,account,locators)};
+    ...verifier(connector,account,locators)};
 }
