@@ -1,3 +1,4 @@
+import {projectAssignment,noDeliveryType,type CollaborationFacts,type WorkReference} from '../ontology/collab-projection.js';
 import {createHash} from 'node:crypto';
 import {latestWorkRoot} from '../protocol/work-recovery-view.js';
 import {KTeamError,fields,record,text} from '../errors.js';
@@ -63,6 +64,44 @@ export class WorkFacts{
    for(const r of batch){if(r.status==='fulfilled')items.push(...r.value);else if(!(r.reason instanceof KTeamError&&r.reason.status===403))incomplete=true;}
   }
   return {ok:true,incomplete,items:items.sort((a,b)=>Number(b.requiresDecision)-Number(a.requiresDecision)||(a.deadline??Infinity)-(b.deadline??Infinity))};
+ }
+ // Resolve only pinned, authorized work references. Never expose a room-wide
+ // task list, roster, message bodies or external project credentials.
+ async ontology(allowed:(ref:WorkReference)=>boolean):Promise<CollaborationFacts>{
+  const snapshot=await this.list(), result:CollaborationFacts={items:[],incomplete:snapshot.incomplete};
+  const rows=snapshot.items.filter(allowed);
+  for(const row of rows){
+   try{
+    const job=row.kind==='work'?this.store.job(row.id):undefined;
+    const ref=job?.roomId===row.roomId?job?.task?.taskRef:undefined;
+    const tasks=ref?(await this.upstream.aimp(row.roomId,'tasks')).tasks as any[]:[];
+    const task=tasks.find(t=>t.roomId===row.roomId&&t.taskRef===ref);
+    let declaration:unknown;
+    const artifact=task?.artifacts?.length===1?task.artifacts[0]:undefined;
+    if(artifact?.media_type===noDeliveryType && task.artifactVerification?.verified===true){
+     const prefix='message://'+row.roomId+'/';
+     if(typeof artifact.ref!=='string'||!artifact.ref.startsWith(prefix))throw changed();
+     const id=artifact.ref.slice(prefix.length);
+     if(!id||id.includes('/'))throw changed();
+     const message=(await this.upstream.conversationMessage(row.roomId,id)).message as any;
+     if(message?.messageId!==id||message.sourceRef?.kind!=='aimp_reply'||message.sourceRef.taskRef!==ref||
+       message.threadId!==task.threadId)throw changed();
+     declaration=message.text;
+     const fresh=((await this.upstream.aimp(row.roomId,'tasks')).tasks as any[]).find(t=>t.roomId===row.roomId&&t.taskRef===ref);
+     if(!fresh||fresh.revision!==task.revision||fresh.headId!==task.headId)throw changed();
+    }
+    const assignment=task?projectAssignment(task,declaration):undefined;
+    const current=(await this.read(row.roomId)).find(r=>r.id===row.id&&r.version===row.version);
+    if(!current||(ref&&this.store.job(row.id)?.task?.taskRef!==ref))throw changed();
+    if(ref&&!assignment)result.incomplete=true;
+    const latest=job&&this.store.job(row.id), op=latest?.currentHandoffId&&this.store.operation(latest.currentHandoffId);
+    const handoff=op&&op.jobId===row.id&&op.roomId===row.roomId&&op.version===latest.handoffVersion&&op.children?.length?
+     {id:version(op.id),revision:op.revision,state:op.status,deadline:op.deadline}:undefined;
+    result.items.push({id:row.id,roomId:row.roomId,version:row.version,status:row.status,
+     owner:row.owner,next:row.next,deadline:row.deadline,assignment,handoff});
+   }catch(error){if(!(error instanceof KTeamError&&error.status===403))result.incomplete=true;}
+  }
+  return result;
  }
  async locate(value:unknown){
   const input=record(value);fields(input,['roomId','id','version']);

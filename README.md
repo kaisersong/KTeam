@@ -10,21 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.17.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.2](#whats-new-in-0172) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.17.3** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.3](#whats-new-in-0173) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.17.2
+## What's new in 0.17.3
 
-### One L0/L1/L2 attention gate for notifications
+### Ask about group conversations and meetings
 
-Desktop notifications now pass through a single attention gate. Questions, approvals, blocks and accepted deliveries that need you are L2; ordinary completions and progress are L1; peer intermediate states and routine runs whose result did not change are L0 and stay silent. Notifications that previously bypassed the gate now go into the shared inbox first and then through the gate. Several L2 notifications within 2 seconds are combined into one summary notification. While you are typing in the composer, L1 notifications are deferred and shown after you stop typing.
+Create a domain in Settings → Knowledge and definitions (知识与口径). Choose Yunzhijia groups, meetings and dates, then start a preview. KTeam links records by topic. Open a topic and select Ask (问小K) to ask a question and check its sources. You can do this before writing a knowledge page. Candidate evidence requires review and publication before it becomes an official definition.
 
-### Durable AIMP peer inbox and external mail notices
+### Manage collaboration requests in your assistant chat
 
-External messages received over AIMP are stored durably and deduplicated by message ID, so a restart does not receive them twice. When the processing queue is full, a message is kept as deferred instead of being dropped, and a failed write can be retried. Each message appears in the inbox as "收到外部来信" (external mail received) and is announced at L1 through the shared gate. Incoming mail is not executed automatically by default, does not raise an L2 alert and does not create an approval.
+Link your account in AIMP Network settings and manage permissions by source. Conversation cards let you review the recipient and outgoing message, then track delivery and execution separately. With one authorization for a joint task, the assistant can delegate to two collaborators and verify both results before summarizing them.
 
-[Full 0.17.2 release notes](release-notes/0.17.2.md)
+[Full 0.17.3 release notes](release-notes/0.17.3.md)
 
 ## Voice control on Mac
 
@@ -285,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.17.2** — [Notification levels, a persistent peer inbox and incoming message alerts](release-notes/0.17.2.md)
 - **0.17.1** — [Approval cards mark hidden characters, memory writes keep their source, and AIMP delivers messages in real time](release-notes/0.17.1.md)
 - **0.17.0** — [Safer, faster voice control, interrupt, group topics and local agents](release-notes/0.17.0.md)
 - **0.16.2** — [Voice control that follows the front window, and a safer runtime](release-notes/0.16.2.md)
