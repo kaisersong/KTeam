@@ -123,3 +123,26 @@ test('查询后搜索框正在收窄时只补读，必须看到完整清空图�
   assert.deepEqual(t.events,['focus:fresh-2','verified','enter:fresh-4']);
  }
 });
+
+test('正文先于清空图标到达时只接受同一已聚焦搜索框的一次收窄，新布局独立稳定后才显示编号',async()=>{
+ const ready={...panel,panelScope:'bound',box:{w:405,h:32}};
+ const original={...ready,state:'matched',results};
+ const moving={...original,key:'moving',box:{w:393,h:32}};
+ const final={...moving,key:'final',box:{w:381,h:32},panelEmptyKey:ready.key};
+ const start=(...tail:Row[])=>attempt([empty,empty,ready,ready,...tail]);
+ for(const tail of [[original,final],[original,moving,final]]){
+  const trial=start(...tail);
+  assert.equal((await trial.run as {status:string}).status,'choose');
+  assert.equal(trial.reads(),4+tail.length+1);
+  assert.deepEqual(trial.events,['focus:fresh-2','verified','enter:fresh-4','verified']);
+ }
+ for(const rows of [[original,{...final,panelScope:'other'}],[original,{...final,panelEmptyKey:'other'}],
+  [original,{...final,focused:false}],[{...original,focused:false},final],[original,{...final,state:'occupied'}],
+  [original,{...final,box:{w:355,h:32}}],[original,{...final,box:ready.box}],[original,{...final,snapshot:'5'}],
+  [original,final,original],[original,final,{...final,focused:false}],[original,final,{...final,panelEmptyKey:undefined}],
+  [original,{...original,results:undefined},final],[original,final,{...final,key:'again',panelEmptyKey:'final'}]]){
+  const trial=start(...rows);
+  await assert.rejects(trial.run,/assist_changed/);
+  assert.deepEqual(trial.events,['focus:fresh-2','verified','enter:fresh-4','verified']);
+ }
+});

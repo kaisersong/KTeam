@@ -54,9 +54,10 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
  };
  const fresh=async(beforeAction:boolean,allowPanel=false,typed?:Evidence)=>{
   let next=await sample(beforeAction,allowPanel);
+  const delayed=!beforeAction&&allowPanel&&typed?.state==='matched'&&typed.key===panelKey;
   // A panel can animate the clear button after typing. An intermediate
   // width cannot authorize anything, including a result or a new input.
-  if(typed?.panel&&typed.key===awaitingQuery&&typed.panelScope&&typed.box&&
+  if(typed?.panel&&(typed.key===awaitingQuery||delayed)&&typed.panelScope&&typed.box&&
      next.panel&&next.key!==typed.key&&next.panelEmptyKey===undefined){
    const original=typed.box;
    let previous=original.w;
@@ -74,17 +75,21 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
   // a distinct search surface. Never re-enter or switch result panels.
   if(next.panel){
    if(!allowPanel||choice||!next.key)return changed();
-   // A newly visible clear button can shorten the focused field. Only
-   // accept its independently reconstructed empty layout on the first
-   // exact query readback. All subsequent comparisons use the new key.
-   if(panelKey!==undefined&&panelKey!==next.key&&
-      !(next.state==='matched'&&panelKey===awaitingQuery&&next.panelEmptyKey===panelKey))return changed();
+   if(panelKey!==undefined&&panelKey!==next.key){
+    if(next.state!=='matched'||!next.focused||next.panelEmptyKey!==panelKey)return changed();
+    // The text may arrive one update before the trailing button. Bind
+    // that change to the original field, never to a subsequent panel.
+    if(panelKey!==awaitingQuery&&!(delayed&&typed?.panelScope&&next.panelScope===typed.panelScope&&
+       typed.box&&next.box&&next.box.h===typed.box.h&&next.box.w>0&&next.box.w<typed.box.w&&
+       typed.box.w-next.box.w<=typed.box.h))return changed();
+   }
    panelKey=next.key;
   }else if(panelKey!==undefined||next.key!==initial.key)return changed();
   if(next.state==='matched')awaitingQuery=undefined;
   return next;
  };
  let found:Evidence;
+ let firstMatch:Evidence|undefined;
  if(!choice){
   if(initial.state!=='empty')return 'searchOccupied';
   let before=await fresh(true);
@@ -116,6 +121,9 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
    await waitForReceiptRead(65,found.sampledAt,signal);
   }while(true);
   if(found.state!=='matched')return unknown();
+  if(before.panel&&before.focused&&before.panelScope&&before.box&&found.panel&&found.focused&&
+     found.key===before.key&&found.panelScope===before.panelScope&&found.panelEmptyKey===undefined&&
+     found.box?.w===before.box.w&&found.box.h===before.box.h)firstMatch=found;
   searchVerified();
  }else{
   if(!opening||opening.state!=='matched'||choice.key!==opening.results?.key)return changed();
@@ -125,18 +133,24 @@ export async function searchForRecipient({signal,preview,choice,lookup,read,focu
  // Wait for a stable categorized set, then resolve again just before click.
  const until=performance.now()+2200;
  let steady=performance.now();
+ let resizedFrom:string|undefined;
  for(;;){
   if(performance.now()>=until)return 'searchUnverified';
   await waitForReceiptRead(100,found.sampledAt,signal);
-  const next=await fresh(false,!choice);
+  const next=await fresh(false,!choice,firstMatch);
+  if(firstMatch&&next.key!==firstMatch.key)resizedFrom=firstMatch.key;
+  firstMatch=undefined;
   if(next.state!=='matched'||choice&&choice.key!==next.results?.key)return changed();
-  const stable=next.results?.key===found.results?.key;
+  if(resizedFrom&&(!next.focused||next.panelEmptyKey!==resizedFrom))return changed();
+  const stable=next.key===found.key&&next.results?.key===found.results?.key;
+  const stableHints=stable&&found.results&&'displayOnly' in found.results&&found.results.displayOnly;
   if(!stable)steady=performance.now();
   found=next;
   // Two matching, independently observed layouts suffice for a
   // display-only hint. Actionable rows still need the full settle time.
-  if(next.results&&(performance.now()-steady>=(choice?0:360)||
-     stable&&next.panel&&'displayOnly' in next.results&&next.results.displayOnly))break;
+  if(next.results&&(next.panel?
+     stableHints&&'displayOnly' in next.results&&next.results.displayOnly:
+     performance.now()-steady>=(choice?0:360)))break;
  }
  const results=found.results!;
  const {items,key}=results;
