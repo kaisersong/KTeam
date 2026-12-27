@@ -1,4 +1,4 @@
-import {reviewScope,reviewVerdict,reviewProseAllowed,preflightAdvice,type ReviewScope} from './aimp-review.js';
+import {presentReview,reviewScope,reviewVerdict,reviewProseAllowed,preflightAdvice,type ReviewScope} from './aimp-review.js';
 import {record} from '../errors.js';
 import type {CollaborationJob} from '../protocol/aimp-network.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
@@ -51,8 +51,9 @@ export function collaborationSummary(job:Pick<CollaborationJob,'goal'|'members'>
   if(verdict){
    const reason=independent(data.reason,scope);
    const intro=['小K建议',verdict,reason,independent(data.decision,scope)].filter(Boolean).join('\n');
-   return [intro,'两份修订稿原文摘录',...quotes,...sections.filter(s=>!s.startsWith('小K建议\n')),
+   const text=[intro,'两份修订稿原文摘录',...quotes,...sections.filter(s=>!s.startsWith('小K建议\n')),
     scope.preflight?preflightAdvice():''].filter(Boolean).join('\n\n');
+   return presentReview(job.goal,text);
   }
   return [sections[0],'两份修订稿原文摘录',...quotes,...sections.slice(1)].join('\n\n');
  }

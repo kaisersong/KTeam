@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
 import type {CollaborationJob,CollaborationView} from '../protocol/aimp-network.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
+import {presentReview} from './aimp-review.js';
 import {collaborationSummary} from './aimp-synthesis.js';
 import type {AimpNetwork} from './aimp-network.js';
 
@@ -112,7 +113,7 @@ export class AimpCollaboration{
   const jobs=this.db.prepare('SELECT data FROM deliveries WHERE scope=? ORDER BY created DESC LIMIT 20').all(scope)
    .map(row=>{
     const {id,created,until,goal,members,phase,summary,error}=JSON.parse(String(row.data)) as Delivery;
-    return {id,created,until,goal,members,phase,summary,error};
+    return {id,created,until,goal,members,phase,summary:summary?presentReview(goal,summary):summary,error};
    });
   return {jobs};
  }

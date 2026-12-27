@@ -1,3 +1,4 @@
+import {presentReview} from '../src/service/aimp-review.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {collaborationSummary} from '../src/service/aimp-synthesis.js';
@@ -90,4 +91,31 @@ test('incomplete adjudication has no implicit approval and unrelated tasks canno
  const other=collaborationSummary({goal:'草稿是否必须人工确认',members:[left,right]});
  assert.match(other.render('{}'),/人工确认裁决：必须/);
  assert.match(other.render('{"manual":"not_required","reason":"只生成本地草稿。"}'),/建议无需额外人工确认/);
+});
+
+test('confirmation is decided once even if the risk or comparison paragraphs narrow it to exceptions',()=>{
+ const narrow='人工确认的具体适用环节仅限异常和变更场景。';
+ const body=reviewer().render(JSON.stringify({
+  A:1,B:1,admission:'block',manual:'required',decision:'仅在异常时才人工确认。',
+  reason:'人工确认仅覆盖旧队列。',tradeoff:'A 重视时效，B 重视执行条件。两者均未要求人工确认，因此不扩大范围。',
+  limits:narrow,deliverable:'请人工确认后发送。仅异常需要人工复核。待确认或已删除时拦截，旧队列人工复核收件列表。',
+ }));
+ assert.match(body,/实际发单前必须由发起人确认/);
+ assert.match(body,/A 重视时效，B 重视执行条件/);
+ assert.match(body,/请人工确认后发送/);
+ assert.match(body,/旧队列人工复核收件列表/);
+ assert.match(body,/「允许预筛，但实际发送必须人工确认。/);
+ assert.doesNotMatch(body,/仅在异常|仅覆盖|不扩大范围|仅限异常|仅异常需要/);
+ assert.equal(body.match(/小K取舍/g)?.length,1);
+});
+
+test('read-time correction is idempotent and leaves ordinary and unrecognized history alone',()=>{
+ const raw=reviewer().render(JSON.stringify({A:1,B:1,limits:'尚未验证执行。'}));
+ const legacy=raw.replace('尚未验证执行。','尚未验证执行。\n只在例外时需要人工批准。');
+ const displayed=presentReview(review,legacy);
+ assert.doesNotMatch(displayed,/只在例外/);
+ assert.match(displayed,/尚未验证执行。/);
+ assert.equal(presentReview(review,displayed),displayed);
+ assert.equal(presentReview('讨论两个方案',legacy),legacy);
+ assert.equal(presentReview(review,'无结构的早期评审'), '无结构的早期评审');
 });

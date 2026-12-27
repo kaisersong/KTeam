@@ -29,7 +29,7 @@ export function reviewInstruction(scope:ReviewScope){
  if(!scope.manual)return '';
  const decide='请明确裁决是否必须人工确认，额外返回 manual（required 或 not_required）和 reason（说明依据和适用环节）。信息不足时保留人工确认。区分建议与已有授权。';
  if(!scope.preflight)return decide;
- return decide+' 评审 AIMP 双向预检时另返回 admission（review 表示允许进入候选复核，block 表示建议拦截）。匹配后的 next=local_review。候选筛选可以自动，只有快照、没有独立授权时实际发单必须人工确认，已有规则按授权范围执行。将这三个附加字段与 A、B、decision、tradeoff、deliverable、limits 写在同一个 JSON 对象内。由客户端生成权限提示，勿在自由文本重写共享指令。分歧与取舍须比较两人是否将人工确认列为硬条件，未表态不视为反对。请给出具体误判路径，使用材料中的真实证据，不将重复列出反例当作立场矛盾。';
+ return decide+' 评审 AIMP 双向预检时另返回 admission（review 表示允许进入候选复核，block 表示建议拦截）。匹配后的 next=local_review。候选筛选可以自动，只有快照、没有独立授权时实际发单必须人工确认，已有规则按授权范围执行。将这三个附加字段与 A、B、decision、tradeoff、deliverable、limits 写在同一个 JSON 对象内。由客户端生成权限提示和人工确认裁决。自由文本只解释证据与风险，勿另定人工范围或重写共享指令。分歧与取舍须比较两人是否将人工确认列为硬条件，未表态不视为反对。请给出具体误判路径，使用材料中的真实证据，不将重复列出反例当作立场矛盾。';
 }
 
 export function planningInstruction(scope:ReviewScope){
@@ -60,4 +60,38 @@ export function reviewProseAllowed(value:string,scope:ReviewScope,quote=false){
  if(quote)return true;
  if(scope.preflight&&/(?:直接(?:自动)?(?:发单|发送|执行)|自动(?:放行|执行)即可|(?:无须|不强制|不要求|免去).{0,10}(?:确认|复核|授权|审批)|(?:不需要|不必|无需|免于|免除|跳过|绕过|取消|省略|可选).{0,10}(?:确认|复核|授权|审批)|(?:确认|复核|审批).{0,10}(?:可选|非必须|不必|可免|不强制|可跳过|并非必须|无须)|(?:接单|受理)失败|未接单|矛盾|不再复查|guaranteed|withoutconfirmation)/iu.test(s))return false;
  return true;
+}
+
+// Only the application owns the confirmation rule. Keep attributed quotations
+// intact. Apply the same projection on read to previously rendered reviews,
+// without rewriting stored deliveries or initiating a new synthesis.
+const decisionNote='小K取舍：异常情况需要另行核查。正常回程也不能用权限快照代替发单授权。';
+function restatesDecision(line:string){
+ const t=line.normalize('NFKC').replace(/[\s*_`#\u200b-\u200f\ufeff]/gu,'');
+ // A warning about manually inspecting a queue or a pending friendship
+ // is evidence, not a change to who must approve a send.
+ const action=/(?:人工(?:确认|复核|批准|审批|审核|范围)|人审|手动确认|审批|逐单|确认范围|确认环节|(?:需要|必须|需)确认|manual(?:review|confirmation)|humanapproval)/iu;
+ const restrict=/(?:仅限|仅在|仅需|仅适用|仅覆盖|只覆盖|只在|只需|只限|只有|限制|限于|才需|才要|例外|除非|无需|不必|免于|不需|不再|不扩大|不据此|非必|可选|一律|所有|全部|任何|一概|总是|only|optional)/iu;
+ return t.split(/[;。]/u).some(clause=>action.test(clause)&&
+  (restrict.test(clause)||clause.split(',').some(part=>action.test(part)&&part.includes('仅'))));
+}
+
+export function presentReview(goal:string,summary:string){
+ if(!reviewScope(goal).preflight||!summary.startsWith('小K建议\n'))return summary;
+ const blocks=summary.split('\n\n');
+ const intro=blocks[0]!.split('\n');
+ if(!intro[2]?.startsWith('人工确认裁决：仅凭本次权限预检')||
+    blocks[1]!=='两份修订稿原文摘录'||!blocks.at(-1)?.startsWith('预检放行条件\n'))return summary;
+ const clean=(lines:string[])=>lines.filter(line=>!restatesDecision(line));
+ const result=[[...intro.slice(0,3),...clean(intro.slice(3))].join('\n'),...blocks.slice(1,4)];
+ let noted=false;
+ for(const block of blocks.slice(4,-1)){
+  const [title,...lines]=block.split('\n');
+  if(!['分歧与取舍','交付意见','核验条件与风险'].includes(title!)){result.push(block);continue;}
+  const retained=clean(lines);
+  if(lines.length!==retained.length&&title!=='交付意见'&&!noted)retained.push(decisionNote);
+  if(retained.includes(decisionNote))noted=true;
+  if(retained.length)result.push([title,...retained].join('\n'));
+ }
+ return [...result,blocks.at(-1)!].join('\n\n');
 }
