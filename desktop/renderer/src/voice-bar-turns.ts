@@ -25,7 +25,7 @@ type Turn={
  filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
- text:string;continuing?:boolean;haltRevised?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
+ text:string;continuing?:boolean;haltRevised?:boolean;haltPrefix?:string;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
 };
 
 // ASR commonly adds a sentence stop in its final packet. Question marks,
@@ -38,6 +38,10 @@ function comparable(text:string){
 function closedStop(text:string){
  return !/(?:不对(?:一下|操作|执行|吧)?|[，,])(?:[。.!！]+)?$/u.test(text)&&pureNavigationStop(text);
 }
+// A recognizer may insert spaces and clause delimiters after a breath.
+// Use this only to track growth. The actual words, every question mark,
+// and the exact final recognition still determine whether to stop.
+const stopWords=(text:string)=>text.replace(/[\s，,。.!！]/gu,'');
 // Endpoints affect only the wait for silence. No label or action inferred
 // here is used to plan or authorize a step.
 const missingTarget=/^(?:现在)?(?:请|麻烦|劳驾)?你?(?:帮我|替我|给我)?(?:直接)?(?:打开|启动|调出|切换到|切到|切回|点击|单击|点按|选择)(?:一下)?[。.!！]?$/u;
@@ -298,7 +302,8 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    // neither a word nor a correction. Keep the exact text for the host.
    const spoken=(s:string)=>s.replace(/(\p{L})[。.!！]$/u,'$1');
    const changed=spoken(text)!==spoken(turn.text);
-   if(held&&changed&&turn.text&&(!spoken(text).startsWith(spoken(turn.text))||
+   const sameStopWords=held&&changed&&!!text&&stopWords(text)===stopWords(turn.text);
+   if(held&&changed&&!sameStopWords&&turn.text&&(!stopWords(text).startsWith(stopWords(turn.text))||
       sentThrough>lastVoice&&closedStop(turn.text)))turn.haltRevised=true;
    if(!recent){
     if(sentThrough>lastVoice&&turn.text)turn.tailRevised=true;
@@ -311,7 +316,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
     const clause=comparable(previous);
     const old=turn.resumedAt!==undefined&&clause!==previous&&next.startsWith(clause)&&
      /^[，,、。]?(?:然后|接着|再|最后)/u.test(next.slice(clause.length))?clause:previous;
-    if(sentThrough>lastVoice&&!next.startsWith(old))turn.tailRevised=true;
+    if(sentThrough>lastVoice&&!next.startsWith(old)&&!sameStopWords)turn.tailRevised=true;
     if(sentThrough<=(turn.resumedAt??0)||old.length<2||!next.startsWith(old))turn.grewAt=undefined;
     else if(/[\p{L}\p{N}]/u.test(next.slice(old.length)))turn.grewAt=sentThrough;
    }
@@ -328,7 +333,9 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    const hint=boundary(text,stable||freshWord,grew,turn.resumedAt!==undefined);
    // A complete standalone or compound stop may shorten only a held turn,
    // after unchanged snapshots in the same stretch of actual silence.
-   turn.boundary=held&&stable&&!turn.resumedAt&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
+   const continuedStop=turn.haltPrefix&&sentThrough>(turn.resumedAt??0)&&
+    stopWords(text).startsWith(turn.haltPrefix)&&/[\p{L}\p{N}]/u.test(stopWords(text).slice(turn.haltPrefix.length));
+   turn.boundary=held&&stable&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    turn.boundaryFrame=sentThrough;
   }
@@ -424,7 +431,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
     // packet. A delayed reply, a revision or a resumed voice keeps listening.
     const hint=turn.boundary,queued=turn.frames.length;
     if(control&&current===turn&&!turn.ended&&!turn.tailRevised&&
-       navigationHint(hint)&&turn.boundaryFrame===sentThrough&&
+       (navigationHint(hint)||hint==='halt')&&turn.boundaryFrame===sentThrough&&
        queued>0&&queued<5&&detector.silentMs>queued*20){
      const kind=detector.endpoint(true,hint);
      if(kind)endSpeech(turn,kind);
@@ -503,7 +510,10 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
   const silentMs=detector.silentMs,kind=detector.endpointKind;
   if(control&&priorQuiet&&silentMs===0){
    if(turn.quietTail)turn.quietTail=false;
-   if(priorQuiet>=160){turn.resumedAt=turn.count;turn.grewAt=undefined;}
+   if(priorQuiet>=160){
+    turn.resumedAt=turn.count;turn.grewAt=undefined;
+    if(held)turn.haltPrefix=stopWords(turn.text);
+   }
    turn.boundary=undefined;turn.quietStableFrom=undefined;turn.tailRevised=undefined;
   }
   try{
