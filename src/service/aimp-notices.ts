@@ -7,17 +7,28 @@ import type {PeerInbox} from './peer-inbox.js';
 export class AimpNotices{
  private timer?:NodeJS.Timeout;
  private running?:Promise<void>;
+ private checking?:Promise<void>;
  private closed=false;
  constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
+  // Outgoing receipts do not depend on new inbox mail or on opt-in
+  // to automatic replies. Never block inbox polling on a slow recipient.
+  const receipts=()=>{
+   this.checking??=this.network.refreshReceipts().then(updated=>{
+    if(updated&&!this.closed)this.changed();
+   }).catch(()=>{/* The next eligible read retries without sending. */})
+     .finally(()=>{this.checking=undefined;});
+  };
   let cycles=0;
   this.timer=setInterval(()=>{
+   receipts();
    cycles=(cycles+1)%6;
    try{if(!cycles||this.network.hasAutoReply())tick();}catch{/* A damaged account must not stop the desktop. */}
   },10000).unref();
   tick();
+  receipts();
  }
  scan(){
   if(this.closed)return Promise.resolve();
@@ -55,6 +66,6 @@ export class AimpNotices{
   this.closed=true;
   clearInterval(this.timer);
   await this.running?.catch(()=>{});
-  await this.replies?.close();
+  await Promise.all([this.checking,this.replies?.close()]);
  }
 }

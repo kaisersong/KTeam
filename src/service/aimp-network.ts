@@ -1,3 +1,4 @@
+import {ReceiptSchedule,mergeReceipts,type DeliveryUpdate,type SentLetter} from './aimp-receipts.js';
 import {verifyProposal} from './aimp-verify-proposal.js';
 import {grants,permissionChange} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
@@ -15,7 +16,7 @@ const tokenPattern=/^frd_[a-f0-9]{48}$/;
 type AutoGrant={address:string;since:number;id:string};
 type Session={key:string; fingerprint:string} & (
   | {status:'pending'; secret:string; code:string; expires:number; paused:boolean}
-  | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:{to:string;body?:string;thread?:string;act?:AimpAct;last:NonNullable<AimpProgress['last']>}[]}
+  | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:SentLetter[]}
 );
 type Connected=Extract<Session,{status:'connected'}>;
 function signature(key:string,domain:string,payload:string){
@@ -152,6 +153,35 @@ export class AimpNetwork{
       body?[{id:last.id??'local-'+last.at,address:to,body,thread,act,at:last.at,status:last.status}]:[]):[];
     return {revision:this.revision,outgoing};
   }
+  private readonly receipts=new ReceiptSchedule();
+  private async readReceipt(s:Connected,letter:SentLetter):Promise<DeliveryUpdate>{
+    const {to,last:{id}}=letter;
+    if(!id)return {letter,status:'unknown'};
+    const path='/aimp/v1/messages/'+encodeURIComponent(id)+'/status?recipient='+encodeURIComponent(to);
+    const result=await this.request(path,undefined,s).catch(()=>undefined);
+    const valid=result&&result.id===id&&result.sender_address===s.address&&
+      (result.recipient===undefined||result.recipient===to);
+    return {letter,status:valid?delivery(result.status):'unknown'};
+  }
+  private persistReceipts(source:Connected,updates:DeliveryUpdate[]){
+    if(this.writing)return false;
+    const current=this.session();
+    if(current?.status!=='connected'||current.device!==source.device||current.address!==source.address||
+       current.fingerprint!==source.fingerprint||!mergeReceipts(current.sent??[],updates))return false;
+    // Synchronous read/merge/rename. Updating receipt metadata does not
+    // invalidate a user's in-progress review of the destination and grants.
+    writeFileAtomicallySync(this.file,JSON.stringify(current));
+    return true;
+  }
+  async refreshReceipts(now=Date.now()){
+    const s=this.session();
+    if(s?.status!=='connected')return false;
+    const batch=this.receipts.take(s.device,s.sent??[],now);
+    if(!batch.length)return false;
+    const updates=await Promise.all(batch.map(letter=>this.readReceipt(s,letter)));
+    while(this.writing)await this.writing;
+    return this.persistReceipts(s,updates);
+  }
   private async progress(s:Connected,to:string,friends:Record<string,unknown>,send?:string,thread?:string,act:AimpAct='chat'):Promise<AimpProgress>{
     const contact=directory(friends,s.handle).contacts.find(c=>c.agents.includes(to));
     if(!contact)throw new KTeamError('aimp_contact_changed',409);
@@ -177,12 +207,20 @@ export class AimpNetwork{
       this.save({...s,sent:[...others,{...content,last}]});
       return {to,last,canReply};
     }
-    const id=last?.id;
-    const [status,mail]=await Promise.all([
-      id?this.request('/aimp/v1/messages/'+encodeURIComponent(id)+'/status?recipient='+encodeURIComponent(to),undefined,s).catch(()=>undefined):undefined,
+    const [update,mail]=await Promise.all([
+      last?.id&&last.status!=='delivered'&&last.status!=='expired'&&last.status!=='rejected'
+        ?this.readReceipt(s,{last,to}):undefined,
       this.request('/aimp/v1/messages/pending',undefined,s).catch(()=>undefined)
     ]);
-    if(last&&id)last={...last,status:status?.id===id&&status.sender_address===s.address?delivery(status.status):'unknown'};
+    if(update){
+      this.persistReceipts(s,[update]);
+      const current=this.session();
+      if(current?.status==='connected'&&current.device===s.device&&current.address===s.address){
+        last=current.sent?.find(item=>item.to===to&&item.last.id===update.letter.last.id)?.last??last;
+        // Report a failed manual lookup without replacing a saved receipt.
+        if(last&&update.status==='unknown'&&last.status!=='delivered'&&last.status!=='expired')last={...last,status:'unknown'};
+      }
+    }
     return {to,last,canReply,incoming:incoming(mail?.messages,to,s.address),limited:Array.isArray(mail?.messages)&&mail.messages.length>=100};
   }
   async message(input:unknown):Promise<AimpProgress&{revision:string}>{

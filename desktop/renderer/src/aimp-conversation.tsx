@@ -6,7 +6,7 @@ import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
 import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
 import {aimpTimeline} from './aimp-timeline';
-import {aimpMailLabel,autoReplyRefreshMs,permissionError} from './aimp-feedback';
+import {aimpMailLabel,aimpConversationRefreshMs,mergeAimpConversation,permissionError} from './aimp-feedback';
 import {api} from './api';
 import './aimp-network.css';
 
@@ -57,13 +57,12 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   return ()=>clearInterval(timer);
  },[active,!!draft,inboxVersion]);
  const generation=useRef(0),lock=useRef(false);
- const [receipts,setReceipts]=useState<Record<string,AimpLetter['status']>>({});
  async function refresh(background=false){
   const ticket=++generation.current;
   try{
    const next=await api.aimpConversation();
    if(ticket===generation.current){
-    setView(next);
+    setView(previous=>mergeAimpConversation(previous,next));
    }
   }catch{
    if(!background&&ticket===generation.current){setView(undefined);setReview(undefined);setError('暂时无法读取消息，请重试。');}
@@ -74,8 +73,8 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   else {setView(undefined);setFocus('');setReview(undefined);}
   return ()=>{generation.current++;};
  },[active,inboxVersion]);
- // Processing changes a proposal in place, without adding a new inbox ID.
- const refreshMs=active&&view?autoReplyRefreshMs(view.incoming):0;
+ // Processing and receipt updates can both arrive without a new inbox ID.
+ const refreshMs=active&&view?aimpConversationRefreshMs(view):0;
  useEffect(()=>{
   if(!refreshMs)return;
   let reading=false;
@@ -103,8 +102,10 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   lock.current=true;setBusy(true);setError('');
   try{
    const {last}=await api.aimpMessage({action:'read',revision:view.revision,to:letter.address});
-   if(last&&last.at===letter.at)setReceipts(old=>({...old,[letter.id]:last.status}));
-   else await refresh();
+   // The host persists verified receipts by ID. Its latest row may have
+   // changed during this request, so never overlay it on the clicked card.
+   await refresh();
+   if(last?.id===letter.id&&last.status==='unknown')setError('暂时无法核对投递状态，请刷新后再试。');
   }catch{setError('暂时无法核对投递状态，请刷新后再试。');}
   finally{lock.current=false;setBusy(false);}
  }
@@ -159,7 +160,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
      <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong>{m.act&&m.act!=='chat'&&<span>{{deliver:'交付 · L2',propose:'任务提案 · L2',request:'执行请求 · 需审批'}[m.act]}</span>}<time>{new Date(m.at).toLocaleString()}</time></div>
      <div className="message-text" dir="auto">{m.body}</div>
      <div className="aimp-actions">
-      <span>AIMP · {aimpMailLabel(m,receivedDelivery,receipts[m.id])}</span>
+      <span>AIMP · {aimpMailLabel(m,receivedDelivery)}</span>
       {m.status?<>
        {latest.get(m.address)===m.id&&m.status!=='rejected'&&<button className="text-button" disabled={busy} onClick={()=>void check(m)}>查看进展</button>}</>
       :<>
