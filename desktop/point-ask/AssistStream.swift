@@ -201,17 +201,7 @@ enum AssistStream {
             } else if prove {
                 let prior = pinned
                 pinned = nil
-                var exhausted = false
-                var proven = prior.map { PinnedButton.match($0.target,pid:pid,row:row,prior:$0,exhausted:{ exhausted = true }) != nil } ?? false
-                // A time-limited walk cannot establish uniqueness. Permit
-                // one complete, fresh post-action read against the same pin.
-                // Never retry an identity mismatch or an unavailable permission.
-                if !proven, exhausted, let prior, prior.target.expanded != nil, prior.target.launcher != true {
-                    try peer.check()
-                    let latest = try current()
-                    proven = PinnedButton.match(prior.target,pid:pid,row:latest,prior:prior) != nil
-                }
-                row["proven"] = proven
+                row["proven"] = prior.map { PinnedButton.match($0.target,pid:pid,row:row,prior:$0) != nil } ?? false
             } else if command == "frame\n" || video || prewarm || approval {
                 pinned = nil
                 do {
@@ -290,6 +280,16 @@ enum AssistStream {
     // parent to bind as well. Per-call timeouts and node caps are unchanged.
     static func buttonBudget(section:Bool) -> TimeInterval {
         section ? 0.125 : 0.065
+    }
+
+    // A long, translated page may need more than one hit-test budget
+    // just to visit every node. Spend part of the former second scan
+    // on the first complete walk, only after proving the target. Never
+    // extend a stale binding, wait longer on an AX call or join two trees.
+    static func scanDeadline(_ initial:TimeInterval,now:TimeInterval,heading:Bool,expires:TimeInterval?) -> TimeInterval? {
+        guard now < initial, expires.map({ now < $0 }) ?? true else { return nil }
+        let end = heading ? initial + cadence.seconds : initial
+        return min(end,expires ?? end)
     }
 
     struct SelectionSite {
@@ -837,7 +837,7 @@ private struct PinnedButton {
     // duplicates conservatively, even if hidden. A partial walk cannot win.
     private static func unique(_ window:AXUIElement,_ hit:AXUIElement,_ target:Target,
                                _ label:String,_ deadline:TimeInterval,_ page:inout Page?,
-                               _ fields:FieldReader,_ retry:(AXError) -> Bool,_ exhausted:() -> Void) -> Bool {
+                               _ fields:FieldReader,_ retry:(AXError) -> Bool) -> Bool {
         // Match the full-tree control budget for a document heading. No
         // partial scan can prove uniqueness, even when the hit was first.
         let heading = target.expanded != nil && target.launcher != true || target.choice != nil
@@ -850,11 +850,10 @@ private struct PinnedButton {
         let keys = [kAXRoleAttribute,kAXSubroleAttribute,kAXChildrenAttribute] + (split ? [] : names)
         func headingNode(_ element:AXUIElement) -> HeadingRead.Node? {
             let time = deadline - ProcessInfo.processInfo.systemUptime
-            guard time > 0 else { exhausted(); return nil }
+            guard time > 0 else { return nil }
             guard AXUIElementSetMessagingTimeout(element,Float(min(0.015,time))) == .success else { return nil }
             var batch:CFArray?
             let status = AXUIElementCopyMultipleAttributeValues(element,HeadingRead.structure,[],&batch)
-            if status == .cannotComplete && ProcessInfo.processInfo.systemUptime >= deadline { exhausted(); return nil }
             if status != .success, retry(status) { return headingNode(element) }
             guard status == .success, let batch else { return nil }
             return HeadingRead.node(batch as NSArray)
@@ -1243,9 +1242,9 @@ private struct PinnedButton {
                             frame:frame,actions:actions,expires:deadline+4,bar:site)
     }
 
-    static func match(_ target:Target,pid:pid_t,row:[String:Any],prior:PinnedButton? = nil,exhausted:() -> Void = {}) -> PinnedButton? {
+    static func match(_ target:Target,pid:pid_t,row:[String:Any],prior:PinnedButton? = nil) -> PinnedButton? {
         let now = ProcessInfo.processInfo.systemUptime
-        let deadline = now + AssistStream.buttonBudget(section:target.expanded != nil || target.choice != nil)
+        var deadline = now + AssistStream.buttonBudget(section:target.expanded != nil || target.choice != nil)
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), prior.map({now < $0.expires}) ?? true,
               let x = row["x"] as? CGFloat, let y = row["y"] as? CGFloat,
               let w = row["width"] as? CGFloat, let h = row["height"] as? CGFloat,
@@ -1435,9 +1434,11 @@ private struct PinnedButton {
             }
         }
         var page:Page?
-        guard bound, unique(window,button,target,label,deadline,&page,fields,retry,exhausted), (container == nil || page != nil),
-              AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { exhausted(); return nil }
+        guard bound, let until = AssistStream.scanDeadline(deadline,now:ProcessInfo.processInfo.systemUptime,
+                                                          heading:heading,expires:prior?.expires) else { return nil }
+        deadline = until
+        guard unique(window,button,target,label,deadline,&page,fields,retry), (container == nil || page != nil),
+              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         if let pendingPage {
             guard let pendingWindow, CFEqual(pendingWindow,window), let page,
                   CFEqual(pendingPage.element,page.element), pendingPage.digest == page.digest else { return nil }

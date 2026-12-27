@@ -14,7 +14,7 @@ const title='窗口';
 test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取消和权限变化不得重试',async t=>{
  let now=0;
  t.mock.method(performance,'now',()=>now);
- for(const mode of ['ready','fast','miss','paint','blur','denied','title','cancel','lost']){
+ for(const mode of ['ready','fast','scanned','miss','paint','blur','denied','title','cancel','lost']){
   const cancel=new AbortController();
   const target={label:'概览',x:10,y:50,w:60,h:20,expanded:false};
   let reads=0,checks=0;
@@ -28,7 +28,7 @@ test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取�
    override async pinSection(row:typeof target){
     assert.deepEqual(row,target);
     reads++;
-    now+=mode==='fast'?20:125;
+    now+=mode==='fast'?20:mode==='scanned'?175:125;
     if(mode==='lost')throw Error('assist_stream_unavailable');
     return reads===2&&mode==='ready';
    }
@@ -42,12 +42,30 @@ test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取�
    else assert.equal(await read(),mode==='ready');
    const repeated=mode==='ready'||mode==='miss';
    assert.equal(reads,repeated?2:1,mode);
-   assert.equal(checks,['fast','lost'].includes(mode)?1:2,mode);
+   assert.equal(checks,['fast','scanned','lost'].includes(mode)?1:2,mode);
    if(repeated){
     assert.equal(await read(),false);
     assert.equal(reads,3);
    }
   }finally{stream.close();}
+ }
+});
+
+test('后台连续导航只借用同一窗口近期耗时，未确认、过期和已用的计时不提前读',()=>{
+ const create=()=>new ControlStream(ref,()=>undefined);
+ const stream=create();
+ assert.equal(stream.inverseDelay(10),165);
+ stream.inverseVerified(0,190,261);
+ assert.equal(create().inverseDelay(300),165);
+ assert.equal(stream.inverseDelay(300),119);
+ assert.equal(stream.inverseDelay(301),165);
+ stream.inverseVerified(0,190,261);
+ stream.close();
+ assert.equal(stream.inverseDelay(301),165);
+ for(const [ack,done,now,expected] of [[130,240,250,80],[500,530,540,165],[190,260,6000,165],
+  [190,260,259,165],[190,189,190,165],[190,NaN,201,165]] as const){
+  stream.inverseVerified(0,ack,done);
+  assert.equal(stream.inverseDelay(now),expected);
  }
 });
 

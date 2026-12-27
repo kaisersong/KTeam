@@ -671,6 +671,13 @@ if #available(macOS 14.2,*) {
     }
     let sectionBudget = AssistStream.buttonBudget(section:true)
     precondition(sectionBudget > 0.065 && sectionBudget <= 0.125)
+    let walkEnd = AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:nil)!
+    precondition(walkEnd > sectionBudget && walkEnd < sectionBudget * 2)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:false,expires:nil) == sectionBudget)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:sectionBudget,heading:true,expires:nil) == nil)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:0.02) == nil)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:0.10) == 0.10)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:1) == walkEnd)
     func center(_ responses:[HeadingRead.Hit<Int>],_ expectedHits:Int,_ expectedBindings:Int,
                 remaining:TimeInterval = 0.125) -> Int? {
         var hits = 0, bindings = 0, waits = 0

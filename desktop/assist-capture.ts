@@ -734,6 +734,18 @@ export class ControlStream{
   try{return !!await this.stream?.pin(target,signal);}
   catch(error){this.fallback(error,signal);return false;}
  }
+ // Timing only. A previous receipt can schedule the next read but
+ // carries no target, window revision, permissions or proof.
+ private inverseTiming?:{at:number;ackMs:number;readMs:number};
+ inverseDelay(now:number){
+  const recent=this.inverseTiming;
+  this.inverseTiming=undefined;
+  if(!recent||!Number.isFinite(now)||now<recent.at||now-recent.at>5000)return 165;
+  return Math.max(80,Math.min(165,recent.ackMs-Math.min(80,recent.readMs)));
+ }
+ inverseVerified(sent:number,ack:number,done:number){
+  this.inverseTiming=sent<=ack&&ack<done&&Number.isFinite(done-sent)?{at:done,ackMs:ack-sent,readMs:done-ack}:undefined;
+ }
  private firstSection=true;
  async pinChoice(target:Parameters<WindowStream['pinChoice']>[0],signal:AbortSignal){
   if(!this.stream||!this.webReader||this.frontmost!==true||this.title===undefined)return false;
@@ -748,11 +760,12 @@ export class ControlStream{
   try{
    check(signal);
    if(await pipe.pinSection(target,signal))return true;
-   // The initial whole-window AX walk can spend its entire 125 ms
-   // budget materializing a large document. Only a cold, exhausted
-   // read on the same unchanged frame gets one more read before input.
+   // Only retry a cold hit-test on the same frame. If the whole
+   // document walk consumed the additional display interval too, use
+   // the ordinary tree path instead of starting another long scan.
    check(signal);
-   if(!first||this.stream!==pipe||performance.now()-start<125)return false;
+   const elapsed=performance.now()-start;
+   if(!first||this.stream!==pipe||elapsed<125||elapsed>=175)return false;
    const current=await this.check(signal,this.title);
    check(signal);
    if(this.stream!==pipe||current.revision!==revision||!this.webReader||this.frontmost!==true)return false;
@@ -804,7 +817,10 @@ export class ControlStream{
   this.document=ref.document;
   this.stream=open();
  }
- close(){this.stream?.close();this.stream=undefined;this.transportLost=false;this.renewal=undefined;}
+ close(){
+  this.stream?.close();this.stream=undefined;this.transportLost=false;
+  this.renewal=undefined;this.inverseTiming=undefined;
+ }
  private fallback(error:unknown,signal:AbortSignal){
   this.close();
   check(signal);
@@ -1726,7 +1742,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
          await review.watch?.check();
          check(signal);
          return measure(metric,'axRead',()=>stream.webInverse(direct,signal));
-        }):ack.then(value=>({value,candidate:undefined}));
+        },front===false?stream.inverseDelay(started):undefined):ack.then(value=>({value,candidate:undefined}));
       const proof=received.then(async({value:{response,at},candidate:early})=>{
        let refreshed=false;
        const refresh=async(args:Item)=>{
@@ -1768,7 +1784,9 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
        if(!result.checked)await review.watch?.check();
        check(signal);
        if(result.native)metric?.('nativeProven',1);
-       review.receipt(performance.now()-result.at);
+       const done=performance.now();
+       if(direct&&front===false&&stream.frontmost===false)stream.inverseVerified(started,result.at,done);
+       review.receipt(done-result.at);
       }
       return;
      }
@@ -2231,9 +2249,10 @@ export function createAssistCapture(){
      await watch.check();
      check(live);
     };
-    const search=async()=>{
+    type Lookup={snapshot:string;key:string;state:string;focused:boolean;embedded:boolean};
+    const search=async(lookup?:Lookup)=>{
      if(!searchVerified)return fail('assist_control_blocked');
-     let fastClick=false,fastSearch=false,web=false;
+     let fastClick=false,fastSearch=false,web=!!lookup?.embedded&&!lookup.focused&&lookup.state==='empty';
      let launcher:{x:number;y:number;token:string}|undefined;
      let opening=false;
      let receiptGuard:Awaited<ReturnType<typeof guardTools>>|undefined;
@@ -2246,7 +2265,7 @@ export function createAssistCapture(){
       const [,checked]=await together(ack,guardTools(client,live,ack));
       receiptGuard=checked;
      };
-     const status=await searchForRecipient({signal:live,preview,choice,searchVerified,
+     const status=await searchForRecipient({signal:live,preview,choice,lookup,searchVerified,
       read:async(dispatch,allowPanel)=>{
        const call=(!dispatch&&allowPanel&&receiptGuard)||await guardTools(client,live);
        receiptGuard=undefined;
@@ -2312,6 +2331,7 @@ export function createAssistCapture(){
     const read=async(phase:'lookup'|'dispatch'|'receipt')=>{
      const call=await guardTools(client,live);
      let raw:Item|undefined;
+     let entry:Awaited<ReturnType<typeof recipientSearchEvidence>>|undefined;
      const tree=await conversationEvidence(ref,async args=>raw=(await call('get_window_state',args)).data,name,choice,preview)
       .catch(async error=>{
        if(!raw||choice||phase==='receipt'||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
@@ -2322,6 +2342,7 @@ export function createAssistCapture(){
        if(!searchVerified||phase!=='lookup')throw error;
        const site=await recipientSearchEvidence(ref,raw,name);
        if(site.state!=='empty'&&site.state!=='placeholder')throw error;
+       entry=site;
        return {target:{status:'missing' as const},snapshot:site.snapshot,candidate:undefined,opened:false,
         offer:undefined,bound:undefined,title:ref.frontTitle,bounds:raw.window_bounds};
       });
@@ -2330,14 +2351,30 @@ export function createAssistCapture(){
      if(tree.title!==ref.frontTitle||!tree.snapshot||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
      let searchSite=searchVerified&&!choice&&phase!=='receipt'&&raw&&Array.isArray(raw.elements)&&
       tree.target&&recipientSearch(raw.elements,name,tree.snapshot);
-     if(searchSite&&searchSite.state==='placeholder')searchSite={...searchSite,...await verifySearchField(ref,searchSite,name,live,reader)};
+     // The unfiltered lookup already read this window. Qualify that same
+     // tree for search independently, without carrying its input token or
+     // any message history into the next, mandatory pre-dispatch read.
+     let lookup:Lookup|undefined;
+     if(phase==='lookup'&&raw&&searchSite&&tree.target?.status==='missing'&&
+        (searchSite.state==='empty'||searchSite.state==='placeholder')){
+      entry??=await recipientSearchEvidence(ref,raw,name);
+      if(entry.key!==searchSite.key||entry.snapshot!==tree.snapshot)return fail('assist_changed');
+      await checkSidebarOrigin(ref,entry.origin,live,reader);
+     }else if(searchSite&&searchSite.state==='placeholder')searchSite={...searchSite,...await verifySearchField(ref,searchSite,name,live,reader)};
      await checkpoint(call,phase==='dispatch');
+     if(entry&&searchSite){
+      const proof=await verifySearchField(ref,entry,name,live,reader);
+      await watch.check();
+      check(live);
+      searchSite={...searchSite,...proof};
+      lookup={snapshot:entry.snapshot,key:entry.key,embedded:entry.embedded,...proof};
+     }
      return {originKey:'origin' in tree?tree.key:undefined,target:tree.target,offer:tree.offer,bound:tree.bound??(confirmed&&'active' in tree?tree.active:undefined),
-      snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed,searchSite};
+      snapshot:tree.snapshot,confirmed,uncertain:!!tree.candidate&&!confirmed,searchSite,lookup};
     };
     const first=await read('lookup');
     if(first.searchSite&&first.searchSite.state!=='empty')return {frame:undefined,status:'searchOccupied' as const};
-    if(first.searchSite&&first.target?.status==='missing')return search();
+    if(first.searchSite&&first.target?.status==='missing')return search(first.lookup);
     if(first.offer)return {frame:undefined,status:first.offer};
     const target=first.target;
     if(preview&&first.bound)return {frame:undefined,status:{status:'bound' as const,choice:first.bound}};

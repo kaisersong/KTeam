@@ -9,7 +9,8 @@ const empty={state:'empty',focused:false};
 const focused={...empty,focused:true};
 const panel={...focused,panel:true,key:'new-field'};
 const matched={...panel,state:'matched',results};
-function attempt(rows:Row[],opts:{choice?:{key:string;number:number};preview?:boolean;fail?:string}={}){
+function attempt(rows:Row[],opts:{choice?:{key:string;number:number};preview?:boolean;fail?:string;
+ lookup?:Parameters<typeof searchForRecipient>[0]['lookup']}={}){
  let reads=0;
  const events:string[]=[];
  const log=(stage:string,token:string)=>{
@@ -17,7 +18,7 @@ function attempt(rows:Row[],opts:{choice?:{key:string;number:number};preview?:bo
   if(stage===opts.fail)throw Error('assist_effect_unknown');
  };
  const run=searchForRecipient({
-  signal:new AbortController().signal,preview:opts.preview??true,choice:opts.choice,
+  signal:new AbortController().signal,preview:opts.preview??true,choice:opts.choice,lookup:opts.lookup,
   async read(dispatch,allowPanel){
    const row=rows[Math.min(reads++,rows.length-1)]!;
    if(row.panel)assert.ok(allowPanel);
@@ -30,6 +31,32 @@ function attempt(rows:Row[],opts:{choice?:{key:string;number:number};preview?:bo
  });
  return {run,events,reads:()=>reads};
 }
+
+test('会话查找的空框核验仅用于首轮比较，聚焦和输入必须重新读取不同快照',async()=>{
+ const lookup={...empty,key:'source',snapshot:'lookup'};
+ const first=attempt([empty,panel,panel,matched],{lookup});
+ assert.equal((await first.run as {status:string}).status,'choose');
+ assert.equal(first.reads(),5);
+ assert.deepEqual(first.events,['focus:fresh-1','verified','enter:fresh-3','verified']);
+ const resumed=attempt([focused,matched],{lookup:{...lookup,focused:true}});
+ assert.equal((await resumed.run as {status:string}).status,'choose');
+ assert.equal(resumed.reads(),3);
+ assert.deepEqual(resumed.events,['enter:fresh-1','verified']);
+ for(const row of [focused,{...empty,snapshot:'lookup'},{...empty,key:'other'}]){
+  const check=attempt([row],{lookup});
+  await assert.rejects(check.run,/assist_changed/);
+  assert.deepEqual(check.events,[]);
+ }
+ const occupied=attempt([{...empty,state:'occupied'}],{lookup});
+ assert.equal(await occupied.run,'searchOccupied');
+ assert.deepEqual(occupied.events,[]);
+ const repeated=attempt([empty,{...panel,snapshot:'lookup'}],{lookup});
+ await assert.rejects(repeated.run,/assist_changed/);
+ assert.deepEqual(repeated.events,['focus:fresh-1']);
+ const choice=attempt([],{lookup,choice:{number:1,key:'search:previous'}});
+ await assert.rejects(choice.run,/assist_changed/);
+ assert.equal(choice.reads(),0);
+});
 
 test('查询聚焦后或输入后可单向进入独立面板，结果仅作消歧且不能取得写入权限',async()=>{
  for(const mode of ['focus','enter','focused']){

@@ -7,6 +7,7 @@ type Search={
  signal:AbortSignal;
  preview:boolean;
  choice?:ConversationChoice;
+ lookup?:Pick<Evidence,'snapshot'|'key'|'state'|'focused'>;
  read:(beforeAction:boolean,allowPanel:boolean)=>Promise<Evidence>;
  focus?:(token:string)=>Promise<void>;
  enter:(token:string)=>Promise<void>;
@@ -20,10 +21,14 @@ const unknown=():never=>{throw Error('assist_effect_unknown');};
 
 // Never retry either dispatch. A query readback only permits inspecting
 // its result list, never another write or a simulated Enter key.
-export async function searchForRecipient({signal,preview,choice,read,focus,enter,searchVerified,choose,receipt}:Search):Promise<Outcome>{
+export async function searchForRecipient({signal,preview,choice,lookup,read,focus,enter,searchVerified,choose,receipt}:Search):Promise<Outcome>{
  if(choice?.key.startsWith('panel:'))return 'searchUnverified';
- const initial=await read(false,false);
- if(initial.panel)return changed();
+ // The lookup anchors only the first comparison. It supplies neither a
+ // token nor a result. A spoken choice always needs a new result list.
+ if(lookup&&(choice||!lookup.snapshot||!lookup.key||typeof lookup.focused!=='boolean'))return changed();
+ const opening=lookup?undefined:await read(false,false);
+ const initial=lookup??opening??changed();
+ if(opening?.panel)return changed();
  const seen=new Set([initial.snapshot]);
  let panelKey:string|undefined,awaitingQuery:string|undefined;
  const sample=async(dispatch:boolean,allowPanel:boolean)=>{
@@ -64,7 +69,7 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
   if(next.state==='matched')awaitingQuery=undefined;
   return next;
  };
- let found=initial;
+ let found:Evidence;
  if(!choice){
   if(initial.state!=='empty')return 'searchOccupied';
   let before=await fresh(true);
@@ -97,7 +102,10 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
   }while(true);
   if(found.state!=='matched')return unknown();
   searchVerified();
- }else if(initial.state!=='matched'||choice.key!==initial.results?.key)return changed();
+ }else{
+  if(!opening||opening.state!=='matched'||choice.key!==opening.results?.key)return changed();
+  found=opening;
+ }
  // A network-backed search can initially show one locally cached contact.
  // Wait for a stable categorized set, then resolve again just before click.
  const until=performance.now()+2200;
