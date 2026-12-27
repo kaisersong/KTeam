@@ -30,7 +30,7 @@ type Capture=Pick<ReturnType<typeof createAssistCapture>,'controlList'|'observe'
  Partial<Pick<ReturnType<typeof createAssistCapture>,'frontControl'|'releaseControl'|'checkControl'|'startControl'|'localReceipt'|'guide'|'watchInput'|'setVideoSink'|'reviewAfter'|'fieldFocused'|'focusedEditor'|'applicationSource'|'openConversation'|'writeConversation'>>;
 type Observation=Awaited<ReturnType<Capture['observe']>>;
 type Selection={windowId:string;windowKey?:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
-type Warm={selected:Selection;reading:boolean;capturedAt?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
+type Warm={selected:Selection;reading:boolean;capturedAt?:number;readMs?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
  video?:symbol;queued?:symbol;afterRefresh?:()=>void;recheck?:NodeJS.Timeout;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
 export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
@@ -55,6 +55,8 @@ type Input={
  request:(value:Record<string,unknown>,signalLocal?:(finalAction:boolean,visual?:boolean)=>void,claimImage?:(focus?:VoiceFocus)=>Promise<string>)=>Promise<unknown>;
 };
 const quietRefreshMs=420;
+const warmLifetimeMs=1350;
+const youngFrameMs=800;
 const failure=(code:string)=>new KTeamError(code,409);
 // IDs and image bytes change as the UI redraws. A spoken turn may act on a
 // verified semantic target only once, even after navigation renumbers it.
@@ -142,7 +144,7 @@ export class VoiceComputer{
    // Only a completed, successful check for this live segment can be
    // repeated. A pending/failed probe is never replaced or assumed valid.
    const recheck=sameClip&&previous.probe&&this.quietChecks.has(previous);
-   if(age>=0&&age<800&&(!previous.probe||recheck)){
+   if(age>=0&&age<youngFrameMs&&(!previous.probe||recheck)){
     this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video),false,
      recheck?'recheck':sameClip?'sample':'quiet');
     return;
@@ -157,7 +159,10 @@ export class VoiceComputer{
   else this.warm=warm;
   void read.then(observation=>{
    warm.reading=false;
-   if(observation?.native&&observation.revision!==undefined)warm.capturedAt=observation.capturedAt;
+   if(observation?.native&&observation.revision!==undefined){
+    warm.capturedAt=observation.capturedAt;
+    if(warm.capturedAt!==undefined)warm.readMs=Math.max(0,performance.now()-warm.capturedAt);
+   }
    if(prior){
     // Never evict a checked frame for an incomplete video sample or
     // overwrite an observation already claimed by a planning turn.
@@ -214,13 +219,18 @@ export class VoiceComputer{
      this.prepareTurn(()=>this.videoClip===videoClip&&active(),false,'recheck');
    },quietRefreshMs).unref();
   }
+  // At speech end, leave room for recognition and a separate live
+  // revision check. Use this window's read cost, capped so a slow sample
+  // cannot continually displace a fresh frame. This only schedules a
+  // local read; it never advances the capture time or stages an image.
+  const reserve=()=>final?Math.min(warmLifetimeMs-youngFrameMs,Math.max(quietRefreshMs,warm.readMs??0)):0;
   if(warm.probe){
    // Never displace a pending probe or mask its failure. The final
    // boundary still rechecks the result independently of planning.
    const checked=this.quietChecks.get(warm);
    if(!final&&phase!=='recheck'||checked===undefined)return;
    const now=performance.now();
-   if(now-checked<150&&now-(warm.capturedAt??-Infinity)<1350)return;
+   if(now-checked<150&&now-(warm.capturedAt??-Infinity)<warmLifetimeMs-reserve())return;
    this.quietChecks.delete(warm);
   }
   const live=()=>this.ready&&!this.turn&&!this.refresh&&this.selected===selected&&
@@ -228,12 +238,15 @@ export class VoiceComputer{
   warm.probe=warm.read.then(async observation=>{
    if(!live()||!observation?.native||!observation.revision||observation.surface.identity!==selected.identity)return;
    const age=performance.now()-(observation.capturedAt??-Infinity);
-   if(age>=0&&age<1350){
+   if(age>=0&&age<warmLifetimeMs){
     warm.probing=true;
     try{
      if(await this.capture.checkControl!(selected.windowId,warm.controller.signal,observation.revision)===true){
       const now=performance.now();
-      if(now-(observation.capturedAt??-Infinity)<1350){
+      const remaining=warmLifetimeMs-(now-(observation.capturedAt??-Infinity));
+      // If planning already claimed it, keep its normal independent
+      // age and permission checks instead of starting another read.
+      if(remaining>0&&(remaining>reserve()||!live())){
        if(!final)this.quietChecks.set(warm,now);
        return;
       }
@@ -244,7 +257,7 @@ export class VoiceComputer{
    // discard a superseded frame, without launching a competing read.
    warm.invalid=true;
    if(!live())return;
-   // Only a known miss supersedes the quiet read. Keep the replacement
+   // A miss or imminent expiry supersedes the read. Keep the replacement
    // single use, under the same timeout and final validation as any read.
    this.lastWarm=-Infinity;
    this.prefetch();
@@ -300,7 +313,7 @@ export class VoiceComputer{
    // Only an ordinary read started for this turn may finish after
    // the age bound. A speculative video refresh never gets this exemption.
    const afterClaim=claimedAt!==undefined&&observation.capturedAt!==undefined&&observation.capturedAt>=claimedAt;
-   if(bound&&current===true&&age>=0&&(afterClaim||age<1350))return observation;
+   if(bound&&current===true&&age>=0&&(afterClaim||age<warmLifetimeMs))return observation;
   }catch(error){observation.frame.png.fill(0);throw error;}
   observation.frame.png.fill(0);
  }
