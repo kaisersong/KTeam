@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
+import {checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,retainedLauncher,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -831,6 +831,18 @@ test('嵌入式搜索入口只使用同一已核验窗口快照，缩放、原�
  assert.equal(searchLauncher(f.ref,packet,{...first,state:'occupied'}),undefined);
  f.scan();
  assert.equal(searchLauncher(f.ref,packet,first),undefined);
+});
+
+test('搜索入口重绘保留上一页时只准另读新快照，同快照、来源变化或非空一律拒绝复用',async()=>{
+ const f=recipientFixture();
+ const first=await recipientSearchEvidence(f.ref,f.scan(),f.name);
+ const next=await recipientSearchEvidence(f.ref,f.scan(),f.name);
+ assert.equal(retainedLauncher(first,next),true);
+ assert.equal(retainedLauncher(first,first),false);
+ assert.equal(retainedLauncher(first,{...next,key:'other'}),false);
+ assert.equal(retainedLauncher(first,{...next,embedded:false}),false);
+ assert.equal(retainedLauncher(first,{...next,state:'occupied'}),false);
+ assert.equal(retainedLauncher(first,{...next,state:'matched'}),false);
 });
 
 test('搜索面板切换过程中只补读未完成的空白帧，其他窗口、已有内容和安全控件不能作为残帧',async()=>{

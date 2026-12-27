@@ -430,6 +430,15 @@ export function searchTransition(ref:Pick<WindowRef,'x'|'y'|'width'|'height'|'pi
   b.w>0&&b.h>0&&b.x>=ref.x&&b.y>=ref.y&&b.x+b.w<=ref.x+ref.width&&b.y+b.h<=ref.y+ref.height;
 }
 
+// An embedded launcher may remain in the first complete AX snapshot
+// while a detached field is opening over the conversation. It permits a
+// fresh read only. It cannot prove focus or authorize the query.
+export function retainedLauncher(before:{snapshot:string;key:string},
+ after:Awaited<ReturnType<typeof recipientSearchEvidence>>){
+ return before.snapshot!==after.snapshot&&before.key===after.key&&after.embedded&&
+  (after.state==='empty'||after.state==='placeholder');
+}
+
 // A detached results pane can have a new field at another location.
 // Inspect it only after a search action on the verified conversation.
 // There is no clipped-history exception or clickable contact in this tree.
@@ -2354,8 +2363,9 @@ export function createAssistCapture(){
     const search=async(lookup?:Lookup)=>{
      if(!searchVerified)return fail('assist_control_blocked');
      let fastClick=false,fastSearch=false,web=!!lookup?.embedded&&!lookup.focused&&lookup.state==='empty';
-     let launcher:{x:number;y:number;token:string}|undefined;
-     let opening=false,inline=false,inlineMiss=false;
+     let launcher:{x:number;y:number;token:string;key:string;snapshot:string}|undefined;
+     let opening:typeof launcher;
+     let inline=false,inlineMiss=false;
      const seen=new Set<string>(lookup?[lookup.snapshot]:[]);
      let observed:Item|undefined;
      let receiptGuard:Awaited<ReturnType<typeof guardTools>>|undefined;
@@ -2363,7 +2373,7 @@ export function createAssistCapture(){
       // The single-step driver can return a full tree for the *first*
       // readback. A transition, result stability check or pre-dispatch
       // read always needs its own snapshot on the original connection.
-      const observe=phase&&inline&&(phase==='focus'?fastClick:fastSearch)?
+      const observe=phase&&!opening&&inline&&(phase==='focus'?fastClick:fastSearch)?
        {since:null,tree_format:'elements',include_screenshot:false,max_elements:2000,timeout_ms:treeBudget}:undefined;
       const ack=measure(metric,'driverAck',()=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
        arguments:{pid:ref.pid,window_id:ref.window,steps:[step],...(observe?{observe}:{})}},
@@ -2387,16 +2397,30 @@ export function createAssistCapture(){
        const receipt=!dispatch&&allowPanel?observed:undefined;
        observed=undefined;
        let raw=receipt??await measure(receiptMetric,'axRead',sample);
+       let panel:Awaited<ReturnType<typeof recipientPanelEvidence>>;
        if(opening&&allowPanel&&!dispatch){
         const until=performance.now()+500;
-        while(searchTransition(ref,raw,name)&&performance.now()<until){
+        let retained=false;
+        while(performance.now()<until){
+         const transition=searchTransition(ref,raw,name);
+         if(!transition){
+          if(retained)break;
+          panel=await recipientPanelEvidence(ref,raw,name);
+          if(panel)break;
+          const prior=await recipientSearchEvidence(ref,raw,name);
+          if(seen.has(prior.snapshot))return fail('assist_changed');
+          if(!retainedLauncher(opening,prior))break;
+          retained=true;
+          seen.add(prior.snapshot);
+         }
          await checkpoint(call,false);
-         await delay(45,undefined,{signal:live});
+         if(transition)await delay(45,undefined,{signal:live});
          raw=await measure(receiptMetric,'axRead',sample);
+         if(seen.has(receiptSnapshot(raw)??''))return fail('assist_changed');
         }
-        opening=false;
+        opening=undefined;
        }
-       const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
+       if(allowPanel)panel??=await recipientPanelEvidence(ref,raw,name);
        const site=panel??await recipientSearchEvidence(ref,raw,name);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
        seen.add(site.snapshot);
@@ -2414,7 +2438,7 @@ export function createAssistCapture(){
         if(!('embedded' in site)||!site.embedded||proof.focused||proof.state!=='empty')return fail('assist_changed');
         const hit=searchLauncher(ref,raw,site);
         if(!hit)return fail('assist_changed');
-        launcher={...hit,token:site.token};
+        launcher={...hit,token:site.token,key:site.key,snapshot:site.snapshot};
        }
        return {...site,...proof};
       },
@@ -2422,7 +2446,7 @@ export function createAssistCapture(){
        if(web&&launcher?.token!==token)return fail('assist_changed');
        const point=launcher;
        launcher=undefined;
-       opening=!!point;
+       opening=point;
        const target=point?{x:point.x,y:point.y}:{element_token:token};
        await invoke({tool:'click',args:{...target,delivery_mode:'background',
         ...(fastClick?{post_action_wait:'none'}:{})}},'focus');
