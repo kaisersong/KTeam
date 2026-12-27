@@ -478,9 +478,9 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
    const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
     returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
    if(reads===2&&mode==='abort'||reads===7&&mode==='tailAbort')cancel.abort();
-   return {tree,revision:'p'+reads,walk:tail?{start,end:now-10}:undefined};
+   return {tree,revision:mode==='tailStatic'?'p0':'p'+reads,walk:tail?{start,end:now-10}:undefined};
   },async revision=>{
-   if(mode==='tailReady')assert.fail('an advancing paint during a slow walk must not block on another frame');
+   if(mode==='tailReady'||mode==='tailStatic')assert.fail('a slow AX walk while mounting must not block on another frame');
    return true;
   },miss,(event,elapsed)=>marks.push(event+'-'+elapsed));
   return {verified,reads,marks};
@@ -492,6 +492,7 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
  await assert.rejects(run('abort'),/assist_cancelled/);
  const published=['panelLauncherGone-70','panelInverse-420','panelPriorRead-350','panelBodyReadStart-420','panelBodyReadEnd-480','panelBody-490'];
  assert.deepEqual(await run('tailReady'),{verified:true,reads:7,marks:published});
+ assert.deepEqual(await run('tailStatic'),{verified:true,reads:7,marks:published});
  assert.deepEqual(await run('tailSplit'),{verified:false,reads:7,marks:published});
  assert.deepEqual(await run('tailEmpty'),{verified:false,reads:6,marks:published.slice(0,1)});
  assert.deepEqual(await run('tailBudget'),{verified:false,reads:6,marks:['panelLauncherGone-112','panelInverse-630']});

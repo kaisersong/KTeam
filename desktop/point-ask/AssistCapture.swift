@@ -632,12 +632,45 @@ enum AssistCapture {
         return false
     }
 
+    // One compositor sample per conversation check. Reuse its target row
+    // only if that very row was on top. A sharing indicator can cause a
+    // resample during front-window resolution, invalidating the original
+    // rows. In that case resolve the target again, as for a standalone read.
+    private static func conversationSample(pid:pid_t,id:CGWindowID) -> [String:Any]? {
+        targetLock.lock()
+        defer { targetLock.unlock() }
+        guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
+              let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid) == id,
+              !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let first = rows.first(where:{
+                  $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowOwnerPID as String] as? pid_t == pid
+              }) else { return nil }
+        let direct = first[kCGWindowNumber as String] as? CGWindowID == id
+        if direct, first[kCGWindowIsOnscreen as String] as? Bool == false { return nil }
+        // windows still rechecks process start, signature, app policy,
+        // visibility, title, bounds and document for every independent hit.
+        let found = windows(target:id,pid:pid,bind:true,includeTitle:true,snapshot:direct ? rows : nil)
+        guard found.count == 1, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+              CGPreflightScreenCaptureAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+              else { return nil }
+        return found.first
+    }
+
     // The driver exposes AXPress on some editors but omits AXFocused.
     // Focus checks never read the value, selected range or clipboard.
     private static func fieldProof(pid:pid_t,id:CGWindowID,role:String?,frame:CGRect,entry:Bool,
                                    titleDigest:String? = nil, conversation:Bool = false, search:Bool = false) -> [String:Any] {
         guard AXIsProcessTrusted() else { return ["permission":false] }
-        guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id),
+        func sample(initial:Bool) -> [String:Any]? {
+            if conversation || search || titleDigest != nil { return conversationSample(pid:pid,id:id) }
+            if initial {
+                guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id) else { return nil }
+                return row
+            }
+            guard !IsSecureEventInputEnabled(), foreground(pid:pid,id:id) else { return nil }
+            return streamTarget(pid:pid,id:id)
+        }
+        guard let row = sample(initial:true),
               let x = row["x"] as? CGFloat, let y = row["y"] as? CGFloat,
               let w = row["width"] as? CGFloat, let h = row["height"] as? CGFloat else { return ["windows":[]] }
         let area = CGRect(x:x,y:y,width:w,height:h)
@@ -655,8 +688,7 @@ enum AssistCapture {
               info[kAXMinimizedAttribute] as? Bool == false, info[kAXModalAttribute] as? Bool == false, bounds(info) == area
               else { return ["windows":[]] }
         func freshWindow() -> [String:Any]? {
-            guard !IsSecureEventInputEnabled(), foreground(pid:pid,id:id),
-                  var fresh = streamTarget(pid:pid,id:id), (row as NSDictionary).isEqual(to:fresh) else { return nil }
+            guard var fresh = sample(initial:false), (row as NSDictionary).isEqual(to:fresh) else { return nil }
             fresh["frontmost"] = true
             return fresh
         }

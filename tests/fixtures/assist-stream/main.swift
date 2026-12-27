@@ -442,6 +442,17 @@ do {
     for reason in [AXError.invalidUIElement,.apiDisabled,.illegalArgument,.failure,.attributeUnsupported] {
         precondition(!preflight(reason,reads:1))
     }
+    // An interrupted indicator proof can only invalidate the first read.
+    // Neither an unproved element nor a second window permits a restart.
+    let detached = HostDisclosure.indicatorFailure(.invalidUIElement,proved:true,soleOwner:{ true })
+    precondition(preflight(detached,reads:2))
+    precondition(!preflight(detached,active:false,reads:1))
+    precondition(!preflight(detached,second:false,reads:2))
+    precondition(!preflight(HostDisclosure.indicatorFailure(.invalidUIElement,proved:true,soleOwner:{ false }),reads:1))
+    func unexpected() -> Bool { preconditionFailure("unrelated failure prompted a new window read") }
+    precondition(!preflight(HostDisclosure.indicatorFailure(.invalidUIElement,proved:false,soleOwner:unexpected),reads:1))
+    precondition(!preflight(HostDisclosure.indicatorFailure(.apiDisabled,proved:true,soleOwner:unexpected),reads:1))
+    precondition(preflight(HostDisclosure.indicatorFailure(.cannotComplete,proved:false,soleOwner:unexpected),reads:2))
     let frame = CGRect(x:-99.5,y:16,width:25,height:23)
     precondition(valid.matchesButton(["显示侧边栏",""],frame:frame))
     precondition(!valid.matchesButton(["隐藏侧边栏"],frame:frame))
@@ -746,6 +757,18 @@ if #available(macOS 14.2,*) {
         precondition(HeadingRead.node([kAXGroupRole,subrole,noNodes]) == nil)
     }
     precondition(HeadingRead.node([kAXGroupRole,"",absentAttribute(.cannotComplete)]) == nil)
+    #if KTEAM_HOST_DISCLOSURE
+    let timeout = absentAttribute(.cannotComplete)
+    precondition(HostDisclosure.interruptedLayout([timeout,"",noNodes]))
+    precondition(HostDisclosure.interruptedLayout([kAXGroupRole,timeout,noNodes]))
+    precondition(HostDisclosure.interruptedLayout([kAXGroupRole,"",timeout]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,"",absentAttribute(.noValue)]))
+    precondition(!HostDisclosure.interruptedLayout(["AXDialog","",timeout]))
+    precondition(!HostDisclosure.interruptedLayout([timeout,"AXSecureTextField",noNodes]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,timeout,absentAttribute(.apiDisabled)]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,timeout,42]))
+    precondition(!HostDisclosure.interruptedLayout([timeout,""]))
+    #endif
     precondition(HeadingRead.node([kAXGroupRole,""]) == nil)
     precondition(HeadingRead.node([NSNull(),"",noNodes]) == nil)
     precondition(HeadingRead.fits(64,queued:511,remaining:1000))

@@ -482,6 +482,34 @@ struct HostDisclosure:Decodable {
         expectedOwner.isEqual(to:row)
     }
 
+    // Only a previously proved, now detached sharing indicator can turn
+    // an invalid element into a transient read. Never ignore a window:
+    // require a fresh sole-owner list, then restart the entire preflight.
+    static func indicatorFailure(_ status:AXError,proved:Bool,soleOwner:() -> Bool) -> AXError {
+        status == .invalidUIElement && proved && soleOwner() ? .cannotComplete : status
+    }
+
+    // Classify a failed read without accepting partial layout data.
+    // Any independent denial (dialog, secure field, malformed children)
+    // must still win over a transport timeout in another attribute.
+    static func interruptedLayout(_ values:NSArray) -> Bool {
+        guard values.count == 3 else { return false }
+        var check:[Any] = [values[0],values[1],values[2]]
+        var interrupted = false
+        for i in check.indices {
+            let raw = check[i] as CFTypeRef
+            guard CFGetTypeID(raw) == AXValueGetTypeID(), AXValueGetType(raw as! AXValue) == .axError else { continue }
+            var error = AXError.failure
+            guard AXValueGetValue(raw as! AXValue,.axError,&error) else { return false }
+            if error == .cannotComplete {
+                interrupted = true
+                if i == 0 { check[i] = kAXGroupRole }
+                else { check[i] = NSNull() }
+            }
+        }
+        return interrupted && HeadingRead.node(check as NSArray) != nil
+    }
+
 
     func matchesButton(_ labels:[String],frame:CGRect) -> Bool {
         // Account only for the normalized-coordinate round trip.
@@ -580,14 +608,21 @@ struct HeadingRead {
             children >= 0 && children <= remaining - queued
     }
 
-    static func layout(_ element:AXUIElement,until deadline:TimeInterval,
+    static func layout(_ element:AXUIElement,until deadline:TimeInterval,preflight:Bool = false,
                        failed:(AXError) -> Void) -> Node? {
         let time = deadline - ProcessInfo.processInfo.systemUptime
         guard time > 0, AXUIElementSetMessagingTimeout(element,Float(min(0.015,time))) == .success else { return nil }
         var batch:CFArray?
         let status = AXUIElementCopyMultipleAttributeValues(element,structure,[],&batch)
         guard status == .success, let batch else { failed(status); return nil }
-        return node(batch as NSArray)
+        let values = batch as NSArray
+        let result = node(values)
+        // The transport may succeed while an individual AX attribute
+        // times out. Do not rescan the common successful path.
+        #if KTEAM_HOST_DISCLOSURE
+        if preflight, result == nil, HostDisclosure.interruptedLayout(values) { failed(.cannotComplete) }
+        #endif
+        return result
     }
 
     static func node(_ values:NSArray) -> Node? {
@@ -953,8 +988,12 @@ private struct PinnedButton {
                                       failed:(AXError) -> Void = { _ in }) -> Bool {
         let start = ProcessInfo.processInfo.systemUptime
         var deadline = start + 0.080
+        var preflight = false
         #if KTEAM_HOST_DISCLOSURE
-        if case let .sidebar(_,gate,_) = operation { deadline = min(start + 0.115,gate.deadline) }
+        if case let .sidebar(_,gate,submit) = operation {
+            deadline = min(start + 0.115,gate.deadline)
+            preflight = !submit
+        }
         #endif
         func fields(_ element:AXUIElement,_ keys:[String],_ until:TimeInterval) -> [String:Any]? {
             PinnedButton.fields(element,keys,until,failed:failed)
@@ -985,14 +1024,28 @@ private struct PinnedButton {
                 match = candidate
             }
         }
-        guard let window = match, AXUIElementGetPid(window,&owner) == .success, owner == pid else { return false }
+        guard let window = match, readable(AXUIElementGetPid(window,&owner)), owner == pid else { return false }
         #if KTEAM_HOST_DISCLOSURE
+        var provedIndicator:AXUIElement?
         func supportedWindows(_ list:[AXUIElement],_ until:TimeInterval) -> Bool {
             guard list.count == 1 || list.count == 2,
                   list.filter({ CFEqual($0,window) }).count == 1 else { return false }
             if list.count == 1 { return true }
             guard let badge = list.first(where:{ !CFEqual($0,window) }) else { return false }
-            return AssistCapture.proveIndicator(badge,pid:pid,area:area,target:target.frame,until:until)
+            var status:AXError?
+            if AssistCapture.proveIndicator(badge,pid:pid,area:area,target:target.frame,until:until,failed:{ status = $0 }) {
+                provedIndicator = badge
+                return true
+            }
+            if preflight, let status {
+                let proved = provedIndicator.map { CFEqual($0,badge) } ?? false
+                failed(HostDisclosure.indicatorFailure(status,proved:proved) {
+                    guard let latest = AssistCapture.fields(app,[kAXWindowsAttribute],until)?[kAXWindowsAttribute] as? [AXUIElement],
+                          latest.count == 1 else { return false }
+                    return CFEqual(latest[0],window)
+                })
+            }
+            return false
         }
         func soleBackgroundWindow(_ until:TimeInterval) -> Bool {
             // An app-local AXFrontmost can be true for both windows after
@@ -1003,7 +1056,7 @@ private struct PinnedButton {
             guard AXUIElementSetMessagingTimeout(system,0.015) == .success,
                   readable(AXUIElementCopyAttributeValue(system,kAXFocusedApplicationAttribute as CFString,&currentFocus)),
                   let focus = currentFocus, CFGetTypeID(focus) == AXUIElementGetTypeID(),
-                  AXUIElementGetPid(focus as! AXUIElement,&focusedPID) == .success,
+                  readable(AXUIElementGetPid(focus as! AXUIElement,&focusedPID)),
                   focusedPID > 0, focusedPID != pid,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == focusedPID,
                   NSRunningApplication(processIdentifier:pid)?.isActive == false,
@@ -1068,8 +1121,8 @@ private struct PinnedButton {
             var page:AXUIElement?, hit:AXUIElement?, label:String?, path:[AXUIElement]?
             while let (node,ancestors) = todo.popLast() {
                 left -= 1
-                guard left >= 0, AXUIElementGetPid(node,&owner) == .success, owner == pid,
-                      let layout = HeadingRead.layout(node,until:deadline,failed:failed) else { return nil }
+                guard left >= 0, readable(AXUIElementGetPid(node,&owner)), owner == pid,
+                      let layout = HeadingRead.layout(node,until:deadline,preflight:preflight,failed:failed) else { return nil }
                 let (role,children) = layout
                 if role == "AXWebArea" {
                     guard page == nil, let ancestors, ancestors.count <= maxHostDepth else { return nil }
@@ -1142,7 +1195,7 @@ private struct PinnedButton {
                       let parent = last[kAXParentAttribute], CFEqual(parent as CFTypeRef,container),
                       let lastFrame = bounds(last),
                       request.matchesButton(names.compactMap { last[$0] as? String },frame:lastFrame),
-                      AXUIElementGetPid(hit,&owner) == .success, owner == pid,
+                      readable(AXUIElementGetPid(hit,&owner)), owner == pid,
                       AXUIElementSetMessagingTimeout(hit,0.060) == .success, gate.active else { return nil }
                 // No handle survives the read-only eligibility check. An
                 // actual submission repeats this walk under a new gate.

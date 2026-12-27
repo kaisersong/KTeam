@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,retainedLauncher,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
+import {AssistTreeText,checkedConversationSite,completeConversationTree,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,retainedLauncher,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -772,6 +772,32 @@ function recipientFixture(){
  };
  return {...f,ref,name,search,props,item,scan};
 }
+
+test('连续搜索只复用相同文本块的检查，令牌、控件角色、覆层与敏感变更逐次重验',async()=>{
+ const f=recipientFixture();
+ const scans:number[]=[];
+ class CountedText extends AssistTreeText{
+  override check(nodes:Node[]){
+   const count=super.check(nodes);
+   scans.push(count);
+   return count;
+  }
+ }
+ const text=new CountedText();
+ const read=(extra:Node={})=>recipientSearchEvidence(f.ref,{...f.scan(),...extra},f.name,text);
+ const first=await read(),next=await read();
+ assert.notEqual(first.token,next.token);
+ assert.notEqual(first.snapshot,next.snapshot);
+ assert.ok(scans[0]!>0);
+ assert.equal(scans[1],0);
+ await assert.rejects(read({observations:[{role:'AXSheet'}]}));
+ await assert.rejects(read({observations:[{role:'AXTextField',is_password:true}]}));
+ await assert.rejects(read({observations:[{help:'验 证 码'}]}),/assist_capture_sensitive/);
+ await assert.rejects(read({window_id:f.ref.window+1}));
+ const restored=await read();
+ assert.notEqual(restored.token,next.token);
+ assert.equal(restored.key,next.key);
+});
 
 test('会话原生标题与新树并行核对，首次等待定位，切窗、位移、拒绝和取消不能继承旧位置',async()=>{
  const site={name:'示例会话',title:{x:1,y:2,w:120,h:24},editor:{x:12,y:300,w:300,h:100}};
