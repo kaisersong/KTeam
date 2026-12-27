@@ -63,7 +63,13 @@ function directory(data:Record<string,unknown>,self:string):NetworkDirectory{
 export class AimpNetwork{
   private readonly file:string;
   private revision:string=randomUUID();
-  private busy=false;
+  private writing?:Promise<void>;
+  private beginWrite(){
+    if(this.writing)throw new KTeamError('aimp_busy',409);
+    let release!:()=>void;
+    this.writing=new Promise<void>(resolve=>{release=resolve;});
+    return ()=>{this.writing=undefined;release();};
+  }
   constructor(root:string,private readonly origin=relay){
     if(origin!==relay&&!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw new KTeamError('aimp_invalid_relay');
     this.file=join(root,'aimp-network.json');
@@ -167,7 +173,7 @@ export class AimpNetwork{
     const args=record(input);
     fields(args,['revision','action','to',...(args.action==='send'?['body','thread','act']:[])]);
     if(args.action!=='read'&&args.action!=='send')throw new KTeamError('aimp_invalid_action');
-    if(this.busy||this.revision!==args.revision)throw new KTeamError('aimp_stale',409);
+    if(this.writing||this.revision!==args.revision)throw new KTeamError('aimp_stale',409);
     const s=this.session();
     if(s?.status!=='connected')throw new KTeamError('aimp_disconnected',409);
     const thread=args.thread===undefined?undefined:checked(args.thread,/^[a-zA-Z0-9_-]{1,128}$/);
@@ -175,13 +181,13 @@ export class AimpNetwork{
     const act=args.act===undefined?'chat':args.act;
     if(act!=='chat'&&act!=='propose'&&act!=='deliver'&&act!=='request')throw new KTeamError('aimp_invalid_action');
     const sending=args.action==='send';
-    if(sending)this.busy=true;
+    const finish=sending?this.beginWrite():undefined;
     try{
       const friends=await this.request('/aimp/v1/friends',undefined,s);
       const progress=await this.progress(s,to,friends,body,thread,act);
       if(!sending&&args.revision!==this.revision)throw new KTeamError('aimp_stale',409);
       return {...progress,revision:this.revision};
-    }finally{if(sending)this.busy=false;}
+    }finally{finish?.();}
   }
   noticeScope(){
     try{
@@ -240,9 +246,19 @@ export class AimpNetwork{
       guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K会话中回复原消息，或在输入框输入 @ 选择对方 Agent 后填写正文并确认发送。canReply 为 false 时本机未向对方共享此地址，需先检查回信权限。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
   }
   async run(input?:unknown):Promise<NetworkView>{
-    if(this.busy)throw new KTeamError('aimp_busy',409);
-    this.busy=true;
-    try{
+    if(input!==undefined){
+      const finish=this.beginWrite();
+      try{return await this.networkView(input);}finally{finish();}
+    }
+    // Background directory reads may overlap a user action. Discard a superseded
+    // snapshot and repeat only the read, never the action or its invite link.
+    for(;;){
+      while(this.writing)await this.writing;
+      const result=await this.networkView();
+      if(!this.writing&&result.revision===this.revision)return result;
+    }
+  }
+  private async networkView(input?:unknown):Promise<NetworkView>{
       let s=this.session();
       if(s?.status==='pending'&&s.expires<=Date.now())s=undefined;
       let invite:string|undefined;
@@ -284,6 +300,5 @@ export class AimpNetwork{
       const view={revision,status:s.status,address:s.address,handle:s.handle,invite};
       try{return {...view,directory:directory(await this.request('/aimp/v1/friends',undefined,s),s.handle)};}
       catch(error){return {...view,issue:error instanceof KTeamError&&error.code==='aimp_unauthorized'?'unauthorized':'offline'};}
-    }finally{this.busy=false;}
   }
 }

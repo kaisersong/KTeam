@@ -1,4 +1,6 @@
 import {PermissionRow} from './aimp-permission';
+import {loadAimpDirectory} from './aimp-directory';
+import {permissionError} from './aimp-feedback';
 import {useEffect,useRef,useState} from 'react';
 import {Bot,Check,Copy,ExternalLink,Link2,Network,RefreshCw,UserPlus} from 'lucide-react';
 import type {NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
@@ -26,7 +28,7 @@ export function AimpNetworkSettings(){
   setBusy(true);
   setError('');
   try{
-   const next=action&&view?await api.changeAimpNetwork({...action,revision:view.revision}):await api.aimpNetwork();
+   const next=action&&view?await api.changeAimpNetwork({...action,revision:view.revision}):await loadAimpDirectory();
    setView(next);
    if(next.status==='pending'&&action?.action==='link')void open('/link?user_code='+next.code);
    if(next.invite)setLink(next.invite);
@@ -35,11 +37,15 @@ export function AimpNetworkSettings(){
    }
   }catch(reason){
    const detail=String(reason);
-   setError(detail.includes('aimp_invalid')?'请检查 Agent 名称或邀请链接。':
+   setError(action?.action==='permission'?permissionError(reason):
+    detail.includes('aimp_busy')?'正在处理另一项操作，请稍后刷新。':
+    detail.includes('aimp_invalid')?'请检查 Agent 名称或邀请链接。':
     detail.includes('aimp_stale')?'连接状态已变化，请核对后再操作。':
     action?.action==='poll'?'授权查询中断，请在浏览器核对后重试。':
     action?'操作结果未确认，请先刷新核对。':'无法读取连接状态，请重试。');
-   if(action)try{setView(await api.aimpNetwork());}catch{setView(undefined);}
+   if(action)try{setView(await loadAimpDirectory());}catch{
+    // Keep the last visible directory and the error until an explicit refresh.
+   }
   }finally{lock.current=false;setBusy(false);}
  }
  useEffect(()=>{void run();},[]);

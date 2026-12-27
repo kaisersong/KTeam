@@ -6,10 +6,10 @@ import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
 import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
 import {aimpTimeline} from './aimp-timeline';
+import {aimpMailLabel,permissionError} from './aimp-feedback';
 import {api} from './api';
 import './aimp-network.css';
 
-const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待审核',expired:'已过期',unknown:'结果未知，请核对后再操作',rejected:'发送被拒绝'};
 function grantsOf(network?:NetworkView){
  return network?.status==='connected'?network.directory?.contacts.flatMap(c=>c.grants??[])??[]:[];
 }
@@ -45,9 +45,9 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
    setReview(current=>current&&!change&&current.revision===next.revision&&
     grantsOf(next).some(g=>!g.mine&&g.address===current.draft.address&&g.tier===current.tier)?current:undefined);
    if(change)await refresh();
-  }catch{
+  }catch(reason){
    setOffline(true);setReview(undefined);
-   if(change)setError('权限变更未确认，请先核对当前状态。');
+   if(change)setError(permissionError(reason));
   }finally{permissionBusy.current=false;setChecking(false);if(change)setBusy(false);}
  }
  useEffect(()=>{
@@ -57,7 +57,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   return ()=>clearInterval(timer);
  },[active,!!draft,inboxVersion]);
  const generation=useRef(0),lock=useRef(false);
- const [receipts,setReceipts]=useState<Record<string,string>>({});
+ const [receipts,setReceipts]=useState<Record<string,AimpLetter['status']>>({});
  async function refresh(){
   const ticket=++generation.current;
   try{
@@ -89,7 +89,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   lock.current=true;setBusy(true);setError('');
   try{
    const {last}=await api.aimpMessage({action:'read',revision:view.revision,to:letter.address});
-   if(last&&last.at===letter.at)setReceipts(old=>({...old,[letter.id]:labels[last.status]}));
+   if(last&&last.at===letter.at)setReceipts(old=>({...old,[letter.id]:last.status}));
    else await refresh();
   }catch{setError('暂时无法核对投递状态，请刷新后再试。');}
   finally{lock.current=false;setBusy(false);}
@@ -138,16 +138,17 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  function rows(items:{message:{createdAt?:string}}[]){
   const slots=Array.from({length:items.length+1},()=>[] as React.ReactNode[]);
   if(!active||!view)return slots;
-  for(const {index,id,m} of aimpTimeline(items,view)){
+  for(const {index,id,m,receivedDelivery} of aimpTimeline(items,view)){
    slots[index].push(<article key={id} id={id} className={'message-row aimp-message '+(m.status?'from-user':'from-bot')} data-origin={!m.status&&focus===m.id||undefined}>
     <Avatar name={m.status?'我':m.address} human={!!m.status}/>
     <div className="message-content">
      <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong>{m.act&&m.act!=='chat'&&<span>{{deliver:'交付 · L2',propose:'任务提案 · L2',request:'执行请求 · 需审批'}[m.act]}</span>}<time>{new Date(m.at).toLocaleString()}</time></div>
      <div className="message-text" dir="auto">{m.body}</div>
      <div className="aimp-actions">
-      {m.status?<><span>AIMP · {receipts[m.id]??labels[m.status]}</span>
+      <span>AIMP · {aimpMailLabel(m,receivedDelivery,receipts[m.id])}</span>
+      {m.status?<>
        {latest.get(m.address)===m.id&&m.status!=='rejected'&&<button className="text-button" disabled={busy} onClick={()=>void check(m)}>查看进展</button>}</>
-      :<><span>AIMP 外部来信 · 未执行</span>
+      :<>
        {unread.includes(m.id)&&<button className="text-button" disabled={busy} onClick={async()=>{
         try{await read(m.id);}catch{setError('未能更新已读状态，请重试。');}
        }}>标为已读</button>}
