@@ -50,3 +50,14 @@ test('长句裁剪保留原句首的主体、命中词和限定语，不能超�
   assert.equal(hit.stage,'计划');
   assert.match(hit.excerpt,/^月桂队计划….*虹桥灯塔,仅限白天。$/);
 });
+
+test('冒号和所属关系不能单独证明发生主体切换，分步操作及限定仍需留在同一项',()=>{
+  const note='1、虹桥灯塔轮休：先清点各处物料，再完成移交。备件另行登记。2、关闭其他场所。';
+  const item=focus(note)!;
+  assert.match(item.excerpt,/先清点各处物料,再完成移交。备件另行登记/);
+  assert.doesNotMatch(item.excerpt,/其他场所/);
+  const incident=focus('一、异常处理\n现象：电源不稳定；处置：虹桥灯塔改为白天检修。')!;
+  assert.match(incident.excerpt,/电源不稳定.*白天检修/);
+  const line=focus('虹桥灯塔的巡视规程，现场的工具摆放有数量限制。')!;
+  assert.match(line.excerpt,/工具摆放/);
+});

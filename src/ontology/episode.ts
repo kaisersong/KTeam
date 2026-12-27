@@ -79,10 +79,12 @@ function subjects(text:string) {
 // not establish a shared actor. Use only explicit source wording as a veto.
 function actor(line:string) {
   const text=line.trim().replace(itemNumber,'').replace(/^(?:另外|但是|而|但) */,'');
-  if (/^(?:已|尚|未|决定|暂停|负责|安排|确认|要求|是否|能否|可否|请问|(?:新|旧|原)(?:版|设备|材料|系统|方案|部件))/.test(text)
+  // Punctuation, possessives and sequence markers do not establish an
+  // actor. Splitting there discards the rest of a procedure or condition.
+  if (/^(?:已|尚|未|先|再|然后|其次|最后|同时|请|决定|暂停|负责|安排|确认|要求|是否|能否|可否|请问|(?:新|旧|原)(?:版|设备|材料|系统|方案|部件))/.test(text)
       || continuation.test(text) || refersBack.test(text) || qualifier.test(text) || when.test(text.slice(0,2))) return;
-  const subject=text.match(/^([\p{L}\d _-]{1,24}?)(?: *:|的|已|尚未|未能|计划|准备|预计|拟于|将|正在|负责|表示|提出|决定|建议|确认|宣布|取消|完成|推迟|批准|启动|暂停|提供|要求|反馈|安排|推进|开展|提交|发布|上线|交付)/u)?.[1]?.trim();
-  if (subject && !question.test(subject)) return subject;
+  const subject=text.match(/^([\p{L}\d _-]{1,24}?)(?:已|尚未|未能|计划|准备|预计|拟于|将|正在|负责|表示|提出|决定|建议|确认|宣布|取消|完成|推迟|批准|启动|暂停|提供|要求|反馈|安排|推进|开展|提交|发布|上线|交付)/u)?.[1]?.trim();
+  if (subject && subject.length>1 && !question.test(subject) && !/[的于在对由到及向]$/.test(subject)) return subject;
   return text.match(/^[\p{L}\d _-]{1,16}?(?:公司|小组|团队|部门|中心|分部|队|组|方)/u)?.[0];
 }
 
