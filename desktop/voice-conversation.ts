@@ -140,6 +140,43 @@ function rowToken(tree:Tree,list:Node,row:Node,name:string){
  return token;
 }
 
+// A local recipient lookup or named composer does not need other chats'
+// message snippets. Drop only a proven second line and its exact duplicate
+// suffix. Leave the row title, metadata, actions and all other nodes intact.
+export function privateConversationRows(nodes:Node[],name:string,snapshot:string,protectedText:(value:unknown)=>boolean){
+ if(!validName(name)||!snapshot)return nodes;
+ const candidates=nodes.filter(n=>n.role==='AXStaticText'&&protectedText(n.label));
+ if(!candidates.length)return nodes;
+ const tree=index(nodes);
+ if(!tree)return nodes;
+ const out=nodes.slice();
+ const identity=(text:string)=>text.normalize('NFKC').replace(/\s+/gu,'').toLowerCase();
+ for(const leaf of candidates){
+  // URL text in a passive snippet cannot navigate. Link attributes and
+  // every actionable descendant still veto exclusion.
+  if(!passive(leaf)||leaf.editable===true||leaf.is_editable===true||leaf.focusable===true||
+     leaf.is_secure===true||leaf.secure===true||tree.children(leaf).length||
+     leaf.description&&leaf.description!==leaf.label)continue;
+  const row=nodes[leaf.parent_index as number],list=row&&nodes[row.parent_index as number];
+  if(!row||!list||!rows.has(String(row.role))||!lists.has(String(list.role))||
+     row.selected===true||row.focused===true||row.secure===true||row.is_secure===true||
+     typeof row.label!=='string'||!row.label.endsWith(' '+leaf.label)||
+     row.description&&row.description!==row.label)continue;
+  const header=detail(tree,list)?.flat,title=firstName(tree,row);
+  if(!header||!title||title===leaf||typeof header.label!=='string'||!validName(header.label)||
+     typeof title.label!=='string'||!validName(title.label)||
+     identity(header.label)===identity(title.label)||identity(name)===identity(title.label))continue;
+  const line=frame(leaf),top=frame(title),box=frame(row);
+  if(!line||!top||line.y<top.y+top.h||Math.abs(line.x-top.x)>top.h||!box||!inside(box,line)||
+     rowToken(tree,list,row,title.label)!==snapshot+':'+row.element_index)continue;
+  const prefix=row.label.slice(0,-leaf.label.length-1);
+  if(prefix!==title.label&&!prefix.startsWith(title.label+' '))continue;
+  out[row.element_index as number]={...row,label:prefix,description:row.description===row.label?prefix:row.description};
+  out[leaf.element_index as number]={...leaf,label:undefined,value:undefined,description:undefined};
+ }
+ return out;
+}
+
 // A status line has a leading icon and a smaller caption. Its caption
 // cannot stand in for the title, even while the main name is missing.
 function leadingIcons(peers:Node[],caption:Box){

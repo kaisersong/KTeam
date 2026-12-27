@@ -1,4 +1,4 @@
-import {activeConversation} from './voice-conversation.js';
+import {activeConversation,privateConversationRows} from './voice-conversation.js';
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
@@ -305,6 +305,14 @@ export async function readAssistTree(ref:Pick<WindowRef,'pid'|'window'>,read:(ar
   bounds:value.window_bounds,snapshot:value.elements_complete===true?snapshotId(value.snapshot_id):undefined};
 }
 
+function localConversation(raw:Item,name:string|undefined){
+ if(!name||!Array.isArray(raw.elements)||raw.elements.length>2000||!raw.elements.every(record))return raw;
+ const snapshot=receiptSnapshot(raw);
+ if(!snapshot)return raw;
+ const elements=privateConversationRows(raw.elements,name,snapshot,sensitiveText);
+ return elements===raw.elements?raw:{...raw,elements};
+}
+
 // Keep a receipt for an already open chat separate from a usable click
 // target. A protected history must never authorize an input, be retained
 // by the image cache, or become model context. Require an independent
@@ -312,7 +320,7 @@ export async function readAssistTree(ref:Pick<WindowRef,'pid'|'window'>,read:(ar
 export async function conversationEvidence(ref:Pick<WindowRef,'pid'|'window'>&Partial<WindowRef>,read:(args:Item)=>Promise<Item>,name:string,choice?:ConversationChoice,preview=false){
  let receiptOnly=false;
  const tree=await readAssistTree(ref,async args=>{
-  const raw=await read(args);
+  const raw=localConversation(await read(args),name);
   if(!Array.isArray(raw.elements))return raw;
   const elements=raw.elements;
   const fields=['label','title','value','description','value_description','help','placeholder'];
@@ -366,8 +374,9 @@ export async function recipientSearchEvidence(ref:Pick<WindowRef,'pid'|'window'>
     sensitiveText(name))return fail('assist_control_blocked');
  const site=recipientSearch(nodes,name,snapshot);
  if(!site)return fail('assist_capture_sensitive');
- const tree=await readAssistTree(ref,async()=>({...raw,elements:nodes.map((n,i)=>
-  site.indices.has(i)?{...n,label:undefined,value:undefined}:n)}));
+ const scoped=site.state==='empty'||site.state==='placeholder'?localConversation(raw,name).elements as Item[]:nodes;
+ const tree=await readAssistTree(ref,async()=>({...raw,elements:scoped.map((n,i)=>
+  site.indices.has(i)?{...n,label:undefined,value:undefined,description:n.description===n.label?undefined:n.description}:n)}));
  if(tree.entrySnapshot!==snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref as WindowRef))return fail('assist_changed');
  const clean=tree.nodes as Item[];
  if((site.state==='empty'||site.state==='placeholder')&&conversationView(clean,name).target.status!=='missing')return fail('assist_changed');
@@ -2149,7 +2158,10 @@ export function createAssistCapture(){
     const read=async(phase:'initial'|'dispatch'|'receipt',observed?:Item,checked?:Awaited<ReturnType<typeof guardTools>>)=>{
      const call=checked??await guardTools(client,live);
      let raw:Item|undefined;
-     const tree=await readAssistTree(ref,async args=>raw=observed??(await call('get_window_state',args)).data).catch(async error=>{
+     const tree=await readAssistTree(ref,async args=>{
+      raw=observed??(await call('get_window_state',args)).data;
+      return localConversation(raw!,name);
+     }).catch(async error=>{
       if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
       // A different, independently identified conversation can only
       // decline this write. Navigation must collect its own snapshots.

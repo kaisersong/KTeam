@@ -1130,3 +1130,44 @@ test('系统菜单和状态项独立于聊天记录，不能承载消息、伪�
   assert.equal(f.stamp(),undefined);
  }
 });
+
+test('具名会话仅排除其他会话的被动第二行及同文后缀，原快照和全屏敏感检查不变',async()=>{
+ const f=recipientFixture(),{row,summary}=f.first;
+ const secret='收到验证码 https://example.org';
+ summary.label=summary.value=secret;
+ row.description=row.label='明月 10:21 '+secret;
+ const read=async()=>f.scan();
+ for(let i=0;i<2;i++){
+  const packet=f.scan();
+  const site=await recipientSearchEvidence(f.ref,packet,f.name);
+  assert.equal(site.state,'empty');
+  assert.doesNotMatch(JSON.stringify(site),/验证码/);
+  const preview=await conversationEvidence(f.ref,async()=>packet,contact,undefined,true);
+  assert.deepEqual(preview.candidate,f.header.frame);
+  assert.doesNotMatch(JSON.stringify(preview),/验证码/);
+ }
+ assert.equal(summary.label,secret);
+ assert.equal(row.label,'明月 10:21 '+secret);
+ await assert.rejects(readAssistTree(f.ref,read),/assist_capture_sensitive/);
+ await assert.rejects(conversationEvidence(f.ref,read,'明月'),/assist_capture_sensitive/);
+});
+
+test('拒绝把收件人、当前会话、可操作内容、残缺或错位行当作无关摘要',async()=>{
+ for(const change of [
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.summary.actions=['AXPress'];},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.row.selected=true;},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.row.description='验证码';},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.summary.frame=f.first.title.frame;},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.summary.focusable=true;},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.summary.url='https://example.org';},
+  (f:ReturnType<typeof recipientFixture>)=>{f.first.row.label='明月 验证码 10:21 验证码';},
+  (f:ReturnType<typeof recipientFixture>)=>{f.header.label=f.header.value='明月';},
+  (f:ReturnType<typeof recipientFixture>)=>{f.add(f.first.summary,'AXButton',144,155,45,14);},
+ ]){
+  const f=recipientFixture();
+  f.first.summary.label=f.first.summary.value='验证码';
+  f.first.row.label='明月 10:21 验证码';
+  change(f);
+  await assert.rejects(recipientSearchEvidence(f.ref,f.scan(),f.name),/assist_capture_sensitive/);
+ }
+});
