@@ -44,8 +44,8 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
  const tail=capture.tail;
  if(!tail)return capture.socket.write(pcm,final);
  // Finish collecting the bounded, in-memory control clip after a socket
- // reset. A cancelled clip never reaches the one-shot recognition below.
- if(capture.socket.disconnected&&capture.bytes<=8*32000){
+ // reset or transient provider failure. A cancelled clip cannot resume.
+ if(capture.socket.recoverable&&capture.bytes<=8*32000){
   tail.audio.push(pcm);
   return '';
  }
@@ -74,7 +74,7 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
    return capture.socket.write(pcm,true);
   }
  }else release(capture);
- return capture.socket.write(pcm,final);
+ return capture.socket.write(pcm,final,capture.tail===tail&&tail.silence>=pcm.length);
 }
 export class VoiceStream {
  private active?:Capture;
@@ -171,7 +171,7 @@ export class VoiceStream {
     try{result=await originalSocket.result;}
     catch(error){
      if(!tail||this.active!==capture||capture.bytes>8*32000)throw error;
-     if(originalSocket.disconnected)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
+     if(originalSocket.recoverable)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
      if(!(error instanceof KTeamError)||error.code!=='voice_no_speech'||!originalSocket.blankPreview)throw error;
      result='';
     }

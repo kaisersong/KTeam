@@ -26,8 +26,12 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
  const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
  let partial='',failure:KTeamError|undefined,ended=false;
- let opened=false,disconnected=false,blankPreview:string|undefined,finalPreview:string|undefined;
+ let opened=false,recoverable=false,blankPreview:string|undefined,finalPreview:string|undefined;
  const pending:Buffer[]=[];
+ // Renderer polls every 20–40 ms near an endpoint. Coalesce only
+ // consecutive quiet samples for the service. Polls still read partials.
+ const quiet=Buffer.alloc(3200);
+ let buffered=0;
  const socket=new WebSocket(settings.baseUrl,{headers:{...headers,'X-Api-Connect-Id':randomUUID()},handshakeTimeout:15000,maxPayload:1024*1024,followRedirects:false});
  let close:()=>void;
  const frame=(type:number,flags:number,payload:Buffer,json=false)=>{const compressed=gzipSync(payload),size=Buffer.alloc(4);size.writeUInt32BE(compressed.length);return Buffer.concat([Buffer.from([0x11,type<<4|flags,json?0x11:0x01,0]),size,compressed]);};
@@ -35,7 +39,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
   let settled=false;
   const finish=(error?:KTeamError,text?:string)=>{
    if(settled)return;
-   settled=true;failure=error;pending.length=0;clearTimeout(timer);socket.terminate();
+   settled=true;failure=error;pending.length=0;quiet.fill(0);buffered=0;clearTimeout(timer);socket.terminate();
    if(error)reject(error);else resolve(text!);
   };
   close=()=>finish(new KTeamError('voice_stream_closed',409));
@@ -54,7 +58,17 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
     if(!binary||data.length<8||data[0]!>>4!==1)throw Error();
     const header=(data[0]!&15)*4,type=data[1]!>>4,flags=data[1]!&15,compression=data[2]!&15;
     if(header<4||header>data.length||![0,1].includes(compression))throw Error();
-    if(type===15){finish(new KTeamError('voice_transcription_failed',502));return;}
+    if(type===15){
+     // Only structurally valid service errors can permit a fresh ASR
+     // stream. Do not include the provider's message in logs or replies.
+     if(header!==4||flags!==0||data[3]!==0||data.length<header+8||
+        data.readUInt32BE(header+4)!==data.length-header-8)throw Error();
+     const code=data.readUInt32BE(header);
+     if(compression)gunzipSync(data.subarray(header+8),{maxOutputLength:65536});
+     recoverable=opened&&(code===55000031||code===55000001||code===45000081);
+     finish(new KTeamError(code===45000081?'voice_request_timeout':'voice_transcription_failed',502));
+     return;
+    }
     if(type!==9)throw Error();let offset=header+(flags&1?4:0);if(offset+4>data.length)throw Error();const length=data.readUInt32BE(offset);offset+=4;if(offset+length!==data.length)throw Error();
     const encoded=data.subarray(offset),decoded=compression?gunzipSync(encoded,{maxOutputLength:1024*1024}):encoded,value=JSON.parse(decoded.toString('utf8'));
     const text=value.result?.text;
@@ -79,7 +93,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
   // frame. Never let a subsequent close overwrite a server/protocol error.
   const lost=(abnormal:boolean)=>{
    if(settled)return;
-   disconnected=opened&&abnormal;
+   recoverable=opened&&abnormal;
    finish(new KTeamError('voice_transcription_failed',502));
   };
   socket.on('error',(error:NodeJS.ErrnoException)=>lost(['ECONNRESET','EPIPE','ENETRESET','ETIMEDOUT'].includes(error.code??'')));
@@ -87,17 +101,35 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  });
  // A disconnect may precede the next microphone packet.
  void result.catch(()=>{});
- return {result,close:close!,get disconnected(){return disconnected;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
+ return {result,close:close!,get recoverable(){return recoverable;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
   if(failure&&failure.code!=='voice_no_speech')throw failure;
   return partial;
- },write(bytes:Buffer,final:boolean){
+ },write(bytes:Buffer,final:boolean,silent=false){
   if(failure)throw failure;
   if(ended)throw new KTeamError('voice_stream_closed',409);
+  if(!final&&silent&&buffered+bytes.length<quiet.length){
+   buffered+=bytes.copy(quiet,buffered);
+   return partial;
+  }
+  if(buffered){
+   const joined=Buffer.concat([quiet.subarray(0,buffered),bytes]);
+   quiet.fill(0);buffered=0;
+   try{
+    if(joined.length>6400){
+     send(joined.subarray(0,3200),false);
+     return send(joined.subarray(3200),final);
+    }
+    return send(joined,final);
+   }finally{joined.fill(0);}
+  }
+  return send(bytes,final);
+ }};
+ function send(bytes:Buffer,final:boolean){
   ended=final;
   const packet=frame(2,final?2:0,bytes);
   if(socket.readyState===WebSocket.OPEN)socket.send(packet);
   else if(socket.readyState===WebSocket.CONNECTING)pending.push(packet);
   else throw new KTeamError('voice_transcription_failed',502);
   return partial;
- }};
+ }
 }
