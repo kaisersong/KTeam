@@ -279,7 +279,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   approvals.setMailAuthority(id=>mailConnectors.sendAuthority(id));
   approvals.setMailReplyNote(input=>mailConnectors.replyApprovalNote(input));
   const mobileFacade=new MobileFacade({coordinator,collaboration,sidebar,upstream,conversations,conversationUpdates,peerExchanges,workRecovery,automation,approvals,composerAttachments,artifactReview,mailConnectors,inboxSource,inboxState,statusBoard,sendHumanMessage,epoch:owner.epoch},teamStore,mobileDevices);
-  const mobileGateway=new MobileGateway(mobileDevices,(p,method,input)=>mobileFacade.call(p,method,input));
+  const mobileGateway=new MobileGateway(mobileDevices,(p,method,input)=>mobileFacade.call(p,method,input),p=>mobileFacade.disconnect(p));
   automation.setMobileListener(()=>mobileGateway.port);
   const directoryMembers=new Map<string,{revision:number;at:number;ids:string[]}>();
   const sourceChanges=new Set<string>();

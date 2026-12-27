@@ -28,6 +28,7 @@ export class MobileGateway {
       method: string,
       input: unknown,
     ) => Promise<unknown>,
+    private disconnect?: (p: MobilePrincipal) => void,
   ) {}
   get relayStatus() {
     return this.relay?.status ?? "disabled";
@@ -135,6 +136,7 @@ export class MobileGateway {
       clearTimeout(timer);
       clearTimeout(session.deadline);
       this.sockets.delete(socket);
+      if (principal) this.disconnect?.(principal);
       this.sessions.delete(socket);
     });
     socket.on("error", () => {});
@@ -297,6 +299,7 @@ export class MobileGateway {
   private holdForRevoke(socket: WebSocket, session: LiveSession, notice: MobileRevocation) {
     if (!session.frames || session.revokeOnly) return;
     session.revokeOnly = true;
+    if (session.principal) this.disconnect?.(session.principal);
     for (const packet of session.frames.encode({ type: "device-revoked", ...notice }))
       socket.send(JSON.stringify({ type: "record", packet }));
     session.deadline = setTimeout(() => socket.close(4403, "device revoked"), 3000);
