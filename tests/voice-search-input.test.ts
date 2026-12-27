@@ -4,7 +4,7 @@ import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
 const results={key:'panel:bound',displayOnly:true as const,items:['同事','外部好友'].map((group,i)=>
  ({group,box:{x:0.2,y:0.3+i/10,w:0.3,h:0.05}}))};
-type Row={state?:string;key?:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;snapshot?:string;results?:typeof results};
+type Row={box?:{w:number;h:number};panelScope?:string;state?:string;key?:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;snapshot?:string;results?:typeof results};
 const empty={state:'empty',focused:false};
 const focused={...empty,focused:true};
 const panel={...focused,panel:true,key:'new-field'};
@@ -77,4 +77,22 @@ test('清空图标占位只允许首次精确读回时缩短同一个已聚焦�
  assert.equal((await run(shorter) as {status:string}).status,'choose');
  for(const tail of [[{...shorter,panelEmptyKey:'foreign'}],[{...shorter,state:'empty'}],[matched,shorter],
   [shorter,{...shorter,key:'smaller',panelEmptyKey:shorter.key}]])await assert.rejects(run(...tail),/assist_changed/);
+});
+
+test('查询后搜索框正在收窄时只补读，必须看到完整清空图标和精确的旧框证明',async()=>{
+ const ready={...panel,panelScope:'bound',box:{w:420,h:32}};
+ const moving={...matched,panelScope:'bound',box:{w:409,h:32},key:'middle'};
+ const settled={...moving,box:{w:398,h:32},panelEmptyKey:ready.key,key:'final'};
+ const run=(...rows:Row[])=>attempt([empty,empty,ready,ready,...rows]);
+ const first=run(moving,settled);
+ assert.equal((await first.run as {status:string}).status,'choose');
+ assert.deepEqual(first.events,['focus:fresh-2','verified','enter:fresh-4','verified']);
+ for(const tail of [[moving],[moving,ready],[moving,{...settled,focused:false}],
+  [moving,{...settled,panelScope:'replaced'}],[moving,{...settled,panelEmptyKey:'other'}],
+  [moving,{...settled,snapshot:'5'}],[{...moving,box:{w:380,h:32}},settled],
+  [{...moving,state:'occupied'},settled],[{...moving,panelScope:'other'},settled]]){
+  const t=run(...tail);
+  await assert.rejects(t.run,/assist_changed/);
+  assert.deepEqual(t.events,['focus:fresh-2','verified','enter:fresh-4']);
+ }
 });

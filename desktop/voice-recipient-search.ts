@@ -1,7 +1,7 @@
 import {setTimeout as wait} from 'node:timers/promises';
 import type {ConversationChoice,ConversationOffer,RecipientPanelResults,RecipientSearchResults,RecipientSearchRow} from './voice-conversation.js';
 
-type Evidence={snapshot:string;key:string;token:string;state:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;
+type Evidence={snapshot:string;key:string;token:string;state:string;focused?:boolean;panel?:boolean;panelEmptyKey?:string;panelScope?:string;box?:{w:number;h:number};
  results?:RecipientSearchResults|RecipientPanelResults};
 type Search={
  signal:AbortSignal;
@@ -26,9 +26,30 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
  if(initial.panel)return changed();
  const seen=new Set([initial.snapshot]);
  let panelKey:string|undefined,awaitingQuery:string|undefined;
- const fresh=async(beforeAction:boolean,allowPanel=false)=>{
-  const next=await read(beforeAction,allowPanel);
+ const sample=async(dispatch:boolean,allowPanel:boolean)=>{
+  const next=await read(dispatch,allowPanel);
   if(!next.snapshot||seen.has(next.snapshot))return changed();
+  seen.add(next.snapshot);
+  return next;
+ };
+ const fresh=async(beforeAction:boolean,allowPanel=false,typed?:Evidence)=>{
+  let next=await sample(beforeAction,allowPanel);
+  // A panel can animate the clear button after typing. An intermediate
+  // width cannot authorize anything, including a result or a new input.
+  if(typed?.panel&&typed.key===awaitingQuery&&typed.panelScope&&typed.box&&
+     next.panel&&next.key!==typed.key&&next.panelEmptyKey===undefined){
+   const original=typed.box;
+   let previous=original.w;
+   for(let i=0;i<2&&next.panelEmptyKey===undefined;i++){
+    if(!next.panel||next.panelScope!==typed.panelScope||next.state!=='matched'||!next.focused||!next.box||
+       !(next.box.w>0&&next.box.w<=previous&&next.box.w<original.w&&original.w-next.box.w<=original.h))return changed();
+    previous=next.box.w;
+    await wait(65,undefined,{signal});
+    next=await sample(false,true);
+   }
+   if(!next.panel||!next.focused||next.panelScope!==typed.panelScope||next.state!=='matched'||
+      next.panelEmptyKey!==typed.key||!next.box||next.box.w>previous)return changed();
+  }
   // Only a verified origin and an issued focus or query can lead into
   // a distinct search surface. Never re-enter or switch result panels.
   if(next.panel){
@@ -41,7 +62,6 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
    panelKey=next.key;
   }else if(panelKey!==undefined||next.key!==initial.key)return changed();
   if(next.state==='matched')awaitingQuery=undefined;
-  seen.add(next.snapshot);
   return next;
  };
  let found=initial;
@@ -71,7 +91,7 @@ export async function searchForRecipient({signal,preview,choice,read,focus,enter
   if(before.panel&&before.focused===true)awaitingQuery=before.key;
   const until=performance.now()+800;
   do{
-   found=await fresh(false,true);
+   found=await fresh(false,true,before);
    if(!focus||found.state!=='empty'||found.focused!==true||performance.now()>=until)break;
    await wait(65,undefined,{signal});
   }while(true);

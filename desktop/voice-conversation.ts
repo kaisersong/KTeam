@@ -551,7 +551,10 @@ function panelSite(nodes:readonly Node[],name:string,{ref,snapshot}:Binding){
  const key=identity(box,button);
  const panelEmptyKey=button&&evidence.state==='matched'?
   identity({...box,w:button.x+button.w-box.x}):undefined;
- return {tree,peers,floor,bounds:{x,y,width,height},field:{...evidence,key,panelEmptyKey}};
+ // Width can animate before the trailing icon becomes a complete AX
+ // button. This digest may only request another read, never identify a row.
+ const panelScope=identity({...box,w:0});
+ return {tree,peers,floor,bounds:{x,y,width,height},field:{...evidence,key,panelEmptyKey,panelScope}};
 }
 
 export function recipientPanelField(nodes:readonly Node[],name:string,binding:Binding){

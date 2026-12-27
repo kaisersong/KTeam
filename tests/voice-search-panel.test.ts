@@ -153,10 +153,12 @@ test('输入后仅右端出现独立图标按钮才能回推准确的空框宽�
  const setup=()=>{
   const f=fixture();
   f.field.value=f.field.label='';
-  const old=f.search()!.key;
+  const {key:old,panelScope}=f.search()!;
   f.field.value=f.field.label=name;
   f.field.frame!.w-=26;
   assert.equal(f.search()?.panelEmptyKey,undefined);
+  assert.equal(f.search()?.panelScope,panelScope);
+  f.field.frame!.x++;assert.notEqual(f.search()?.panelScope,panelScope);f.field.frame!.x--;
   const button=f.add(f.panel,'AXButton',974,75,16,16,{actions:press});
   const icon=f.add(button,'AXImage',974,75,16,16);
   return {...f,old,button,icon};
