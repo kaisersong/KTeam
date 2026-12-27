@@ -2,7 +2,7 @@ import {activeConversation,privateConversationRows} from './voice-conversation.j
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
-import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundToolbar,sameControlRegion} from './voice-region.js';
+import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion} from './voice-region.js';
 import {prepareDisclosure} from './voice-disclosure.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {AssistGuide} from './assist-guide.js';
@@ -588,13 +588,19 @@ export class AssistImageGuard{
   return disclosureControl(before,intent)&&!webPanelTarget(before,intent);
  }
  private readonly toolbars=new WeakMap<VoiceSurface,Set<number>>();
- noteToolbar(ref:ToolbarWindow,tree:ToolbarTree,surface:VoiceSurface,tokens:Map<number,string>,frontmost?:boolean){
-  const ids=new Set<number>();
+ noteToolbar(ref:ToolbarWindow,tree:ToolbarTree,surface:VoiceSurface,tokens:Map<number,string>,frontmost?:boolean,toolbarSupported=true){
+  const ids=new Set<number>(),documents=new Map<number,string>();
   for(const {id,role,label} of surface.controls){
-   if(role==='AXButton'&&navigationInverse(label)&&toolbarReceipt(ref,tree,tokens.get(id)))ids.add(id);
+   if(role!=='AXButton'||!navigationInverse(label))continue;
+   const token=tokens.get(id);
+   if(toolbarSupported&&toolbarReceipt(ref,tree,token))ids.add(id);
+   else if(frontmost===false){
+    const site=webButtonReceipt(ref,tree,token)?.site;
+    if(site?.anonymous)documents.set(id,JSON.stringify(site));
+   }
   }
   this.toolbars.set(surface,ids);
-  recordBackgroundToolbar(surface,frontmost===false?ids:undefined);
+  recordBackgroundToolbar(surface,frontmost===false?ids:undefined,documents);
  }
  preferToolbar(supported:boolean,surface:VoiceSurface,action:VoiceAction){
   return supported&&action.action==='click'&&this.toolbars.get(surface)?.has(action.id)===true;
@@ -1586,7 +1592,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
     check(signal);
     images.remember(surface,capturedAt);
     if(shot&&approval&&!requestVideo)images.noteStill(surface);
-    if(call.toolbarObservation)images.noteToolbar(ref,last,surface,tokens,stream?.frontmost);
+    if(call.fullObservation)images.noteToolbar(ref,last,surface,tokens,stream?.frontmost,call.toolbarObservation);
     if('observe' in review){
      if(review.expectedIdentity!==undefined&&surface.identity!==review.expectedIdentity)fail('assist_changed');
      review.observe(surface);
@@ -1943,7 +1949,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
 // identical full reads and a fourth independent dispatch-time read.
 async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:VoiceAction,signal:AbortSignal,
  read:(inspect:Inspect)=>Promise<AssistFrame>){
- if(!sameBackgroundToolbar(before,action,first))return fail('assist_changed');
+ if(!sameBackgroundInverse(before,action,first))return fail('assist_changed');
  const deadline=performance.now()+2400,seen=new Set([before,first]);
  let prior=first,stable=1;
  for(let i=0;i<7&&performance.now()<deadline;i++){
@@ -1952,7 +1958,7 @@ async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:Voice
   let sent=false;
   const frame=await read(async (surface,send,preceding)=>{
    check(signal);
-   if(sent||preceding||performance.now()>=deadline||seen.has(surface)||!sameBackgroundToolbar(before,action,surface))
+   if(sent||preceding||performance.now()>=deadline||seen.has(surface)||!sameBackgroundInverse(before,action,surface))
     return fail('assist_changed');
    seen.add(surface);
    stable=surface.revision===prior.revision&&sameControlRegion(prior,action,surface)?stable+1:1;
@@ -2057,7 +2063,7 @@ export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,
   if(unstable){resampled=true;continue;}
   if(!changed)return;
   check(signal);
-  if(pass===0&&verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundToolbar(before,action,changed))
+  if(pass===0&&verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundInverse(before,action,changed))
    return rebindInverse(before,changed,action,signal,read);
   if(pass===0&&canAwaitApprovedRevision(before,action,changed,supersededImage!==undefined))
    return waitForRepaint(before,changed,action,signal,read,supersededImage!==undefined);

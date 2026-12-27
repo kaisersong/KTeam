@@ -11,7 +11,10 @@ const fingerprints=new WeakMap<VoiceSurface,Map<number,Region>>();
 // A background toolbar can stop for several display ticks midway through
 // repainting. Track only the reversible direct children, never AX tokens.
 const backgroundBars=new WeakMap<VoiceSurface,ReadonlySet<number>>();
-export function recordBackgroundToolbar(surface:VoiceSurface,ids?:ReadonlySet<number>){
+const backgroundDocuments=new WeakMap<VoiceSurface,ReadonlyMap<number,string>>();
+export function recordBackgroundToolbar(surface:VoiceSurface,ids?:ReadonlySet<number>,documents?:ReadonlyMap<number,string>){
+ if(documents?.size)backgroundDocuments.set(surface,documents);
+ else backgroundDocuments.delete(surface);
  if(ids?.size)backgroundBars.set(surface,ids);
  else backgroundBars.delete(surface);
 }
@@ -100,6 +103,18 @@ export function canAwaitApprovedRevision(before:VoiceSurface,action:VoiceAction,
 
 export function sameBackgroundToolbar(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
  return action.action==='click'&&!!backgroundBars.get(before)?.has(action.id)&&!!backgroundBars.get(current)?.has(action.id)&&
+  sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
+  isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
+}
+
+// A full-window document can repaint its collapsed button after a
+// verified first action. No other web controls share this binding.
+// This predicate permits gathering four new reads, never a press.
+export function sameBackgroundInverse(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(sameBackgroundToolbar(before,action,current))return true;
+ if(action.action!=='click')return false;
+ const key=backgroundDocuments.get(before)?.get(action.id);
+ return !!key&&backgroundDocuments.get(current)?.get(action.id)===key&&
   sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
   isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
 }

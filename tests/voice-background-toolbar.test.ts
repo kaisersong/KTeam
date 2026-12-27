@@ -215,3 +215,36 @@ test('可逆控件确认和复查使用相同采样路径，标记仅适用于�
  assert.equal(other.needsStill(prompt,click),false);
  assert.equal(guard.needsStill(prompt,{action:'focus',id:1}),false);
 });
+
+test('整窗网页的后台反向快捷操作在按钮变色后须四次一致，切到前台或换层级中止',async()=>{
+ async function web(token:string,r:number,front=false,depth=1){
+  const packet=state(token,'展开导航栏');
+  Object.assign(packet.elements[1]!,{role:'AXWebArea',depth,frame:{x:0,y:0,w:320,h:180}});
+  packet.elements[2]!.depth=depth+1;
+  const tree=await readAssistTree(ref,async()=>packet);
+  const {width,height}=ref;
+  const png=await sharp({create:{width,height,channels:3,background:{r,g:45,b:80}}}).png().toBuffer();
+  const {surface,tokens}=voiceSurface(ref.app,tree.title,ref,tree.nodes,png);
+  await recordControlRegions(surface,{width,height,png},ref,signal);
+  const images=new AssistImageGuard();
+  images.noteToolbar(ref,tree,surface,tokens,front,false);
+  assert.equal(images.preferToolbar(true,surface,click),false);
+  png.fill(0);
+  return {surface,tokens};
+ }
+ const {surface:before}=await web('original',5);
+ const play=async(front:boolean,depth:number)=>{
+  let reads=0;
+  const sent:string[]=[];
+  await performWithRecheck(before,click,signal,async inspect=>{
+   const i=++reads;
+   const {surface,tokens}=await web('read'+i,14,i===3&&front,i===3?depth:1);
+   await inspect(surface,async action=>{sent.push(String(actionStep(surface,tokens,action).args.element_token));});
+   return {width:1,height:1,png:Buffer.alloc(3)};
+  },undefined,undefined,false,true);
+  return {reads,sent};
+ };
+ assert.deepEqual(await play(false,1),{reads:4,sent:['read4:2']});
+ await assert.rejects(play(true,1),/assist_changed/);
+ await assert.rejects(play(false,2),/assist_changed/);
+});
