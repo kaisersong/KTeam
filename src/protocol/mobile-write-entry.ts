@@ -90,7 +90,8 @@ export async function performMobileCall(input: {
   sameComputer: boolean;
 }) {
   if (!input.sameComputer) throw Error("电脑已切换，请重试");
-  const write = isMobileWrite(input.method);
+  // Audio is ephemeral but still must obey the live device lock.
+  const write = isMobileWrite(input.method) || input.method === "voice.stream";
   const stamp = write ? input.gate.stamp() : 0;
   const token = input.barrier.token();
   if (write && !input.transport.isReady) {

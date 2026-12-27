@@ -1,3 +1,4 @@
+import { confirmVoice, VoiceConversation } from "./src/voice-conversation";
 import { canSubmitMessage, DraftQueue, edgeSwipe, incomingCount, matchesSentDraft } from "./src/chat-interaction";
 import {ActiveConversationWork,MobileReferencePicker,MobileWorkInput} from "./src/conversation-work";
 import {messageAnchors,type MessageAnchor} from "../src/protocol/message-reference";
@@ -77,6 +78,7 @@ import {
   FolderOpen,
   ImagePlus,
   Monitor,
+  Mic,
   MoreHorizontal,
   Search,
   Settings,
@@ -531,6 +533,7 @@ function AppBody() {
   const draftKey = computer && room ? JSON.stringify([computer.credentialId, room.roomId]) : undefined;
   const draftReady = !!draftKey && draftKey === loadedDraft;
   const [draftQueue] = useState(() => new DraftQueue());
+  const [voiceRoom, setVoiceRoom] = useState<string>();
   const sending = useRef(false);
   const [readingFrom, setReadingFrom] = useState<number>();
   const composer = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -1847,9 +1850,10 @@ function AppBody() {
     const timer = setTimeout(() => setSendFeedback(current => current === sendFeedback ? undefined : current), 10000);
     return () => clearTimeout(timer);
   }, [sendFeedback]);
-  const send = async () => {
-    if (!room || !computer || !canSend || sending.current) return;
-    if(isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
+  const send = async (voice?: { text: string; active: () => boolean }) => {
+    if (!room || !computer || sending.current) return;
+    if (voice ? !voiceAllowed || !voice.active() || !voice.text.trim() || voice.text.trimStart().startsWith("/") : !canSend) return;
+    if(!voice && isPluginCommand(text)){setToolPanel({kind:"commands",roomId:room.roomId});return;}
     const currentComputer = () => computerRef.current?.credentialId === computer.credentialId;
     const currentRoom = () => currentComputer() && roomRef.current?.roomId === room.roomId;
     sending.current = true;
@@ -1857,16 +1861,16 @@ function AppBody() {
     setBusy(true);
     const operationId = uid(),
       id = "msg_" + uid(),
-      mentions = selectedMentions(text, tokens, mentionOptions),
-      method = uploads.length ? "attachments.send" : "messages.send",
+      mentions = voice ? [] : selectedMentions(text, tokens, mentionOptions),
+      method = !voice && uploads.length ? "attachments.send" : "messages.send",
       input: any = {
         roomId: room.roomId,
         id,
-        text,
+        text: voice?.text ?? text,
         mentions,
-        ...(reply ? { replyToMessageId: reply.messageId } : {}),
+        ...(!voice && reply ? { replyToMessageId: reply.messageId } : {}),
       };
-    if (uploads.length) input.uploadIds = uploads.map((v) => v.id);
+    if (!voice && uploads.length) input.uploadIds = uploads.map((v) => v.id);
     else input.createdAt = new Date().toISOString();
     const item = { operationId, method, input };
     const scope = writeBarrier.current.token();
@@ -1874,7 +1878,7 @@ function AppBody() {
     setSendFeedback(feedback);
     try {
       await savePending(computer, operationId, item);
-      if (!currentComputer()) {
+      if (!currentComputer() || (voice && (!currentRoom() || !voice.active() || !writeBarrier.current.accepts(scope)))) {
         await clearPending(computer, operationId);
         setSendFeedback(current => current === feedback ? undefined : current);
         return;
@@ -1884,12 +1888,12 @@ function AppBody() {
         ? { ...feedback, messageId: delivered?.message?.messageId ?? delivered?.messageId ?? id, phase: "sent" }
         : current);
       await clearPending(computer, operationId);
-      if (currentRoom()) {
+      if (!voice && currentRoom()) {
         setText(value => value === text ? "" : value);
         setTokens(value => value === tokens ? [] : value);
         setUploads(value => value.filter(file => !input.uploadIds?.includes(file.id)));
         setReply((value: any) => value === reply ? undefined : value);
-      } else if (currentComputer()) {
+      } else if (!voice && currentComputer()) {
         // The user left while the network was busy. Do not restore the sent draft on return.
         const allowed = () => currentComputer() && writeBarrier.current.accepts(scope) &&
           !blockedAssetRooms.current.has(room.roomId);
@@ -1911,6 +1915,7 @@ function AppBody() {
       followAfterLayout.current = true;
       setLatest(true);
       list.current?.scrollToOffset({ offset: 0 });
+      return delivered?.message?.messageId ?? delivered?.messageId ?? id;
     } catch (e) {
       setSendFeedback(current => current === feedback ? undefined : current);
       if (!currentComputer()) return;
@@ -2263,6 +2268,12 @@ function AppBody() {
     </TouchButton>
   );
   const pendingRoom = uncertain.filter((v) => v.input?.roomId === room?.roomId);
+  const voiceAllowed = !!draftKey && draftReady && foreground && !offline && !writesLocked &&
+    !pendingRoom.length && !preview && !toolPanel && !pairing && !scan && tab === "会话";
+  const voiceActive = voiceAllowed && voiceRoom === draftKey;
+  useEffect(() => {
+    if (!voiceActive) setVoiceRoom(undefined);
+  }, [voiceActive, draftKey]);
   const canSend = canSubmitMessage({
     ready: draftReady, busy, offline, locked: writesLocked, pending: pendingRoom.length,
     text, attachments: uploads.length,
@@ -2972,7 +2983,9 @@ function AppBody() {
               <Text style={[s.caption, { color: colors.muted }]}>{replyProgress}</Text>
             </View>
           )}
-          <GlassSurface style={s.composer}>
+          {voiceActive ? <VoiceConversation key={draftKey} roomId={room.roomId} messages={messages}
+            jobs={work?.jobs ?? []} colors={colors} call={call} end={() => setVoiceRoom(undefined)}
+            submit={(text, active) => send({ text, active })} /> : <GlassSurface style={s.composer}>
             <TouchButton
               accessibilityRole="button"
               accessibilityLabel={attachmentMenu ? "收起附件菜单" : "添加图片或文件"}
@@ -3007,7 +3020,18 @@ function AppBody() {
               }}
               style={[s.input, { color: colors.text, maxHeight: Math.min(144, height * 0.16) }]}
             />
-            <TouchButton
+            {!text && !uploads.length && !reply ? (
+              <TouchButton accessibilityRole="button" accessibilityLabel="开始语音对话"
+                disabled={!voiceAllowed || busy}
+                style={[s.send, { backgroundColor: colors.green, opacity: voiceAllowed && !busy ? 1 : 0.4 }]}
+                onPress={() => confirmVoice(roomTitle(room), () => {
+                  if (!stillEditing()) return;
+                  setAttachmentMenu(false);
+                  setVoiceRoom(draftKey);
+                })}>
+                <Mic size={22} color={colors.bg} />
+              </TouchButton>
+            ) : <TouchButton
               accessibilityRole="button"
               accessibilityLabel="发送"
               accessibilityState={{ disabled: !canSend, busy: feedbackInRoom?.phase === "sending" }}
@@ -3016,8 +3040,8 @@ function AppBody() {
               style={[s.send, { backgroundColor: colors.green, opacity: canSend ? 1 : 0.4 }]}
             >
               <ArrowUp size={22} color={colors.bg} />
-            </TouchButton>
-          </GlassSurface>
+            </TouchButton>}
+          </GlassSurface>}
         </KeyboardAvoidingView>
       )}
       {tab === "收件箱" && !attentionSelection && (

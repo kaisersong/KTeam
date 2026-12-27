@@ -11,6 +11,7 @@
       "bundleIdentifier": "com.kteam.mobile",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "连接你自己的电脑，在手机上继续 KTeam 会话。",
+        "NSMicrophoneUsageDescription": "开启语音对话时采集语音，通过已配对的电脑交给豆包识别。",
         "NSCameraUsageDescription": "扫描电脑上的 KTeam 配对二维码。",
         "NSPhotoLibraryUsageDescription": "选择要发送到会话的图片。",
         "NSBonjourServices": [
@@ -31,7 +32,8 @@
       "package": "com.kteam.mobile",
       "permissions": [
         "android.permission.INTERNET",
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ],
       "usesCleartextTraffic": true,
       "versionCode": 25
@@ -43,6 +45,7 @@
       [
         "expo-camera",
         {
+          "microphonePermission": "开启语音对话时采集语音，通过已配对的电脑交给豆包识别。",
           "cameraPermission": "扫描电脑上的 KTeam 配对二维码。"
         }
       ],
