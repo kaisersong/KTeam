@@ -228,6 +228,16 @@ export function canResampleNavigation(before:VoiceSurface,action:VoiceAction,cur
   webPanelTarget(before,action)&&webPanelTarget(current,action);
 }
 
+// Read-only eligibility for an unconfirmed, reversible local navigation.
+// The whole strip, unique target, control list and every field must agree.
+// A new stable full sample is still required before issuing a single click.
+export function sameNavigationStrip(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(action.action!=='click'||!canResampleNavigation(before,action,current)||
+    !quickNavigationTarget(before,action)||!quickNavigationTarget(current,action))return false;
+ const band=fingerprints.get(before)?.get(action.id)?.band;
+ return !!band&&band===fingerprints.get(current)?.get(action.id)?.band;
+}
+
 export function sameControlRegion(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
  if((action.action!=='click'&&action.action!=='focus')||before.identity!==current.identity)return false;
  const a=fingerprints.get(before)?.get(action.id);

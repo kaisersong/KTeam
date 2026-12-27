@@ -184,7 +184,10 @@ export class WindowStream{
     reject(error);
    };
    const abort=()=>fail(Error('assist_cancelled'));
-   const timeout=setTimeout(()=>fail(unavailable()),image?1500:command==='wait'?150:1000).unref();
+   // Swift caps the paint wait itself at 60/90 ms. Leave room for the
+   // compositor check and IPC on a busy desktop. A missing reply still
+   // retires this pipe, and a late wake cannot prove an action.
+   const timeout=setTimeout(()=>fail(unavailable()),image?1500:command==='wait'?250:1000).unref();
    const data=(chunk:Buffer)=>{
     try{
      if(!header){

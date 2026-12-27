@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {AssistTreeText,keepPrefetchStream,opensNamedPanel,panelReadStart,verifyOpeningPanel,checkedMotionFrame,dispatchVoiceStep,readAssistTree,receiptPath,receiptReadStart,verifiedClickObservation} from '../desktop/assist-capture.js';
+import {AssistTreeText,keepPrefetchStream,opensNamedPanel,panelReadStart,sectionReadStart,verifyOpeningPanel,checkedMotionFrame,dispatchVoiceStep,readAssistTree,receiptPath,receiptReadStart,verifiedClickObservation} from '../desktop/assist-capture.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import type {PanelStage} from '../desktop/voice-panel.js';
 import {matchesReceiptTarget,navigationReceiptTarget,voiceSurface} from '../desktop/voice-controls.js';
@@ -15,6 +15,43 @@ const before=voiceSurface(ref.app,'单窗',ref,[root,show],Buffer.from('sample')
 const click={action:'click',id:1} as const;
 const full={pid:5,window_id:7,window_title:'单窗',snapshot_id:'fresh',elements:[root,hide],total_element_count:2,
  elements_complete:true,window_bounds:{x:0,y:0,width:640,height:480},truncated:false};
+
+test('分节收起在应答和核窗后并行读树，展开等重绘，两者都必须等最终核验',async()=>{
+ for(const expanded of [true,false]){
+  const events:string[]=[];
+  let accept!:()=>void,paint!:()=>void;
+  const ack=new Promise<void>(resolve=>{accept=resolve;});
+  const frame=new Promise<boolean>(resolve=>{paint=()=>resolve(true);});
+  const {start,redraw}=sectionReadStart(expanded,ack,new AbortController().signal,
+   async()=>{events.push('window');return {revision:'next'};},
+   stamp=>{events.push('paint:'+stamp);return frame;});
+  const tree=start.then(()=>events.push('tree'));
+  const proof=Promise.all([tree,redraw]).then(()=>events.push('proof'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(events.length,0);
+  accept();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,expanded?['window','paint:next','tree']:['window','paint:next']);
+  paint();
+  await proof;
+  assert.deepEqual(events,['window','paint:next','tree','proof']);
+ }
+});
+
+test('分节读树不能越过拒绝、取消或窗口变化，重绘异常使并行回读失效',async()=>{
+ for(const mode of ['ack','window','cancel','paint']){
+  const controller=new AbortController();
+  let reads=0;
+  const {start,redraw}=sectionReadStart(true,mode==='ack'?Promise.reject(Error('ack')):Promise.resolve(),
+   controller.signal,async()=>{
+    if(mode==='window')throw Error('window');
+    if(mode==='cancel')controller.abort();
+    return {revision:'next'};
+   },async()=>{throw Error('paint');});
+  await assert.rejects(Promise.all([start.then(()=>++reads),redraw]),new RegExp(mode));
+  assert.equal(reads,Number(mode==='paint'));
+ }
+});
 
 test('补读只等具名面板展开，普通导航、收起和非按钮不额外等待',()=>{
  for(const [label,expected] of [['展开详情',true],['显示更多',true],['显示边栏',false],['收起详情',false],['隐藏工具栏',false],['更多',false]] as const){

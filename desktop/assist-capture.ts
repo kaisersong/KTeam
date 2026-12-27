@@ -2,7 +2,7 @@ import {activeConversation,privateConversationRows} from './voice-conversation.j
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
-import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion,sameInversePaint} from './voice-region.js';
+import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion,sameInversePaint,sameNavigationStrip} from './voice-region.js';
 import {prepareDisclosure} from './voice-disclosure.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {AssistGuide} from './assist-guide.js';
@@ -1940,20 +1940,17 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
       // wait before checking the same pipe again.
       const wake=isolated&&baseline!==undefined?
        measure(metric,'repaintWait',()=>stream.receiptWindow(baseline,signal)):undefined;
-      const disclosure=!wake&&step.tool==='click'&&sectionReadAfterAck(surface,action);
-      const redraw:Promise<unknown>=wake??(disclosure?ack.then(()=>measure(metric,'repaintWait',async()=>{
-       check(signal);
-       const current=await stream.check(signal,title);
-       check(signal);
-       if(current.revision!==undefined)await stream.receiptWindow(current.revision,signal);
-      })):measure(metric,'repaintWait',()=>stream.afterDispatch(signal,true)));
+      const disclosure=!wake&&step.tool==='click'?sectionReceiptTarget(surface,action):undefined;
+      const sectionRead=disclosure?sectionReadStart(disclosure.expanded,ack,signal,
+       ()=>stream.check(signal,title),stamp=>stream.receiptWindow(stamp,signal),metric):undefined;
+      const redraw:Promise<unknown>=wake??sectionRead?.redraw??measure(metric,'repaintWait',()=>stream.afterDispatch(signal,true));
       // Text is read only after a successful write and fresh permissions.
       // Its native repaint may overlap the read but must finish before proof.
       const panel=!wake&&last.entrySnapshot&&opensNamedPanel(surface,action)?
        {snapshot:last.entrySnapshot,plan:review.before,native:launcherBound,timing:{start:started,seen:new Set<PanelStage>()}}:undefined;
       if(panel?.native)metric?.('nativePinned',1);
       const gate:Promise<unknown>=wake?receiptReadStart(ack,wake,path,stream.frontmost):
-       panel?panelReadStart(ack,redraw,signal):entrySnapshot||choiceSnapshot?ack:together(ack,redraw);
+       panel?panelReadStart(ack,redraw,signal):sectionRead?.start??(entrySnapshot||choiceSnapshot?ack:together(ack,redraw));
       const bind=async()=>{
        const [window,current]=await measure(metric,'receiptCheck',()=>together(stream.check(signal,title),driver(signal)));
        if(current.command!==command||current.version!==version)fail('assist_changed');
@@ -2014,6 +2011,25 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
   if(error instanceof Error&&['assist_changed','assist_effect_unknown','assist_entry_not_empty','assist_control_blocked','assist_held','assist_permission','assist_taken_over','assist_capture_sensitive'].includes(error.message))throw error;
   return fail();
  }finally{png?.fill(0);}
+}
+
+// A collapsing section already has its content in the original tree.
+// Begin the full structural read after ACK and a fresh window check;
+// expansion still waits for the new body. The binding fence drains the
+// repaint before proof in both directions, including a late rejection.
+export function sectionReadStart(expanded:boolean,ack:Promise<unknown>,signal:AbortSignal,
+ window:()=>Promise<{revision?:string}>,paint:(revision:string)=>Promise<boolean>,metric?:ReceiptMetric){
+ const bound=ack.then(()=>measure(metric,'repaintWait',async()=>{
+  check(signal);
+  const current=await window();
+  check(signal);
+  return current.revision;
+ }));
+ const redraw=bound.then(async revision=>{
+  if(revision!==undefined)await measure(metric,'repaintWait',()=>paint(revision));
+  check(signal);
+ });
+ return {start:expanded?bound:redraw,redraw};
 }
 
 // A locally authorized inverse may repaint once more after planning.
@@ -2087,9 +2103,12 @@ async function waitForRepaint(before:VoiceSurface,first:VoiceSurface,action:Voic
 // Only the newly approved image can authorize a click, even if a caret cycles
 // back to the old picture. Never retain a sender or token between samples.
 export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,signal:AbortSignal,
- read:(inspect:Inspect,baseline?:VoiceSurface)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false,verifiedInverse=false){
+ read:(inspect:Inspect,baseline?:VoiceSurface)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false,verifiedInverse=false,localNavigation=false){
  const boundInverse=verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundInverse(before,action,before);
  let alternate:VoiceSurface|undefined,settling=false,resampled=false;
+ let refreshed:VoiceSurface|undefined,deadline=0;
+ const canRefresh=localNavigation&&!verifiedInverse&&!directEntry&&supersededImage===undefined&&
+  action.action==='click'&&quickNavigationTarget(before,action);
  for(let pass=0;pass<3;){
   check(signal);
   let changed:VoiceSurface|undefined,unstable=false;
@@ -2122,6 +2141,15 @@ export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,
     if(current.revision!==basis.revision&&!sameControlRegion(basis,action,current))return fail('assist_changed');
     return send(action);
    }
+   // A simultaneous change to the tree and the image outside a stable
+   // toolbar can invalidate an automatic navigation. Never transfer a
+   // human approval. Discard the old token and verify the full new pair
+   // again, with a fresh sender and the original input watcher.
+   if(refreshed){
+    if(preceding||current===refreshed||current.revision!==refreshed.revision||
+       performance.now()>=deadline||!sameNavigationStrip(before,action,current))return fail('assist_changed');
+    return send(action);
+   }
    if(preceding||current.image===before.image&&current.axRevision!==before.axRevision){
     if(pass!==0||resampled||supersededImage!==undefined||!canResampleNavigation(before,action,current)||
        preceding&&!canResampleNavigation(before,action,preceding))fail('assist_changed');
@@ -2133,6 +2161,12 @@ export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,
    // Only the first approval can follow a stable target through an unrelated repaint.
    // A replacement approval remains bound to its exact image.
    if(pass===0&&supersededImage===undefined&&sameControlRegion(before,action,current))return send(action);
+   if(canRefresh&&pass===0&&current.axRevision!==before.axRevision&&sameNavigationStrip(before,action,current)){
+    refreshed=current;
+    deadline=performance.now()+1350;
+    unstable=true;
+    return;
+   }
    if(resampled||current.axRevision!==before.axRevision)fail('assist_changed');
    changed=current;
   });
@@ -2693,7 +2727,8 @@ export function createAssistCapture(){
      await inspect(current,send,preceding);
     }});
     return frame;
-   },supersededImage,current=>fieldFocused(ref,current,action,active),directEntry,verifiedInverse&&quick&&!!watch&&!!beforeDispatch&&!!receipt);
+   },supersededImage,current=>fieldFocused(ref,current,action,active),directEntry,verifiedInverse&&quick&&!!watch&&!!beforeDispatch&&!!receipt,
+    quick&&!!watch&&!!beforeDispatch&&!!receipt);
   },
   async list(signal?:AbortSignal):Promise<{id:string;app:string;ordinal:number}[]>{
    const active=signalFor(signal);

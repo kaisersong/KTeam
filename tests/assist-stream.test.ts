@@ -62,6 +62,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',comman
  if(cached&&patch.hold)return setTimeout(()=>process.stdout.write(packet),60);
  if(mode==='button'&&(pin&&patch.stall==='pin'||prove&&patch.stall==='prove'))return;
  if(mode==='wait'&&command.startsWith('wait ')&&patch.stall)return;
+ if(mode==='wait'&&command.startsWith('wait ')&&patch.defer)return setTimeout(()=>process.stdout.write(packet),patch.defer);
  if(mode==='eof')return process.stdout.end(packet.subarray(0,-1),()=>process.exit(0));
  if(mode==='invalid')return process.stdout.write('{bad}\\n');
  if(mode==='long')return process.stdout.write(' '.repeat(16385));
@@ -281,6 +282,22 @@ test('单窗流拒绝窗口身份、文档、坐标变化和异常检查头，�
  }
  const {stream}=create('reply',{failed:true});
  await assert.rejects(stream.check(signal),/assist_stream_unavailable/);
+});
+
+test('短暂忙碌后的重绘通知仍须核对原窗口，失联后不接收迟到结果',posix,async t=>{
+ const create=fixture(t);
+ for(const [patch,expected] of [[{defer:165},null],[{defer:165,window:72},/assist_changed/],[{defer:420},/assist_stream_unavailable/]] as const){
+  const {stream}=create('wait',{revision:'3',...patch});
+  assert.equal((await stream.check(signal)).revision,'2');
+  const wait=stream.waitForChange('2',signal);
+  if(expected){
+   await assert.rejects(wait,expected);
+   await assert.rejects(stream.check(signal),/assist_stream_unavailable/);
+  }else{
+   assert.equal(await wait,true);
+   assert.equal((await stream.check(signal)).revision,'2');
+  }
+ }
 });
 
 test('变化序号保留完整精度，同一窗口等待已发生的变化或无变化，到期后仍须重新核验',posix,async t=>{
