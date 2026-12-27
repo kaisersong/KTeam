@@ -1,7 +1,7 @@
 import {ReceiptSchedule,mergeReceipts,type DeliveryUpdate,type SentLetter} from './aimp-receipts.js';
 import {ownerChange,ownerLink,ownContact,pairedCode} from './aimp-owner.js';
 import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules.js';
-import {verifyProposal} from './aimp-verify-proposal.js';
+import {verifyDelivery,verifyProposal} from './aimp-verify-proposal.js';
 import {grants,permissionChange} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
@@ -87,6 +87,16 @@ function reconfirmRequests(value:unknown,messages:unknown[],self:string){
     requests.set(id,from);
   }
   return Array.from(requests,([id,from])=>({id,from}));
+}
+
+export function collaborationBinding(grant:AutoGrant,keys:Record<string,unknown>){
+  if(keys.address!==grant.address||!Array.isArray(keys.devices)||keys.devices.length!==1)return;
+  const device=keys.devices[0];
+  if(!device||typeof device.device_id!=='string'||!device.device_id||typeof device.key_fingerprint!=='string'||
+     typeof device.public_key_b64!=='string'||(device.status!==undefined&&device.status!=='active')||device.revoked_at!=null)return;
+  const raw=Buffer.from(device.public_key_b64,'base64');
+  if(raw.length!==32||device.key_fingerprint!=='SHA256:'+createHash('sha256').update(raw).digest('base64'))return;
+  return createHash('sha256').update(JSON.stringify([grant.id,grant.ownerId,grant.address,device.device_id,device.key_fingerprint])).digest('hex');
 }
 
 export type AutoSource={scope:string;from:string;grant:string;outer:unknown};
@@ -290,6 +300,58 @@ export class AimpNetwork{
     const grant=session.autoReply?.find(a=>a.address===source.from&&a.id===source.grant);
     if(grant)return {session,grant};
   }
+  private async collaborationKeys(peers:string[],s:Connected){
+    return Promise.all(peers.map(async address=>{
+      const grant=s.autoReply?.find(g=>g.address===address);
+      if(!grant?.ownerId||grant.ownerId==='self'||grant.rule?.keyword)throw new KTeamError('aimp_permission_required',403);
+      const keys=await this.request('/aimp/v1/directory/resolve/'+encodeURIComponent(address));
+      return {keys,binding:collaborationBinding(grant,keys)};
+    }));
+  }
+  // Bind a user-confirmed collaboration to the exact local grants, enrollment
+  // and owner links. A later re-link or re-enable cannot inherit an old run.
+  async collaborationAuthority(peers:string[],revision?:string,expected?:string[]){
+    const s=this.session(),scope=this.noticeScope();
+    if(!scope||s?.status!=='connected'||peers.length!==2||new Set(peers).size!==2||
+       new Set(peers.map(a=>a.split('@')[1])).size!==2)throw new KTeamError('aimp_permission_required',403);
+    if(revision!==undefined&&(this.writing||this.revision!==revision))throw new KTeamError('aimp_stale',409);
+    const [snapshot,keys]=await Promise.all([this.request('/aimp/v1/friends',undefined,s),this.collaborationKeys(peers,s)]);
+    const friends=directory(snapshot,s.handle,s.address);
+    const current=this.session();
+    if(!current||current.status!=='connected'||this.noticeScope()!==scope||
+      (revision!==undefined&&(this.writing||this.revision!==revision)))throw new KTeamError('aimp_stale',409);
+    const grants=peers.map((address,i)=>{
+      const grant=current.autoReply?.find(a=>a.address===address);
+      if(!grant?.ownerId||grant.ownerId==='self'||grant.rule?.keyword||
+         !authorized(friends,current.address,grant)||!keys[i]?.binding||expected&&expected[i]!==keys[i].binding)
+        throw new KTeamError('aimp_permission_required',403);
+      return keys[i].binding;
+    });
+    return {scope,grants};
+  }
+  async sendCollaboration(scope:string,peers:string[],grants:string[],index:number,thread:string,body:string,claim:()=>boolean){
+    const finish=this.beginWrite();
+    try{
+      const s=this.session();
+      if(s?.status!=='connected'||this.noticeScope()!==scope)throw new KTeamError('aimp_stale',409);
+      const [snapshot,keys]=await Promise.all([this.request('/aimp/v1/friends',undefined,s),this.collaborationKeys(peers,s)]);
+      const friends=directory(snapshot,s.handle,s.address);
+      if(!peers.every((address,i)=>{
+        const grant=s.autoReply?.find(a=>a.address===address&&keys[i]?.binding===grants[i]);
+        return grant?.ownerId&&grant.ownerId!=='self'&&!grant.rule?.keyword&&authorized(friends,s.address,grant);
+      })||!peers[index]||scope!==this.noticeScope()||!claim())throw new KTeamError('aimp_permission_required',403);
+      const {last}=await this.progress(s,peers[index],snapshot,body,thread,'propose');
+      return !!last?.id&&(last.status==='waiting'||last.status==='delivered');
+    }finally{finish();}
+  }
+  async verifiedCollaboration(scope:string,from:string,outer:unknown,binding:string){
+    const s=this.session();
+    if(s?.status!=='connected'||scope!==this.noticeScope())return;
+    const [member]=await this.collaborationKeys([from],s);
+    if(this.noticeScope()!==scope||!member||member.binding!==binding)return;
+    const verified=verifyDelivery(outer,member.keys,s.address,Date.now());
+    return verified?.from===from?verified:undefined;
+  }
   async automaticProposal(source:AutoSource){
     const expires=record(source.outer).expires_at;
     if(typeof expires!=='string'||!(Date.parse(expires)>Date.now()))return;
@@ -347,10 +409,13 @@ export class AimpNetwork{
       return (incoming([row],from,s.address)??[]).map(mail=>{
         const p=row.envelope.payload;
         const complete=mail.body===p.body&&!p.inline_attachments&&!p.payload&&!p.task_ref&&!p.capability_token;
-        const grant=mail.act==='propose'&&complete&&mail.thread
+        const reserved=mail.body.trimStart().startsWith('AIMP-COLLAB/')||/^collab_[a-f0-9]{32}_/.test(mail.thread??'');
+        const grant=!reserved&&mail.act==='propose'&&complete&&mail.thread
           ?s.autoReply?.find(a=>a.address===from&&matches(a,mail.body,Date.parse(row.envelope.sent_at))&&authorized(friends,s.address,a)):undefined;
         const automatic=grant?{scope,from,grant:grant.id,outer:row.envelope as unknown}:undefined;
-        return {...mail,from,complete,automatic};
+        const collaboration=mail.act==='deliver'&&complete&&mail.thread?.startsWith('collab_')
+          ?row.envelope as unknown:undefined;
+        return {...mail,from,complete,automatic,...(collaboration?{collaboration}: {})};
       });
     });
     return {scope,address:s.address,items,reconfirm};

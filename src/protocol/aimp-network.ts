@@ -18,7 +18,7 @@ export type RuleConfig={keyword?:string}&(
  | {target:'assistant'|'codex'|'xiaok'}
  | {target:'webhook';url:string;secret:string}
 );
-export type RuleView={address:string;target:RuleTarget;keyword?:string;origin?:string;blocked?:boolean};
+export type RuleView={address:string;target:RuleTarget;keyword?:string;origin?:string;blocked?:boolean;ownerBound?:boolean};
 export type NetworkContact = {handle:string; agents:string[];grants?:Grant[];own?:boolean;ownerLink?:OwnerLink};
 export type NetworkDirectory = {
   contacts:NetworkContact[];
@@ -63,3 +63,17 @@ export type AimpLetter={
  status?:NonNullable<AimpProgress['last']>['status'];
 };
 export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};
+
+export type CollaborationAction =
+ | {action:'list'}
+ | {action:'start';revision:string;goal:string;peers:[string,string]}
+ | {action:'cancel';id:string};
+export type CollaborationMember={
+ address:string;task?:string;sent?:boolean;draft?:string;review?:string;revision?:string;
+};
+export type CollaborationJob={
+ id:string;goal:string;created:number;until:number;
+ phase:'planning'|'dispatching'|'waiting'|'summarizing'|'complete'|'failed'|'cancelled';
+ members:CollaborationMember[];summary?:string;error?:string;
+};
+export type CollaborationView={jobs:CollaborationJob[]};

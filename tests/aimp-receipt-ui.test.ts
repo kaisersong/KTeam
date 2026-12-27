@@ -116,7 +116,7 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
 
 test('desktop observes replacement of the host receipt file and unsubscribes on quit',async t=>{
  const dir=privateTempDir(join(process.cwd(),'node_modules/.kteam-receipts-'));
- const names=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite'];
+ const names=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite','aimp-collaboration.sqlite'];
  for(const name of names)writeFileSync(join(dir,name),'initial');
  let calls=0;
  const stop=watchAimpUpdates(dir,()=>{calls++;},25);
@@ -134,5 +134,5 @@ test('desktop observes replacement of the host receipt file and unsubscribes on 
  stop();
  writeFileSync(join(dir,names[0]!), 'after quit');
  await wait(240);
- assert.equal(calls,3);
+ assert.equal(calls,names.length);
 });

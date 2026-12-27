@@ -30,7 +30,13 @@ function bytes(value:unknown,size:number){
 type Proposal={from:string;thread:string;body:string;sentAt:number;expiresAt:number;eventId:string};
 
 // A signature authenticates the text only. Grants, opt-in and replay checks belong to the receiver.
-export function verifyProposal(outer:unknown,directoryResponse:unknown,self:string,now:number):Proposal|undefined{
+export function verifyProposal(outer:unknown,directoryResponse:unknown,self:string,now:number){
+ return verifyText(outer,directoryResponse,self,now,'propose');
+}
+export function verifyDelivery(outer:unknown,directoryResponse:unknown,self:string,now:number){
+ return verifyText(outer,directoryResponse,self,now,'deliver');
+}
+function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:number,act:'deliver'|'propose'):Proposal|undefined{
  try{
   const e=record(outer),p=record(e.payload),directory=record(directoryResponse);
   fields(e,[...headerKeys,'payload','sig','id','received_at','queued_at']);
@@ -41,7 +47,7 @@ export function verifyProposal(outer:unknown,directoryResponse:unknown,self:stri
   const sender=uri(e.from),recipient=uri(self);
   if(!sender||!recipient||directory.address!==e.from||
      (directory.aimp_uri!==undefined&&directory.aimp_uri!==sender)||!Array.isArray(directory.devices))return;
-  if(p.aimp!=='1.0'||p.act!=='propose'||p.source_level!=='peer'||p.from!==sender||
+  if(p.aimp!=='1.0'||p.act!==act||p.source_level!=='peer'||p.from!==sender||
      !Array.isArray(p.to)||p.to.length!==1||p.to[0]!==recipient||
      typeof p.id!=='string'||!id.test(p.id)||typeof p.thread_id!=='string'||!id.test(p.thread_id))return;
   if(typeof p.body!=='string'||p.body.length>4000||!p.body.replace(/\p{Default_Ignorable_Code_Point}/gu,'').trim()||

@@ -55,6 +55,7 @@ export function ruleViews(grants:AutoGrant[],own:string,friends?:NetworkDirector
  return grants.map(grant=>{
   const {address,rule}=grant;
   const result:RuleView={address,target:rule?.target??'assistant'};
+  if(grant.ownerId)result.ownerBound=true;
   if(rule?.keyword)result.keyword=rule.keyword;
   // The URL path may contain a private callback identifier.
   if(rule?.target==='webhook')result.origin=new URL(rule.url).origin;
