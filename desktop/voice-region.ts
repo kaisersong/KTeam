@@ -98,6 +98,12 @@ export function canAwaitApprovedRevision(before:VoiceSurface,action:VoiceAction,
   !renewed&&sameBinding(before,action,current)&&disclosureControl(before,action)&&disclosureControl(current,action);
 }
 
+export function sameBackgroundToolbar(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ return action.action==='click'&&!!backgroundBars.get(before)?.has(action.id)&&!!backgroundBars.get(current)?.has(action.id)&&
+  sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
+  isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
+}
+
 // Called only for the inverse of an independently verified quick step.
 // A background toolbar can finish painting after its AX state is settled.
 // Collect a new planning basis here, never transfer a manual approval or
@@ -113,9 +119,7 @@ export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
   signal.throwIfAborted();
   const current=await read();
   signal.throwIfAborted();
-  if(seen.has(current)||!backgroundBars.get(current)?.has(action.id)||!sameBinding(before,action,current)||
-     !isDeepStrictEqual(before.controls,current.controls)||!isDeepStrictEqual(before.fields,current.fields)||
-     !quickNavigationTarget(current,action))throw Error('assist_changed');
+  if(seen.has(current)||!sameBackgroundToolbar(before,action,current))throw Error('assist_changed');
   seen.add(current);
   // Three new full reads must agree on the entire toolbar strip.
   // Allow a remote repaint only here, after proving the same complete

@@ -1189,7 +1189,7 @@ export class VoiceComputer{
       checkReceipt?elapsed=>{
        if(passedDispatchCheck&&pending===current&&generation===turn.generation&&!signal.aborted)
         current.receipt={generation,elapsed};
-      }:undefined,input.metric,quick&&approved===basis,direct);
+      }:undefined,input.metric,quick&&approved===basis,direct,reverse&&approved===basis);
       guard();
       this.capture.guide?.(windowId);
       break;

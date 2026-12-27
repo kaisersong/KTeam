@@ -2,7 +2,7 @@ import {activeConversation} from './voice-conversation.js';
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
-import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameControlRegion} from './voice-region.js';
+import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundToolbar,sameControlRegion} from './voice-region.js';
 import {prepareDisclosure} from './voice-disclosure.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {AssistGuide} from './assist-guide.js';
@@ -1889,6 +1889,37 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
  }finally{png?.fill(0);}
 }
 
+// A locally authorized inverse may repaint once more after planning.
+// This path is only for the second half of an already verified reversible
+// operation. It never inherits an approval or a sender. Require three
+// identical full reads and a fourth independent dispatch-time read.
+async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:VoiceAction,signal:AbortSignal,
+ read:(inspect:Inspect)=>Promise<AssistFrame>){
+ if(!sameBackgroundToolbar(before,action,first))return fail('assist_changed');
+ const deadline=performance.now()+2400,seen=new Set([before,first]);
+ let prior=first,stable=1;
+ for(let i=0;i<7&&performance.now()<deadline;i++){
+  await delay(60,undefined,{signal});
+  check(signal);
+  let sent=false;
+  const frame=await read(async (surface,send,preceding)=>{
+   check(signal);
+   if(sent||preceding||performance.now()>=deadline||seen.has(surface)||!sameBackgroundToolbar(before,action,surface))
+    return fail('assist_changed');
+   seen.add(surface);
+   stable=surface.revision===prior.revision&&sameControlRegion(prior,action,surface)?stable+1:1;
+   prior=surface;
+   if(stable===4){
+    sent=true;
+    return send(action);
+   }
+  });
+  frame.png.fill(0);
+  if(sent)return;
+ }
+ return fail('assist_changed');
+}
+
 // Two identical new images with the original, complete accessibility tree
 // can be shown for a new decision. This error never carries a driver token.
 export class VoiceSelectionChanged extends Error{
@@ -1929,7 +1960,7 @@ async function waitForRepaint(before:VoiceSurface,first:VoiceSurface,action:Voic
 // Only the newly approved image can authorize a click, even if a caret cycles
 // back to the old picture. Never retain a sender or token between samples.
 export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,signal:AbortSignal,
- read:(inspect:Inspect)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false){
+ read:(inspect:Inspect)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false,verifiedInverse=false){
  let alternate:VoiceSurface|undefined,settling=false,resampled=false;
  for(let pass=0;pass<3;){
   check(signal);
@@ -1978,6 +2009,8 @@ export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,
   if(unstable){resampled=true;continue;}
   if(!changed)return;
   check(signal);
+  if(pass===0&&verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundToolbar(before,action,changed))
+   return rebindInverse(before,changed,action,signal,read);
   if(pass===0&&canAwaitApprovedRevision(before,action,changed,supersededImage!==undefined))
    return waitForRepaint(before,changed,action,signal,read,supersededImage!==undefined);
   if(!alternate){alternate=changed;pass++;continue;}
@@ -2437,7 +2470,7 @@ export function createAssistCapture(){
    return {app:ref.app,frame,surface:surface as VoiceSurface,capturedAt,frameReadyAt,native,revision};
   },
   async perform(id:string,before:VoiceSurface,action:VoiceAction,signal:AbortSignal,beforeDispatch?:()=>void,supersededImage?:string,watch?:InputWatch,
-   receipt?: (elapsed:number)=>void,metric?:ReceiptMetric,quick=false,directEntry=false){
+   receipt?: (elapsed:number)=>void,metric?:ReceiptMetric,quick=false,directEntry=false,verifiedInverse=false){
    const ref=controlled(id),active=signalFor(signal);
    await performWithRecheck(before,action,active,async inspect=>{
     const {frame}=await readControl(id,ref,active,{before,intent:action,beforeDispatch,watch,receipt,metric,quick,directEntry,inspect:async(current,send,preceding)=>{
@@ -2445,7 +2478,7 @@ export function createAssistCapture(){
      await inspect(current,send,preceding);
     }});
     return frame;
-   },supersededImage,current=>fieldFocused(ref,current,action,active),directEntry);
+   },supersededImage,current=>fieldFocused(ref,current,action,active),directEntry,verifiedInverse&&quick&&!!watch&&!!beforeDispatch&&!!receipt);
   },
   async list(signal?:AbortSignal):Promise<{id:string;app:string;ordinal:number}[]>{
    const active=signalFor(signal);

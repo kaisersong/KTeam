@@ -177,3 +177,28 @@ test('原生后台工具栏证明须有单次成功应答，无结论只读两�
  assert.equal(await confirm(false),true);
  assert.deepEqual([proofs,reads],[4,2]);
 });
+
+test('已复核的后台反向按钮在派发前再次重绘，四次新读都相同才允许使用最后一个令牌',async()=>{
+ const plan=await scene('basis',1);
+ for(const mode of ['ok','moved','changed','stale','foreground','abort','uncertain']){
+  const abort=new AbortController();
+  const frames=await Promise.all([2,3,3,3,3].map((color,i)=>scene('frame'+i,color,
+   mode==='foreground'&&i===4,mode==='changed'&&i===4?'隐藏其他栏':undefined,mode==='moved'&&i===4?25:24)));
+  if(mode==='stale')frames[4]=frames[3]!;
+  const sent:unknown[]=[];
+  let reads=0;
+  const run=performWithRecheck(plan.surface,click,abort.signal,async inspect=>{
+   const item=frames[reads++]!;
+   if(mode==='abort'&&reads===5)abort.abort();
+   await inspect(item.surface,async action=>{
+    sent.push(actionStep(item.surface,item.tokens,action).args.element_token);
+    if(mode==='uncertain')throw Error('assist_effect_unknown');
+   });
+   return {width:1,height:1,png:Buffer.alloc(3)};
+  },undefined,undefined,false,true);
+  if(mode==='ok')await run;
+  else await assert.rejects(run,mode==='abort'?/cancelled|abort/i:mode==='uncertain'?/assist_effect_unknown/:/assist_changed/,mode);
+  assert.equal(reads,5);
+  assert.deepEqual(sent,mode==='ok'||mode==='uncertain'?['frame4:2']:[]);
+ }
+});
