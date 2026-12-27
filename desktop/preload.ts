@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('kteam',Object.freeze({
  if(result?.ok===false)throw new Error(typeof result.code==='string'?result.code:'desktop_request_failed');
  return result;
 }])),
+ onAimpChanged:listen('kteam:aimp-changed'),
  onNotificationOpen:listen('kteam:notification-open'),
  onPointAskSettingsChanged:listen('kteam:point-settings-changed'),
 }));

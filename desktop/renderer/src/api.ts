@@ -47,6 +47,7 @@ export interface KTeamAPI {
  pointAskSettings():Promise<PointAskSettings>;
  savePointAskSettings(input:PointShortcutChange):Promise<PointAskSettings>;
  openPointAskPermission(input:{permission:PointPermission}):Promise<{ok:true}>;
+ onAimpChanged?:(listener:()=>void)=>()=>void;
  onPointAskSettingsChanged?:(listener:()=>void)=>()=>void;
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  imessageSettings():Promise<IMessageView>;controlIMessage(input:unknown):Promise<IMessageView>;

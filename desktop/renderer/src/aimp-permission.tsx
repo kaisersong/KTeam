@@ -5,7 +5,7 @@ import type {Grant,PermissionChange,Tier} from '../../../src/protocol/aimp-netwo
 const meaning={L1:'仅沟通',L2:'提案与交付',L3:'执行请求 · 逐次审批'};
 const state={pending:'待确认',accepted:'已同意',declined:'已拒绝',withdrawn:'已撤回',expired:'已过期',lowered:'已降级'};
 
-export function PermissionRow({grant:g,change,busy,need}:{grant:Grant;change:(input:PermissionChange)=>void;busy:boolean;need?:Tier}){
+export function PermissionRow({grant:g,change,busy,need,compact}:{grant:Grant;change:(input:PermissionChange)=>void;busy:boolean;need?:Tier;compact?:boolean}){
  const [reason,setReason]=useState(''),[ask,setAsk]=useState<'L2'|'L3'>(),[confirm,setConfirm]=useState<PermissionChange>();
  const {peer,agent,request:r}=g;
  const pending=r?.status==='pending';
@@ -18,13 +18,13 @@ export function PermissionRow({grant:g,change,busy,need}:{grant:Grant;change:(in
   change(input);setConfirm(undefined);setReason('');setAsk(undefined);
  }
  return <div className="aimp-consent">
-  <div className="aimp-grant-header">
+  {!compact&&<div className="aimp-grant-header">
    <div><strong>{direction}</strong>
     <div className="aimp-grant-meta"><span>{g.tier} · {meaning[g.tier]}</span>
      {r&&!pending&&<span>上次 {r.tier} 申请 · {state[r.status]}</span>}</div>
    </div>
    {g.mine&&g.tier!=='L1'&&!confirm&&<button type="button" disabled={busy} onClick={()=>setConfirm({action:'lower',peer,agent,tier:'L1'})}>降为 L1</button>}
-  </div>
+  </div>}
   {!g.mine&&!pending&&!required&&options.length>0&&<div className="aimp-tier-options" role="group" aria-label="申请协作权限">
    {options.map(t=><button type="button" key={t} aria-pressed={wanted===t} disabled={busy}
     onClick={()=>setAsk(t)}>
@@ -41,7 +41,7 @@ export function PermissionRow({grant:g,change,busy,need}:{grant:Grant;change:(in
     <button type="button" disabled={busy} onClick={()=>setConfirm({action:'withdraw',id:r.id})}>撤回申请</button>}
   </div>}
   {!g.mine&&!pending&&wanted&&wanted!=='L1'&&wanted>g.tier&&<>
-   <div className="aimp-grant-help">{required?'需要 '+required+' · '+meaning[required]+'。仅发送用途，不附带草稿。对方同意后请再次确认发送。':'申请 24 小时内有效，对方同意后生效。'}</div>
+   <div className="aimp-grant-help">{required?'需要 '+required+' 权限。对方只会收到申请用途，授权后仍需你确认发送。':'申请 24 小时内有效，对方同意后生效。'}</div>
    <div className="aimp-row"><input className="aimp-grow" aria-label="申请用途" placeholder="请说明申请用途" maxLength={120} value={reason} onChange={e=>setReason(e.target.value)}/>
     <button type="button" className="primary" disabled={busy||!reason.trim()} onClick={()=>apply({action:'request',peer,agent,tier:wanted,reason:reason.trim()})}>提交 {wanted} 申请</button>
     {!required&&<button type="button" disabled={busy} onClick={()=>{setAsk(undefined);setReason('');}}>取消</button>}

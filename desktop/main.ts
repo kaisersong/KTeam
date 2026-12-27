@@ -1,3 +1,4 @@
+import {watchAimpUpdates} from './aimp-updates.js';
 import {scheduleVoiceStartup} from './voice-startup.js';
 import {AudioDuckingController,createPlatformSystemAudioDevice,resolveAudioDuckingEnabled} from './voice-audio-ducking.js';
 import {installPointAssistPanel} from './point-assist-panel.js';
@@ -151,6 +152,9 @@ if(locked){
   try{desktopBuildInfo=JSON.parse(readFileSync(join(app.getAppPath(),'build','build-info.json'),'utf8'));}catch{}
   try{await ensureHost();}catch(error){console.error('KTeam host unavailable:',(error as {code?:string}).code??'startup_failed');}
   const buildInfo=desktopBuildInfo;
+  app.once('before-quit',watchAimpUpdates(root,()=>{
+   if(window&&!window.isDestroyed()&&!window.webContents.isCrashed())window.webContents.send('kteam:aimp-changed');
+  }));
   const connectedRequest=hostConnection({request:(route,value)=>hostRequest(root,'kteam-main',route,value),ensureHost});
   const stopGitHubBridge=startGitHubMemberBridge(github,()=>!!window&&!window.isDestroyed()&&!window.webContents.isCrashed(),
    input=>connectedRequest('/v1/app/github-member/bridge',input));

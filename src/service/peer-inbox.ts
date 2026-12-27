@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import type {AimpListener,AimpPeerMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
+import {normalizeAimpMessage,type AimpListener,type AimpPeerMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
 import {attentionLevel,type AttentionFact,type AttentionLevel} from './attention-level.js';
 import {enqueueAttentionInbox} from './attention-inbox.js';
 
@@ -102,6 +102,20 @@ export class PeerInbox {
   if(!filters.length)return undefined;
   const row=this.db.prepare('SELECT * FROM peer_inbox WHERE '+filters.join(' OR ')+' ORDER BY created_at,id LIMIT 1').get(...args);
   return row?mapRow(row):undefined;
+ }
+ /** Read-only proof of an earlier Network receipt. Bypass the limited
+  * conversation preview and never create an inbox item on a lookup miss. */
+ hasNetworkReceipt(scope:string,to:string,id:string,from:string){
+  const row=this.match(id,undefined);
+  if(!row||row.serverName!=='AIMP Network'||row.sessionId!==scope||row.envelopeId!==id||
+     row.fromAgent!==from||row.toAgent!==to||row.eventId!==null||row.replay||
+     row.attentionCreatedAt===null||!row.receivedAt)return false;
+  // A truncated network preview contains 4000 code units plus an ellipsis.
+  // Count decoded text, not the escaped markup kept by the peer inbox.
+  const body=peerMailText(row.fencedBody);
+  if(body.length>4000)return false;
+  const event=normalizeAimpMessage('AIMP Network',{envelope_id:id,from,to,act:row.act,body,received_at:row.receivedAt});
+  return event?.fencedBody===row.fencedBody;
  }
  /** Insert once. A matching envelope_id or event_id returns the stored row instead. */
  claim(event:AimpPeerMessage,sessionId:string|null,options:{deferred?:boolean}={}):{row:PeerInboxRow;created:boolean}{
