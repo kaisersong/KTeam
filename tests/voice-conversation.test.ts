@@ -2,7 +2,7 @@ import {draftEvidence,sentEvidence,sameDraft} from '../desktop/voice-delivery.js
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {conversationComposer,conversationOpened,conversationTarget,conversationTitle,recipientSidebar,recipientSearch,recipientResults,recipientLocated} from '../desktop/voice-conversation.js';
-import {conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
+import {checkedConversationSite,conversationObservation,conversationEvidence,readAssistTree,recipientSidebarEvidence,recipientSearchEvidence,searchLauncher,searchTransition} from '../desktop/assist-capture.js';
 
 import {searchForRecipient} from '../desktop/voice-recipient-search.js';
 
@@ -772,6 +772,31 @@ function recipientFixture(){
  };
  return {...f,ref,name,search,props,item,scan};
 }
+
+test('会话原生标题与新树并行核对，首次等待定位，切窗、位移、拒绝和取消不能继承旧位置',async()=>{
+ const site={name:'示例会话',title:{x:1,y:2,w:120,h:24},editor:{x:12,y:300,w:300,h:100}};
+ const ctrl=new AbortController(),events:string[]=[];
+ const tree=async()=>{events.push('tree');await Promise.resolve();events.push('ready');return {site,token:'new'};};
+ const verify=async()=>{events.push('title');return true;};
+ assert.equal((await checkedConversationSite(undefined,ctrl.signal,tree,verify))?.token,'new');
+ assert.deepEqual(events.splice(0),['tree','ready','title']);
+ assert.equal((await checkedConversationSite(site,ctrl.signal,tree,verify))?.token,'new');
+ assert.deepEqual(events.splice(0),['tree','title','ready']);
+ for(const drift of [{name:'另一会话'},{editor:{...site.editor,x:13}},{title:{...site.title,w:119}}])
+  await assert.rejects(checkedConversationSite({...site,...drift},ctrl.signal,tree,verify),/assist_changed/);
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,tree,async()=>false),/assist_changed/);
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,async()=>undefined,async()=>false),/assist_changed/);
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,tree,async()=>{throw Error('assist_permission');}),/assist_permission/);
+ events.length=0;
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,async()=>{throw Error('assist_capture_sensitive');},async()=>{
+  await new Promise(resolve=>setImmediate(resolve));events.push('drained');return true;
+ }),/assist_capture_sensitive/);
+ assert.deepEqual(events.splice(0),['drained']);
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,tree,async()=>{ctrl.abort();return true;}),/assist_cancelled/);
+ events.length=0;
+ await assert.rejects(checkedConversationSite(site,ctrl.signal,tree,verify),/assist_cancelled/);
+ assert.deepEqual(events,[]);
+});
 
 test('写入后的完整观察必须是本次单一派发产生的新快照，旧树、投影和其他会话不能替代读回',async()=>{
  const f=recipientFixture();

@@ -119,30 +119,43 @@ export function sameBackgroundInverse(before:VoiceSurface,action:VoiceAction,cur
   isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
 }
 
+// A repaint elsewhere in the document does not reset a stable native
+// toolbar. Match all accessibility state, the exact control crop, and
+// the full-width strip including the adjacent rows. Web buttons do not
+// have this structural boundary and still require the entire image.
+export function sameInversePaint(previous:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(action.action!=='click'||!sameBackgroundInverse(previous,action,current)||
+    !sameControlRegion(previous,action,current))return false;
+ if(previous.revision===current.revision)return true;
+ if(!backgroundBars.get(previous)?.has(action.id)||!backgroundBars.get(current)?.has(action.id))return false;
+ const band=fingerprints.get(previous)?.get(action.id)?.band;
+ return !!band&&band===fingerprints.get(current)?.get(action.id)?.band;
+}
+
 // Called only for the inverse of an independently verified quick step.
 // A background toolbar can finish painting after its AX state is settled.
 // Collect a new planning basis here, never transfer a manual approval or
 // an input token. The normal pre-dispatch checks still run on a fresh read.
 export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
- read:()=>Promise<VoiceSurface>,signal:AbortSignal):Promise<VoiceSurface>{
+ read:()=>Promise<VoiceSurface>,signal:AbortSignal,prior?:VoiceSurface):Promise<VoiceSurface>{
  signal.throwIfAborted();
  if(action.action!=='click'||!backgroundBars.get(before)?.has(action.id)||!quickNavigationTarget(before,action))return before;
+ // Two successive receipt observations may already cover the first
+ // two checks. Require a separate post-plan read even if both matched.
  const seen=new Set([before]);
- let previous:VoiceSurface|undefined,stable=0;
- for(let i=0;i<5;i++){
+ if(prior)seen.add(prior);
+ const paired=prior&&prior!==before&&sameInversePaint(prior,action,before);
+ let previous=paired?before:undefined,stable=paired?2:0;
+ // Preserve the four original inter-read pauses even if a repaint
+ // invalidates the pair at the post-plan read.
+ for(let i=paired?1:0;i<5;i++){
   if(i)await pause(60,undefined,{signal});
   signal.throwIfAborted();
   const current=await read();
   signal.throwIfAborted();
   if(seen.has(current)||!sameBackgroundToolbar(before,action,current))throw Error('assist_changed');
   seen.add(current);
-  // Three new full reads must agree on the entire toolbar strip.
-  // Allow a remote repaint only here, after proving the same complete
-  // control tree, field set, toolbar parent, identity and target above.
-  const band=fingerprints.get(current)?.get(action.id)?.band;
-  const unchanged=previous&&(previous.revision===current.revision||
-   !!band&&band===fingerprints.get(previous)?.get(action.id)?.band);
-  stable=previous&&unchanged&&sameControlRegion(previous,action,current)?stable+1:1;
+  stable=previous&&sameInversePaint(previous,action,current)?stable+1:1;
   if(stable===3)return current;
   previous=current;
  }

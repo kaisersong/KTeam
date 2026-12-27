@@ -706,7 +706,7 @@ export class VoiceComputer{
       if(!name||!selected.windowKey)return answer('请完整说出收件人和正文。');
       if(!goal?.choice&&input.claimReply&&this.capture.openConversation){
        const result=await this.capture.openConversation(windowId,name,signal,watch,revalidate,
-        beforeDispatch,report,undefined,true,verifyConversationAction);
+        beforeDispatch,report,undefined,true,verifyConversationAction,input.metric);
        settled();
        if(unverified)throw failure('assist_effect_unknown');
        if(searchHint(result))return answer(searchHint(result)!);
@@ -722,13 +722,13 @@ export class VoiceComputer{
       return answer('要给「'+name+'」发什么？直接说正文即可。');
      }
      let choice=followDraft?.choice??goal?.choice;
-     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,choice,followDraft,send);
+     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,choice,followDraft,send,input.metric);
      const pinned=choice?.key.startsWith('active:');
      let draft=!followDraft&&choice&&!pinned?undefined:await write();
      settled();
      // Only a proven absence before any write permits navigation.
      if(!followDraft&&!pinned&&!draft&&name&&!unverified&&this.capture.openConversation){
-      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,verifyConversationAction);
+      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,verifyConversationAction,input.metric);
       settled();
       if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
       if(typeof outcome==='object'){
@@ -783,7 +783,7 @@ export class VoiceComputer{
      guard();
      if(turn.held||turn.generation)throw failure('assist_taken_over');
      input.metric?.('dispatch');unverified=true;
-    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,verifyConversationAction);
+    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,verifyConversationAction,input.metric);
     guard();
     if(turn.held||turn.generation)throw failure(unverified?'assist_effect_unknown':'assist_taken_over');
     if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
@@ -942,7 +942,7 @@ export class VoiceComputer{
     let observation=step===1?await this.firstObservation(windowId,signal,input.metric):await read(!!settle,manualPair);
     input.metric?.('observe',performance.now()-observed);
     let settledInverse:number|undefined;
-    let previousEffect:VoiceSurface|undefined;
+    let previousEffect:VoiceSurface|undefined,previousAt:number|undefined;
     let extraReads=false;
     let sample:Awaited<ReturnType<typeof disclosureSample>>;
     try{
@@ -994,6 +994,7 @@ export class VoiceComputer{
        throw failure(confirmed&&settle?'assist_capture':'assist_effect_unknown');
       }
       previousEffect=changed?current:undefined;
+      previousAt=quickReverse&&observation.native&&observation.revision!==undefined?observation.capturedAt:undefined;
       observation.frame.png.fill(0);
       guard();
       // Require the same interval between independent pictures. For a
@@ -1187,7 +1188,14 @@ export class VoiceComputer{
       return compared;
      }finally{latest.frame.png.fill(0);}
     };
-    const basis=reverse?await settleQuickInverse(surface,action,refresh,signal):
+    // Only the two immediately adjacent native observations of this
+    // verified inverse can count towards stability. Never transfer a grant
+    // across a hold, consume an old image, or reuse its action token.
+    const now=performance.now();
+    const inversePrior=reverse&&previousAt!==undefined&&now-previousAt<1350&&observation.native&&
+     observation.revision!==undefined&&observation.capturedAt!==undefined&&observation.capturedAt<=now&&
+     observation.capturedAt>previousAt?previousEffect:undefined;
+    const basis=reverse?await settleQuickInverse(surface,action,refresh,signal,inversePrior):
      settleApproval?await choiceForConfirmation(surface,action,refresh,signal,visualClick||staleDisclosure):surface;
     while(turn.held)await turn.held;
     guard();

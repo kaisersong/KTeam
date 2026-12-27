@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {VoiceComputer} from '../desktop/voice-computer.js';
 import sharp from 'sharp';
 import {AssistImageGuard,performWithRecheck,readAssistTree,resampleToolbar,toolbarReceipt,verifiedNavigationObservation} from '../desktop/assist-capture.js';
 import {actionStep,voiceSurface,type VoiceSurface} from '../desktop/voice-controls.js';
@@ -247,4 +249,89 @@ test('整窗网页的后台反向快捷操作在按钮变色后须四次一致�
  assert.deepEqual(await play(false,1),{reads:4,sent:['read4:2']});
  await assert.rejects(play(true,1),/assist_changed/);
  await assert.rejects(play(false,2),/assist_changed/);
+});
+
+test('同轮反向操作可合并相邻原生观察，须另取计划图和派发图，过期或不一致即重新采样',async()=>{
+ for(const mode of ['paired','aged','unbound','repaint','drift','takeover']){
+  const id=randomUUID(),sent:string[]=[];
+  let reviews=0,finalChecks=0,stop!:()=>void;
+  const computer=new VoiceComputer({
+   async controlList(){return [{id,app:ref.app,label:ref.app,frontmost:false}];},
+   watchInput(_panel,takeover){stop=takeover;return {async check(){},close(){}};},
+   async observe(){
+    const second=sent.length>0;
+    if(second)reviews++;
+    const drift=mode==='drift'&&reviews===4;
+    const hue=mode==='repaint'&&reviews>=4?74:36;
+    const {surface}=await scene('view'+reviews,hue,drift,second?'隐藏工具栏':'显示工具栏',24,reviews);
+    const capturedAt=performance.now()-(mode==='aged'&&reviews===2?1500:0);
+    return {app:ref.app,surface,native:true,capturedAt,revision:mode==='unbound'&&reviews===2?undefined:String(reviews),
+     frame:{width:ref.width,height:ref.height,png:Buffer.from('observed')}};
+   },
+   async perform(_id,before,action,active,dispatch,prior,_watch,receipt,_metric,_quick,_entry,reverse){
+    const second=sent.length>0;
+    if(second)assert.ok(reverse);
+    await performWithRecheck(before,action,active,async inspect=>{
+     if(second&&mode==='takeover')stop();
+     const live=await scene('send'+ ++finalChecks,mode==='repaint'&&second?74:36,false,
+      second?'隐藏工具栏':'显示工具栏',24,99);
+     await inspect(live.surface,async key=>{
+      dispatch!();
+      sent.push(String(actionStep(live.surface,live.tokens,key).args.element_token));
+      receipt!(12);
+     });
+     return {width:1,height:1,png:Buffer.alloc(3)};
+    },prior,undefined,false,reverse);
+   },
+   async localReceipt(){assert.fail();},close(){}
+  });
+  try{
+   await computer.preview(id);
+   const run=computer.run({sequence:1,controlId:randomUUID(),guard(){},async revalidate(){},
+    localNavigation:true,quickNavigation:true,async request(payload,local){
+     if(payload.step===3)return {action:'answer',text:'已核对'};
+     local!(payload.step===2);
+     return click;
+    }});
+   if(mode==='drift'||mode==='takeover'){
+    await assert.rejects(run,mode==='drift'?/assist_changed/:/assist_taken_over/);
+    assert.deepEqual(sent,['send1:2']);
+   }else{
+    await run;
+    assert.deepEqual(sent,['send1:2','send2:2']);
+    assert.equal(reviews,mode==='paired'?4:6,mode);
+   }
+  }finally{computer.close();}
+ }
+});
+
+test('反向重绑允许工具栏以外重绘，栏内变化要重新计数，同图前台或层级变化不得派发',async()=>{
+ const {surface:before}=await scene('basis',20);
+ for(const mode of ['outside','inside','front','web','reused']){
+  const frames=await Promise.all(Array.from({length:6},(_,i)=>
+   scene('step'+i,mode==='front'||mode==='web'?20:21,mode==='front',undefined,24,
+    mode==='front'||mode==='web'?undefined:mode==='inside'?Math.min(i,2):i,mode==='inside'?30:155)));
+  const sent:unknown[]=[];
+  let reads=0;
+  const run=performWithRecheck(before,click,signal,async (inspect,baseline)=>{
+   assert.equal(baseline,reads?frames[reads-1]!.surface:undefined);
+   const current=frames[mode==='reused'?0:reads]!;
+   reads++;
+   if(mode==='web'){
+    const nodes=current.tree.nodes;
+    Object.assign(nodes[1]!,{role:'AXWebArea',frame:{x:0,y:0,w:320,h:180}});
+    new AssistImageGuard().noteToolbar(ref,current.tree,current.surface,current.tokens,false);
+   }
+   await inspect(current.surface,async action=>{sent.push(actionStep(current.surface,current.tokens,action).args.element_token);});
+   return {width:1,height:1,png:Buffer.alloc(3)};
+  },undefined,undefined,false,true);
+  if(mode==='outside'||mode==='inside'){
+   await run;
+   assert.equal(reads,mode==='outside'?4:6);
+   assert.deepEqual(sent,['step'+(reads-1)+':2']);
+  }else{
+   await assert.rejects(run,/assist_changed/);
+   assert.deepEqual(sent,[]);
+  }
+ }
 });

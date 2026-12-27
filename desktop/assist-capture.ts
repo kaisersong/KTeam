@@ -2,7 +2,7 @@ import {activeConversation,privateConversationRows} from './voice-conversation.j
 import {draftEvidence,sameDraft,sentEvidence,type DraftFollowup} from './voice-delivery.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hasVoiceChoices} from '../src/service/voice-focus.js';
-import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion} from './voice-region.js';
+import {canAwaitApprovedRevision,canResampleNavigation,recordBackgroundToolbar,recordControlRegions,sameBackgroundInverse,sameControlRegion,sameInversePaint} from './voice-region.js';
 import {prepareDisclosure} from './voice-disclosure.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {AssistGuide} from './assist-guide.js';
@@ -456,6 +456,26 @@ async function verifySearchField(ref:WindowRef,site:{state:string;role:string;bo
  return {state,focused:proof.focused};
 }
 
+type ComposerLocation=Pick<NonNullable<ReturnType<typeof conversationComposer>>,'name'|'title'|'editor'>;
+const composerKey=({name,title,editor}:ComposerLocation)=>JSON.stringify([name,title,editor]);
+
+// Only a previously verified location can seed a read-only title hit.
+// A new driver tree and a new native title check must agree before any
+// editor read. Drain both on cancellation so a late hit cannot cross over
+// into a subsequent receipt on this single-operation native pipe.
+export async function checkedConversationSite<T extends {site:ComposerLocation}>(
+ prior:ComposerLocation|undefined,signal:AbortSignal,read:()=>Promise<T|undefined>,
+ verify:(p:ComposerLocation)=>Promise<boolean>){
+ check(signal);
+ const [row,matched]=await together(read(),prior?verify(prior):Promise.resolve(undefined));
+ check(signal);
+ if(prior&&matched!==true)return fail('assist_changed');
+ if(!row)return;
+ if(prior?composerKey(row.site)!==composerKey(prior):!await verify(row.site))return fail('assist_changed');
+ check(signal);
+ return row;
+}
+
 // Keep the two independent native hit sequences contiguous. Alternating
 // positions can repeatedly return the previous web element at both sites.
 async function checkSidebarOrigin(ref:WindowRef,origin:NonNullable<ReturnType<typeof recipientSidebar>>['origin'],signal:AbortSignal,reader:VoiceWindowProof){
@@ -562,7 +582,7 @@ async function measure<T>(report:ReceiptMetric|undefined,event:ReceiptStage,star
 
 type Inspect=(surface:VoiceSurface,send:(action:VoiceAction)=>Promise<void>,preceding?:VoiceSurface)=>Promise<void>;
 type Review={observe:(surface:VoiceSurface)=>void;previous?:VoiceSurface;video?:VideoSink;clip?:symbol;expectedIdentity?:string;unavailable?:()=>void;settleDisclosure?:boolean;approval?:boolean;beforeRead?:()=>Promise<void>}|
- {inspect:Inspect;before:VoiceSurface;intent:VoiceAction;quick?:boolean;directEntry?:boolean;beforeDispatch?:()=>void;watch?:InputWatch;receipt?:(elapsed:number)=>void;metric?:ReceiptMetric};
+ {inspect:Inspect;before:VoiceSurface;baseline?:VoiceSurface;intent:VoiceAction;quick?:boolean;directEntry?:boolean;beforeDispatch?:()=>void;watch?:InputWatch;receipt?:(elapsed:number)=>void;metric?:ReceiptMetric};
 
 // Keep a failed read serialized until both local tasks are finished. In
 // particular, the image cannot be discarded while OCR is using its bytes.
@@ -1291,6 +1311,13 @@ export async function verifyOpeningPanel(ref:ToolbarWindow,before:VoiceSurface,a
  // a much more expensive full capture. Never extend a stalled old state.
  const mounting=()=>miss?.timing?.seen.has('panelLauncherGone')===true;
  let lastTree=before.axRevision,lastPaint=miss?.paint;
+ // While the launcher is gone but the content has not mounted, avoid a
+ // second full AX walk on the same empty frame. A native wait has a short
+ // deadline; an AX-only update must still be checked even without paint.
+ if(miss&&mounting()&&miss.timing?.seen.size===1&&miss.timing.priorRead!==undefined){
+  check(signal);
+  await wait(miss.paint);
+ }
  for(let attempt=1;attempt<=maxReads+1;attempt++){
   check(signal);
   const start=performance.now();
@@ -1331,12 +1358,14 @@ export async function verifyOpeningPanel(ref:ToolbarWindow,before:VoiceSurface,a
   lastTree=surface.axRevision;
   lastPaint=revision;
   const slow=performance.now()-start>=60;
-  if(slow&&(advancingHeader||changedPaint)){
-   // An incomplete toolbar can still be sliding into the viewport. The
-   // previous walk already spanned a frame. Don't block on another paint.
+  const waitingForBody=mounting()&&timing?.seen.size===1;
+  const newContent=!!timing&&timing.seen.size!==seenBefore&&current.has('panelBody');
+  if(slow&&(advancingHeader||newContent||changedPaint)){
+   // A newly mounted header or body can finish its layout during the
+   // walk. Read again immediately. Never join controls across snapshots.
    continue;
   }
-  if(mounting()&&timing?.seen.size===1){
+  if(waitingForBody){
    await wait(revision);
   }else if(repeated){
    if(!changedPaint||!slow){
@@ -1517,7 +1546,10 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
   if(review&&'inspect' in review)images.rechecking(review.before);
   // Consecutive observations may reuse region hashes for identical pixels
   // only. A fresh frame, full tree, OCR guard and stream binding still run.
-  const prior=images.takeBaseline(review&&'inspect' in review?review.before:review?.previous);
+  // Only a verified inverse supplies a newer read-only comparison.
+  // The authorized binding stays in before. Expiry or a connection
+  // change forces two new trees, and dispatch always needs a new tree.
+  const prior=images.takeBaseline(review&&'inspect' in review?review.baseline??review.before:review?.previous);
   // A bound, read-only observation never issues input. Inspect its entire
   // tree alongside the local OCR pass. Actions still compare both revisions.
   const observed=review&&'observe' in review;
@@ -1946,9 +1978,9 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
 // A locally authorized inverse may repaint once more after planning.
 // This path is only for the second half of an already verified reversible
 // operation. It never inherits an approval or a sender. Require three
-// identical full reads and a fourth independent dispatch-time read.
+// stable full reads and a fourth independent dispatch-time read.
 async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:VoiceAction,signal:AbortSignal,
- read:(inspect:Inspect)=>Promise<AssistFrame>){
+ read:(inspect:Inspect,baseline?:VoiceSurface)=>Promise<AssistFrame>){
  if(!sameBackgroundInverse(before,action,first))return fail('assist_changed');
  const deadline=performance.now()+2400,seen=new Set([before,first]);
  let prior=first,stable=1;
@@ -1961,13 +1993,13 @@ async function rebindInverse(before:VoiceSurface,first:VoiceSurface,action:Voice
    if(sent||preceding||performance.now()>=deadline||seen.has(surface)||!sameBackgroundInverse(before,action,surface))
     return fail('assist_changed');
    seen.add(surface);
-   stable=surface.revision===prior.revision&&sameControlRegion(prior,action,surface)?stable+1:1;
+   stable=sameInversePaint(prior,action,surface)?stable+1:1;
    prior=surface;
    if(stable===4){
     sent=true;
     return send(action);
    }
-  });
+  },prior);
   frame.png.fill(0);
   if(sent)return;
  }
@@ -2014,13 +2046,17 @@ async function waitForRepaint(before:VoiceSurface,first:VoiceSurface,action:Voic
 // Only the newly approved image can authorize a click, even if a caret cycles
 // back to the old picture. Never retain a sender or token between samples.
 export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,signal:AbortSignal,
- read:(inspect:Inspect)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false,verifiedInverse=false){
+ read:(inspect:Inspect,baseline?:VoiceSurface)=>Promise<AssistFrame>,supersededImage?:string,focused?:(current:VoiceSurface)=>Promise<boolean>,directEntry=false,verifiedInverse=false){
+ const boundInverse=verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundInverse(before,action,before);
  let alternate:VoiceSurface|undefined,settling=false,resampled=false;
  for(let pass=0;pass<3;){
   check(signal);
   let changed:VoiceSurface|undefined,unstable=false;
   const frame=await read(async (current,send,preceding)=>{
    check(signal);
+   // Background/focus state is deliberately absent from the pixel hash.
+   // Revalidate it even when the pixels and the control tree match.
+   if(boundInverse&&!sameBackgroundInverse(before,action,current))return fail('assist_changed');
    if(directEntry){
     // A blinking caret can change the image. Require the same complete
     // control tree and field binding. The fresh native hit test and empty
@@ -2063,7 +2099,7 @@ export async function performWithRecheck(before:VoiceSurface,action:VoiceAction,
   if(unstable){resampled=true;continue;}
   if(!changed)return;
   check(signal);
-  if(pass===0&&verifiedInverse&&!directEntry&&supersededImage===undefined&&sameBackgroundInverse(before,action,changed))
+  if(pass===0&&boundInverse)
    return rebindInverse(before,changed,action,signal,read);
   if(pass===0&&canAwaitApprovedRevision(before,action,changed,supersededImage!==undefined))
    return waitForRepaint(before,changed,action,signal,read,supersededImage!==undefined);
@@ -2159,7 +2195,7 @@ export function createAssistCapture(){
   return {pid,window,stamp};
  }
  return {
-  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,prior?:DraftFollowup,send=false):Promise<{name:string;send?:AssistBox;stamp?:DraftFollowup['stamp'];delivered?:true}|undefined>{
+  async writeConversation(id:string,name:string|undefined,text:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:()=>void,report?:(code:number)=>void,choice?:ConversationChoice,prior?:DraftFollowup,send=false,metric?:ReceiptMetric):Promise<{name:string;send?:AssistBox;stamp?:DraftFollowup['stamp'];delivered?:true}|undefined>{
    const ref=controlled(id);
    if(ref.frontTitle===undefined||!controlPlan.safeParse({action:'setText',id:1,text}).success||sensitiveText(text))return fail('assist_control_blocked');
    if(send&&(!prior||prior.text!==text)||prior&&prior.name!==name)return fail('assist_control_blocked');
@@ -2172,31 +2208,37 @@ export function createAssistCapture(){
    },async ({client,command,version},live)=>{
     // No image or planner. The receipt-only projection for opening a
     // conversation must never supply a writable editor.
-    const read=async(phase:'initial'|'dispatch'|'receipt',observed?:Item,checked?:Awaited<ReturnType<typeof guardTools>>)=>{
+    const read=async(phase:'initial'|'dispatch'|'receipt',expectedSite?:ComposerLocation,checked?:Awaited<ReturnType<typeof guardTools>>)=>{
      const call=checked??await guardTools(client,live);
-     let raw:Item|undefined;
-     const tree=await readAssistTree(ref,async args=>{
-      raw=observed??(await call('get_window_state',args)).data;
-      return localConversation(raw!,name);
-     }).catch(async error=>{
-      if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
-      // A different, independently identified conversation can only
-      // decline this write. Navigation must collect its own snapshots.
-      if(prior)throw error;
-      await recipientSidebarEvidence(ref,raw,name).catch(()=>recipientSearchEvidence(ref,raw!,name));
-      return undefined;
-     });
-     if(!tree)return;
-     const snapshot=tree.entrySnapshot;
-     if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
-     const expected=phase==='receipt'?(send?undefined:text):prior?.text;
-     const delivered=send&&phase==='receipt';
-     const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,
-      choice:delivered&&choice?.key.startsWith('active:')?undefined:choice});
-     if(!site)return;
-     if(!site.token.startsWith(snapshot+':')||!await verifyConversationTitle(ref,site.name,site.title,live,reader))return fail('assist_changed');
+     const row=await checkedConversationSite(expectedSite,live,async()=>{
+      let raw:Item|undefined;
+      const tree=await measure(phase==='receipt'?metric:undefined,'axRead',()=>readAssistTree(ref,async args=>{
+       raw=(await call('get_window_state',args)).data;
+       return localConversation(raw!,name);
+      }).catch(async error=>{
+       if(!raw||phase!=='initial'||!name||choice||!(error instanceof Error)||error.message!=='assist_capture_sensitive')throw error;
+       // A different, independently identified conversation can only
+       // decline this write. Navigation must collect its own snapshots.
+       if(prior)throw error;
+       await recipientSidebarEvidence(ref,raw,name).catch(()=>recipientSearchEvidence(ref,raw!,name));
+       return undefined;
+      }));
+      if(!tree)return;
+      const snapshot=tree.entrySnapshot;
+      if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
+      const expected=phase==='receipt'?(send?undefined:text):prior?.text;
+      const delivered=send&&phase==='receipt';
+      const site=conversationComposer(tree.nodes as Item[],name,expected,{ref,snapshot,
+       choice:delivered&&choice?.key.startsWith('active:')?undefined:choice});
+      if(!site)return;
+      if(!site.token.startsWith(snapshot+':'))return fail('assist_changed');
+      return {site,snapshot,tree};
+     },target=>verifyConversationTitle(ref,target.name,target.title,live,reader));
+     if(!row)return;
+     const {site,snapshot,tree}=row;
      const {x,y,w,h}=site.editor;
-     const proof=await editorProof(ref,surface,live,'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader);
+     const proof=await measure(phase==='receipt'?metric:undefined,'receiptCheck',()=>
+      editorProof(ref,surface,live,'conversationEntry',['AXTextArea',...[x,y,w,h].map(String)],reader));
      if(phase==='dispatch'){
       await revalidate();
       if((await call('get_recording_state',{})).data.enabled!==false)return fail();
@@ -2207,7 +2249,7 @@ export function createAssistCapture(){
      check(live);
      const evidence=phase==='receipt'||prior?draftEvidence(tree.nodes as Item[],site,snapshot,
       phase==='receipt'?text:prior!.text,choice,send&&phase==='receipt'):undefined;
-     return {site,evidence,snapshot,inline:!send&&call.fastEntry&&call.fullObservation,fast:send?call.fastClick:call.fastEntry,key:JSON.stringify([site.name,site.title,site.editor]),digest:proof.entryDigest};
+     return {site,evidence,snapshot,fast:send?call.fastClick:call.fastEntry,key:composerKey(site),digest:proof.entryDigest};
     };
     const first=await read('initial');
     if(!first){
@@ -2219,7 +2261,7 @@ export function createAssistCapture(){
      if(row.digest!==entryDigest(prior?.text??''))return fail('assist_entry_not_empty');
     };
     validate(first);
-    const current=await read('dispatch');
+    const current=await read('dispatch',first.site);
     if(!current||current.key!==first.key||first.snapshot===current.snapshot)return fail('assist_changed');
     validate(current);
     const step=send?{tool:'click',args:{element_token:current.evidence!.button!,delivery_mode:'background'}}:
@@ -2227,18 +2269,19 @@ export function createAssistCapture(){
     // The next read proves the value or delivery on this same window.
     // Avoid the generic settle delay only on drivers advertising support.
     if(current.fast)Object.assign(step.args,{post_action_wait:'none'});
-    const observe=current.inline?{since:null,tree_format:'elements',include_screenshot:false,max_elements:2000,timeout_ms:treeBudget}:undefined;
-    const dispatch=dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
-     arguments:{pid:ref.pid,window_id:ref.window,steps:[step],...(observe?{observe}:{})}},{signal:live,timeout:observe?treeBudget+5000:5000}));
+    // Keep the acknowledgement independent of a large window walk. Once
+    // permission is checked, that walk overlaps the native title hit.
+    const dispatch=measure(metric,'driverAck',()=>dispatchVoiceStep(live,beforeDispatch,()=>client.callTool({name:'run_steps',
+     arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000})));
     // Refresh the tool catalog while waiting for the driver. Permission,
     // recording and binary checks still start only after the ACK.
-    const [ack,checked]=await together(dispatch,guardTools(client,live,dispatch));
+    const [,checked]=await together(dispatch,guardTools(client,live,dispatch));
     // Never replay a click. An empty editor alone cannot prove delivery.
     if(send){
      const end=performance.now()+3500;
      let next:typeof checked|undefined=checked;
      do{
-      const after=await read('receipt',undefined,next);
+      const after=await read('receipt',current.site,next);
       next=undefined;
       if(after&&after.key===current.key&&after.snapshot!==current.snapshot&&after.snapshot!==first.snapshot&&
          after.digest===entryDigest('')&&after.evidence&&sentEvidence(prior!.stamp,after.evidence.stamp))
@@ -2247,16 +2290,17 @@ export function createAssistCapture(){
      }while(performance.now()<end);
      return fail('assist_effect_unknown');
     }
-    const receipt=observe?conversationObservation(ack,ref,[first.snapshot,current.snapshot]):undefined;
-    let after=await read('receipt',receipt,checked);
-    if(receipt&&!after)after=await read('receipt');
+    let after=await read('receipt',current.site,checked);
+    // A fast acknowledgement may precede the value change. Only a
+    // missing composer can trigger one whole new read, never a write.
+    if(!after&&current.fast&&checked.fullObservation)after=await read('receipt',current.site);
     if(!after||after.key!==current.key||after.snapshot===current.snapshot||after.snapshot===first.snapshot||
        after.digest!==entryDigest(text))return fail('assist_effect_unknown');
     return {frame:undefined,draft:{name:after.site.name,delivered:undefined,stamp:after.evidence?.stamp,send:after.site.send&&guidanceBox(after.site.send,ref)}};
    }).finally(()=>reader?.close());
    return result.draft;
   },
-  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:(phase?:'focus'|'enter')=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false,searchVerified?:()=>void){
+  async openConversation(id:string,name:string,signal:AbortSignal,watch:InputWatch,revalidate:()=>Promise<void>,beforeDispatch:(phase?:'focus'|'enter')=>void,report?:(code:number)=>void,choice?:ConversationChoice,preview=false,searchVerified?:()=>void,metric?:ReceiptMetric){
    const ref=controlled(id);
    if(choice?.key.startsWith('panel:'))return 'searchUnverified' as const;
    if(ref.frontTitle===undefined)return fail('assist_changed');
@@ -2283,19 +2327,26 @@ export function createAssistCapture(){
      if(!searchVerified)return fail('assist_control_blocked');
      let fastClick=false,fastSearch=false,web=!!lookup?.embedded&&!lookup.focused&&lookup.state==='empty';
      let launcher:{x:number;y:number;token:string}|undefined;
-     let opening=false;
+     let opening=false,inline=false;
+     const seen=new Set<string>(lookup?[lookup.snapshot]:[]);
+     let observed:Item|undefined;
      let receiptGuard:Awaited<ReturnType<typeof guardTools>>|undefined;
      const invoke=async(step:Item,phase?:'focus'|'enter')=>{
-      const ack=dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
-       arguments:{pid:ref.pid,window_id:ref.window,steps:[step]}},{signal:live,timeout:5000}));
-      if(!phase)return ack;
-      // Only the tool list can be refreshed in flight. The permission,
-      // recording and readback checks still follow a successful dispatch.
-      const [,checked]=await together(ack,guardTools(client,live,ack));
+      // The single-step driver can return a full tree for the *first*
+      // readback. A transition, result stability check or pre-dispatch
+      // read always needs its own snapshot on the original connection.
+      const observe=phase&&inline&&(phase==='focus'?fastClick:fastSearch)?
+       {since:null,tree_format:'elements',include_screenshot:false,max_elements:2000,timeout_ms:treeBudget}:undefined;
+      const ack=measure(metric,'driverAck',()=>dispatchVoiceStep(live,()=>beforeDispatch(phase),()=>client.callTool({name:'run_steps',
+       arguments:{pid:ref.pid,window_id:ref.window,steps:[step],...(observe?{observe}:{})}},
+       {signal:live,timeout:observe?treeBudget+5000:5000})));
+      const [response,checked]=await together(ack,guardTools(client,live,ack));
       receiptGuard=checked;
+      observed=observe?conversationObservation(response,ref,[...seen]):undefined;
      };
      const status=await searchForRecipient({signal:live,preview,choice,lookup,searchVerified,
       read:async(dispatch,allowPanel)=>{
+       const receiptMetric=!dispatch&&allowPanel?metric:undefined;
        const call=(!dispatch&&allowPanel&&receiptGuard)||await guardTools(client,live);
        receiptGuard=undefined;
        // Capture locally only on the second, pre-dispatch read of a
@@ -2304,23 +2355,26 @@ export function createAssistCapture(){
        const sample=async()=>(await call('get_window_state',{pid:ref.pid,window_id:ref.window,tree_format:'elements',
         max_elements:2000,include_screenshot:locate,timeout_ms:treeBudget,...(locate?{screenshot_format:'png',
          max_dimension:Math.min(2048,Math.ceil(Math.max(ref.width,ref.height)))}:{})})).data;
-       let raw=await sample();
+       const receipt=!dispatch&&allowPanel?observed:undefined;
+       observed=undefined;
+       let raw=receipt??await measure(receiptMetric,'axRead',sample);
        if(opening&&allowPanel&&!dispatch){
         const until=performance.now()+500;
         while(searchTransition(ref,raw,name)&&performance.now()<until){
          await checkpoint(call,false);
          await delay(45,undefined,{signal:live});
-         raw=await sample();
+         raw=await measure(receiptMetric,'axRead',sample);
         }
         opening=false;
        }
        const panel=allowPanel?await recipientPanelEvidence(ref,raw,name):undefined;
        const site=panel??await recipientSearchEvidence(ref,raw,name);
        if('origin' in site)await checkSidebarOrigin(ref,site.origin,live,reader);
-       if(dispatch){fastClick=call.fastClick;fastSearch=call.fastSearch;}
+       seen.add(site.snapshot);
+       if(dispatch){fastClick=call.fastClick;fastSearch=call.fastSearch;inline=call.fullObservation;}
        if(dispatch&&site.state!=='matched'&&!call.searchInput)return fail('assist_control_blocked');
        await checkpoint(call,dispatch);
-       const proof=await verifySearchField(ref,site,name,live,reader);
+       const proof=await measure(receiptMetric,'receiptCheck',()=>verifySearchField(ref,site,name,live,reader));
        await watch.check();
        check(live);
        if(!allowPanel&&!dispatch&&'embedded' in site)web=site.embedded&&!proof.focused&&proof.state==='empty';
@@ -2345,8 +2399,9 @@ export function createAssistCapture(){
         ...(fastSearch?{post_action_wait:'none'}:{})}},'enter');},
       choose:async token=>{await invoke({tool:'click',args:{element_token:token,delivery_mode:'background'}});},
       receipt:async(row,duplicate)=>{
-       const call=await guardTools(client,live);
-       const tree=await readAssistTree(ref,async args=>(await call('get_window_state',args)).data);
+       const call=receiptGuard??await guardTools(client,live);
+       receiptGuard=undefined;
+       const tree=await measure(metric,'axRead',()=>readAssistTree(ref,async args=>(await call('get_window_state',args)).data));
        const snapshot=tree.entrySnapshot;
        if(!snapshot||tree.title!==ref.frontTitle||tree.bounds!=null&&!sameFrame(tree.bounds,ref))return fail('assist_changed');
        const hit=recipientLocated(tree.nodes as Item[],name,{ref,snapshot},row,duplicate);
@@ -2559,8 +2614,8 @@ export function createAssistCapture(){
   async perform(id:string,before:VoiceSurface,action:VoiceAction,signal:AbortSignal,beforeDispatch?:()=>void,supersededImage?:string,watch?:InputWatch,
    receipt?: (elapsed:number)=>void,metric?:ReceiptMetric,quick=false,directEntry=false,verifiedInverse=false){
    const ref=controlled(id),active=signalFor(signal);
-   await performWithRecheck(before,action,active,async inspect=>{
-    const {frame}=await readControl(id,ref,active,{before,intent:action,beforeDispatch,watch,receipt,metric,quick,directEntry,inspect:async(current,send,preceding)=>{
+   await performWithRecheck(before,action,active,async (inspect,baseline)=>{
+    const {frame}=await readControl(id,ref,active,{before,baseline,intent:action,beforeDispatch,watch,receipt,metric,quick,directEntry,inspect:async(current,send,preceding)=>{
      if(ref!==controlled(id))fail('assist_changed');
      await inspect(current,send,preceding);
     }});

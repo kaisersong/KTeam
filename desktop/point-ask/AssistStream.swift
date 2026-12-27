@@ -256,6 +256,8 @@ enum AssistStream {
                     let stamp = feed.frames.disclosureStamp(target.frame,window:CGRect(x:x,y:y,width:w,height:h))
                     row["revision"] = String(stamp.full)
                     if let local = stamp.local { row["regionRevision"] = String(local) }
+                } else if command == "check\n" && !panelWake.isEmpty {
+                    row["revision"] = String(feed.frames.panelRevision(&panelWake))
                 } else if command != "frame\n" && !video { row["revision"] = String(feed.frames.revision) }
             }
             if command == "check\n" || region { row["webReader"] = AXIsProcessTrusted() }
@@ -1641,6 +1643,21 @@ final class WindowFrames:NSObject,SCStreamOutput,SCStreamDelegate,@unchecked Sen
         }
     }
 
+    // Bind the next paint hint to the exact frame after each whole-tree
+    // read. A launcher disappearing once must not let unrelated animations
+    // elsewhere keep waking the accessibility reader. Do not extend expiry.
+    func panelRevision(_ hints:inout [SectionWake]) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        if dirty { compare(image) }
+        let now = ProcessInfo.processInfo.systemUptime
+        hints = hints.compactMap { hint in
+            guard !closed, let digest = hint.sample(image,now:now) else { return nil }
+            return SectionWake(rect:hint.rect,size:hint.size,digest:digest,expires:hint.expires)
+        }
+        return generation
+    }
+
     func waitForChange(since revision:UInt64,section:SectionWake? = nil,panel:[SectionWake] = []) throws {
         let deadline = Date(timeIntervalSinceNow:section == nil ? 0.060 : 0.090)
         lock.lock()
@@ -1649,14 +1666,14 @@ final class WindowFrames:NSObject,SCStreamOutput,SCStreamDelegate,@unchecked Sen
         var checkAt = deadline
         while !closed && Date() < deadline {
             if let section, let sample = section.sample(image,now:ProcessInfo.processInfo.systemUptime) {
-                // A collapsing section moves the next heading into this
-                // strip. Let a transient paint settle within the same
-                // deadline, then require the usual independent AX proof.
+                // Both directions can expose an intermediate strip while
+                // the heading moves. Coalesce those paints in the existing
+                // wait budget. A paint can never replace the AX proof.
                 if sample == section.digest { settled = nil }
-                else if !section.collapsing { break }
                 else if sample != settled {
                     settled = sample
-                    checkAt = min(deadline,Date(timeIntervalSinceNow:0.016))
+                    let settle = section.collapsing ? 0.016 : AssistStream.cadence.seconds / 2
+                    checkAt = min(deadline,Date(timeIntervalSinceNow:settle))
                 } else if Date() >= checkAt { break }
                 if settled != nil {
                     if !lock.wait(until:checkAt) { break }

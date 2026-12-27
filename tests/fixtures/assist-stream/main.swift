@@ -873,12 +873,19 @@ if #available(macOS 14.2,*) {
         precondition(hint.changed(next) == true)
         local.offer(.complete,at:2,image:next)
         precondition(collapse.changed(next) == true)
+        var freshPanel = panel
+        let afterPress = local.panelRevision(&freshPanel)
+        precondition(afterPress == local.revision && freshPanel.count == panel.count)
+        precondition(freshPanel.allSatisfy { $0.changed(next) == false })
+        precondition(freshPanel.filter { $0.changed(first) == true }.count == 1)
         try local.waitForChange(since:baseline,section:collapse)
         try local.waitForChange(since:baseline,section:hint)
         flip(0)
         flip(nextStride+4)
         flip(nextStride)
         local.invalidate(.target)
+        _ = local.panelRevision(&freshPanel)
+        precondition(freshPanel.isEmpty)
         do { try local.waitForChange(since:baseline,section:hint); fatalError("stale section") }
         catch AssistStream.Change.target {}
     }
