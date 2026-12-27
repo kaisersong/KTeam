@@ -134,7 +134,7 @@ function spokenChoice(raw:string,controls:VoiceControl[]){
 // verb. Keep names intact and require both halves to independently name
 // the same object. The normal planner still binds each step to a new tree.
 function splitInverse(text:string,controls:VoiceControl[]){
- const pair=/^((?:请|麻烦)?(?:帮我)?(?:首先|先|依次)?)([。,]?)(展开|收起|显示|隐藏)([。,]?)(\p{Script=Han}{2,24})[。,]?(?:然后|接着|再|最后)([。,]?)(展开|收起|显示|隐藏)([。,]?)(\p{Script=Han}{2,24})$/u.exec(text);
+ const pair=/^((?:请|麻烦)?(?:帮我)?(?:首先|先|依次)?)([。,!]?)(展开|收起|显示|隐藏)([。,!]?)(\p{Script=Han}{2,24})[。,!]?(?:然后|接着|再|最后)([。,!]?)(展开|收起|显示|隐藏)([。,!]?)(\p{Script=Han}{2,24})$/u.exec(text);
  if(!pair)return;
  const [,intro,gap,first,afterFirst,name,bridge,second,afterSecond,repeat]=pair;
  if(!first||!name||!second||name!==repeat||inverse[first]!==second||gap&&!intro||
