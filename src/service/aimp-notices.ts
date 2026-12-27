@@ -61,6 +61,12 @@ export class AimpNotices{
    }
   }
   if(!this.closed)await this.network.acknowledgeNotices(batch.scope,ids);
+  // Historical ACKs stay separate from the live page. Do not claim mail,
+  // signal attention, or enqueue work for already-consumed messages.
+  if(this.closed||!batch.reconfirm.length||batch.scope!==this.network.noticeScope())return;
+  const confirmed=batch.reconfirm.filter(({id,from})=>
+   this.inbox.hasNetworkReceipt(batch.scope,batch.address,id,from));
+  if(confirmed.length)await this.network.acknowledgeNotices(batch.scope,confirmed.map(r=>r.id));
  }
  async close(){
   this.closed=true;

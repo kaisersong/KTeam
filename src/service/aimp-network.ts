@@ -67,6 +67,28 @@ function bilateral(friends:NetworkDirectory,self:string,peer:string){
   return [true,false].every(mine=>contact?.grants?.some(g=>g.mine===mine&&g.address===(mine?self:peer)&&(g.tier==='L2'||g.tier==='L3')));
 }
 
+// The Relay can ask for a second ACK for a retired queue entry. This
+// optional metadata must never become an incoming event or a task.
+function reconfirmRequests(value:unknown,messages:unknown[],self:string){
+  if(!Array.isArray(value)||value.length>100)return [];
+  // Exclude the entire ID if it is still in this pending page, if another
+  // candidate uses it, or if the supplied metadata is not canonical.
+  const seen=new Set(messages.map((row:any)=>row?.id));
+  const requests=new Map<string,string>();
+  for(const item of value){
+    const id=item?.id;
+    if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(id))continue;
+    if(seen.has(id)){requests.delete(id);continue;}
+    seen.add(id);
+    const from=item.sender_address;
+    if(typeof from!=='string'||from.length>138||from===self||Object.keys(item).length!==2)continue;
+    const [agent,owner]=from.split('@'),handle=owner?.split('.')[0];
+    if(!agent||!agentName.test(agent)||!handle||!handleName.test(handle)||from!==agent+'@'+handle+'.aimp.space')continue;
+    requests.set(id,from);
+  }
+  return Array.from(requests,([id,from])=>({id,from}));
+}
+
 export type AutoSource={scope:string;from:string;grant:string;outer:unknown};
 
 // Only this host owns the device credential. Contacts and grants remain relay-owned.
@@ -303,8 +325,11 @@ export class AimpNetwork{
     if(!scope)return;
     const s=this.session();
     if(s?.status!=='connected')return;
-    const {messages}=await this.request('/aimp/v1/messages/pending',undefined,s);
-    if(!Array.isArray(messages)||!messages.length||scope!==this.noticeScope())return;
+    const page=await this.request('/aimp/v1/messages/pending',undefined,s);
+    const {messages}=page;
+    if(!Array.isArray(messages)||scope!==this.noticeScope())return;
+    const reconfirm=reconfirmRequests(page.reconfirm,messages,s.address);
+    if(!messages.length)return reconfirm.length?{scope,address:s.address,items:[],reconfirm}:undefined;
     const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle);
     const owners=new Set(friends.contacts.map(c=>c.handle));
     const items=messages.flatMap(row=>{
@@ -322,7 +347,7 @@ export class AimpNetwork{
         return {...mail,from,complete,automatic};
       });
     });
-    return {scope,address:s.address,items};
+    return {scope,address:s.address,items,reconfirm};
   }
   async awareness(query:string){
     const s=this.session();
