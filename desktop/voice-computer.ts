@@ -509,18 +509,24 @@ export class VoiceComputer{
    signal.addEventListener('abort',abort,{once:true});
    try{
     const fresh=beforeRead&&this.capture.reviewAfter?
-     await this.capture.reviewAfter(windowId,active.signal,previous,beforeRead):
+     await this.capture.reviewAfter(windowId,active.signal,previous,beforeRead,approval):
      await this.capture.observe(windowId,active.signal,false,false,previous,undefined,undefined,approval);
     if(signal.aborted){fresh.frame.png.fill(0);throw failure('assist_cancelled');}
     return fresh;
    }finally{signal.removeEventListener('abort',abort);}
   };
-  const read=async(settleDisclosure=false)=>{
+  // An inverse can become the next manual approval. Sample the complete
+  // pair through the still channel, including read-ahead and deferred checks.
+  const approvalPair=(before:VoiceSurface,action:VoiceAction)=>
+   input.quickNavigation!==true&&quickNavigationTarget(before,action);
+  const follow=(settle:boolean,approval:boolean)=>
+   this.capture.observe(windowId,signal,settle,false,undefined,undefined,undefined,approval);
+  const read=async(settleDisclosure:boolean,approval:boolean)=>{
    const next=ahead;
    ahead=undefined;
    const result=await next;
    if(result&&'error' in result)throw result.error;
-   return result??this.capture.observe(windowId,signal,settleDisclosure);
+   return result??follow(settleDisclosure,approval);
   };
   try{
    watch=this.capture.watchInput?.(input.panelBounds,()=>{
@@ -885,7 +891,8 @@ export class VoiceComputer{
     const dispatched=pending;
     const settle=dispatched&&!dispatched.last&&navigating&&canVerifyLocally(dispatched.before,dispatched.action)&&
      dispatched.before.controls.some(c=>c.id===dispatched.action.id&&c.role==='AXButton');
-    let observation=step===1?await this.firstObservation(windowId,signal,input.metric):await read(!!settle);
+    const manualPair=!!settle&&approvalPair(dispatched.before,dispatched.action);
+    let observation=step===1?await this.firstObservation(windowId,signal,input.metric):await read(!!settle,manualPair);
     input.metric?.('observe',performance.now()-observed);
     let settledInverse:number|undefined;
     let previousEffect:VoiceSurface|undefined;
@@ -967,7 +974,7 @@ export class VoiceComputer{
       const overlap=confirmed&&settle&&wait>0&&!turn.held&&this.capture.reviewAfter;
       if(!overlap)await ready();
       const retry=performance.now();
-      observation=settle?await review(current,overlap?ready:undefined):await this.capture.observe(windowId,signal);
+      observation=settle?await review(current,overlap?ready:undefined,manualPair):await this.capture.observe(windowId,signal);
       input.metric?.('observe',performance.now()-retry);
      }
     }finally{sample?.clear();}
@@ -1184,7 +1191,7 @@ export class VoiceComputer{
         ahead=Promise.resolve().then(()=>{
          guard();
          if(turn.held||generation!==turn.generation)return;
-         return this.capture.observe(windowId,signal,!last&&target.role==='AXButton');
+         return follow(!last&&target.role==='AXButton',!last&&approvalPair(approved,action));
         }).catch((error:unknown)=>({error}));
        }
       },approved===basis?undefined:basis.image,watch,

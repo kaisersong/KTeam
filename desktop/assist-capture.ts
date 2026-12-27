@@ -2463,8 +2463,8 @@ export function createAssistCapture(){
    if(ref!==controlled(id))return fail('assist_changed');
    return focused;
   },
-  reviewAfter(id:string,signal:AbortSignal,previous:VoiceSurface,beforeRead:()=>Promise<void>){
-   return this.observe(id,signal,false,false,previous,undefined,beforeRead);
+  reviewAfter(id:string,signal:AbortSignal,previous:VoiceSurface,beforeRead:()=>Promise<void>,approval=false){
+   return this.observe(id,signal,false,false,previous,undefined,beforeRead,approval);
   },
   async observe(id:string,signal:AbortSignal,settleDisclosure=false,prefetch=false,previous?:VoiceSurface,expectedIdentity?:string,beforeRead?:()=>Promise<void>,approval=false):Promise<{app:string;frame:AssistFrame;surface:VoiceSurface;capturedAt?:number;frameReadyAt?:number;native?:boolean;revision?:string}>{
    const ref=controlled(id),active=signalFor(signal);
