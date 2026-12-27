@@ -499,7 +499,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    if(replacing&&current&&number!==undefined)hold(current,number);
    else discard();
    const frames=lead.splice(0);
-   current={filter:playback?new PlaybackSpeechFilter():undefined,segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
+   current={filter:playback?new PlaybackSpeechFilter(frames):undefined,segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
    if(streaming)startStream(current);
    update({phase:held?'checking':'speaking',text:''});
   }

@@ -122,3 +122,26 @@ test('外放转写抑制低频、限制峰值并跨数据包保持连续，不�
  new PlaybackSpeechFilter().apply(quiet);
  assert.equal(peak(quiet),0);
 });
+
+test('外放转写仅从稳定的无声前导估计噪声，保留弱元音和原始缓冲区',()=>{
+ let seed=17;
+ const lead=Array.from({length:25},()=>Int16Array.from({length:320},()=>{
+  seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+  return (seed/2**32-.5)*960;
+ }));
+ const original=lead.map(x=>x.slice());
+ const tone=Int16Array.from({length:320},(_,i)=>Math.round(350*Math.sin(2*Math.PI*200*i/16000)));
+ const stream=()=>Int16Array.from([...lead.flatMap(x=>Array.from(x)),...tone]);
+ const full=stream(),quiet=stream(),short=stream(),voiced=stream();
+ new PlaybackSpeechFilter().apply(full);
+ new PlaybackSpeechFilter(lead).apply(quiet);
+ new PlaybackSpeechFilter(lead.slice(0,8)).apply(short);
+ new PlaybackSpeechFilter(lead.map(()=>tone)).apply(voiced);
+ const power=(x:Int16Array)=>x.reduce((a,v)=>a+v*v,0);
+ assert.deepEqual(lead,original);
+ assert.deepEqual(short,full);
+ assert.deepEqual(voiced,full);
+ assert.ok(power(quiet.subarray(1600,6400))<.12*power(full.subarray(1600,6400)));
+ assert.ok(power(quiet.subarray(1600,6400))>0);
+ assert.ok(power(quiet.slice(-180))>.95*power(full.slice(-180)));
+});

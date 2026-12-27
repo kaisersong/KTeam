@@ -182,23 +182,59 @@ export class PlaybackSpeechFilter {
  private static readonly a2=(1-Math.SQRT2*this.k+this.k*this.k)*this.b;
  private first=0;
  private second=0;
+ private readonly noise:number;
+ private envelope=1;
+ constructor(lead:readonly Int16Array[]=[]){
+  // A steady, unpitched floor at the start of the retained pre-roll is
+  // evidence of the room. Leave short starts, tones and speech untouched.
+  // Never learn from a pause in the middle of dictation.
+  this.noise=0;
+  if(lead.length<20)return;
+  const levels:number[]=[],copy=new Int16Array(320);
+  const {b,a1,a2}=PlaybackSpeechFilter;
+  let first=0,second=0;
+  try{
+   for(const frame of lead.slice(0,12)){
+    if(frame.length!==320)return;
+    let energy=0;
+    for(let i=0;i<320;i++){
+     const x=b*frame[i]!,y=x+first;
+     first=second-2*x-a1*y;second=x-a2*y;
+     copy[i]=Math.min(32767,Math.max(-32768,Math.round(y)));
+     energy+=y*y;
+    }
+    if(!pitchPeriod(copy,0))levels.push(Math.sqrt(energy/320));
+   }
+  }finally{copy.fill(0);}
+  levels.sort((a,b)=>a-b);
+  if(levels.length<6)return;
+  const floor=levels[2]!;
+  if(floor>=80&&floor<=540&&levels.at(-2)!<floor*1.7)this.noise=floor;
+ }
  private gain=2.8;
  apply(samples:Int16Array){
   const {b,a1,a2}=PlaybackSpeechFilter;
   for(let start=0;start<samples.length;start+=320){
    const end=Math.min(samples.length,start+320);
-   let peak=0;
+   let peak=0,energy=0;
    for(let i=start;i<end;i++){
     const x=b*samples[i]!,y=x+this.first;
     this.first=this.second-2*x-a1*y;
     this.second=x-a2*y;
-    peak=Math.max(peak,Math.abs(y));
+    peak=Math.max(peak,Math.abs(y));energy+=y*y;
     samples[i]=Math.min(32767,Math.max(-32768,Math.round(y)));
    }
    // Bound distant speech gain. Reduce it before the loud frame itself,
    // then recover slowly so syllable boundaries do not pump the signal.
    this.gain=Math.min(2.8,this.gain*1.04,28500/Math.max(1,peak));
-   for(let i=start;i<end;i++)samples[i]=Math.round(samples[i]!*this.gain);
+   // Soft expansion only on the ASR copy. Never gate a sample, change
+   // endpoint timing, or suppress a voiced syllable at the ambient level.
+   const ratio=this.noise?Math.sqrt(energy/(end-start))/this.noise:Infinity;
+   const target=ratio>=2.5||pitchPeriod(samples.subarray(start,end),0)?1:Math.max(.2,(ratio-1)/1.5);
+   for(let i=start;i<end;i++){
+    this.envelope+=(target-this.envelope)*(target>this.envelope?1/16:1/290);
+    samples[i]=Math.round(samples[i]!*this.gain*this.envelope);
+   }
   }
  }
 }
