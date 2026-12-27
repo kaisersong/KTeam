@@ -44,3 +44,17 @@ test('原生实时视频保留自身发送节奏，临时文字不会授予执�
  assert.ok(stream.admit(motion));
  assert.ok(stream.admit(indicator));
 });
+test('普通视觉在首次应答的接收间隔内只探测已绑定的帧，问句和过期立即恢复采样',()=>{
+ let time=0;
+ const view=new VoiceObservationPolicy(true,()=>time);
+ assert.equal(view.canProbe,false);
+ view.accepted();
+ time=899;assert.equal(view.canProbe,true);
+ time=900;assert.equal(view.canProbe,false);
+ view.accepted();
+ assert.equal(view.canProbe,true);
+ assert.ok(view.partial('屏幕上有什么变化？'));
+ assert.equal(view.canProbe,false);
+ assert.ok(view.admit(motion));
+ view.expired();assert.equal(view.canProbe,false);
+});

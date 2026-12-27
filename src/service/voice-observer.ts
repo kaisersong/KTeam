@@ -1,3 +1,4 @@
+import {sampledFrameIntervalMs} from '../protocol/assist-voice.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {localVoiceSummary} from './voice-local-model.js';
 import {nativeTurn} from '../runtime/native.js';
@@ -33,8 +34,8 @@ export class VoiceObserver{
  private lastSent=-Infinity;
  constructor(private input:Input){}
  private get open(){return !this.input.signal.aborted&&!this.failed&&!this.ended&&!this.controller.signal.aborted&&this.budget.calls<4;}
- get ready(){return this.open&&!this.active&&performance.now()-this.lastSent>=900;}
- get backpressured(){return this.open&&(this.active||performance.now()-this.lastSent<900);}
+ get ready(){return this.open&&!this.active&&performance.now()-this.lastSent>=sampledFrameIntervalMs;}
+ get backpressured(){return this.open&&(this.active||performance.now()-this.lastSent<sampledFrameIntervalMs);}
  get start(){return this.input.start;}
  get unavailable(){return this.failed;}
  get summary(){return this.input.signal.aborted||this.controller.signal.aborted?undefined:this.last;}

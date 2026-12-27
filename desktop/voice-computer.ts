@@ -134,13 +134,17 @@ export class VoiceComputer{
   const previous=this.warm;
   // After a sampled observer has acknowledged a navigation clip, a full
   // duplicate video read can occupy the driver queue well past speech end.
-  // Probe the same native revision once instead. A miss starts a new read.
+  // Keep checking the same revision while fresh. A miss starts a new read.
   // No image is re-sent or re-dated, and the plan still needs its own check.
   const sameClip=videoSample==='probe'&&video!==undefined&&previous?.video===video;
-  if((quiet&&!videoSample||sameClip)&&!stage&&previous?.capturedAt!==undefined&&!previous.probe){
+  if((quiet&&!videoSample||sameClip)&&!stage&&previous?.capturedAt!==undefined){
    const age=this.lastWarm-previous.capturedAt;
-   if(age>=0&&age<800){
-    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video),false,sameClip?'sample':'quiet');
+   // Only a completed, successful check for this live segment can be
+   // repeated. A pending/failed probe is never replaced or assumed valid.
+   const recheck=sameClip&&previous.probe&&this.quietChecks.has(previous);
+   if(age>=0&&age<800&&(!previous.probe||recheck)){
+    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video),false,
+     recheck?'recheck':sameClip?'sample':'quiet');
     return;
    }
   }
