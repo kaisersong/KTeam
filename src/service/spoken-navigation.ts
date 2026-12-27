@@ -130,6 +130,25 @@ function spokenChoice(raw:string,controls:VoiceControl[]){
  const match=matches[0];
  return matches.length===1&&match?.role==='AXRadioButton'&&match.actions.includes('click')?match:undefined;
 }
+// Dictation may insert stops after an introductory phrase or a complete
+// verb. Keep names intact and require both halves to independently name
+// the same object. The normal planner still binds each step to a new tree.
+function splitInverse(text:string,controls:VoiceControl[]){
+ const pair=/^((?:请|麻烦)?(?:帮我)?(?:首先|先|依次)?)([。,]?)(展开|收起|显示|隐藏)([。,]?)(\p{Script=Han}{2,24})[。,]?(?:然后|接着|再|最后)([。,]?)(展开|收起|显示|隐藏)([。,]?)(\p{Script=Han}{2,24})$/u.exec(text);
+ if(!pair)return;
+ const [,intro,gap,first,afterFirst,name,bridge,second,afterSecond,repeat]=pair;
+ if(!first||!name||!second||name!==repeat||inverse[first]!==second||gap&&!intro||
+    !(gap||afterFirst||bridge||afterSecond))return;
+ if(controls.length>=100||dangerousVoiceControl.test(name)||imperative(name)||narrationOnly(name)||
+    /取消|拒绝|不要|停止|改为|然后|接着|还是|或者/u.test(name))return;
+ const label=first+name;
+ const matching=controls.filter(c=>clean(c.label)===label);
+ const target=matching[0];
+ if(matching.length!==1||target?.role!=='AXButton'||!target.actions.includes('click')||target.panelLauncher||
+    controls.some(c=>[first,second,second+name,name,intro].includes(clean(c.label))))return;
+ return [label,second+name];
+}
+
 function parts(text:string){
  return text.replace(/^(?:现在)?(?:请|麻烦)?(?:帮我)?(?:在[左右上下](?:侧|边|方))?/u,'')
   .replace(/[,、。]?(?:这?[一二两三四五六1-6]个)?(?:动作|操作)按顺序执行$/u,'')
@@ -321,7 +340,7 @@ export function spokenNavigation(speech:string,controls:VoiceControl[]):Navigati
   if(!found||clean(found.label)!==label)return unclear();
   return {targets:[{role:found.role,label:found.label}]};
  }
- const phrases=parts(text);
+ const phrases=splitInverse(text,controls)??parts(text);
  // A homophone of an order word can only qualify an explicit verb and
  // a counted list. Never infer a verb, change a single target or permit
  // a button without a separately confirmed, verifiable selection state.
