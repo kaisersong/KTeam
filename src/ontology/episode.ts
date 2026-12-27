@@ -50,7 +50,10 @@ const excerptLimit = 240;
 
 const words = new Intl.Segmenter('zh',{granularity:'word'});
 const boilerplate = /^(?:进展|进度|取消|上线|发布|开放|计划|延期|确认|决定|建议|安排|项目|服务|系统|平台|业务|产品|工作|需求|问题|方案|评审|讨论|支持|调整|完成|已经|正在|必须|需要|可以|仍然|相关|我们|他们|the|for|and|this|that|with|was|will|are)$/i;
-const refersBack = /^(?:上述|前述|以上|因此|为此|由此|这(?:一|项|些|个|种|条|部分)|此(?:项|条|限制|要求|条件)|在此基础上|否则)/;
+const refersBack = /^(?:[他她它]|该(?:组|方|团队|公司|部门|机构|项目|产品|系统|服务|设备|方案|计划|项)|其(?!中|余|他|它|次|实|一|二|三)|上述|前述|以上|因此|为此|由此|这(?:一|项|些|个|种|条|部分)|此(?:项|条|限制|要求|条件)|在此基础上|否则)/;
+const qualifier = /^(?:但(?:是)?|不过|仅(?:限|供|在|对|当|可|适用)|只(?:限|在|有|对|适用)|除非|前提是|条件是|仍需|尚需|暂不|不含|不包括|不代表|并非|不得)/;
+const itemNumber = /^(?:\d{1,2}[、).]|[一二三四五六七八九十]{1,3}、|\([\d一二三四五六七八九十]{1,3}\)|【\d{1,2}】|[-*•] ) */u;
+const labelLine = /^(?:[^。!?;:]{1,36}:|【[^】]{1,36}】|#{1,4} .{1,36}|[\p{L}\d ]{1,24}(?:小组|团队|部门|公司|中心|分部|项目|进展|动态|情况|反馈|安排))$/u;
 const masked = /…|\.{3,}|\*{2,}/;
 
 // Use word boundaries, including technical compounds that the segmenter
@@ -72,15 +75,35 @@ function subjects(text:string) {
   return found;
 }
 
+// A shared object (e.g. two teams servicing the same equipment) does
+// not establish a shared actor. Use only explicit source wording as a veto.
+function actor(line:string) {
+  const text=line.trim().replace(itemNumber,'').replace(/^(?:另外|但是|而|但) */,'');
+  if (/^(?:已|尚|未|决定|暂停|负责|安排|确认|要求|是否|能否|可否|请问|(?:新|旧|原)(?:版|设备|材料|系统|方案|部件))/.test(text)
+      || continuation.test(text) || refersBack.test(text) || qualifier.test(text) || when.test(text.slice(0,2))) return;
+  const subject=text.match(/^([\p{L}\d _-]{1,24}?)(?: *:|的|已|尚未|未能|计划|准备|预计|拟于|将|正在|负责|表示|提出|决定|建议|确认|宣布|取消|完成|推迟|批准|启动|暂停|提供|要求|反馈|安排|推进|开展|提交|发布|上线|交付)/u)?.[1]?.trim();
+  if (subject && !question.test(subject)) return subject;
+  return text.match(/^[\p{L}\d _-]{1,16}?(?:公司|小组|团队|部门|中心|分部|队|组|方)/u)?.[0];
+}
+
+function differentActor(left:string,right:string) {
+  const a=actor(left),b=actor(right);
+  return !!a && !!b && a!==b;
+}
+
 function related(left:string,right:string) {
   if (!left || !right || left.length+right.length>excerptLimit || masked.test(left) || masked.test(right)) return false;
-  if (refersBack.test(right)) return true;
+  if (differentActor(left,right)) return false;
+  if (refersBack.test(right) || qualifier.test(right)) return true;
   const terms=subjects(left);
   return terms.size>0 && [...subjects(right)].some(x=>terms.has(x));
 }
 
 function headingOf(prefix:string) {
   const scope=prefix.split(/\n\n|…|\.{3,}|\*{2,}/u).at(-1)!;
+  // A standalone section label can govern several sentences or list items.
+  const local=scope.trim().split('\n').reverse().find(line=>!itemNumber.test(line)&&labelLine.test(line));
+  if (local) return local+' ';
   const lines=scope.trim().split(/(?<=[。!?;\n])/u);
   let heading='';
   for (const raw of lines.slice(0,3)) {
@@ -104,10 +127,20 @@ function bounded(block:string, start:number, end:number, limit:number) {
   const left=cuts.findIndex(n=>n>start)-1;
   const right=cuts.findIndex(n=>n>=end);
   let a=cuts[left]!,b=cuts[right]!;
+  let keep='';
   if (b-a>limit-2) {
-    a=Math.max(0,Math.min(start-48,block.length-limit+2));
-    if (a+limit-2<end) a=end-limit+2;
-    b=a+limit-2;
+    // Preserve a source-attributed subject even if the middle of a long
+    // sentence must be omitted. Never recover it from a different sentence.
+    const sentence=block.slice(a,b);
+    const who=actor(sentence);
+    const boundary=who ? sentence.indexOf(who)+who.length : 0;
+    const modality=sentence.slice(boundary).match(/^(?:计划|预计|拟于|将于|准备|建议|决定|尚未|未能|暂不|负责|表示|已完成|已取消|已批准)/)?.[0];
+    const prefix=who ? sentence.slice(0,boundary+(modality?.length??0)) : '';
+    if (prefix && prefix.length<=32 && start-a>48+prefix.length && !masked.test(block.slice(a,start))) keep=prefix;
+    const width=limit-2-keep.length;
+    a=Math.max(a,Math.min(start-48,b-width));
+    if (a+width<end) a=end-width;
+    b=a+width;
   } else {
     for (const n of cuts.slice(right+1)) {
       if (n-a>limit-2) break;
@@ -119,7 +152,7 @@ function bounded(block:string, start:number, end:number, limit:number) {
     }
   }
   const piece=block.slice(a,b).trim().replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g,'');
-  return (a?'…':'')+piece+(b<block.length?'…':'');
+  return keep+(a?'…':'')+piece+(b<block.length?'…':'');
 }
 
 export function episode(row:Observation,term:string):{excerpt:string;stage:string}|undefined {
@@ -135,7 +168,7 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
   const markers=Array.from(text.matchAll(marker),m=>m.index+Number(/^[\s。;!?:]/u.test(m[0])));
   const first=markers[0]??text.length;
   const title=headingOf(text.slice(0,first));
-  const governs=hit.start<first && first<text.length && minutes.test(title) && !!mentionSpan(title,term);
+  const governs=hit.start<first && first<text.length && (minutes.test(title) || labelLine.test(title.trim())) && !!mentionSpan(title,term);
   if (governs) {
     // Prefer an explicit item. If the title is the only mention, the first item
     // carries the substance, including any follow-up sentences within that item.
@@ -149,34 +182,56 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
     const next=markers.findIndex(n=>n>at);
     a=markers[next===-1?markers.length-1:next-1]!;
     b=markers[next]??text.length;
-  } else {
-    const sentences=cutsOf(text.slice(0,first));
-    let prior=0;
-    for (const cut of sentences) {
-      if (cut<=hit.start) {prior=a;a=cut;}
-      if (cut>=hit.end) {b=cut;break;}
-    }
-    const focus=text.slice(a,b).trim();
+  }
+  const itemStart=a,itemEnd=b;
+  const item=text.slice(a,b);
+  // A new attributed clause can begin after a comma, even inside one
+  // numbered item. Leave conditions and introductory phrases attached.
+  const sentences=cutsOf(item).map(n=>n+itemStart);
+  for (const comma of item.matchAll(/,/gu)) {
+    const at=itemStart+comma.index;
+    const left=text.slice(Math.max(itemStart,at-60),at).split(/[,。;!?\n]/u).at(-1)!;
+    if (differentActor(left,text.slice(at+1,at+61))) sentences.push(at+1);
+  }
+  const cuts=[itemStart,...new Set([...sentences,itemEnd].sort((x,y)=>x-y))];
+  const i=cuts.findIndex(c=>c>hit.start)-1;
+  a=cuts[i]!;
+  b=cuts[i+1]!;
+  const focus=text.slice(a,b).trim();
+  if (hit.start<first) {
     // Only look one sentence back. A paragraph break or a redaction terminates
     // context even when a repeated noun would otherwise link both sides.
     if (a>0) {
-      const previous=text.slice(prior,a);
+      const previous=text.slice(cuts[i-1],a);
       if (related(previous.trim(),focus)) lead=previous;
     }
     // A separate goal, qualifier or rescheduling notice often follows the topic.
-    for (const cut of [...sentences,first]) {
-      if (cut<=b) continue;
+    for (const cut of cuts.slice(i+2)) {
       const next=text.slice(b,cut);
-      if (!next.trim() || masked.test(next)) break;
+      if (!next.trim() || masked.test(next) || differentActor(focus,next)) break;
       if (!continuation.test(next.trim())) {
-        if (related(focus,next.trim())) tail=next;
+        if (related(focus,next.trim()) || labelLine.test(focus) && !labelLine.test(next.trim())) tail=next;
         break;
       }
       b=cut;
     }
+  } else {
+    // Keep the complete list item unless a new heading, paragraph or
+    // separately attributed action starts a different subject.
+    for (let j=i-1;j>=0;j--) {
+      const previous=text.slice(cuts[j],a);
+      if (!previous.trim() || masked.test(previous) || differentActor(previous,focus)) break;
+      a=cuts[j]!;
+      if (labelLine.test(previous.trim().replace(itemNumber,''))) break;
+    }
+    for (let j=i+2;j<cuts.length;j++) {
+      const next=text.slice(b,cuts[j]);
+      if (!next.trim() || masked.test(next) || labelLine.test(next.trim()) || differentActor(focus,next)) break;
+      b=cuts[j]!;
+    }
   }
-  const heading=a>=first?title:headingOf(text.slice(0,a));
-  const block=text.slice(a,b);
+  const heading=headingOf(text.slice(0,hit.start<first?a:itemStart));
+  const block=text.slice(a,b).trimEnd().replace(/,$/,'');
   const clipped=b===text.length&&row.text.length>12000;
   const limit=excerptLimit-heading.length-Number(clipped);
   const body=bounded(block,hit.start-a,hit.end-a,limit);
