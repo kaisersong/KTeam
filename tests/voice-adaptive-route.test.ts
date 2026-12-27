@@ -47,10 +47,13 @@ test('本段成功的本机画面耗时仅调整首个文本决策上限，已�
  const route=new VoiceLocalPace();
  for(const bad of [-1,0,NaN,Infinity,125])assert.equal(route.timeout(1,bad),500);
  assert.equal(route.timeout(1,632),632);
- assert.equal(route.timeout(1,1100),750);
+ assert.equal(route.timeout(1,750),750);
+ assert.equal(route.timeout(1,1100),undefined);
+ assert.equal(route.timeout(2,625),625);
  assert.equal(route.timeout(2),500);
  route.member(610);
- assert.equal(route.timeout(3,978),488);
+ assert.equal(route.timeout(3,978),undefined);
+ assert.equal(route.timeout(3,402),488);
  route.local(4,120,true);
  assert.equal(route.timeout(5,978),280);
  route.local(6,99,false);

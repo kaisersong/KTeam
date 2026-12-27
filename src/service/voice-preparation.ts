@@ -26,12 +26,14 @@ export class VoiceLocalPace{
   if(now<this.retryAt)return;
   // Allow jitter and admission checks without spending the old fixed
   // 750 ms waiting for an endpoint that normally answers in tens of ms.
-  // A completed overview on this very utterance is the only cold-start
-  // hint. Do not pre-empt the first text result at 500 ms on a busy GPU.
-  // A measured text or member latency still takes precedence.
-  const initial=overviewMs!==undefined&&Number.isFinite(overviewMs)?Math.max(500,overviewMs):500;
-  const warm=this.localMs===undefined?initial:this.localMs*1.5+100;
+  // A completed overview is a latency hint, not proof that a second
+  // inference will meet its deadline. If it already exceeded the member
+  // budget, avoid queuing a speculative text call. Prefer measured text
+  // performance when available, and reconsider on each fresh utterance.
+  const observed=overviewMs!==undefined&&Number.isFinite(overviewMs)&&overviewMs>0?overviewMs:0;
   const fallback=this.memberMs===undefined?750:this.memberMs*0.8;
+  if(this.localMs===undefined&&observed>Math.max(200,Math.min(750,fallback)))return;
+  const warm=this.localMs===undefined?Math.max(500,observed):this.localMs*1.5+100;
   return Math.round(Math.max(200,Math.min(750,warm,fallback)));
  }
 }
