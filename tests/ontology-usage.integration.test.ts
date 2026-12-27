@@ -21,6 +21,7 @@ test('单轮真实运行时保留用量回执、无回执时不冒充实测，�
     const body=JSON.parse(raw);
     assert.ok(!body.tools?.length);
     assert.match(raw,/\[E1\]/);
+    assert.match(raw,/100字内/);
     assert.doesNotMatch(raw,/G768/);
     if(calls===3)revision++;
     const data={id:'meter-test',object:'chat.completion.chunk',model:'sample-model'};

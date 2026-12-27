@@ -1,6 +1,6 @@
 import {KTeamError} from '../errors.js';
 import {entityKey,exactMentionSpan} from './mentions.js';
-import {beijing} from './timeline.js';
+import {beijing,defaultEvidenceNotice} from './timeline.js';
 import type {EvidenceEvent,EvidenceTimeline} from './types.js';
 
 export type Excerpt=Pick<EvidenceEvent,'ref'|'source'|'occurredAt'|'excerpt'>;
@@ -38,6 +38,31 @@ export function recentMatches(t:EvidenceTimeline):Excerpt[] {
   return t.entries.filter(e=>exactMentionSpan(e.excerpt,t.term)).slice(-3);
 }
 
+// Only a single, explicit attribute in a complete message can establish
+// sufficiency. A matching title, a question or an intent is not an answer.
+function answeredAttribute(question:string,term:string,seeds:EvidenceEvent[],known:Map<string,string>) {
+  if (!term || asksAboutTime(question) || /[?。!,;、].*\S|以及|分别|是否|变更|变化|更改|调整|执行|决定|依据|对照|还有/.test(question)) return;
+  const query=entityKey(question).replace(/^请问\s*/,'');
+  if (!query.startsWith(term)) return;
+  const field=query.slice(term.length).trim().match(/^的?([\p{L}\d ]{2,24}?)(?:是(?:什么|谁|哪位|哪里)|在哪(?:里|儿)?)\??$/u)?.[1]?.trim();
+  if (!field || /能否|如何|结果|状态|情况|结论|原因|进度|步骤|过程|哪些|分工|和|以及|或者/.test(field)) return;
+  const words=[...segmenter.segment(field)].filter(w=>w.isWordLike && w.segment.length>=2).map(w=>w.segment);
+  if (!words.length) return;
+  for (const e of seeds) {
+    if (e.source!=='message' || !['讨论','进展'].includes(e.stage) || !exactMentionSpan(e.excerpt,term)
+        || !known.get(e.ref)?.includes(e.excerpt) || /[?？…]|暂|待|拟|未|没|可能|建议|计划|不|或|更正|变更|仅限|取消/.test(e.excerpt)) continue;
+    for (const clause of entityKey(e.excerpt).split(/[。!?;\n]/)) {
+      const subject=clause.trim();
+      if (!subject.startsWith(term)) continue;
+      const rest=subject.slice(term.length).trim().replace(/^的\s*/,'');
+      if (!rest.startsWith(field)) continue;
+      const value=rest.slice(field.length).trim();
+      if (/^(?:是|为|:|在)\s*[\p{L}\d]/u.test(value)
+          && !/谁|哪|什么|多少|保密|未知|另见|如下/.test(value)) return words;
+    }
+  }
+}
+
 export function selectEvidence(question:string,t:EvidenceTimeline,retrieved?:readonly Excerpt[]) {
   const known=validate(t.entries,retrieved??[]);
   const selected=(entries:EvidenceEvent[])=>({entries,known,omitted:t.entries.length-entries.length});
@@ -45,9 +70,20 @@ export function selectEvidence(question:string,t:EvidenceTimeline,retrieved?:rea
   // available witness and the original limitations on drawing conclusions.
   const q=question.normalize('NFKC');
   const dates=q.match(period)??[];
-  if (!known.size || t.partial || t.omitted || t.conflict || t.official?.length || exhaustive.test(q) ||
+  if (!known.size || t.partial || t.omitted || t.conflict || t.official?.length || t.trimmed?.length ||
+      t.warnings.some(w=>w!==defaultEvidenceNotice) || exhaustive.test(q) ||
       dates.length>1 || dates.some(x=>/季度|^Q/i.test(x))) return selected(t.entries);
   const term=entityKey(t.term);
+  const seeds=t.entries.filter(e=>known.has(e.ref));
+  const answered=answeredAttribute(q,term,seeds,known);
+  if (answered) {
+    // Keep competing values, restrictions and corrections, even when the
+    // qualifier has no subject of its own. Filter only unrelated background.
+    return selected(t.entries.filter(e=>known.has(e.ref) || e.evidence?.relation==='defines'
+      || ['取消','改期','待确认','否定','纪要共识','决策表述'].includes(e.stage)
+      || /以此为准|更正|改为|改成|变更|调整|替换|作废|例外|仅|除外|不|未|无效|暂停|原定|取消|撤销|上述|前述|同上|限制|暂时|条件|改由|代替|接替|另行/.test(e.excerpt)
+      || !exactMentionSpan(e.excerpt,term) || answered.some(word=>entityKey(e.excerpt).includes(word))));
+  }
   const facets=[...new Set([...segmenter.segment(entityKey(q))]
     .filter(w=>w.isWordLike && w.segment.length>=2 && !term.includes(w.segment)).map(w=>w.segment))];
   // Short, broad questions do not identify a facet we can safely narrow to.
@@ -56,7 +92,6 @@ export function selectEvidence(question:string,t:EvidenceTimeline,retrieved?:rea
     return facets.some(word=>text.includes(word));
   });
   if (!relevant.length) return selected(t.entries);
-  const seeds=t.entries.filter(e=>known.has(e.ref));
   const keep=new Set([...known.keys(),...relevant.map(e=>e.ref)]);
   const kinds=new Set(t.entries.filter(e=>keep.has(e.ref)).map(e=>e.source));
   const timed=asksAboutTime(q);

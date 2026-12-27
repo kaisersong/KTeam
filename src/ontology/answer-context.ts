@@ -1,18 +1,10 @@
+import {combine} from './excerpts.js';
 import {withRecordDates} from './answer-dates.js';
 import {asksAboutTime,recentMatches,selectEvidence,type Excerpt} from './gaps.js';
 import {evidenceStage,reviewAssertions} from './assertion.js';
 import {evidenceCitations} from './citations.js';
 import {beijing,defaultEvidenceNotice,officialContext} from './timeline.js';
 import type {EvidenceTimeline} from './types.js';
-
-// These are two views of an already verified source in one scan. Never merge
-// across records by text similarity: separate witnesses must remain citable.
-function combine(primary:string,extra:string) {
-  if (primary.includes(extra)) return [primary];
-  if (extra.includes(primary)) return [extra];
-  // Do not invent a continuous quote across two different windows.
-  return [primary,extra];
-}
 
 // Trusted host input only. A caller with retrieved excerpts need not append
 // a second, mostly identical timeline. IPC accepts no source text or IDs.
@@ -24,31 +16,38 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
   const cites=evidenceCitations(refs,literals);
   const official=officialContext(t,cites.key);
   const lines:string[]=[];
-  const stages=new Set(entries.map(e=>e.stage));
-  // Keep decision boundaries visible if a subsequent status could be
-  // mistaken for evidence that an earlier plan was carried out.
-  const mixed=stages.size>1 && (stages.has('决策表述') || stages.has('纪要共识'));
+  const windows=entries.map(e=>{
+    const match=known.get(e.ref);
+    const excerpts=match===undefined?[e.excerpt]:combine(match,e.excerpt);
+    return {e,excerpts,covered:excerpts.length===1 && excerpts[0]===match};
+  });
+  const covered=windows.filter(item=>item.covered).length;
+  const extended=known.size-covered;
+  const supplemented=covered<entries.length;
   const quoted=new Map<string,string>();
-  let covered=0,extended=0;
-  for (const e of entries) {
-    const matched=known.get(e.ref);
-    const excerpts=matched===undefined?[e.excerpt]:combine(matched,e.excerpt);
-    if (matched!==undefined) {
-      if (excerpts.length===1 && excerpts[0]===matched) covered++;
-      else extended++;
-    }
+  let lastSchedule:string|undefined;
+  for (const {e,excerpts,covered:present} of windows) {
     const label=beijing(e.occurredAt);
     // When the user already has the entire passage, keep the retrieval line
     // unchanged except where decision and status wording need separating.
-    const annotate=e.stage && (mixed || !(excerpts.length===1 && excerpts[0]===matched));
+    const annotate=e.stage && (!present || (supplemented &&
+      (e.stage==='决策表述' || e.stage==='纪要共识' || e.stage==='进展' || e.stage==='开放')));
     const stage=annotate?(e.source==='meeting'?'':'群·')+evidenceStage(e):e.source==='meeting'?'日程':'群消息';
     // Reposts still have independent times, stages and citation keys.
     const text=excerpts.map(x=>JSON.stringify(x)).join(' … ');
-    const current='['+cites.key(e.ref)+']',first=quoted.get(text);
+    const current='['+cites.key(e.ref)+']';
+    // Only adjacent, identical schedule titles may share a line. Every
+    // occurrence still has its own full timestamp and citable identifier.
+    if (e.source==='meeting' && text===lastSchedule) {
+      lines[lines.length-1]+='、'+current+' '+label;
+      continue;
+    }
+    lastSchedule=e.source==='meeting'?text:undefined;
+    const key=e.source+' '+text,first=quoted.get(key);
     lines.push(current+' '+label+' '+stage+' '+(first?'同文 '+first:text));
-    if (!first && text.length>24) quoted.set(text,current);
+    if (!first && text.length>24) quoted.set(key,current);
   }
-  const subject=t.term&&covered<entries.length&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
+  const subject=t.term&&supplemented&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
   const prompt=['问题',question,'资料'+subject+'（北京时间，摘录未经认证）',
     ...(omitted?['仅给出相关摘录，不据此统计总量或断言不存在。']:[]),
     ...t.warnings.filter(w=>w!==defaultEvidenceNotice),

@@ -66,3 +66,36 @@ test('按问题决定是否附记录日期，来源时间不自动升格为业�
   assert.match(time,/群消息日期 2025-01-14 \[G4\]/);
   assert.doesNotMatch(questionContext('古城展馆的门槛是什么？',pair).finish(text).answer,/来源记录/);
 });
+
+test('只有主题、属性和明确值落在同一原句，才跳过无关的计划或活动',()=>{
+  const question='古城展馆的预约入口是什么？';
+  const entries=[row(1,'古城展馆计划更换招牌。','计划'),row(2,'古城展馆讲解培训','会议日程'),
+    row(3,'古城展馆的预约入口为游客中心。'),row(4,'古城展馆建筑介绍。'),row(5,'古城展馆周边停车。')];
+  const source={...t,entries};
+  const complete=questionContext(question,source);
+  assert.deepEqual(complete.refs,['G3','G4','G5']);
+  assert.deepEqual(complete.coverage,{covered:3,extended:0,added:0});
+  assert.match(complete.prompt,/游客中心/);
+  for (const change of [
+    row(3,'古城展馆的预约入口是什么？'),row(3,'古城展馆计划开通预约入口。','计划'),
+    row(3,'古城展馆概览。西馆的预约入口为游客中心。'),row(3,'古城展馆的预约入口为待定。'),
+    row(3,'古城展馆的预约入口为游客中心。','会议日程'),
+  ]) {
+    const ctx=questionContext(question,{...source,entries:entries.map((v,i)=>i===2?change:v)});
+    assert.ok(ctx.refs.includes('G1'));
+    assert.ok(ctx.refs.includes(change.source==='meeting'?'H3':'H2'));
+  }
+  const other=questionContext('古城展馆的预约入口是什么？之前的计划呢？',source);
+  assert.ok(other.refs.includes('G1'));
+  assert.equal(questionContext(question,{...source,warnings:['部分口径已裁掉']}).omitted,0);
+  assert.equal(questionContext(question,{...source,trimmed:[{reason:'source_limit',count:1}]}).omitted,0);
+  assert.deepEqual(complete.finish('入口 [E1] [G1]').invalidRefs,['G1']);
+  assert.deepEqual(questionContext(question,source).refs,complete.refs);
+});
+
+test('检索命中明确值仍保留不同值、纠正、限制及反面证据',()=>{
+  const entries=[row(1,'古城展馆预约入口为北门。'),row(2,'古城展馆更正为东门。'),
+    row(3,'古城展馆仅限会员使用。'),row(4,'古城展馆未开放。','否定'),
+    row(5,'古城展馆预约入口是大厅。'),row(6,'古城展馆前台。'),row(7,'古城展馆壁画。')];
+  assert.equal(questionContext('古城展馆预约入口是什么？',{...t,entries}).refs.length,entries.length);
+});
