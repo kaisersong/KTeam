@@ -420,3 +420,23 @@ test('后台工具栏仅在成功投递后读取一次原窗完整两层，按�
  assert.equal(await verify(),true);
  assert.equal(reads,8);
 });
+
+test('整窗网页依据直属关系适配宿主层级，与派发前层级不同的回执不可复用',async()=>{
+ const area={...bar,role:'AXWebArea',depth:1,frame:{x:0,y:0,w:640,h:480}};
+ const old=[root,area,button];
+ const read=async(nodes:unknown[])=>webButtonReceipt(ref,await readAssistTree(ref,async()=>state(nodes,'old')),button.element_token);
+ const prior=await read(old);
+ assert.ok(prior&&canReadWebInverse(prior,{webReader:true}));
+ const surface=voiceSurface(ref.app,'单窗',ref,old,Buffer.from('before')).surface;
+ const fresh={...button,label:'隐藏边栏',element_token:'fresh:2'};
+ const verify=(nodes:unknown[])=>verifiedNavigationObservation({ok:true,executed:1,total:1,
+  observation:{ok:true,tool:'get_window_state',state:state(nodes,'fresh')}},ref,surface,click,prior);
+ assert.ok(await verify([root,area,fresh]));
+ assert.equal(await verify([root,{...area,depth:2},{...fresh,depth:3}]),false);
+ assert.equal(await read([root,area,{...button,depth:3}]),undefined);
+ assert.equal(await read([root,{...area,depth:3},{...button,depth:4}]),undefined);
+ assert.equal(await read([root,area,{...button,parent_index:0}]),undefined);
+ const group={role:'AXGroup',depth:1,element_index:1,parent_index:0};
+ assert.equal(await read([root,group,{...area,depth:2,parent_index:1,element_index:2},
+  {...button,parent_index:2,depth:3,element_index:3,element_token:'old:3'}]),undefined);
+});

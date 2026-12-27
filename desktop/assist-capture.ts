@@ -931,11 +931,18 @@ function toolbarSite(nodes:unknown[],token:string|undefined,snapshot:string,ref:
 // window's only, full-size web area. Unlike a toolbar, its center cannot move,
 // and no depth limit, diff, nested view or missing button can prove it.
 function webButtonSite(nodes:unknown[],token:string|undefined,snapshot:string,ref:ToolbarWindow){
- if(!token||receiptPath(nodes,token)?.key!==JSON.stringify(['3-AXButton','2-AXWebArea','0-AXWindow']))return;
+ if(!token)return;
+ const path=receiptPath(nodes,token);
+ if(!path)return;
  const rows=nodes.filter(record);
  const areas=rows.filter(n=>n.role==='AXWebArea');
  const area=areas[0],button=rows.find(n=>n.element_token===token);
+ // Bridges may count an omitted host between the window and its document.
+ // Enforce direct parent links and bind the depth layout across the receipt.
  if(areas.length!==1||!area||!button||button.parent_index!==area.element_index||
+    typeof area.parent_index!=='number'||!record(nodes[area.parent_index])||
+    (nodes[area.parent_index] as Item).role!=='AXWindow'||
+    (area.depth!==1&&area.depth!==2)||button.depth!==area.depth+1||
     token!==snapshot+':'+button.element_index||area.hidden===true||area.visible===false||
     !record(area.frame)||!record(button.frame))return;
  const {x,y,w,h}=button.frame;
@@ -943,7 +950,7 @@ function webButtonSite(nodes:unknown[],token:string|undefined,snapshot:string,re
     typeof x!=='number'||typeof y!=='number'||typeof w!=='number'||typeof h!=='number'||
     ![x,y,w,h].every(Number.isFinite)||w<4||h<4||x<ref.x||y<ref.y||x+w>ref.x+ref.width||y+h>ref.y+ref.height)return;
  const metadata=[area.identifier,area.subrole,button.identifier,button.subrole];
- return {key:JSON.stringify(metadata),anonymous:metadata.every(v=>v==null||v===''),x,y,w,h};
+ return {key:JSON.stringify([path.key,...metadata]),anonymous:metadata.every(v=>v==null||v===''),x,y,w,h};
 }
 
 type WebButtonSite=NonNullable<ReturnType<typeof webButtonSite>>;
@@ -1551,7 +1558,11 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
    const pinnedBar=candidate&&toolbarHint&&stream?.webReader&&stream.frontmost===false&&await stream.pin(candidate,signal);
    const section=!candidate&&review&&'inspect' in review&&review.receipt&&stream?.webReader&&
     stream.frontmost===true?sectionReceiptTarget(review.before,review.intent):undefined;
-   const pinnedSection=section&&stream&&shot?.revision!==undefined&&await stream.pinSection(section,signal,shot.revision);
+   // A display tick can race both the foreground section and the
+   // background toolbar. Rebind only to a byte-identical full frame.
+   const sectionRevision=section&&stream&&shot?(shot.revision??
+    await resampleToolbar(checkedFrame,signal,()=>stream.frame(title,signal))):undefined;
+   const pinnedSection=section&&stream&&sectionRevision!==undefined&&await stream.pinSection(section,signal,sectionRevision);
    const launcher=!candidate&&!section&&review&&'inspect' in review&&review.receipt&&stream?.webReader&&
     stream.frontmost===true&&shot?.revision!==undefined?nativePanelTarget(review.before,review.intent,ref):undefined;
    const pinnedLauncher=launcher&&stream&&await stream.pinLauncher(launcher,signal);
@@ -1621,7 +1632,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
      const snapshot=sameFrame(last.bounds,ref)?last.snapshot:undefined;
      // The native reader is read-only. This binding never supplies an
      // input token and only survives an identical, fresh pre-click tree.
-     const sectionBound=!!pinnedSection&&revision!==undefined&&stream?.webReader&&stream.frontmost===true&&
+     const sectionBound=!!pinnedSection&&revision!==undefined&&(shot?.revision!==undefined||revision===sectionRevision)&&stream?.webReader&&stream.frontmost===true&&
       action.action==='click'&&review.intent.action==='click'&&review.intent.id===action.id&&
       surface.axRevision===review.before.axRevision&&surface.identity===review.before.identity&&
       sectionReceiptTarget(surface,action)!==undefined;
