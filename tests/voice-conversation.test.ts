@@ -1258,3 +1258,62 @@ test('拒绝把收件人、当前会话、可操作内容、残缺或错位行�
   await assert.rejects(recipientSearchEvidence(f.ref,f.scan(),f.name),/assist_capture_sensitive/);
  }
 });
+
+function splitSummary(){
+ const f=recipientFixture(),{row,summary:sender}=f.first;
+ sender.label=sender.value='小林：';
+ sender.frame={x:144,y:155,w:42,h:14};
+ const text='提醒 验证码';
+ const body=f.add(row,'AXStaticText',189,155,106,14,{label:text,value:text});
+ const count=f.add(row,'AXStaticText',335,155,14,14,{label:'2',value:'2'});
+ const join=()=>{
+  row.label=row.description=[f.first.title,f.first.time,sender,body,count].map(n=>n.label).join(' ');
+  f.list.label=f.list.title=row.label+' '+f.second.row.label;
+ };
+ join();
+ return {...f,row,sender,body,count,join};
+}
+
+test('仅对非目标会话的被动分段正文及列表中同序的精确副本做本地隐私处理',async()=>{
+ const f=splitSummary(),packet=f.scan();
+ const before=JSON.stringify(packet);
+ for(let n=0;n<2;n++){
+  const site=await recipientSearchEvidence(f.ref,packet,f.name);
+  assert.equal(site.state,'empty');
+  assert.doesNotMatch(JSON.stringify(site),/验证码|小林/);
+  const view=await conversationEvidence(f.ref,async()=>packet,contact,undefined,true);
+  assert.deepEqual(view.candidate,f.header.frame);
+  assert.doesNotMatch(JSON.stringify(view),/验证码|小林/);
+ }
+ assert.equal(JSON.stringify(packet),before);
+ await assert.rejects(readAssistTree(f.ref,async()=>packet),/assist_capture_sensitive/);
+ await assert.rejects(conversationEvidence(f.ref,async()=>packet,'明月'),/assist_capture_sensitive/);
+ assert.notEqual(conversationTarget(f.nodes,'明月').status,'unique');
+});
+
+test('列表聚合、正文边界、发送者、角标、目标或交互属性存在歧义时保留保护',async()=>{
+ for(const change of [
+  f=>{f.row.selected=true;},
+  f=>{f.row.focused=true;},
+  f=>{f.sender.label=f.sender.value='验证码';f.join();},
+  f=>{f.count.label=f.count.value='另一个人';f.join();},
+  f=>{f.sender.frame=f.body.frame;},
+  f=>{f.body.focused=true;},
+  f=>{f.body.actions=['AXPress'];},
+  f=>{f.body.help='验证码';},
+  f=>{f.body.url='https://example.org';},
+  f=>{f.body.description='不同的内容';},
+  f=>{f.count.frame={x:320,y:135,w:20,h:14};},
+  f=>{f.row.description='未知副本';},
+  f=>{f.list.title='不同的标题';},
+  f=>{f.list.actions=['AXPress'];},
+  f=>{f.list.title=f.list.label=f.list.label+' '+f.row.label;},
+  f=>{f.list.title=f.list.label=f.second.row.label+' '+f.row.label;},
+  f=>{f.list.title=f.list.label=f.list.label+' 验证码';},
+  f=>{f.header.label=f.header.value='明月';},
+  f=>{f.add(f.body,'AXButton',192,155,45,14);}
+ ] as ((f:ReturnType<typeof splitSummary>)=>void)[]){
+  const f=splitSummary();change(f);
+  await assert.rejects(recipientSearchEvidence(f.ref,f.scan(),f.name),/assist_capture_sensitive/);
+ }
+});

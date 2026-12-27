@@ -132,12 +132,69 @@ function rowToken(tree:Tree,list:Node,row:Node,name:string){
  const prefix=row.label.endsWith(' '+preview)?row.label.slice(0,-preview.length-1):row.label;
  const description=row.description===row.label?prefix:row.description;
  if(navigates({...row,description},prefix)||[row.title,description,row.help,row.value,prefix].some(v=>typeof v==='string'&&sensitiveEntry(v)))return;
+ return snapshotRowToken(tree,list,row);
+}
+
+function snapshotRowToken(tree:Tree,list:Node,row:Node){
  const token=targetToken(tree,row);
  if(!token)return;
  const snapshot=token.slice(0,token.lastIndexOf(':'));
  if(tree.children(list).some(n=>rows.has(String(n.role))&&n.element_token!=null&&
     n.element_token!==snapshot+':'+n.element_index))return;
  return token;
+}
+
+const readOnlyLabel=(n:Node)=>n.focused!==true&&n.focusable!==true&&n.editable!==true&&n.is_editable!==true&&
+ n.secure!==true&&n.is_secure!==true;
+
+// Some sidebars compose a row from sender, body and an optional count.
+// This proof is for excluding one passive body only. It never grants a row press.
+function splitPreview(tree:Tree,list:Node,row:Node,title:Node,leaf:Node,snapshot:string){
+ const area=frame(list),box=frame(row),window=frame(tree.window),top=frame(title);
+ if(!area||!box||!window||!top||area.x+area.w>=window.x+window.w||box.w<area.w/2||
+    !inside(area,box)||!inside(box,top)||!exposed(tree,row,box)||!staticText(title)||
+    row.enabled!==true||!press(row)||linked(row)||row.editable===true||row.is_editable===true||
+    snapshotRowToken(tree,list,row)!==snapshot+':'+row.element_index)return;
+ const labels:Node[]=[],second:Node[]=[];
+ let context=false;
+ for(const child of tree.children(row)){
+  const b=frame(child);
+  if(!b||!inside(box,b)||!visible(child)||!readOnlyLabel(child)||!passiveActions(child)||
+     linked(child)||tree.children(child).length)return;
+  if(child.role==='AXImage'&&b.x+b.w<=top.x&&b.y<top.y+top.h&&b.y+b.h>top.y){context=true;continue;}
+  if(!passive(child)||child.description&&child.description!==child.label||child!==leaf&&navigates(child))return;
+  labels.push(child);
+  if(child===title)continue;
+  if(b.y>=top.y+top.h)second.push(child);
+  else if(!second.length&&b.x>=top.x+top.w&&b.y+b.h>top.y)context=true;
+  else return;
+ }
+ const [sender,body,count]=second;
+ if(!context||labels[0]!==title||!sender||body!==leaf||second.length>3||
+    count&&!/^\d{1,6}\+?$/u.test(String(count.label))||typeof leaf.label!=='string'||
+    labels.map(n=>n.label).join(' ')!==row.label)return;
+ const start=frame(sender)!,line=frame(body)!,end=count&&frame(count);
+ if(Math.abs(start.x-top.x)>top.h||start.x+start.w>line.x||end&&line.x+line.w>end.x||
+    second.some(n=>{const b=frame(n)!;return Math.abs(b.y+b.h/2-line.y-line.h/2)>Math.min(b.h,line.h)/3;}))return;
+ const kept=labels.filter(n=>n!==leaf).map(n=>n.label).join(' ');
+ if(navigates({...row,description:kept},kept)||sensitiveEntry(kept))return;
+ return kept;
+}
+
+// AX may repeat a sequence of row labels as a passive list title. Verify
+// the original row order up to this exact copy and leave the rest intact.
+function projectListCopy(tree:Tree,list:Node,row:Node,kept:string){
+ const text=list.label;
+ if(typeof text!=='string'||text!==list.title||typeof row.label!=='string'||!visible(list)||
+    !readOnlyLabel(list)||!passiveActions(list)||linked(list)||list.selected===true)return;
+ const siblings=tree.children(list),i=siblings.indexOf(row);
+ if(i<0||siblings.slice(0,i+1).some(n=>!rows.has(String(n.role))||typeof n.label!=='string'||!n.label))return;
+ const before=i?siblings.slice(0,i).map(n=>n.label).join(' ')+' ':'';
+ const entry=before+row.label;
+ if(!text.startsWith(entry)||text.length>entry.length&&text[entry.length]!==' '||
+    text.indexOf(row.label)!==before.length||text.lastIndexOf(row.label)!==before.length)return;
+ const projected=before+kept+text.slice(entry.length);
+ return {...list,label:projected,title:projected};
 }
 
 // A local recipient lookup or named composer does not need other chats'
@@ -160,18 +217,24 @@ export function privateConversationRows(nodes:Node[],name:string,snapshot:string
   const row=nodes[leaf.parent_index as number],list=row&&nodes[row.parent_index as number];
   if(!row||!list||!rows.has(String(row.role))||!lists.has(String(list.role))||
      row.selected===true||row.focused===true||row.secure===true||row.is_secure===true||
-     typeof row.label!=='string'||!row.label.endsWith(' '+leaf.label)||
+     typeof row.label!=='string'||
      row.description&&row.description!==row.label)continue;
   const header=detail(tree,list)?.flat,title=firstName(tree,row);
   if(!header||!title||title===leaf||typeof header.label!=='string'||!validName(header.label)||
      typeof title.label!=='string'||!validName(title.label)||
      identity(header.label)===identity(title.label)||identity(name)===identity(title.label))continue;
   const line=frame(leaf),top=frame(title),box=frame(row);
-  if(!line||!top||line.y<top.y+top.h||Math.abs(line.x-top.x)>top.h||!box||!inside(box,line)||
-     rowToken(tree,list,row,title.label)!==snapshot+':'+row.element_index)continue;
-  const prefix=row.label.slice(0,-leaf.label.length-1);
-  if(prefix!==title.label&&!prefix.startsWith(title.label+' '))continue;
-  out[row.element_index as number]={...row,label:prefix,description:row.description===row.label?prefix:row.description};
+  if(!line||!top||line.y<top.y+top.h||!box||!inside(box,line))continue;
+  let kept:string|undefined;
+  if(Math.abs(line.x-top.x)<=top.h&&row.label.endsWith(' '+leaf.label)&&
+     rowToken(tree,list,row,title.label)===snapshot+':'+row.element_index){
+   kept=row.label.slice(0,-leaf.label.length-1);
+   if(kept!==title.label&&!kept.startsWith(title.label+' '))continue;
+  }else kept=splitPreview(tree,list,row,title,leaf,snapshot);
+  if(!kept)continue;
+  const copy=projectListCopy(tree,list,row,kept);
+  if(copy)out[list.element_index as number]=copy;
+  out[row.element_index as number]={...row,label:kept,description:row.description===row.label?kept:row.description};
   out[leaf.element_index as number]={...leaf,label:undefined,value:undefined,description:undefined};
  }
  return out;
