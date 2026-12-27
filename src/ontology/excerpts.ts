@@ -23,9 +23,31 @@ function continuation(left:string,right:string) {
 function covers(content:string,excerpt:string) {
   // A generated heading may be separated by a space instead of a newline.
   // Preserve word boundaries, empty paragraphs and the original quotation.
-  const comparable=(s:string)=>s.replace(/[ \t]*\r?\n[ \t]*/g,' ').replace(/[\t\p{Zs}]+/gu,' ');
+  const comparable=(s:string)=>s.replace(/[ \t]*\r?\n[ \t]*/g,' ').replace(/[\t\p{Zs}]+/gu,' ').replace(/([!?。;]) +(?=\p{Script=Han})/gu,'$1');
   if (/\r?\n[ \t]*\r?\n/.test(content) || /\r?\n[ \t]*\r?\n/.test(excerpt)) return content.includes(excerpt);
   return !!excerpt && comparable(content).includes(comparable(excerpt));
+}
+
+// The extractor carries the governing heading into a later item. An exact
+// match for both parts in the same section already supplies that evidence.
+function section(primary:string,extra:string) {
+  const header=extra.match(/^([^。;!?\n:]{2,48}:|【[^】\n]{1,36}】|《[^》\n]{1,36}》) +(.+)$/u);
+  if (!header) return;
+  const title=header[1]!,detail=header[2]!;
+  if (detail.length<6 || /…|\.{3,}|\*{2,}/.test(extra)) return;
+  const at=primary.indexOf(detail);
+  if (at<0 || at!==primary.lastIndexOf(detail)) return;
+  const prior=primary.slice(0,at);
+  const start=prior.indexOf(title);
+  if (start<0) {
+    if (primary.startsWith('…') && /^\d{1,2}[.、)]/.test(detail)) return [title+' …',primary];
+    return;
+  }
+  if (start!==prior.lastIndexOf(title) || (start && !/[。;\n]\s*$/.test(prior.slice(0,start)))) return;
+  const between=prior.slice(start+title.length);
+  if (/[:：…【《]|\n\s*\n|\.{3,}|\*{2,}/.test(between)) return;
+  if (!/[。;\n]\s*$/.test(between)) return;
+  return [primary];
 }
 
 export function combine(primary:string,extra:string) {
@@ -33,5 +55,5 @@ export function combine(primary:string,extra:string) {
   if (primary.includes(extra) || covers(a,b)) return [primary];
   if (extra.includes(primary) || covers(b,a)) return [extra];
   // Never invent a continuous quotation from two non-contiguous windows.
-  return continuation(primary,extra) ?? continuation(extra,primary) ?? [primary,extra];
+  return section(primary,extra) ?? continuation(primary,extra) ?? continuation(extra,primary) ?? [primary,extra];
 }

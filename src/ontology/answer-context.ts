@@ -1,3 +1,4 @@
+import {factBoundaries} from './fact-boundaries.js';
 import {combine} from './excerpts.js';
 import {withRecordDates} from './answer-dates.js';
 import {asksAboutTime,recentMatches,selectEvidence,type Excerpt} from './gaps.js';
@@ -8,7 +9,7 @@ import type {EvidenceTimeline} from './types.js';
 
 // Trusted host input only. A caller with retrieved excerpts need not append
 // a second, mostly identical timeline. IPC accepts no source text or IDs.
-export function answerContext(question:string,t:EvidenceTimeline,retrieved:readonly Excerpt[] = []) {
+function assemble(question:string,t:EvidenceTimeline,retrieved:readonly Excerpt[],guide:boolean) {
   const {entries,known,omitted}=selectEvidence(question,t,retrieved);
   const refs=[...(t.official??[]).map((_,i)=>'K'+(i+1)),...entries.map(e=>e.ref)];
   const literals=[question,t.term,...(t.official??[]).map(x=>x.definition),
@@ -42,8 +43,11 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
     if (!first && text.length>24) quoted.set(key,current);
   }
   const subject=t.term&&supplemented&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
-  const prompt=['问题',question,'资料'+subject+'（北京时间，摘录未经认证）',
-    ...(omitted?['仅给出相关摘录，不据此统计总量或断言不存在。']:[]),
+  const guidance=guide && factBoundaries(question,windows.flatMap(w=>w.e.source==='message'?w.excerpts:[]));
+  const calendarsKept=omitted && entries.some(e=>e.source==='meeting') &&
+    t.entries.every(e=>e.source!=='meeting' || entries.includes(e));
+  const prompt=['问题',question,...(guidance?[guidance+'。']:[]),'资料'+subject+'（北京时间，摘录未经认证）',
+    ...(omitted?[calendarsKept?'日程条目均保留，群消息仅给出相关摘录，不据此统计消息总量或断言不存在。':'仅给出相关摘录，不据此统计总量或断言不存在。']:[]),
     ...t.warnings.filter(w=>w!==defaultEvidenceNotice),
     ...(official.length?['正式口径优先',...official]:[]),...lines].join('\n');
   return {
@@ -58,7 +62,11 @@ export function answerContext(question:string,t:EvidenceTimeline,retrieved:reado
   };
 }
 
+export function answerContext(question:string,t:EvidenceTimeline,retrieved:readonly Excerpt[] = []) {
+  return assemble(question,t,retrieved,false);
+}
+
 // Direct and topic-specific asks share the same retrieval and gap check.
 export function questionContext(question:string,t:EvidenceTimeline) {
-  return answerContext(question,t,recentMatches(t));
+  return assemble(question,t,recentMatches(t),true);
 }

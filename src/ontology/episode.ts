@@ -7,7 +7,7 @@ const minutes = /纪要|会议小结|会议结论|会上结论|会后同步|会�
 const consensus = /达成(?:了)?(?:一致|共识)|形成(?:了)?(?:共识|决议)|一致(?:认为|决定|同意|通过)|共识|会议决定|会议决议|决议如下|一致意见|会上(?:决定|确定|敲定)/;
 const meeting = /例会|周会|月会|会议|会邀|开会|评审会|研讨会|沟通会|碰头会|对齐会|讨论会/;
 const period = /Q[1-4]|[一二三四1-4]季(?:度)?|本季度|下季度|上半年|下半年|年度/i;
-const question = /\?|是否|能否|可否|请问|有没有|是不是|何时|什么时候|[吗么呢](?:$|[。!;])/;
+const question = /\?|难道|谁说|何以|何曾|凭什么|岂(?:能|不)|怎能|怎么能|是否|能否|可否|请问|有没有|是不是|何时|什么时候|[吗么呢](?:$|[。!;])/;
 const pending = /待(?:定|确认|敲定|批准|拍板|核实|讨论|评估)|暂定|还(?:没|未)定|未(?:定|确认|敲定|达成|形成)|尚无结论|征求意见|讨论稿|草案|请.{0,8}确认/;
 const proposal = /建议|提议|考虑|倾向于|要不|希望|如果|假如|不妨|可以尝试/;
 const negative = /(?:未|不|没|无|并非|禁止|不能|无需|不要|不再)(?:有|能|曾|予|再|计划|决定|对外|确认|正式|全面|同意|允许){0,3}(?:取消|改期|推迟|延期|延后|调整|开放|开通|发布|上线|完成|通过|决定|批准|授权|同意|采纳|达成|共识|结论|排期|启动|支持|执行)/;
@@ -42,7 +42,7 @@ function classify(kind:Observation['kind'],heading:string,body:string) {
 // NFKC normalizes parentheses and full-width punctuation. A decimal in a version
 // or target value is not a list marker. Some connectors flatten line breaks.
 const marker = /(?:^|[\s。;!?]|(?<!\d):)(?:\d{1,2}[、)]|\d{1,2}\.(?!\d)|[一二三四五六七八九十]{1,3}、|\((?:\d{1,2}|[一二三四五六七八九十]{1,3})\)|【\d{1,2}】|[-*•] )/gu;
-const continuation = /^(?:其中|目标|计划|口径|具体|对此|该项|预计|本季|下季|截至|截止|原定|现改|改期|后续|要求|负责人|时间|已确认|尚未|暂定|待确认|建议|调整为|增长|达到|提升|从\d|由\d|\d+%)/;
+const continuation = /^(?:更正|修正|改为|例外|补充说明|其中|目标|计划|口径|具体|对此|该项|预计|本季|下季|截至|截止|原定|现改|改期|后续|要求|负责人|时间|已确认|尚未|暂定|待确认|建议|调整为|增长|达到|提升|从\d|由\d|\d+%)/;
 const headingCue = (s:string) => minutes.test(s)||meeting.test(s)||period.test(s)||consensus.test(s);
 const endOfSentence = /(?:[。!?;]+|(?<!\.)\.(?=\s|$)) *\n?|\n/gu;
 const cutsOf = (text:string) => Array.from(text.matchAll(endOfSentence),m=>m.index+m[0].length);
@@ -51,9 +51,9 @@ const excerptLimit = 240;
 const words = new Intl.Segmenter('zh',{granularity:'word'});
 const boilerplate = /^(?:进展|进度|取消|上线|发布|开放|计划|延期|确认|决定|建议|安排|项目|服务|系统|平台|业务|产品|工作|需求|问题|方案|评审|讨论|支持|调整|完成|已经|正在|必须|需要|可以|仍然|相关|我们|他们|the|for|and|this|that|with|was|will|are)$/i;
 const refersBack = /^(?:[他她它]|该(?:组|方|团队|公司|部门|机构|项目|产品|系统|服务|设备|方案|计划|项)|其(?!中|余|他|它|次|实|一|二|三)|上述|前述|以上|因此|为此|由此|这(?:一|项|些|个|种|条|部分)|此(?:项|条|限制|要求|条件)|在此基础上|否则)/;
-const qualifier = /^(?:但(?:是)?|不过|仅(?:限|供|在|对|当|可|适用)|只(?:限|在|有|对|适用)|除非|前提是|条件是|仍需|尚需|暂不|不含|不包括|不代表|并非|不得)/;
+const qualifier = /^(?:这(?:就|也|难道|岂|怎么|能算|意味着|等于|代表)|对此(?:有疑问|存疑|不认同)|但(?:是)?|不过|仅(?:限|供|在|对|当|可|适用)|只(?:限|在|有|对|适用)|除非|前提是|条件是|仍需|尚需|暂不|不含|不包括|不代表|并非|不得)/;
 const itemNumber = /^(?:\d{1,2}[、).]|[一二三四五六七八九十]{1,3}、|\([\d一二三四五六七八九十]{1,3}\)|【\d{1,2}】|[-*•] ) */u;
-const labelLine = /^(?:[^。!?;:]{1,36}:|【[^】]{1,36}】|#{1,4} .{1,36}|[\p{L}\d ]{1,24}(?:小组|团队|部门|公司|中心|分部|项目|进展|动态|情况|反馈|安排))$/u;
+const labelLine = /^(?:《[^》\n]{1,36}》|[^。!?;:]{1,36}:|【[^】]{1,36}】|#{1,4} .{1,36}|[\p{L}\d ]{1,24}(?:组|队|部|团队|部门|公司|中心|机构|平台|分部|项目|进展|动态|情况|反馈|安排|计划|规划|方案))$/u;
 const masked = /…|\.{3,}|\*{2,}/;
 
 // Use word boundaries, including technical compounds that the segmenter
@@ -104,8 +104,17 @@ function related(left:string,right:string) {
 function headingOf(prefix:string) {
   const scope=prefix.split(/\n\n|…|\.{3,}|\*{2,}/u).at(-1)!;
   // A standalone section label can govern several sentences or list items.
-  const local=scope.trim().split('\n').reverse().find(line=>!itemNumber.test(line)&&labelLine.test(line));
-  if (local) return local+' ';
+  const labels=scope.trim().split('\n').reverse();
+  const index=labels.findIndex(line=>!itemNumber.test(line)&&labelLine.test(line));
+  if (index>=0) {
+    // Only an adjacent, explicit parent heading can qualify a plan. A peer
+    // heading, paragraph break or redaction cannot establish ownership.
+    const local=labels[index]!,parent=labels[index+1];
+    if (parent && /(?:计划|规划|方案|项目)[》】]?:?$/.test(local) && !itemNumber.test(parent)
+        && /^(?:【)?[\p{L}\d _-]{1,24}(?:组|队|部|团队|部门|公司|中心|机构|平台|分部)】?:?$/u.test(parent))
+      return parent+' '+local+' ';
+    return local+' ';
+  }
   const lines=scope.trim().split(/(?<=[。!?;\n])/u);
   let heading='';
   for (const raw of lines.slice(0,3)) {
@@ -232,8 +241,9 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
       b=cuts[j]!;
     }
   }
-  const heading=headingOf(text.slice(0,hit.start<first?a:itemStart));
+  let heading=headingOf(text.slice(0,hit.start<first?a:itemStart));
   const block=text.slice(a,b).trimEnd().replace(/,$/,'');
+  if (heading && block.trimStart().startsWith(heading)) heading='';
   const clipped=b===text.length&&row.text.length>12000;
   const limit=excerptLimit-heading.length-Number(clipped);
   const body=bounded(block,hit.start-a,hit.end-a,limit);
