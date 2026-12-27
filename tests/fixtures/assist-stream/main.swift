@@ -358,20 +358,26 @@ do {
     }
     // A disappearing overlay may outlive its AX node for a few ticks.
     // Never wait across an intervening window, movement or takeover.
-    func delayRemoval(_ samples:[[[String:Any]]],allow:Bool = true) -> (CGWindowID?,Int) {
+    func delayRemoval(_ samples:[[[String:Any]]],allow:Bool = true,guarded:(() -> Bool)? = nil) -> (CGWindowID?,Int) {
         var count = 0
         let id = AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
             isIndicator:{ _,_,_ in false },resample:{
                 guard count < samples.count else { return nil }
                 defer { count += 1 }
                 return samples[count]
-            },waitForRemoval:{ allow })
+            },waitForRemoval:{ allow },activationGuard:guarded)
         return (id,count)
     }
     let pending = [indicator,actual]
     precondition(delayRemoval([pending,pending,[actual]]) == (21,3))
     precondition(delayRemoval([pending,[actual]],allow:false) == (nil,1))
     precondition(delayRemoval(Array(repeating:pending,count:10)) == (nil,9))
+    let delayed = Array(repeating:pending,count:10)
+    precondition(delayRemoval(delayed+[[actual]],guarded:{ true }) == (21,11))
+    precondition(delayRemoval(delayed+delayed,guarded:{ true }) == (nil,17))
+    precondition(delayRemoval(delayed+[[otherWindow,actual],[actual]],guarded:{ true }) == (nil,11))
+    var remaining = 9
+    precondition(delayRemoval(delayed+[[actual]],guarded:{ remaining -= 1; return remaining >= 0 }) == (nil,9))
     for blocked in [[indicator,external,actual],[actual,indicator],[indicator,otherWindow,actual],
                     [duplicate,actual],[placed(12,22,badge.offsetBy(dx:1,dy:0)),actual],
                     [indicator,placed(12,21,area.offsetBy(dx:1,dy:0))],[indicator,placed(13,21,area)]] {

@@ -681,7 +681,19 @@ enum AssistApplication {
         guard id > 0, let row = AssistCapture.streamTarget(pid:pid,id:id), row["stamp"] as? String == stamp,
               let bundle = row["bundle"] as? String, let app = row["app"] as? String,
               allowed(bundle,[app]) else { return false }
-        return AssistCapture.foreground(pid:pid,id:id)
+        var resampled = false
+        guard AssistCapture.foreground(pid:pid,id:id,activationGuard:{
+            resampled = true
+            return watch.interruption == nil
+        }) else { return false }
+        if resampled {
+            // A delayed compositor must not extend the life of the first
+            // identity check. Read the full binding again before activation.
+            guard watch.interruption == nil, let fresh = AssistCapture.streamTarget(pid:pid,id:id),
+                  (row as NSDictionary).isEqual(to:fresh),
+                  AssistCapture.foreground(pid:pid,id:id) else { return false }
+        }
+        return true
     }
 
     static func dispatch(_ plan:Plan,binding:String,sourceCurrent:()->Bool,interruption:()->Status?,

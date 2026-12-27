@@ -202,7 +202,8 @@ enum AssistCapture {
                             isCursor:(pid_t,CGRect)->Bool = cursorSurface,
                             isIndicator:(pid_t,CGRect,CGRect)->Bool = sharingIndicator,
                             resample:() -> [[String:Any]]? = { nil },
-                            waitForRemoval:() -> Bool = { false }) -> CGWindowID? {
+                            waitForRemoval:() -> Bool = { false },
+                            activationGuard:(() -> Bool)? = nil) -> CGWindowID? {
         var candidate:(frame:CGRect,id:CGWindowID)?
         for row in rows {
             guard let layer = row[kCGWindowLayer as String] as? Int else { return nil }
@@ -223,7 +224,12 @@ enum AssistCapture {
                     // AX can detach before the compositor removes the badge.
                     // While it is still present, only the identical pair in
                     // the identical order can justify waiting, never a grant.
-                    for attempt in 0...8 {
+                    // When switching apps the input guard can outlive a
+                    // disappearing badge. Allow a bounded extra interval
+                    // only with that guard, never assume a badge is harmless.
+                    let limit = activationGuard == nil ? 8 : 16
+                    for attempt in 0...limit {
+                        guard activationGuard?() != false else { return nil }
                         guard let fresh = resample(), fresh.allSatisfy({
                             $0[kCGWindowNumber as String] as? CGWindowID != nil
                         }), let target = fresh.firstIndex(where:{ $0[kCGWindowNumber as String] as? CGWindowID == number }),
@@ -233,7 +239,7 @@ enum AssistCapture {
                         if badges.isEmpty {
                             return frontWindow(fresh,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number ? number : nil
                         }
-                        guard attempt < 8, badges.count == 1, let index = badges.first, index < target,
+                        guard attempt < limit, badges.count == 1, let index = badges.first, index < target,
                               fresh[index][kCGWindowOwnerPID as String] as? pid_t == pid,
                               fresh[index][kCGWindowLayer as String] as? Int == 0,
                               let box = fresh[index][kCGWindowBounds as String] as? NSDictionary,
@@ -263,17 +269,18 @@ enum AssistCapture {
         return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
             kCGNullWindowID) as? [[String:Any]]
     }
-    private static func checkedFrontWindow(_ rows:[[String:Any]],pid:pid_t) -> CGWindowID? {
-        let end = ProcessInfo.processInfo.systemUptime + 0.24
+    private static func checkedFrontWindow(_ rows:[[String:Any]],pid:pid_t,
+                                           activationGuard:(() -> Bool)? = nil) -> CGWindowID? {
+        let end = ProcessInfo.processInfo.systemUptime + (activationGuard == nil ? 0.24 : 0.44)
         return frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) },waitForRemoval:{
             guard ProcessInfo.processInfo.systemUptime + 0.02 < end,
                   !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
             Thread.sleep(forTimeInterval:0.02)
             return ProcessInfo.processInfo.systemUptime < end
-        })
+        },activationGuard:activationGuard)
     }
-    static func foreground(pid:pid_t,id:CGWindowID) -> Bool {
-        guard let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid) == id else { return false }
+    static func foreground(pid:pid_t,id:CGWindowID,activationGuard:(() -> Bool)? = nil) -> Bool {
+        guard let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid,activationGuard:activationGuard) == id else { return false }
         return !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
     private static func controlList(frontOnly:Bool = false) -> [String:Any] {
