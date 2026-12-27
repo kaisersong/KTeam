@@ -1121,7 +1121,9 @@ export class VoiceComputer{
      guard();
      if(reverse&&version!==turn.generation)throw failure('assist_changed');
      const start=performance.now();
-     const latest=await review(compared,undefined,section);
+     // Confirmation and dispatch must sample a reversible button
+     // through the same capture path, even with live video enabled.
+     const latest=await review(compared,undefined,section||!quick&&quickNavigationTarget(surface,action));
      try{
       if(reverse)await watch?.check();
       guard();

@@ -569,6 +569,15 @@ async function together<A,B>(left:Promise<A>,right:Promise<B>){
 export class AssistImageGuard{
  // A routing hint only. Retain no driver token or node and always
  // establish the actual receipt site again from the final pre-click tree.
+ // The stream and a still can rasterize the same content differently.
+ // Match the source of the actual prompt, including renewal. A settled
+ // inverse can originate in the live stream and needs no additional read.
+ private readonly stills=new WeakSet<VoiceSurface>();
+ noteStill(surface:VoiceSurface){this.stills.add(surface);}
+ needsStill(before:VoiceSurface,intent:VoiceAction,quick=false){
+  if(quickNavigationTarget(before,intent))return !quick&&this.stills.has(before);
+  return disclosureControl(before,intent)&&!webPanelTarget(before,intent);
+ }
  private readonly toolbars=new WeakMap<VoiceSurface,Set<number>>();
  noteToolbar(ref:ToolbarWindow,tree:ToolbarTree,surface:VoiceSurface,tokens:Map<number,string>,frontmost?:boolean){
   const ids=new Set<number>();
@@ -1485,8 +1494,8 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
   if(clip&&sink?.ready?.())await stream?.renewFirstVideo(clip,title,signal);
   const requestVideo=!!sink&&sink.ready?.()!==false;
   const capturedAt=performance.now();
-  const approval=!!review&&('inspect' in review?disclosureControl(review.before,review.intent)&&
-   !quickNavigationTarget(review.before,review.intent)&&!webPanelTarget(review.before,review.intent):review.approval===true);
+  const approval=!!review&&('inspect' in review?
+   images.needsStill(review.before,review.intent,review.quick):review.approval===true);
   const shot=await stream?.frame(title,signal,requestVideo?sink.encoding??true:false,approval&&!requestVideo);
   let frame:AssistFrame|undefined=shot&&{png:shot.png,width:shot.width,height:shot.height};
   const native=!!frame;
@@ -1540,6 +1549,7 @@ async function sample(ref:WindowRef,{client,images,treeText,command,version}:Con
     if(sink&&stream)revision=(await stream.check(signal,title)).revision;
     check(signal);
     images.remember(surface,capturedAt);
+    if(shot&&approval&&!requestVideo)images.noteStill(surface);
     if(call.toolbarObservation)images.noteToolbar(ref,last,surface,tokens,stream?.frontmost);
     if('observe' in review){
      if(review.expectedIdentity!==undefined&&surface.identity!==review.expectedIdentity)fail('assist_changed');
@@ -2460,7 +2470,8 @@ export function createAssistCapture(){
    const ref=controlled(id),active=signalFor(signal);
    let surface:VoiceSurface|undefined;
    const sink=videoSink,clip=videoClip,activeFeed=feed;
-   const video=activeFeed?.ref===ref?bindVideoRead(sink,()=>!active.aborted&&videoSink===sink&&videoClip===clip&&
+   // Keep dedicated confirmation samples separate from the live feed.
+   const video=!approval&&activeFeed?.ref===ref?bindVideoRead(sink,()=>!active.aborted&&videoSink===sink&&videoClip===clip&&
     refs.get(id)===ref&&feed===activeFeed):undefined;
    const {frame,capturedAt,frameReadyAt,native,revision}=await readControl(id,ref,active,{settleDisclosure,beforeRead,approval,
     previous:video?undefined:previous,video,clip:prefetch?clip:undefined,expectedIdentity,observe:current=>{surface=current;},

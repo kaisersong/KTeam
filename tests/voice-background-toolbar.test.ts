@@ -202,3 +202,16 @@ test('已复核的后台反向按钮在派发前再次重绘，四次新读都�
   assert.deepEqual(sent,mode==='ok'||mode==='uncertain'?['frame4:2']:[]);
  }
 });
+
+test('可逆控件确认和复查使用相同采样路径，标记仅适用于本连接本次画面',async()=>{
+ const guard=new AssistImageGuard(),other=new AssistImageGuard();
+ const {surface:prompt}=await scene('prompt',10);
+ const {surface:live}=await scene('live',10);
+ assert.equal(guard.needsStill(prompt,click),false);
+ guard.noteStill(prompt);
+ assert.equal(guard.needsStill(prompt,click),true);
+ assert.equal(guard.needsStill(live,click),false);
+ assert.equal(guard.needsStill(prompt,click,true),false);
+ assert.equal(other.needsStill(prompt,click),false);
+ assert.equal(guard.needsStill(prompt,{action:'focus',id:1}),false);
+});
