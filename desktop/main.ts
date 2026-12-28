@@ -197,9 +197,9 @@ if(locked){
   powerMonitor.on('suspend',restoreVoiceDucking);
   powerMonitor.on('lock-screen',restoreVoiceDucking);
   powerMonitor.on('shutdown',restoreVoiceDucking);
-  if(packagedMac){
-   assist=new ScreenAssist(connectedRequest);
-   floating=installPointAssistPanel({root,controller:assist,call:connectedRequest,audioDucking:voiceAudioDucking,main:()=>window,api:()=>api,screenInChat:roomId=>{
+  if(app.isPackaged){
+   if(packagedMac)assist=new ScreenAssist(connectedRequest);
+   floating=installPointAssistPanel({root,callOnly:!packagedMac,controller:assist,call:connectedRequest,audioDucking:voiceAudioDucking,main:()=>window,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
@@ -230,9 +230,18 @@ if(locked){
   const api=createDesktopAPI(async(route,value)=>{if(!hostReady)await ensureHost();const result=await connectedRequest(route,value);return route==='/v1/status'?{...result,desktop:buildInfo}:result;},{nativeActions:{...nativeActions(root,()=>window),prepareHtmlPreview:previews.prepare,...pointAsk.nativeActions,screenAssist:input=>floating?.active?Promise.reject({code:'assist_busy'}):assist?.invoke(input)??Promise.reject({code:'assist_unavailable'}),telegramConnector:input=>telegram.control(input,'user'),githubConnector:async()=>github.view(),controlGitHubConnector:input=>github.control(input,'user'),obsidianVault:async()=>obsidian.view(),controlObsidianVault:input=>obsidian.control(input,'user'),macPersonalSettings:()=>macPersonal.view(),controlMacPersonal:input=>macPersonal.control(input,'user'),imessageSettings:async()=>imessage.view(),controlIMessage:input=>imessage.control(input,'user'),openSplash:input=>splash.open(input,'user'),updateStatus:async()=>projectUpdate(updater),checkForUpdates:async()=>{await updater.checkForUpdates({requestSource:'user'});return projectUpdate(updater);},downloadUpdate:async()=>{await updater.downloadUpdate({requestSource:'user'});return projectUpdate(updater);},installUpdate:async()=>{if(process.platform==='win32')await stopWindowsHostIfNeeded();const outcome=updaterHandoff.begin({requestSource:'user'});logUpdater('install-requested',outcome.status);return {...projectUpdate(updater),outcome};},openKTeamReleases,takeNotificationNavigation:async()=>{const navigation=pendingNotificationNavigation;pendingNotificationNavigation=undefined;return {ok:true,navigation};},testDesktopNotification:async()=>notificationDelivery!.test(),notificationDeliveryState:async()=>{const state=notificationDelivery!.status();let testInSystemCenter:boolean|undefined;if(process.platform==='darwin'&&state.lastTestId)try{testInSystemCenter=(await Notification.getHistory()).some(notice=>notice.id===state.lastTestId);}catch{}return {ok:true,...state,testInSystemCenter};}},agentLauncher,agentLauncherShell:packagedMac?undefined:process.platform==='win32'?'powershell':'electron-posix'});
   ipcMain.handle('kteam:semantic',async(event,method,args)=>{
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
-   if(floating?.active&&method==='voiceDuplex'&&args?.[0]?.action==='start')return {ok:false,code:'voice_panel_busy'};
+   if(floating?.active&&method==='voiceDuplex'&&args?.[0]?.action==='start'&&!floating.acceptsDuplex(args[0]))return {ok:false,code:'voice_panel_busy'};
    try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}
   });
+  if(floating)pointAsk.menu.unshift({label:'小K语音浮窗',click:async()=>{
+   try{
+    if(!window||window.isDestroyed())await show();
+    await floating?.dock();
+   }catch(error){
+    pendingNotificationNavigation={voiceAssistError:error instanceof Error&&error.message==='voice_busy'?'voice_busy':'assist_unavailable'};
+    void show().then(()=>window?.webContents.send('kteam:notification-open'));
+   }
+  }});
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'KTeam',submenu:[...pointAsk.menu,{label:'关于 KTeam',role:'about'},{label:'检查更新…',click:()=>void checkForUpdatesFromMenu()},{type:'separator'},{label:'隐藏 KTeam',role:'hide'},{type:'separator'},{label:'退出 KTeam（后台继续工作）',accelerator:'Command+Q',click:()=>app.quit()}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'}]}]));
   await show();
   if(packagedMac){
