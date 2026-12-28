@@ -1,0 +1,73 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {jointPrompt,promptPeers} from '../desktop/renderer/src/aimp-prompt.js';
+import type {Collaborator} from '../desktop/renderer/src/aimp-collab-model.js';
+
+const peer=(handle:string,agent='desk',link=handle):Collaborator=>({handle,link,address:agent+'@'+handle+'.aimp.space'});
+const left=peer('team-alpha-7'),right=peer('studio-bravo-8');
+const all=[left,right];
+const select=(a:string,b:string,candidates=all)=>promptPeers({goal:'审稿',recipients:[a,b]},candidates);
+
+test('joint task commands keep the actual goal, including line breaks and source material',()=>{
+ for(const lead of ['联合任务：','请帮我发起一个联合任务，','小K，请新建一项联合任务：','/joint ','  联合任务\n']){
+  const goal='评审草案\nA. 保留标点，勿改动\nB. 让 alpha 和 bravo 一起检查';
+  assert.deepEqual(jointPrompt(lead+goal+' '),{goal});
+ }
+ assert.deepEqual(jointPrompt('联合任务：'),{goal:''});
+ assert.deepEqual(jointPrompt('联合任务：A 和 B 的差异分析'),{goal:'A 和 B 的差异分析'});
+ assert.deepEqual(jointPrompt('联合任务：对照 A 与 B 的材料'),{goal:'对照 A 与 B 的材料'});
+});
+
+test('only an explicit leading pair names collaborators',()=>{
+ for(const text of ['小K，让 alpha 和 bravo 一起评审候选稿','让alpha和bravo一起评审候选稿','@alpha @bravo 一起评审候选稿','让 alpha、bravo 联合评审候选稿',
+  '请 alpha 和 bravo 协作评审候选稿','联合任务：让 @alpha 和 @bravo 一起评审候选稿',
+  '联合任务 @alpha @bravo 评审候选稿','联合任务 alpha 和 bravo 评审候选稿','请 @alpha @bravo 一起评审候选稿','/joint @alpha @bravo 评审候选稿','小k，请让 alpha与bravo 共同评审候选稿']){
+  const value=jointPrompt(text);
+  assert.deepEqual(value,{goal:'评审候选稿',recipients:['alpha','bravo']},text);
+  assert.deepEqual(promptPeers(value!,all),all);
+ }
+ assert.deepEqual(jointPrompt('请 alpha 和 bravo 协作完成计划'),{goal:'完成计划',recipients:['alpha','bravo']});
+ assert.deepEqual(jointPrompt('联合任务：让 @'+left.address+' 和 @'+right.address+' 一起评审\n复核指标'),
+  {goal:'评审\n复核指标',recipients:[left.address,right.address]});
+});
+
+test('discussion, questions, quotations, negation and other commands stay in chat',()=>{
+ for(const text of ['联合任务是什么','请说明如何发起联合任务','联合任务 怎么设置','联合任务：如何开始？',
+  '请不要发起联合任务，评审草稿','联合任务：不要外发','不要让 alpha 和 bravo 一起评审',
+  '例如：让 alpha 和 bravo 一起评审','“联合任务：评审”','> 联合任务：评审','示例\n联合任务：评审',
+  '让 alpha 和 bravo 一起评审可以吗？','alpha 和 bravo 一起评审了方案','请 alpha 和 bravo 各自回复',
+  '请转发 alpha 和 bravo 的消息','/jointly hello','/other 联合任务：评审','小K，别发起联合任务']){
+  assert.equal(jointPrompt(text),undefined,text);
+ }
+});
+
+test('never invent a pair for extra, missing or unknown names',()=>{
+ for(const text of ['联合任务：评审新版本','联合任务：@alpha 评审','联合任务 @alpha @bravo @charlie 评审',
+  '联合任务：让 alpha、bravo、charlie 一起评审','联合任务：让 alpha 和 bravo 以及 charlie 一起评审',
+  '联合任务：请 alpha 和 unknown 一起评审','联合任务：评审资料\n@alpha @bravo']){
+  const task=jointPrompt(text);
+  assert.ok(task,text);
+  assert.deepEqual(promptPeers(task,all),[],text);
+ }
+});
+
+test('full addresses and unique handles take precedence over whole-segment aliases',()=>{
+ const alias=peer('alpha'),second=peer('alpha','other');
+ assert.deepEqual(select('alpha','bravo',[left,right,alias]),[alias,right]);
+ assert.deepEqual(select('@'+second.address,'bravo',[left,right,alias,second]),[second,right]);
+ assert.deepEqual(select('alpha','bravo',[left,right,alias,second]),[]);
+ assert.deepEqual(select('bravo','ALPHA'),[right,left]);
+ assert.deepEqual(select('alpha','bravo',[left,right,peer('lab-alpha')]),[]);
+ for(const term of ['','alp','team-al','pha','alpha-7','desk','missing','alpha.example','other@team-alpha-7.aimp.space']){
+  assert.deepEqual(select(term,'bravo'),[],term);
+ }
+});
+
+test('two distinct eligible collaborators are required even for explicit addresses',()=>{
+ assert.deepEqual(select('alpha','alpha'),[]);
+ assert.deepEqual(select('alpha',left.address),[]);
+ const other=peer(left.handle,'other');
+ assert.deepEqual(select(left.address,other.address,[left,other]),[]);
+ assert.deepEqual(select('alpha','bravo',[left,{...right,link:left.link}]),[]);
+ assert.deepEqual(select('alpha','bravo',[left]),[]);
+});

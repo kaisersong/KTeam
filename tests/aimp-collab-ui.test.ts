@@ -77,7 +77,7 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
 async function renderer(t:TestContext){
  const buildResult=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
-   "export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
+   "export {useJointComposer} from './joint-composer';export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
   bundle:true,platform:'node',packages:'external',jsx:'automatic',format:'esm',write:false,loader:{'.css':'empty'},
   define:{window:'hostWindow',document:'hostDocument',setTimeout:'schedule',clearTimeout:'cancel'},
   banner:{js:`
@@ -286,7 +286,8 @@ test('composer tools keep collaboration and quoting icon-only and open the lates
   assert.equal(html.match(/<button /g)?.length,2);
   assert.match(html,/aria-label="AIMP 联合任务"/);
   assert.match(html,/data-hint="联合任务"/);assert.match(html,/data-hint="引用其他会话"/);
-  assert.match(html,/lucide-handshake/);assert.match(html,/lucide-quote/);
+  assert.match(html,/<svg[^>]*width="16" height="14"/);assert.match(html,/<svg[^>]*width="13" height="13"/);
+  assert.doesNotMatch(html,/lucide-handshake|lucide-quote/);
   assert.doesNotMatch(html,/汇总完成|协作失败|lucide-network|>联合任务|>引用其他会话/);
   await dom.click('引用其他会话');assert.equal(references,1);
   await dom.click('AIMP 联合任务');assert.match(dom.markup(),/latest review/);
@@ -311,4 +312,92 @@ test('reference remains available in ordinary conversations and is absent from e
   await dom.click('AIMP 联合任务');
   assert.match(dom.markup(),/确认共享并开始/);
  });
+});
+
+test('one local prompt previews the exact pair and goal, then starts once and opens the active job',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ const goal='评审方案\nA. 仅依据这些资料';
+ const writes:CollaborationAction[]=[];
+ let consumed=0,reads=0;
+ let resolve!:(value:{jobs:CollaborationJob[]})=>void;
+ const pending=new Promise<{jobs:CollaborationJob[]}>(done=>{resolve=done;});
+ const jobs:CollaborationJob[]=[];
+ api.aimpNetwork=async()=>{reads++;return snapshot();};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{
+  if(input.action==='list')return {jobs};
+  writes.push(input);return pending;
+ };
+ let submit!:()=>void;
+ function Fixture(){
+  const joint=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value:'让 studio 和 reviewer 一起'+goal,consumed:()=>{consumed++;}});
+  submit=joint.prepare;
+  return createElement(ComposerTools,{joint,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Fixture));
+  assert.equal(reads,0);assert.match(dom.markup(),/发送后确认/);
+  await act(async()=>submit());
+  await act(async()=>{submit();submit();});
+  assert.equal(reads,1);assert.equal(writes.length,0);
+  assert.ok(dom.markup().includes(goal));assert.equal(dom.markup().match(/aria-pressed="true"/g)?.length,2);
+  await dom.click('确认共享并开始');await dom.click('确认共享并开始');
+  assert.equal(consumed,0);
+  assert.deepEqual(writes,[{action:'start',goal,peers:[first,second],revision:'rev'}]);
+  jobs.push({...activeJob(),goal});
+  await act(async()=>resolve({jobs}));
+  assert.equal(consumed,1);assert.match(dom.markup(),/等待双方互评与修订/);
+ });
+});
+
+test('joint input protects conversations, referenced text, files, replies and oversized goals',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ let reads=0;
+ api.aimpNetwork=async()=>{reads++;return snapshot();};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[]};};
+ let entry:any;
+ function Fixture(overrides:Record<string,unknown>){
+  entry=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value:'联合任务：评审',consumed:()=>assert.fail(),...overrides});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  for(const overrides of [{hasFiles:true},{hasReply:true},{value:'联合任务：评审\n> 原消息 [abc/def]\n> 内容'},{value:'联合任务：'+'字'.repeat(2001)}]){
+   await dom.mount(createElement(Fixture,overrides));await act(async()=>entry.prepare());
+   assert.doesNotMatch(dom.markup(),/确认共享并开始/);
+   assert.match(dom.markup(),/移除附件|2000 字/);
+  }
+  for(const overrides of [{enabled:false},{value:'联合任务怎么使用？'}]){
+   await dom.mount(createElement(Fixture,overrides));assert.equal(entry,undefined);
+  }
+  await dom.mount(createElement(Fixture));await dom.click('改为普通消息');assert.equal(entry,undefined);
+  assert.equal(reads,0);
+ });
+});
+
+test('unnamed pair stays unselected, stale and uncertain starts preserve the composer draft',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ api.aimpNetwork=async()=>snapshot();
+ let consumed=0,writes=0;
+ for(const reason of ['aimp_stale','unknown']){
+  api.aimpCollaboration=async(input:CollaborationAction)=>{
+   if(input.action==='list')return {jobs:[]};
+   writes++;throw Error(reason);
+  };
+  let entry:any;
+  function Fixture(){
+   entry=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+    value:'联合任务：帮我评审',consumed:()=>{consumed++;}});
+   return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+  }
+  await withClickDom(async dom=>{
+   await dom.mount(createElement(Fixture));
+   await act(async()=>entry.prepare());
+   const before=writes;
+   await dom.click('确认共享并开始');assert.equal(writes,before);
+   await dom.click('选择 '+first);await dom.click('选择 '+second);await dom.click('确认共享并开始');
+   assert.equal(writes,before+1);assert.equal(consumed,0);assert.equal(entry.prepared,false);
+   assert.match(dom.markup(),reason==='aimp_stale'?/请重新核对/:/避免重复发送/);
+  });
+ }
 });
