@@ -45,6 +45,13 @@ export function attachmentFailure(code:string){
   invalid_peak:'生成的示例未满足唯一峰值要求',
   sample_write_failed:'未能保存生成的示例',
   source_changed:'的附件与原始内容不符',
+  uncertain_control:'无法确认协作消息是否送达，已停止后续传输',
+  control_network:'连接中断，未能确认协作消息，已停止后续传输',
+  control_timeout:'等待协作消息回执超时，已停止后续传输',
+  control_busy:'发送协作消息时遇到限流，已停止后续传输',
+  control_unavailable:'暂时无法连接中继服务，已停止后续传输',
+  control_denied:'未通过协作消息授权检查，已停止后续传输',
+  control_conflict:'的协作消息标识冲突，已停止后续传输',
  };
  const key=source?.[2]??code;
  if(Object.hasOwn(reasons,key))return who+reasons[key]+'。';

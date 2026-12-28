@@ -39,7 +39,7 @@
     {
       "file": "src/vendor/aimp-attachments/LICENSE",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/LICENSE",
       "sha256": "84d118b237bad10b4ad3d3491ff38883fdc1d8c4dfa004766ff747b2c70423fa",
       "modified": false
@@ -47,7 +47,7 @@
     {
       "file": "src/vendor/aimp-attachments/assignment.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/assignment.ts",
       "sha256": "b92803687934eb61ce8465c6632cc669914e37995e015df7714f7febc26ec580",
       "modified": false
@@ -55,7 +55,7 @@
     {
       "file": "src/vendor/aimp-attachments/contract.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/contract.ts",
       "sha256": "bdbde2bedeef6abe3ddc3f71c691317266bc097053d6384bb6508a48894d56c1",
       "modified": false
@@ -63,7 +63,7 @@
     {
       "file": "src/vendor/aimp-attachments/evidence.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/evidence.ts",
       "sha256": "470cf35c934828752035691f239623399666320e55729854b01acff08aed8dc1",
       "modified": false
@@ -71,7 +71,7 @@
     {
       "file": "src/vendor/aimp-attachments/materials.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/materials.ts",
       "sha256": "426899859289a760dfc13eef252c635806ffb3943dcfa5118ad958ddd379ed43",
       "modified": false
@@ -79,7 +79,7 @@
     {
       "file": "src/vendor/aimp-attachments/routing.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/routing.ts",
       "sha256": "42512c2cc9948315975c92ba6781d2d24d08ac90de970eee50b39bea99065707",
       "modified": false
@@ -87,7 +87,7 @@
     {
       "file": "src/vendor/aimp-attachments/runtime.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/runtime.ts",
       "sha256": "7f46ec4bfe1092df0299bf5b2f1a39ad08e77aeb7fd414ef1f08d27c95fe34ec",
       "modified": false
@@ -95,15 +95,15 @@
     {
       "file": "src/vendor/aimp-attachments/session.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/session.ts",
-      "sha256": "f40074dee84710f730d3b67e2c86092efd2fb6db6bf791aeff8956b1b0c0037a",
+      "sha256": "a796df2ea840130c290578f280ca7aa0d762cd5b16bdbd547442bb66650d4e0b",
       "modified": false
     },
     {
       "file": "src/vendor/aimp-attachments/storage.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/storage.ts",
       "sha256": "665b79fb5096119e033dc295e93b84dcce2f4eb5db45c840756fc2205c76dcbd",
       "modified": false
@@ -111,15 +111,15 @@
     {
       "file": "src/vendor/aimp-attachments/wire.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/wire.ts",
-      "sha256": "a46d41411248c73725accf58366fee79f522763ee153ce3cb09e69f9e88482c3",
+      "sha256": "b16d621a6e4d880665ada8f74bb1b4a34786999f9d8dee935a03bb29291708e3",
       "modified": false
     },
     {
       "file": "src/vendor/aimp-attachments/receiver.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/attachments/receiver.ts",
       "sha256": "132063ada26ae7f9b2eb560370ee50a447df967c706ae0338cb11e9bb64381e5",
       "modified": false
@@ -127,7 +127,7 @@
     {
       "file": "src/vendor/file-direct.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/file-direct.ts",
       "sha256": "440c5efcebf09aa8f1fd51073a3ec598fa11e20b98e57847a01e04854d49c054",
       "modified": false
@@ -135,7 +135,7 @@
     {
       "file": "src/vendor/file-network.ts",
       "source": "aimp-bridge",
-      "revision": "6603e4d3204a4cc465313b427ca6d7310bca5eae",
+      "revision": "42cd20cc391ff906b7b2002bbe4166f36c90966a",
       "upstreamPath": "packages/aimp-bridge/src/file-network.ts",
       "sha256": "81a7e48dca891ccffc332e10098c85f7489d4b171c5cb390ed1f373e2156a9a0",
       "modified": false

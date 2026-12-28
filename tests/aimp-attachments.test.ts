@@ -153,6 +153,9 @@ test('Attachment failures identify a single responsible participant, including o
  assert.match(attachmentFailure('peer_a_series_role_conflict'),/协作者 A.*冲突.*趋势/);
  assert.match(attachmentFailure('peer_b_series_trend'),/协作者 B.*变化趋势/);
  assert.match(attachmentFailure('peer_a_sample_write_failed'),/协作者 A.*保存/);
+ assert.match(attachmentFailure('peer_b_uncertain_control'),/协作者 B.*无法确认.*停止/);
+ assert.match(attachmentFailure('peer_k_peer_a_control_conflict'),/协作者 A.*标识冲突/);
+ assert.match(attachmentFailure('control_timeout'),/小K.*回执超时/);
  assert.match(attachmentFailure('no_shared_route'),/no_shared_route/);
  assert.match(attachmentFailure('constructor'),/仅已核验/);
 });
@@ -199,7 +202,10 @@ test('Late signed controls reach the sealed inbox on the ordinary scan without r
  });
  const sender=fileTransport(join(root,'sender'),{...g,peers:{...peers,a:peers.k,k:peers.a}},()=>a,async()=>true);
  await sender.post(peers.k,prefix+canonical({job:g.id,from:'a',to:'k',stage:'cards',data:'sealed'}),
-  'attach_'+g.id+'_a_k_cards','c'.repeat(32),g.until,okay);
+  'attach_'+g.id+'_a_k_cards',{nonce:'c'.repeat(32),timestamp:new Date(g.start).toISOString()},g.until,okay);
+ assert.ok(envelope.payload&&typeof envelope.payload==='object'&&'ts' in envelope.payload);
+ assert.equal(envelope.payload.ts,new Date(g.start).toISOString());
+ assert.equal(envelope.idempotency_key,'attach_'+'c'.repeat(32));
  const unexpected=()=>{activity++;throw Error('unexpected action');};
  const ctl=new AimpAttachments(root,network,{action:unexpected},unexpected,okay,unexpected,{content:unexpected},unexpected);
  const peer=new PeerInbox(root);

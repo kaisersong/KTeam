@@ -61,10 +61,10 @@ export function fileTransport(root:string,g:Grid,account:()=>Account,authorize:(
  const store=new SessionStore(join(root,'controls',g.id),g,account);
  const client=new bridge.AimpBridgeClient(store);
  const currentRelay=()=>account().relay;
- const post:Host['post']=async(peer,body,threadId,nonce,until,current)=>{
+ const post:Host['post']=async(peer,body,threadId,identity,until,current)=>{
   check(current()&&store.loadPins()[peer.address],'authorization_changed');
   const sent=await client.sendMessage(peer.address,body,{act:'deliver',threadId,relayUrlOverride:currentRelay(),
-   retryIdentity:{nonce,timestamp:new Date().toISOString()},idempotencyKey:'attach_'+nonce,
+   retryIdentity:identity,idempotencyKey:'attach_'+identity.nonce,
    expiresAt:new Date(until).toISOString(),checkEnrollment:current});
   check(['waiting','delivered'].includes(sent.status),'submission_failed');
   return sent.id;

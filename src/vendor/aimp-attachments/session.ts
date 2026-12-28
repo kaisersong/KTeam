@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {canonical,check,digest,edges,hash,hex32,hex64,idOf,keyOf,keys,formats,lifetime,maxBytes,Rejected,safeText,slots,
   tickets,validateCard,validateGrid,type Card,type Edge,type Grid,type Kind,type Lease,type Packet,type Peer,type Peers,type Review,
   type Route,type Slot,type Ticket,type Turn} from "./contract.js";
-import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thread,unwrap,wrap,
+import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thread,unwrap,wrap,controlIdentity,submitControl,type ControlIdentity,
   type WireEnvelope,type Stage} from "./wire.js";
 import {analysisInstruction,authorInstruction,composeSample,extract,SampleError,sampleHint,sampleReadout,summaryInstruction,type SampleRetry} from "./materials.js";
 import {assignmentFor,sampleFindings} from "./assignment.js";
@@ -17,7 +17,7 @@ export type Host=EngineHost & {
   live:(g:Grid,me:Slot,grant:string)=>boolean;
   authorize:(g:Grid,me:Slot,grant:string)=>Promise<boolean>;
   inbox:()=>WireEnvelope[];
-  post:(peer:Peer,body:string,tid:string,nonce:string,until:number,current:()=>boolean)=>Promise<string>;
+  post:(peer:Peer,body:string,tid:string,identity:ControlIdentity,until:number,current:()=>boolean)=>Promise<string>;
   turn:Turn;
   changed:()=>void;
 };
@@ -29,7 +29,7 @@ type Prepared={cards:Record<string,Card>;material:Material};
 type Job={
   g:Grid;me:Slot;grant:string;goal?:string;goalHash:string;phase:Phase;updated:number;
   certs:Partial<Record<Slot,string>>;pairs:Record<string,Pair>;source:"generated"|"selected";
-  dispatched:Record<string,{nonce:string;id?:string}>;inbound:Record<string,string>;
+  dispatched:Record<string,{nonce:string;id?:string;issues?:string[]}>;inbound:Record<string,string>;
   files:FileState;evidence:Evidence;answers:Partial<Record<Slot,Review>>;proposal?:Edge[];paths?:Edge[];
   summary?:string;failure?:string;verified?:string;retries?:number;retryAfter?:number;
   sampleRetry?:SampleRetry;sampleAligned?:boolean;
@@ -142,7 +142,7 @@ export class Exchange{
       if(!certs[to]||this.s.dispatched[thread({from:me,to,stage:"stop",job:g.id})])return;
       const {body,threadId}=await wrap(g,me,to,"stop",{code:"cancelled"},certs[to]);
       if(active()&&await this.host.authorize(g,me,this.s.grant)&&active())
-        await this.host.post(g.peers[to],body,threadId,random(),g.until,active);
+        await this.host.post(g.peers[to],body,threadId,controlIdentity(),g.until,active);
     }));
   }
   close(){this.closed=true;this.files.close()}
@@ -152,14 +152,18 @@ export class Exchange{
     check(!dispatched[k],"uncertain_control");
     const {body,threadId}=await wrap(g,me,to,stage,value,certs[to]);
     await this.allowed();
-    const nonce=random();
-    dispatched[k]={nonce};this.persist();
-    // A lost response is an unknown write. Never issue a replacement delivery.
-    try{
-      const id=await this.host.post(g.peers[to],body,threadId,nonce,g.until,()=>this.current());
-      check(/^msg_\d+_[a-z0-9]+$/.test(id),"uncertain_control");
-      dispatched[k]!.id=id;this.persist();
-    }catch{throw new Rejected("uncertain_control")}
+    const identity=controlIdentity();
+    dispatched[k]={nonce:identity.nonce};this.persist();
+    // A restart cannot recreate a randomized encrypted body. The journal
+    // above blocks replacement writes if this process loses the original.
+    const entry=dispatched[k];
+    entry.id=await submitControl(g.until,
+      ()=>this.host.post(g.peers[to],body,threadId,identity,g.until,()=>this.current()),
+      ()=>this.allowed(),code=>{
+        (entry.issues??=[]).push(code);
+        this.persist();
+      });
+    this.persist();
   }
   private async take<T>(from:Slot,stage:Stage):Promise<T|undefined>{
     const {g,me,inbound}=this.s;

@@ -2,9 +2,10 @@ import {createHash,createPrivateKey,createPublicKey,randomBytes,verify,X509Certi
 import {readFileSync,writeFileSync,mkdirSync,existsSync,renameSync,rmSync,chmodSync} from "node:fs";
 import {join} from "node:path";
 import {execFile} from "node:child_process";
+import {setTimeout as sleep} from "node:timers/promises";
 import {promisify} from "node:util";
 import {CompactEncrypt,compactDecrypt} from "jose";
-import {canonical,check,digest,hash,hex32,keys,prefix,slots,type Grid,type Peer,type Slot} from "./contract.js";
+import {canonical,check,digest,hash,hex32,keys,prefix,slots,Rejected,type Grid,type Peer,type Slot} from "./contract.js";
 
 export function save(file:string,data:unknown){
   const tmp=file+"."+randomBytes(8).toString("hex");
@@ -13,6 +14,57 @@ export function save(file:string,data:unknown){
 }
 export const load=<T>(file:string):T=>JSON.parse(readFileSync(file,"utf8")) as T;
 export const random=()=>randomBytes(16).toString("hex");
+export type ControlIdentity=Readonly<{nonce:string;timestamp:string}>;
+export const controlIdentity=():ControlIdentity=>Object.freeze({nonce:random(),timestamp:new Date().toISOString()});
+const networkCodes=new Set(["EAI_AGAIN","ECONNRESET","ECONNREFUSED","EHOSTUNREACH","ENETUNREACH",
+  "ETIMEDOUT","EPIPE","UND_ERR_SOCKET","UND_ERR_CONNECT_TIMEOUT","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT"]);
+
+function controlFailure(error:unknown){
+  if(!(error instanceof Error))return "uncertain_control";
+  // Both supported Bridge SDKs expose the response status on submission
+  // errors. Never parse response text, request URLs or provider messages.
+  const status="status" in error?error.status:undefined;
+  if(typeof status==="number"){
+    if(status===408||status===504)return "control_timeout";
+    if(status===425||status===429)return "control_busy";
+    if([500,502,503].includes(status))return "control_unavailable";
+    if(status===401||status===403)return "control_denied";
+    if(status===409)return "control_conflict";
+    return "uncertain_control";
+  }
+  if(error.message==="authorization_changed"||error.message==="enrollment_changed")return "control_denied";
+  if(error.name==="TimeoutError")return "control_timeout";
+  const cause=error.cause instanceof Error?error.cause:error;
+  if("code" in cause&&typeof cause.code==="string"&&networkCodes.has(cause.code))return "control_network";
+  return "uncertain_control";
+}
+
+const backoff=[1200,3200];
+const recoverable=new Set(["control_timeout","control_busy","control_unavailable","control_network"]);
+
+// Retry only this exact in-memory logical message. The callback closes over
+// the original sealed body, thread, nonce, payload timestamp and expiry. Relay
+// deduplicates by sender and idempotency key even after a recipient ACK.
+export async function submitControl(until:number,post:()=>Promise<string>,reauthorize:()=>Promise<void>,
+  record:(code:string)=>void){
+  for(let attempt=0;;attempt++){
+    try{
+      const id=await post();
+      check(/^msg_\d+_[a-z0-9]+$/.test(id),"uncertain_control");
+      return id;
+    }catch(error){
+      const code=controlFailure(error);
+      record(code);
+      const delay=backoff[attempt];
+      if(!delay||!recoverable.has(code)||Date.now()+delay>=until)throw new Rejected(code);
+      await sleep(delay);
+      check(Date.now()<until,"expired");
+      try{await reauthorize()}catch{throw new Rejected("authorization_changed")}
+      check(Date.now()<until,"expired");
+    }
+  }
+}
+
 export const purpose=["open","hello","plan","cards","ready","routes","commit","sent","analysis","proof","finish","failure","stop"] as const;
 export type Stage=typeof purpose[number];
 export type Letter={job:string;stage:Stage;from:Slot;to:Slot;data:string};
