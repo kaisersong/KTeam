@@ -322,10 +322,14 @@ export class AimpNetwork{
       (revision!==undefined&&(this.writing||this.revision!==revision)))throw new KTeamError('aimp_stale',409);
     const grants=peers.map((address,i)=>{
       const grant=current.autoReply?.find(a=>a.address===address);
+      // The local grant can be replaced while directory reads are in
+      // flight, even when the account and remote enrollment stay the same.
+      const member=keys[i];
       if(!grant?.ownerId||grant.ownerId==='self'||grant.rule?.keyword||
-         !authorized(friends,current.address,grant)||!keys[i]?.binding||expected&&expected[i]!==keys[i].binding)
+         !authorized(friends,current.address,grant)||!member?.binding||
+         collaborationBinding(grant,member.keys)!==member.binding||expected&&expected[i]!==member.binding)
         throw new KTeamError('aimp_permission_required',403);
-      return keys[i].binding;
+      return member.binding;
     });
     return {scope,grants};
   }

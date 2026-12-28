@@ -63,9 +63,12 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
  const message=(data:object)=>'AIMP-COLLAB/1\n'+JSON.stringify({id,slot:'a',...data});
  const proposal={thread,act:'propose',status:'waiting',body:message({kind:'assign',task:'a task'})};
  const result={thread,act:'deliver',body:message({kind:'result',revision:'a change'})};
+ const failure={thread,act:'deliver',body:message({kind:'failure',step:'review',code:'timeout',attempt:2})};
  assert.equal(collaborationPreview(proposal)?.text,'a task');
  assert.equal(collaborationPreview(result)?.text,'a change');
+ assert.deepEqual(collaborationPreview(failure),{title:'联合任务 · 失败报告',text:'互评阶段模型处理超时，已尝试 2 次。'});
  for(const obj of [{...proposal,thread:'other'},{...proposal,status:undefined},{...result,act:'chat'},
+  {...failure,act:'propose'},{...failure,status:'waiting'},{...failure,body:failure.body.replace('timeout','private error')},
   {...result,thread:'collab_'+id+'_b'},{...proposal,body:'AIMP-COLLAB/1\n{'},{...result,body:message({kind:'result',revision:[]})}]){
   assert.equal(collaborationPreview(obj),undefined);
  }
@@ -143,6 +146,26 @@ function activeJob():CollaborationJob{
  return {id:'b'.repeat(32),phase:'waiting',goal:'review',created:100,until:8000,
   members:[{address:first,task:'one',sent:true},{address:second,task:'two',sent:true}]};
 }
+
+test('a remote failure refreshes the open job immediately, preserving received text and stopping polling',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job=activeJob(),calls:CollaborationAction[]=[];
+ let notify!:()=>void;
+ api.onAimpChanged=(listener:()=>void)=>{notify=listener;return ()=>{};};
+ api.aimpCollaboration=async(req:CollaborationAction)=>{calls.push(req);return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/等待双方互评与修订/);
+  job.phase='failed';job.error=first+' 在互评阶段模型处理超时，已尝试 2 次。';
+  job.members[1]!.revision='已完成的修订稿';
+  await act(async()=>notify());
+  const html=dom.markup();
+  assert.match(html,/协作失败/);assert.ok(html.includes(job.error));
+  assert.match(html,/已完成的修订稿/);assert.doesNotMatch(html,/取消联合任务|等待双方互评与修订/);
+  assert.equal(timers.size,0);assert.ok(calls.every(c=>c.action==='list'));
+ });
+});
 
 test('host changes and foreground events coalesce behind a slow read without discarding it or replaying a write',async t=>{
  const {api,timers,desktopWindow,desktopDocument,AimpCollaboration}=await renderer(t);

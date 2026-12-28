@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
+import {collaborationFailure} from '../protocol/aimp-collab-failure.js';
 import type {CollaborationJob,CollaborationView} from '../protocol/aimp-network.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
 import {planSources,validPlanSources} from './aimp-plan-sources.js';
@@ -179,7 +180,16 @@ export class AimpCollaboration{
   if(this.closed||job!==this.current||!verified||verified.from!==from||verified.thread!==key||
     verified.sentAt<job.created-60000||verified.sentAt>=job.until||job.envelopes[i])return;
   const content=result(job,i,verified.body);
-  if(!content)return;
+  if(!content){
+   const failure=collaborationFailure(verified.body,job.id,slots[i]!);
+   if(!failure)return;
+   // Failure ends the whole job immediately. Recheck both owner links,
+   // exact grants and devices here, since no synthesis preflight will run.
+   const auth=await this.network.collaborationAuthority(peers(job),undefined,job.grants);
+   if(!this.live(job)||auth.scope!==scope||job.envelopes[i]||this.now()>=verified.expiresAt)return;
+   if(job.inFlight?.startsWith('send'))throw new KTeamError('aimp_busy',409);
+   return this.fail(job,from+' 在'+failure);
+  }
   Object.assign(job.members[i]!,content);
   job.envelopes[i]=outer;
   this.persist(job);
