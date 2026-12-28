@@ -42,6 +42,19 @@ test('跨年同月同日不能用缺少年份的日期替代，年份已明确�
   assert.equal(withRecordDates(dated,[next,a]),dated);
 });
 
+test('同月并列日期和句尾引文已标明记录日，不再重复附注或向后借用日期',()=>{
+  const middle=event('H8','2025-02-05T08:00');
+  for(const answer of [
+    '2月3、5、8日有记录。[G0][H8][H6]',
+    '2月3日、5日和8日有记录 [G0][H8][H6]。',
+    '2月3日建议。 [G0]\n2月5日有安排。 [H8]\n2月8日有安排。[H6]',
+  ]) assert.equal(withRecordDates(answer,[...entries,middle]),answer);
+  const incomplete='2月3日至8日有记录 [G0][H8][H6]';
+  assert.match(withRecordDates(incomplete,[...entries,middle]),/日程时间 2025-02-05/);
+  const adjacent='2月3日提出 [G0]。[H6] 另有安排。';
+  assert.match(withRecordDates(adjacent,entries),/日程时间 2025-02-08/);
+});
+
 test('单日、正式口径、越界或无效来源、代码和链接均不触发跨日附注',()=>{
   for (const other of ['[G25]','[G0]','[K1]','[E2]','[H999]','〔引用未核对 H6〕',
     '`[H6]`','\\[H6]','示例：[H6]','错误码 [H6]','[H6](#anchor)','[H6][地址]','[地址][H6]',

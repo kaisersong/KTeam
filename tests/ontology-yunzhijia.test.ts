@@ -275,3 +275,30 @@ test('版本号邻接日程日期时保留版本尾数，仍遮盖联系方式',
   assert.match(r.records[0]!.text,/3\.2 2026年09月05日/);
   assert.doesNotMatch(r.records[0]!.text,/130|1234/);
 });
+
+test('nebula is opt-in, bound to a preview and subject to the same source checks',async t=>{
+  const root=privateTempDir(join(tmpdir(),'kt-ontology-nebula-'));
+  let member=true;
+  const cli=fixture(args=>args[0]==='whoami'?user:args[1]==='group'?member?recent:{list:[]}:
+    {groupId:group.groupId,list:[message],more:false});
+  const host=new OntologyHost(root,cli,{list:async()=>({ok:true,items:[],incomplete:false})});
+  t.after(()=>{host.close();rmSync(root,{force:true,recursive:true});});
+  const admin=(action:string,input={})=>host.admin({action,domain:'ship',...input}) as Promise<any>;
+  await admin('create');
+  const scan={...range,to:'2027-02-27'};
+  await assert.rejects(admin('scan',{...scan,to:'2027-02-28'}));
+  await assert.rejects(admin('scan',{...scan,includeNebula:'1'}));
+  assert.equal((await admin('scan',scan)).nebula,undefined);
+  const {previewId,nebula}=await admin('scan',{...scan,includeNebula:true});
+  assert.ok(nebula.topics.includes('发货时长'));
+  assert.equal(JSON.stringify(nebula).includes(message.content),false);
+  const topic={previewId,term:'发货时长'};
+  member=false;
+  await assert.rejects(admin('timeline',topic),/group_unverified|source_changed/);
+  member=true;
+  const next=await admin('scan',{...scan,includeNebula:true});
+  await assert.rejects(admin('timeline',topic),/source_changed/);
+  assert.equal((await admin('timeline',{...topic,previewId:next.previewId})).entries.length,1);
+  await admin('clear',{previewId:next.previewId});
+  await assert.rejects(admin('timeline',{...topic,previewId:next.previewId}),/source_changed/);
+});

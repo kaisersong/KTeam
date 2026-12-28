@@ -1,0 +1,155 @@
+.ontology-nebula {
+  --on-muted:#93adbf;
+  --on-edge:rgba(154,214,230,.17);
+  width:100%;height:100%;min-height:0;min-width:0;container-type:size;
+  position:relative;isolation:isolate;overflow:hidden;color:#e3f5fa;
+  background:radial-gradient(ellipse at 43% 53%,#0a303a 0%,transparent 55%),
+    radial-gradient(ellipse at 76% 57%,#0b1e3b 0%,transparent 51%),linear-gradient(145deg,#071523,#040d18 78%);
+  font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;user-select:none;-webkit-app-region:no-drag;
+}
+.ontology-nebula * {box-sizing:border-box}
+.ontology-nebula::before {
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.52;
+  background-image:radial-gradient(.85px at 65% 20%,#b8e4ff,transparent),
+    radial-gradient(1.15px at 17% 63%,#76a1d6,transparent),
+    radial-gradient(1.2px at 40% 77%,#b4fdf3,transparent),
+    radial-gradient(.7px at 45% 15%,#9bb5cf,transparent);
+  background-size:79px 97px,137px 115px,207px 191px,53px 67px;
+}
+.ontology-nebula :is(button,input) {
+  font:inherit;color:inherit;background:transparent;padding:0;border:0;border-radius:0;box-shadow:none;
+  margin:0;min-width:0;min-height:0;letter-spacing:normal;
+}
+.ontology-nebula button {
+  display:inline-flex;justify-content:center;align-items:center;gap:7px;cursor:pointer;
+  border-radius:8px;white-space:nowrap;
+}
+.ontology-nebula button:hover:not(:disabled) {color:#efffff;background:#73ccce1c}
+.ontology-nebula :is(button,canvas):focus-visible {outline:2px solid #62e0c8;outline-offset:-2px}
+.ontology-nebula button:disabled {cursor:default;opacity:.46}
+.ontology-nebula svg {flex:none;vertical-align:middle}
+.ontology-nebula :is(h2,h3,p) {padding:0;margin:0;line-height:1.5;color:inherit}
+.ontology-nebula small {font-size:12px;color:var(--on-muted)}
+.ontology-nebula .on-glass {
+  background:linear-gradient(130deg,#0c2432ef,#081727ef);
+  border:1px solid var(--on-edge);border-radius:16px;box-shadow:0 14px 44px #0003;
+}
+.on-top,.on-title,.on-filters,.on-toolbar,.on-line,.on-field,.on-switch {display:flex;align-items:center}
+.on-top {position:absolute;z-index:3;top:24px;left:30px;right:30px;gap:14px}
+.on-title {gap:12px;white-space:nowrap}
+.on-title>svg {color:#65edd6;filter:drop-shadow(0 0 8px #36efd354)}
+.ontology-nebula .on-title h2 {font-weight:600;font-size:21px;letter-spacing:.075em}
+.on-title small {display:block;margin-top:2px}
+.ontology-nebula .on-close {order:1;width:37px;height:37px;border:1px solid var(--on-edge);border-radius:50%;flex:none}
+.on-find {width:min(30cqw,318px);position:relative;margin-left:auto}
+.on-field {gap:10px;height:39px;padding:0 14px;border-radius:24px;border:1px solid var(--on-edge);color:#b0d5df;background:#071624b3}
+.on-field:focus-within {border-color:#58e0c494}
+.ontology-nebula .on-field input {width:0;flex:1;outline:none;color:#edffff}
+.on-field input::placeholder {color:#91aabd}
+.on-results {position:absolute;top:48px;right:0;min-width:290px;width:100%;padding:12px 8px;max-height:calc(100cqh - 116px);overflow:auto}
+.on-results>small {display:block;margin:1px 10px 7px}
+.ontology-nebula .on-results p,.ontology-nebula .on-list p {color:var(--on-muted);padding:12px 10px}
+.on-results,.on-list {overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#80b7bf45 transparent}
+.on-dot {width:7px;height:7px;display:inline-block;flex:none;background:currentColor;box-shadow:0 0 9px currentColor;border-radius:50%}
+.on-topic {color:#55f3d6}
+.on-message {color:#78adff}
+.on-meeting {color:#ffbc74}
+.on-filters {position:absolute;z-index:1;top:86px;left:22px;gap:7px}
+.ontology-nebula .on-filters button {padding:6px 9px;color:#dfedfa;font-size:12px}
+.on-filters button span:last-child {font-size:12px;color:#a9becf}
+.ontology-nebula .on-filters [aria-pressed=false] {opacity:.53;text-decoration:line-through}
+.on-filters [aria-pressed=false] .on-dot {background:none;border:1px solid;box-shadow:none}
+.on-focused .on-filters {display:none}
+.on-stage {position:absolute;inset:0}
+.on-focused .on-stage {right:338px}
+.ontology-nebula:not(.on-focused) .on-stage::after {
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(#061320f0,transparent 145px,transparent calc(100% - 90px),#04101ed4);
+}
+.on-stage .on-toolbar,.on-stage .on-tip {z-index:1}
+.on-stage canvas {display:block;position:absolute;top:0;left:0;width:100%;height:100%;cursor:grab;touch-action:none}
+.on-focused canvas {top:74px;height:calc(100% - 142px)}
+.on-tip {position:absolute;left:32px;bottom:34px;color:var(--on-muted);font-size:12px;pointer-events:none}
+.on-empty {position:absolute;top:50%;width:100%;text-align:center;pointer-events:none}
+.ontology-nebula .on-toolbar {
+  padding:5px;gap:2px;position:absolute;left:50%;bottom:22px;transform:translateX(-50%);
+  color:#cde5ef;border-radius:28px;box-shadow:0 6px 22px #01070955;
+}
+.ontology-nebula .on-toolbar button {height:34px;min-width:35px;border-radius:20px}
+.ontology-nebula .on-toolbar button:first-child {padding:0 12px;color:#7cf2df}
+.on-toolbar output {text-align:center;font-size:12px;min-width:46px}
+.on-toolbar i {height:16px;width:1px;background:var(--on-edge);margin:0 4px}
+.on-focused .on-tip {display:none}
+.on-detail {position:absolute;top:92px;right:30px;bottom:24px;width:308px;display:flex;flex-direction:column;padding:16px 17px 8px}
+.on-line {gap:8px;color:#b1cbd7;font-size:12px}
+.on-line button {width:28px;height:28px}
+.on-line button:last-child {margin-left:auto}
+.ontology-nebula .on-detail h3 {font-size:20px;letter-spacing:.02em;margin:8px 0 5px;overflow-wrap:anywhere;max-height:64px;overflow:auto;user-select:text;flex:none}
+.ontology-nebula .on-detail>p {font-size:12px;color:var(--on-muted)}
+.ontology-nebula .on-topic-link {align-self:flex-start;margin:8px 0 0;color:#6ae0cf;font-size:12px}
+.on-switch {margin:16px 0 6px;flex:none;border-bottom:1px solid var(--on-edge)}
+.ontology-nebula .on-switch button {flex:1;font-size:12px;padding:8px 0;color:var(--on-muted);border-radius:0;border-bottom:2px solid transparent}
+.ontology-nebula .on-switch button[aria-pressed=true] {color:#78f7df;border-color:#63e7d0}
+.on-list {overflow:auto;min-height:0;margin:0 -8px}
+.ontology-nebula .on-item {gap:11px;width:100%;text-align:left;padding:10px;color:#d5e8f1}
+.on-item>span:nth-child(2) {flex:1;min-width:0}
+.on-item :is(bdi,small) {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.on-item small {font-size:11px;margin-top:3px}
+.on-item svg {color:#81a0b3}
+.ontology-nebula .on-more {width:100%;font-size:12px;color:#76d8c9;padding:10px}
+
+@container (max-width:840px) {
+  .on-tip {display:none}
+  .on-top {top:15px;left:18px;right:18px}
+  .on-filters {top:73px;left:11px}
+  .on-find {width:min(40cqw,270px)}
+  .on-detail {width:276px;right:14px;top:78px;bottom:14px}
+  .on-focused .on-stage {right:290px}
+}
+@container (max-width:640px) and (height>520px) {
+  .on-focused .on-stage {right:0;bottom:42%}
+  .on-detail {width:auto;top:auto;left:12px;right:12px;bottom:12px;height:calc(42% - 12px);padding:10px 15px 4px}
+  .on-focused .on-toolbar {bottom:12px}
+  .ontology-nebula .on-detail h3 {font-size:17px;margin:2px 0}
+  .on-switch {margin:7px 0 4px}
+}
+@container (max-width:540px) {
+  .on-top {gap:8px;flex-wrap:wrap}
+  .on-title {gap:8px;margin-right:auto}
+  .ontology-nebula .on-title h2 {font-size:18px}
+  .on-find {order:2;width:100%}
+  .on-field {height:36px}
+  .on-results {max-height:calc(100cqh - 130px);min-width:0}
+  .on-filters {top:110px;gap:0;left:50%;transform:translateX(-50%)}
+  .ontology-nebula .on-filters button {gap:5px;padding:6px}
+  .on-stage canvas {top:80px;height:calc(100% - 80px)}
+  .on-focused canvas {top:108px;height:calc(100% - 174px)}
+}
+@container (max-height:520px) {
+  .on-top {top:8px;left:12px;right:12px}
+  .on-detail {top:63px;bottom:8px;right:8px;padding:7px 14px 5px}
+  .on-switch {margin:4px 0}
+  .ontology-nebula .on-detail h3 {font-size:16px;margin:0}
+  .on-focused .on-stage {right:284px}
+  .ontology-nebula .on-toolbar {bottom:8px}
+  .on-tip {display:none}
+}
+@container (max-width:560px) and (max-height:520px) {
+  .on-top {flex-wrap:nowrap}
+  .on-title {gap:6px}
+  .on-title small,.on-title>svg {display:none}
+  .ontology-nebula .on-title h2 {font-size:15px}
+  .on-find {order:0;flex:1}
+  .on-field {gap:6px;padding:0 10px}
+  .on-results {width:min(88cqw,312px);right:-42px;max-height:calc(100cqh - 70px)}
+  .on-filters {top:46px;gap:0;left:50%;transform:translateX(-50%)}
+  .on-stage canvas {top:66px;height:calc(100% - 112px)}
+  .on-focused .on-stage {right:0;bottom:44%}
+  .on-focused canvas {top:46px;height:calc(100% - 93px)}
+  .ontology-nebula .on-toolbar {padding:2px;bottom:4px}
+  .on-detail {left:8px;right:8px;top:56%;width:auto;overflow:auto;display:block}
+  .on-detail .on-line {float:right;gap:4px}
+  .on-detail .on-line .on-dot {display:none}
+  .on-detail .on-list {overflow:visible}
+}

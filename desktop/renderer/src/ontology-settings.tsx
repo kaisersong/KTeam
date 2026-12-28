@@ -1,3 +1,4 @@
+import {NebulaDialog} from './nebula-dialog';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {BookOpen,Plus,RefreshCw} from 'lucide-react';
 import type {Candidate,Definition,Metric,PackItem} from '../../../src/ontology/types';
@@ -93,7 +94,7 @@ function ScanForm({domain,scan}:{domain:string;scan:(range:OntologyScan)=>void})
   scan({domain,groupIds,meetings,from:String(data.get('from')),to:String(data.get('to'))});
  }}>
   <h3>从云之家提取候选</h3>
-  <p className="form-note">仅按所选范围读取。预览摘录不入库。起草、提交和发布时会重新核验来源，预览 30 分钟后失效。日期按北京时间计算，最多 120 天。</p>
+  <p className="form-note">仅按所选范围读取。预览摘录不入库。起草、提交和发布时会重新核验来源，预览 30 分钟后失效。日期按北京时间计算，最多 180 天。</p>
   <div className="ontology-grid">
    <SettingField label="开始日期"><input required type="date" name="from" defaultValue={date(Date.now()-6*day)}/></SettingField>
    <SettingField label="结束日期"><input required type="date" name="to" defaultValue={date(Date.now())}/></SettingField>
@@ -159,11 +160,12 @@ function DefinitionRow({item,list,domain,change,draft,evidence}:{item:Definition
  </details>;
 }
 
-function DomainPanel({domain}:{domain:string}){
+function DomainPanel({domain,startEvidence}:{domain:string;startEvidence:boolean}){
+ const [orbit,setOrbit]=useState(false);
  const [list,setList]=useState<Listing>(),[preview,setPreview]=useState<Preview>();
  const [crossOnly,setCrossOnly]=useState(false);
  const rangeRef=useRef<OntologyScan|undefined>(undefined);
- const [tab,setTab]=useState<Tab>('pending'),[query,setQuery]=useState(''),[editor,setEditor]=useState<Origin>();
+ const [tab,setTab]=useState<Tab>(startEvidence?'evidence':'pending'),[query,setQuery]=useState(''),[editor,setEditor]=useState<Origin>();
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const locked=useRef(false),alert=useRef<HTMLDivElement>(null);
  const mounted=useRef(false),previewRef=useRef<Preview|undefined>(undefined);
@@ -175,6 +177,7 @@ function DomainPanel({domain}:{domain:string}){
  function clear(value:Preview,message?:string){
   if(previewRef.current!==value)return;
   previewRef.current=undefined;
+  setOrbit(false);
   setPreview(undefined);
   setCrossOnly(false);
   setEditor(editor=>editor?.candidate&&value.candidates.includes(editor.candidate)
@@ -268,6 +271,12 @@ function DomainPanel({domain}:{domain:string}){
    ]}/>
    <div role="tabpanel" id="ontology-panel" aria-labelledby={'ontology-tab-'+tab}>
     {tab==='evidence'&&<>
+     <div className="ontology-tools">
+      <button className="secondary" aria-haspopup="dialog" onClick={()=>setOrbit(true)}>本体星云</button>
+      <span className="form-note">{preview?.nebulaLimited?'关系数量超过预览上限，请缩小扫描范围。':preview?.nebula?.links.length?'探索本次预览的主题和来源。':'打开本机快照，或先读取云之家再查看关系。'}</span>
+     </div>
+     {orbit&&<NebulaDialog onClose={()=>setOrbit(false)} onScan={()=>{setOrbit(false);document.querySelector<HTMLInputElement>('.ontology-editor [name=from]')?.focus();}}
+       preview={preview&&{...preview,domain}} onExpired={e=>{setOrbit(false);if(preview)clear(preview,explain(e));}}/>}
      <ScanForm domain={domain} scan={scan}/>
      {preview&&<div className="ontology-tools">
       <div role="status">
@@ -297,7 +306,7 @@ function DomainPanel({domain}:{domain:string}){
  </fieldset>;
 }
 
-export function OntologySettings(){
+export function OntologySettings({startEvidence=false}:{startEvidence?:boolean}){
  const [shared,setShared]=useState(false);
  const [domains,setDomains]=useState<string[]>(),[domain,setDomain]=useState(''),[adding,setAdding]=useState(false);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -328,6 +337,6 @@ export function OntologySettings(){
    {shared?<span className="form-note">共享领域 · 由管理员审核发布。预览时仅同步匿名来源标识，不上传群消息或会议原文。</span>:
     <button className="text-link" onClick={()=>setAdding(true)}><Plus size={14}/>新建领域</button>}
   </div>)}
-  {domain&&!adding&&<DomainPanel key={domain} domain={domain}/>}
+  {domain&&!adding&&<DomainPanel key={domain} domain={domain} startEvidence={startEvidence}/>}
  </section>;
 }

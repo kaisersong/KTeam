@@ -1,3 +1,4 @@
+import {nebulaGraph} from './nebula.js';
 import {needsWork} from './collab.js';
 import type {WorkReference} from './collab-projection.js';
 import {randomUUID} from 'node:crypto';
@@ -157,7 +158,9 @@ export class OntologyHost {
       this.scan = new AbortController();
       const signal = AbortSignal.any([this.scan.signal,AbortSignal.timeout(240000)]);
       try {
-        const result = await collectYunzhijia(input as YunzhijiaRange,this.connector,signal);
+        const {includeNebula,...range}=input;
+        if(includeNebula!==undefined && typeof includeNebula!=='boolean')throw new KTeamError('ontology_invalid_input',400);
+        const result = await collectYunzhijia(range as YunzhijiaRange,this.connector,signal);
         signal.throwIfAborted();
         let snippets:Snippet[] = [];
         const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;});
@@ -175,7 +178,9 @@ export class OntologyHost {
           meetings:result.records.filter(r=>r.kind==='meeting').length,
           minutes:result.stats.minutes,links:projection.links,evidence:projection.evidence,
         };
-        return {...projection,previewId,partial:result.partial,stats:result.stats,summary};
+        const nebula=includeNebula?nebulaGraph(index):undefined;
+        const graph=nebula&&Buffer.byteLength(JSON.stringify(nebula))>4000000?{nebulaLimited:true}:{nebula};
+        return {...projection,previewId,partial:result.partial,stats:result.stats,summary,...graph};
       } finally { this.scan = undefined; }
     }
     if (action==='ossie-zip') {

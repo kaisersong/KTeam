@@ -188,7 +188,7 @@ function verifier(connector:Connector, account:string, index:ReadonlyMap<string,
 export async function collectYunzhijia(input:YunzhijiaRange, connector:Connector, signal?:AbortSignal) {
   fields(record(input),['from','to','groupIds','meetings','maxPages']);
   const from = midnight(input.from), until = midnight(input.to)+day, maxPages = input.maxPages??45;
-  if (until<=from || until-from>120*day || typeof input.meetings!=='boolean' ||
+  if (until<=from || until-from>180*day || typeof input.meetings!=='boolean' ||
       !Array.isArray(input.groupIds) || input.groupIds.length>5 || (!input.meetings && !input.groupIds.length) ||
       input.groupIds.some(id=>typeof id!=='string' || !replyIdValid(id)) ||
       !Number.isInteger(maxPages) || maxPages<1 || maxPages>50) throw invalid();

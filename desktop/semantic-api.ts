@@ -134,11 +134,12 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  githubConnector:()=>options.nativeActions?.githubConnector?.()??Promise.reject(Error('desktop_action_unavailable')),
  controlGitHubConnector:(input:unknown)=>options.nativeActions?.controlGitHubConnector?.(input)??Promise.reject(Error('desktop_action_unavailable')),
  mailConnectors:()=>call('/v1/app/mail-connectors'),controlMailConnector:(input:unknown)=>call('/v1/app/mail-connectors',input),
+ openOntologySnapshot:()=>options.nativeActions?.openOntologySnapshot?.()??Promise.reject(Error('desktop_action_unavailable')),
  ontologyGroups:async(input:{domain:string})=>(await call('/v1/ontology',{action:'groups',domain:text(input.domain)})).result,
  ontologyDomains:async()=>(await call('/v1/ontology',{action:'domains'})).result,
  ontologyList:async({domain,offset}: {domain:string;offset?:number})=>(await call('/v1/ontology',{action:'list',domain:text(domain),offset})).result,
  previewOntology:async({domain,from,to,groupIds,meetings}:OntologyScan)=>
-  (await call('/v1/ontology',{action:'scan',domain,from,to,groupIds,meetings})).result,
+  (await call('/v1/ontology',{action:'scan',domain,from,to,groupIds,meetings,includeNebula:true})).result,
  ontologyTimeline:async({domain,previewId,term}:OntologyTopic)=>
   (await call('/v1/ontology',{action:'timeline',domain:text(domain),previewId:text(previewId),term:text(term)})).result,
  askOntology:async({domain,previewId,term,question}:OntologyTopic&{question:string})=>{

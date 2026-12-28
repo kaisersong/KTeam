@@ -1,13 +1,14 @@
 import {KTeamError} from '../errors.js';
 import {entityKey,exactMentionSpan,mentionSpan} from './mentions.js';
+import {asksCalendarCensus} from './retrieval.js';
 import {beijing,defaultEvidenceNotice} from './timeline.js';
 import type {EvidenceEvent,EvidenceTimeline} from './types.js';
 
 export type Excerpt=Pick<EvidenceEvent,'ref'|'source'|'occurredAt'|'excerpt'>;
 
-const count=/多少|几(?:个|次|条|场|天|份)|总数|统计|共计/;
+const count=/多少|几(?:个|次|条|场|天|份|项|回)|总数|统计|共计|次数|场次|各有/;
 const chronology=/逐(?:个|一|条)|全部|所有|每次|历次|时间线|全过程|从头|分别|最早|首次|起止|前后|对比|演变|变化|矛盾|冲突/;
-const exhaustive=(q:string)=>count.test(q) || chronology.test(q);
+const exhaustive=(q:string)=>count.test(q) || chronology.test(q) || asksCalendarCensus(q);
 const period=/(?:\d{4}年\s*)?(?:1[0-2]|0?[1-9])\s*月|(?:\d{4}[-/.])\d{1,2}|第?[一二三四1-4]季度|\bQ[1-4]\b/gi;
 const checkpoint=new Set(['决策表述','纪要共识','计划','改期','取消','否定','待确认','进展','开放','会议纪要']);
 const segmenter=new Intl.Segmenter('zh',{granularity:'word'});
@@ -21,7 +22,8 @@ function validate(entries:readonly EvidenceEvent[],rows:readonly Excerpt[]) {
   const originals=new Map(entries.map(e=>[e.ref,e]));
   if (originals.size!==entries.length) throw new KTeamError('ontology_source_changed',409);
   for (const row of entries) {
-    if (!['meeting','message'].includes(row.source) || !(row.source==='meeting'?/^H(?:0|[1-9]\d*)$/:/^G(?:0|[1-9]\d*)$/).test(row.ref))
+    if (!Number.isSafeInteger(row.occurredAt) || !Number.isFinite(new Date(row.occurredAt+8*3600000).getTime()) ||
+        !['meeting','message'].includes(row.source) || !(row.source==='meeting'?/^H(?:0|[1-9]\d*)$/:/^G(?:0|[1-9]\d*)$/).test(row.ref))
       throw new KTeamError('ontology_source_changed',409);
   }
   const known=new Map<string,string>();
