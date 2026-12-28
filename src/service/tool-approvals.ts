@@ -16,7 +16,9 @@ import {toolDirectoryAccesses} from './tool-access.js';
 import {commandAccess,commandAccessCurrent,literalRemovalBatch,removalBatchVersions} from './terminal-access.js';
 import {directoryAccessCurrent,type DirectoryAccess} from './directory-access.js';
 import {randomUUID,createHash} from 'node:crypto';
-import {lstatSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {basename,join,resolve} from 'node:path';
 import {TeamStore} from './team-store.js';
 import {KTeamError,record,fields,text} from '../errors.js';
 import {ToolPermissions,persistentToolEligible} from './tool-permissions.js';
@@ -246,6 +248,78 @@ export class ToolApprovals{
   const recipients=Array.isArray(input.to)?input.to.length:0;
   return {mailAccount:{id,revision:account.revision,verifiedAt:account.verifiedAt},change:{kind:'mail',account:account.email,recipients}};
  }
+ private skillChange(core:any,scope:Record<string,unknown>,name:string,input:Record<string,unknown>){
+  if(name==='uninstall_skill'){
+   const skillName=typeof input.name==='string'?input.name.trim():'';
+   if(!skillName)return {};
+   const targetScope=input.scope==='global'?'global':input.scope==='project'?'project':'auto';
+   return {change:{kind:'skill_uninstall',skillName:core.redactSecrets(skillName).text.slice(0,200),scope:targetScope}};
+  }
+  if(name!=='install_skill')return {};
+  const rawSource=typeof input.source==='string'?input.source.trim():'';
+  if(!rawSource)return {};
+  const targetScope=input.scope==='global'?'global':'project';
+  let sourceKind:'url'|'github'|'local'='local';
+  let displaySource=rawSource;
+  let isSingleRemoteFile=false;
+  let candidateName='';
+  if(/^https?:\/\//i.test(rawSource)){
+   try{
+    const u=new URL(rawSource);
+    u.username='';u.password='';u.search='';u.hash='';
+    displaySource=u.toString();
+    const parts=u.pathname.split('/').filter(Boolean);
+    const isGithub=/^(?:www\.)?github\.com$/i.test(u.hostname)&&parts.length>=2;
+    if(isGithub&&parts[2]!=='blob'){
+     sourceKind='github';
+     candidateName=(parts[1]??'').replace(/\.git$/i,'');
+    }else{
+     sourceKind=isGithub?'github':'url';
+     isSingleRemoteFile=true;
+     candidateName=basename(u.pathname,'.md');
+    }
+   }catch{
+    sourceKind='url';
+    isSingleRemoteFile=true;
+   }
+  }else if(/^(?:[./~]|\\|[a-zA-Z]:[\\/])/.test(rawSource)){
+   sourceKind='local';
+   const expanded=rawSource.startsWith('~/')?join(homedir(),rawSource.slice(2)):rawSource;
+   const fullPath=typeof scope.cwd==='string'&&scope.cwd?resolve(scope.cwd,expanded):resolve(expanded);
+   try{
+    const content=readFileSync(fullPath,'utf-8');
+    const fm=content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const fmName=fm?.[1]?.match(/^name:\s*(.+)$/m)?.[1]?.trim()?.replace(/^['"]|['"]$/g,'');
+    candidateName=fmName||basename(fullPath,'.md');
+   }catch{
+    candidateName=basename(fullPath,'.md');
+   }
+  }else if(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+(?:\/.+|#.+)?$/.test(rawSource)){
+   sourceKind='github';
+   const withoutBranch=rawSource.split('#')[0]??rawSource;
+   const parts=withoutBranch.split('/').filter(Boolean);
+   const lastPart=parts[parts.length-1]??'';
+   if(parts.length>2&&/\.md$/i.test(lastPart)){
+    isSingleRemoteFile=true;
+    candidateName=basename(lastPart,'.md');
+   }else{
+    candidateName=(parts[1]??'').replace(/\.git$/i,'');
+   }
+  }else{
+   sourceKind='local';
+   candidateName=basename(rawSource,'.md');
+  }
+  const skillDir=targetScope==='global'
+   ?join(process.env.XDG_CONFIG_HOME||join(homedir(),'.config'),'kteam','skills')
+   :(typeof scope.cwd==='string'&&scope.cwd?join(scope.cwd,'.kteam','skills'):undefined);
+  const sanitized=candidateName?candidateName.toLowerCase().replace(/[^a-z0-9-_]/g,'-'):'';
+  let overwrite:'yes'|'no'|'unknown'='unknown';
+  if(skillDir&&sanitized){
+   const exists=existsSync(join(skillDir,sanitized+'.md'))||existsSync(join(skillDir,sanitized,'SKILL.md'))||existsSync(join(skillDir,sanitized));
+   overwrite=exists?'yes':(isSingleRemoteFile?'unknown':'no');
+  }
+  return {change:{kind:'skill_install',sourceKind,source:core.redactSecrets(displaySource).text.slice(0,300),scope:targetScope,overwrite}};
+ }
  private async assertMailAuthority(prior:any){
   if(prior.toolName!=='send_connected_mail'||!this.mailAuthority)return;
   const current=prior.mailAccount&&await this.mailAuthority(prior.mailAccount.id);
@@ -295,7 +369,7 @@ export class ToolApprovals{
    const deadline=Date.parse(this.store.job(scope.jobId)?.task?.terms?.deadline);
    if(this.applicationGrant(scope.botId,this.windowApproval({...scope,deadline},input,scope)))return true;
   }
-  if(!scope.customAsk&&!access.highRisk&&!scope.requireFreshApproval&&typeof scope.cwd==='string'&&(this.permissions.findDirectory(scope as any,toolName,input,core)||toolName==='bash'&&this.permissions.findCommand(scope as any,input,core)))return true;const directoryGroupScope=await this.groupScope(scope,access);await assertCurrent();signal.throwIfAborted();const displayScope={...scope,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{})};const change={...this.fileChange(toolName,input,directory),...await this.mailChange(toolName,input)};signal.throwIfAborted();const display=await this.mailDisplay(core,toolName,input,serialized);const id='tool-approval:'+randomUUID(),hash=createHash('sha256').update(JSON.stringify([displayScope,toolName,input,id,...(access.removalBatch?[access.removalBatch]:[]),...(Object.keys(change).length?[change]:[])])).digest('hex'),record={id,...displayScope,...access,...change,toolName,input:structuredClone(input),display,hash,status:'pending',createdAt:Date.now(),expiresAt:Date.now()+120000};this.store.saveOperation(record,0);return new Promise<boolean>(resolve=>{let done=false;const finish=(allowed:boolean,reason='cancelled')=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);this.pending.delete(id);const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason,cancelledAt:Date.now()},actual.revision);resolve(allowed);},cancel=()=>finish(false,'aborted'),timer=setTimeout(()=>finish(false,'expired'),120000);this.pending.set(id,{record,resolve:finish,assertCurrent,directoryAccess:directory});signal.addEventListener('abort',cancel,{once:true});if(signal.aborted||this.closed)cancel();});}
+  if(!scope.customAsk&&!access.highRisk&&!scope.requireFreshApproval&&typeof scope.cwd==='string'&&(this.permissions.findDirectory(scope as any,toolName,input,core)||toolName==='bash'&&this.permissions.findCommand(scope as any,input,core)))return true;const directoryGroupScope=await this.groupScope(scope,access);await assertCurrent();signal.throwIfAborted();const displayScope={...scope,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{})};const change={...this.fileChange(toolName,input,directory),...await this.mailChange(toolName,input),...this.skillChange(core,scope,toolName,input)};signal.throwIfAborted();const display=await this.mailDisplay(core,toolName,input,serialized);const id='tool-approval:'+randomUUID(),hash=createHash('sha256').update(JSON.stringify([displayScope,toolName,input,id,...(access.removalBatch?[access.removalBatch]:[]),...(Object.keys(change).length?[change]:[])])).digest('hex'),record={id,...displayScope,...access,...change,toolName,input:structuredClone(input),display,hash,status:'pending',createdAt:Date.now(),expiresAt:Date.now()+120000};this.store.saveOperation(record,0);return new Promise<boolean>(resolve=>{let done=false;const finish=(allowed:boolean,reason='cancelled')=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);this.pending.delete(id);const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason,cancelledAt:Date.now()},actual.revision);resolve(allowed);},cancel=()=>finish(false,'aborted'),timer=setTimeout(()=>finish(false,'expired'),120000);this.pending.set(id,{record,resolve:finish,assertCurrent,directoryAccess:directory});signal.addEventListener('abort',cancel,{once:true});if(signal.aborted||this.closed)cancel();});}
  /** A diagnostic summary. No target, raw tool input or device identity leaves the aggregation. */
  statistics(){
   const since=Date.now()-86400000;
