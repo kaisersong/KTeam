@@ -5,6 +5,7 @@ import {entityKey} from './mentions.js';
 import {invalid,changed,denied,RelationStore} from './relation-store.js';
 import {relationTopics,type SourceItem} from './relation-extract.js';
 import {writeNetwork} from './relation-network.js';
+import {rankExisting} from './relation-rank.js';
 
 type Bindings={
   format:1;account:string;cut:number;from:number;count:number;
@@ -59,6 +60,7 @@ export function importVerifiedGraph(store:RelationStore,account:string,records:S
     }
     const link=store.db.prepare('INSERT INTO edges VALUES(?,?,?)');
     for(const [topic,source,relation]of graph.links)link.run(ref[source]!,graph.topics[topic]!,relation);
+    rankExisting(store.db,feed.id,records);
     store.db.prepare('UPDATE feeds SET through=?,last=? WHERE id=?').run(cut,cut,feed.id);
     store.db.prepare('INSERT INTO baselines VALUES(?,?)').run(feed.id,cut);
     store.db.prepare("INSERT INTO changes(feed,action,at,affected) VALUES(?,'import',?,?)").run(feed.id,now,count);

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {configuredKnowledge,type PostgreSQLKnowledge} from './postgres-host.js';
 import {digest,type Snippet} from './evidence.js';
 import type {Answer} from './ask.js';
+import type {QuestionCatalog} from './question-plan.js';
 import {fields, KTeamError, record, text} from '../errors.js';
 import type {Connectors} from './relation-source.js';
 import {RelationService} from './relation-service.js';
@@ -17,7 +18,7 @@ import type {WorkFacts} from '../service/work-facts.js';
 import {collectYunzhijia, yunzhijiaGroups, type YunzhijiaRange} from './yunzhijia.js';
 
 type ActiveScan = Pick<Awaited<ReturnType<typeof collectYunzhijia>>,'verify'|'readBatch'|'partial'> & {
-  id:string;domain:string;personal:boolean;index:TopicIndex;controller:AbortController;
+  id:string;domain:string;personal:boolean;index:TopicIndex;controller:AbortController;catalog?:QuestionCatalog;
 };
 
 export class OntologyHost {
@@ -70,7 +71,7 @@ export class OntologyHost {
     try {
       const signal = AbortSignal.any([current.controller.signal,AbortSignal.timeout(180000)]);
       const load = async()=>{
-        const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal);
+        const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal,current.catalog);
         return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term,current.personal));
       };
       const timeline = await load();
@@ -206,6 +207,7 @@ export class OntologyHost {
         const index = indexTopics(result.records,snippets,projection.candidates);
         const previewId = randomUUID();
         this.preview = {domain:name,personal,id:previewId,index,controller:new AbortController(),
+          catalog:'catalog' in result?result.catalog:undefined,
           verify:result.verify,readBatch:result.readBatch,partial:result.partial};
         this.expiry = setTimeout(()=>this.clear(),30*60*1000).unref();
         const summary: ScanSummary = {

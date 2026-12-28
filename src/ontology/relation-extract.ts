@@ -5,11 +5,12 @@ import {safeSourceText} from './extract.js';
 import type {Observation} from './types.js';
 import type {Relation,RelationKind} from './relation-types.js';
 import type {Collaboration} from './relation-people.js';
+import {sourceRanking,type Ranking} from './relation-rank.js';
 
 export type SourceItem=Observation & {title?:string;sequence?:number;removed?:boolean;people?:Collaboration[]};
 export type IndexedItem={
   sourceId:string;kind:RelationKind;at:number;version:string;sequence:number;removed:boolean;
-  links:Map<string,Relation>;people?:Collaboration[];
+  links:Map<string,Relation>;people?:Collaboration[];ranking?:Ranking;
 };
 
 export function safeLabel(value:string){
@@ -65,9 +66,9 @@ export function extractLinks(input:SourceItem[],known:ReadonlyMap<string,string>
   const match=exactSubjects(labels.keys());
   for(const row of records){
     const text=safeSourceText(row.text,row.kind==='meeting');
-    if(!text)continue;
     const item=items.get(row.sourceId)!;
     for(const key of match(text))attach(item,labels.get(key)!,'mentions');
+    item.ranking=sourceRanking(row,item.links,item.version);
   }
   return [...items.values()];
 }

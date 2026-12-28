@@ -16,7 +16,11 @@ export const lostSource=(e:unknown)=>['ontology_source_changed','ontology_topic_
 export function Timeline({timeline}:{timeline:EvidenceTimeline}){
  const notices=new Set(timeline.warnings);
  if(timeline.partial)notices.add('时间线仅覆盖部分来源。可在「查看全部关系」中浏览其余记录。');
- if(timeline.omitted>0)notices.add('另有 '+timeline.omitted+' 条证据未列入本次时间线。');
+ if(timeline.retrieval){
+  const {linked,checked,supplemented}=timeline.retrieval;
+  notices.add('已从 '+linked.toLocaleString('zh-CN')+' 条关联记录中核对 '+checked+' 条原文'+
+   (supplemented?'，其中 '+supplemented+' 条用于补充子问题的证据。':'。'));
+ }else if(timeline.omitted>0)notices.add('另有 '+timeline.omitted+' 条证据未列入本次时间线。');
  return <section className="ontology-timeline" aria-label={timeline.term+'的证据时间线'}>
   <header>证据时间线 · {timeline.entries.length} 条 <span>北京时间</span></header>
   {!!notices.size&&<div role="status" className="ontology-note">{[...notices].map(text=><p key={text}>{text}</p>)}</div>}

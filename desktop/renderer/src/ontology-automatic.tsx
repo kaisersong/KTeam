@@ -38,7 +38,7 @@ export function AutomaticKnowledge({items,selected,preview,read,inspect,busy,dra
      {busy?<p role="status">正在核对原始来源…</p>:error?<p role="alert" className="settings-error">{error}
        <button className="text-link" onClick={()=>read(row.term)}>重新核对</button></p>:result&&item?<>
        <p className="form-note">{item.conflict?'发现不同说法，请先核对适用范围。':''}
-        {reviewCoverage(row.proof.length,result.summary)}候选证据仅供参考，发布后才是正式口径。</p>
+        {reviewCoverage(row.proof.length,result.summary)}提问时，小 K 会从该主题的全部关联记录中按问题查找并核对原文。候选证据仅供参考，发布后才是正式口径。</p>
        <TopicPanel key={result.previewId} topic={{domain:result.domain,previewId:result.previewId,term:item.term}}
         draft={()=>draft(result)} expire={expire}><Evidence item={item}/></TopicPanel>
       </>:!canRead?<p className="form-note">当前仅显示已建立的关系。回查原文需要启用可读取的来源。</p>:null}

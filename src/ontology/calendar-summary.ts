@@ -1,18 +1,7 @@
 import {entityKey} from './mentions.js';
-import {asksCalendarCensus,focusWords,hasRequestedDates,refersToCalendar,requestedDates,unresolvedDates} from './retrieval.js';
+import {asksCalendarCensus,calendarScope,focusWords,requestedDates,unresolvedDates} from './retrieval.js';
 import {beijing} from './timeline.js';
 import type {EvidenceEvent,EvidenceTimeline} from './types.js';
-
-// A date in a second question about chat is not a second calendar window.
-// Keep short follow-ups such as "2月呢" with their original subject.
-function calendarScope(question:string) {
-  const parts=question.normalize('NFKC').split(/[?。!;\n]+/);
-  return parts.flatMap(part=>{
-    if(!/群|聊天|消息|发言|纪要/.test(part))return [part];
-    return part.split(',').filter(clause=>refersToCalendar(clause) ||
-      ((hasRequestedDates(clause)||unresolvedDates(clause)) && !/群|聊天|消息|发言|纪要/.test(clause)));
-  }).join(' ');
-}
 
 type Row={day:string;ref:string;title:string};
 
@@ -80,9 +69,10 @@ export function calendarSummary(question:string,t:EvidenceTimeline,entries:Evide
     .sort((a,b)=>a.occurredAt-b.occurredAt || a.ref.localeCompare(b.ref))
     .map(e=>({day:beijing(e.occurredAt).slice(0,10),ref:'['+key(e.ref)+']',title:entityKey(e.excerpt.split('\n',1)[0]!)}));
   if (!rows.length) return '本轮未见相应日程，不能推断没有开会。';
-  const partial=t.partial || t.omitted || t.trimmed?.length ||
-    t.entries.some(e=>e.source==='meeting' && within(e.occurredAt) && !entries.includes(e));
-  const header=partial?'仅核验到部分日程，不能推断总数。可见各类日程合计':'本轮命中的各类日程记录共';
+  const skipped=t.entries.some(e=>e.source==='meeting' && within(e.occurredAt) && !entries.includes(e));
+  const partial=t.partial || t.omitted || t.trimmed?.length || skipped;
+  const header=t.retrieval?.calendarVerified&&!skipped&&!t.partial?'本体中该时段标题匹配的日程均已核验，合计':
+    partial?'仅核验到部分日程，不能推断总数。可见各类日程合计':'本轮命中的各类日程记录共';
   const groups=entries.some(e=>e.calendarOrigin==='mixed'&&within(e.occurredAt))?[]:subsets(scope,t.term,rows);
   return [header+tally(rows),'问某类只计对应条目。'+(groups.length?'按日程摘录含词统计，可重叠。'+groups.join('，'):'')].join('\n');
 }

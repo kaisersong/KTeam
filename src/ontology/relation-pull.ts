@@ -5,6 +5,7 @@ import {extractLinks,type SourceItem} from './relation-extract.js';
 import {day,mismatch,sourceIdentity,yunzhijiaReader,type Connectors,type Group} from './relation-source.js';
 import {denied,type Feed,type RelationStore,type Update} from './relation-store.js';
 import {yunzhijiaProfile} from './yunzhijia.js';
+import {backfillRanks} from './relation-backfill.js';
 
 export const frequency=30*60_000;
 export const retry=5*60_000;
@@ -114,6 +115,10 @@ export async function pullRelations(store:RelationStore,feed:Feed,connector:Conn
   }
   if(pending.length||blocked.length)await flush();
   await check();
+  if(!issue&&!gap){
+    await backfillRanks(store,feed,connector,groups,signal,paused,check,cutoff);
+    await check();
+  }
   const at=now();
   store.nameGroups(feed,groups,at);
   store.finish(feed,at,issue?feed.through:cutoff,issue?'partial':gap?'gap':null,at+(issue?retry:frequency));

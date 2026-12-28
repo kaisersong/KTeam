@@ -10,7 +10,7 @@ import type {SourceItem} from './relation-extract.js';
 import type {PullSource} from './relation-types.js';
 
 export type Connectors=Pick<EnterpriseConnectors,'dailyYzj'>&Partial<Pick<EnterpriseConnectors,'dailyEnterpriseIdentity'|'dailyEnterpriseRead'>>;
-export type Group={id:string;scope:string;last:number;marker:string;name?:string};
+export type Group={id:string;scope:string;last:number;marker:string;name?:string;page?:number};
 export type Reader={
   groups:(from:number,to:number)=>Promise<Group[]>;
   messages:(group:Group,from:number,to:number)=>Promise<SourceItem[]>;
@@ -67,7 +67,7 @@ export function yunzhijiaReader(connector:Connectors,account:string,signal:Abort
           ids.push(id);
           const last=stamp(group.lastMsgSendTime);
           const marker=group.lastMsgId?digest([group.lastMsgId,last]):'';
-          result.set(id,{id,scope:groupScope(account,id),last,marker,name:group.groupName});
+          result.set(id,{id,scope:groupScope(account,id),last,marker,name:group.groupName,page:i});
         }
         if(!page.more)return [...result.values()];
         const key=digest(ids);
