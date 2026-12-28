@@ -57,6 +57,8 @@ export interface KTeamAPI {
  onPointAskSettingsChanged?:(listener:()=>void)=>()=>void;
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  imessageSettings():Promise<IMessageView>;controlIMessage(input:unknown):Promise<IMessageView>;
+ saveAimpAttachment(input:{job:string;id:string}):Promise<{saved:boolean}>;
+ configureAimpStorage():Promise<{configured:boolean}|null>;
  aimpConversation():Promise<AimpConversationView>;
  aimpCollaboration(input:CollaborationAction):Promise<CollaborationView>;
  aimpMessage(input:AimpMessageRequest):Promise<AimpProgress&{revision:string}>;

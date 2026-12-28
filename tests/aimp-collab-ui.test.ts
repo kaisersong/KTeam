@@ -444,3 +444,47 @@ test('the selected skill owns matching and is rechecked before a preview can dis
   await dom.click('返回编辑');assert.equal(entry,undefined);assert.equal(writes,0);
  });
 });
+
+test('attachment preview does not grant a route from text or disclose a path',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ api.aimpNetwork=async()=>snapshot();
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[]};};
+ let entry:any;
+ function Fixture(){
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:true,hasReply:false,
+    uploads:[{name:'report.csv',status:'staged',id:'opaque',bytes:100}],
+    value:'让 studio 和 reviewer 一起通过加密 R2 分析附件',consumed:()=>assert.fail()});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Fixture));await act(async()=>entry.prepare());
+  const html=dom.markup();
+  assert.match(html,/report\.csv/);
+  assert.match(html,/请选择传输方式/);
+  assert.match(html,/Tailscale/);
+  assert.doesNotMatch(html,/opaque|导入 R2 配置/);
+ });
+});
+
+test('unattended attachment details follow newly confirmed receipts without presenting a text review',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),attachments:{phase:'exchanging',routes:['r2'],lan:'peers',
+  expected:12,counts:{r2:12},expectedAnalyses:6,rows:[],analyses:[],acknowledged:2,cloudChecks:0,
+  source:'generated',verified:undefined}};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/收发并校验文件/);
+  assert.doesNotMatch(dom.markup(),/等待双方互评|修订稿/);
+  job.phase='complete';job.summary='核对完成';
+  job.attachments!.phase='completed';
+  job.attachments!.verified='a'.repeat(64);
+  job.attachments!.cloudChecks=12;
+  await act(async()=>{for(const tick of timers)tick();});
+  assert.match(dom.markup(),/附件协作完成/);
+  assert.match(dom.markup(),/核对完成/);
+  assert.match(dom.markup(),/三方回执与分析已核对/);
+  assert.equal(timers.size,0);
+ });
+});

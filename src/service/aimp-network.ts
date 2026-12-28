@@ -182,6 +182,27 @@ export class AimpNetwork{
       !address.endsWith('@'+handle+'.aimp.space')||address.split('@').length!==2)throw new KTeamError('aimp_invalid_response');
     return {status:'connected',key:s.key,fingerprint:s.fingerprint,handle,address,device:text(data.device_id,'device')};
   }
+  // Host-only adapter. Never part of NetworkView or a renderer response.
+  attachmentSession(scope:string){
+    const s=this.session();
+    if(!scope||s?.status!=='connected'||this.noticeScope()!==scope)throw new KTeamError('aimp_stale',409);
+    return {...s,relay:this.origin};
+  }
+  async attachmentMembers(peers:string[],revision?:string,expected?:string[]){
+    const current=await this.collaborationAuthority(peers,revision,expected);
+    const session=this.attachmentSession(current.scope);
+    const records=await this.collaborationKeys(peers,session);
+    const again=this.attachmentSession(current.scope);
+    const remote=records.map(({keys,binding},index)=>{
+      const address=peers[index]!;
+      const grant=again.autoReply?.find(r=>r.address===address);
+      if(!grant||!binding||binding!==current.grants[index]||binding!==collaborationBinding(grant,keys)||
+        !Array.isArray(keys.devices)||keys.devices.length!==1)throw new KTeamError('aimp_stale',409);
+      return {address,deviceId:String(keys.devices[0].device_id),publicKeyB64:String(keys.devices[0].public_key_b64)};
+    });
+    if(revision!==undefined&&(this.writing||revision!==this.revision))throw new KTeamError('aimp_stale',409);
+    return {...current,remote,local:peers.map(address=>again.autoReply!.find(g=>g.address===address)!.id)};
+  }
   private session():Session|undefined{
     return existsSync(this.file)?JSON.parse(readFileSync(this.file,'utf8')):undefined;
   }
@@ -405,6 +426,12 @@ export class AimpNetwork{
     const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle,s.address);
     const owners=new Set(friends.contacts.map(c=>c.handle));
     const items=messages.flatMap(row=>{
+      // The attachment receiver verifies these envelopes and commits its own
+      // durable copy before ACK. Never show control ciphertext as a user turn.
+      const tid=row?.envelope?.payload?.thread_id;
+      if(typeof tid==='string'&&row?.envelope?.payload?.act==='deliver'&&(
+        /^attach_[0-9a-f]{32}_[kab]_[kab]_[a-z]+$/.test(tid)&&row.envelope.payload.body?.startsWith?.('AIMP-ATTACH/1\n')||
+        /^file_[0-9a-f]{32}_[0-9a-f]{64}$/.test(tid)&&typeof row.envelope.payload.payload?.aimp_file_v1==='string'))return [];
       const from=row?.envelope?.from;
       if(typeof from!=='string')return [];
       const [agent,owner]=from.split('@');

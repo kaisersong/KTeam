@@ -1,5 +1,9 @@
 {
   "version": 1,
+  "attachments": ["附件协作", "交换附件", "传输附件", "收发文件", "互传", "交换文件", "CSV 和 PNG", "CSV 与 PNG", "交换图表", "加密 R2"],
+  "lan": ["局域网", "LAN 直传"],
+  "tailscale": ["Tailscale"],
+  "r2": ["加密 R2", "加密R2", "R2 中转"],
   "commands": ["/aimp", "/skill aimp", "/joint"],
   "names": ["小K", "小Ｋ"],
   "labels": ["联合任务", "协作任务"],

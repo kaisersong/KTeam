@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,Check,History,Plus,RefreshCw,Users} from 'lucide-react';
 import type {CollaborationAction,CollaborationJob,CollaborationMember,NetworkView} from '../../../src/protocol/aimp-network';
 import {api} from './api';
+import {AttachmentResults,fileStages} from './aimp-file-results';
 import {Modal} from './components';
 import {canSelect,collaborationCandidates,isActive,readyToShare,stages,type Collaborator} from './aimp-collab-model';
 import {JointComposer,type JointEntry} from './joint-composer';
@@ -23,25 +24,26 @@ function MemberResults({member}:{member:CollaborationMember}){
  </section>;
 }
 
+const label=(job:CollaborationJob)=>job.attachments?fileStages[job.attachments.phase]:stages[job.phase];
 export function CollaborationProgress({job,busy,cancel}:{job:CollaborationJob;busy:boolean;cancel:()=>void}){
  const [confirm,setConfirm]=useState(false);
  const active=isActive(job);
  return <div className="ac-progress">
   <div className="ac-row">
-   <span role="status" className={'ac-status ac-'+job.phase}>{stages[job.phase]}</span>
+   <span role="status" className={'ac-status ac-'+job.phase}>{label(job)}</span>
    <span className="ac-hint">{date(job.created)} 发起{active?' · '+date(job.until)+' 截止':''}</span>
   </div>
   <div className="ac-text ac-goal" dir="auto">{job.goal}</div>
-  <ol className="ac-stages" aria-label="已收到的协作进度">
+  {job.attachments?<AttachmentResults job={job}/>:<ol className="ac-stages" aria-label="已收到的协作进度">
    {stageCounts.map(([key,label])=>{
     const count=job.members.filter(member=>member[key]).length;
     return <li key={key} data-done={count===2}>{label}<b>{count}/2</b></li>;
    })}
    <li data-done={!!job.summary}>汇总<b>{job.summary?'已完成':'—'}</b></li>
-  </ol>
+  </ol>}
   {job.summary&&<section className="ac-summary"><h3>小K汇总</h3><div className="ac-text" dir="auto">{job.summary}</div></section>}
   {job.error&&(job.phase==='cancelled'?<p className="ac-hint">{job.error}</p>:<p role="alert" className="ac-error">未能完成联合任务 · <bdi>{job.error}</bdi></p>)}
-  <div className="ac-members">{job.members.map(m=><MemberResults key={m.address} member={m}/>)}</div>
+  {!job.attachments&&<div className="ac-members">{job.members.map(m=><MemberResults key={m.address} member={m}/>)}</div>}
   {active&&<div className="ac-row ac-end">
    {confirm&&<>
     <span className="ac-hint">小K将停止后续处理。已发出的消息无法撤回，远端可能仍在工作。</span>
@@ -181,7 +183,11 @@ export function AimpCollaboration({joint}:{joint?:JointEntry}={}){
     joint?.edit();
     setPage('history');setOpen(true);
    }
-   if(request.action==='start'&&String(reason).includes('aimp_assistant_unavailable')){
+   if(request.action==='start'&&String(reason).includes('aimp_storage_locked')){
+    setError('R2 配置不可用，请在预览中核对或导入当前设备的配置。本轮尚未发出。');
+   }else if(request.action==='start'&&String(reason).includes('aimp_invalid_attachments')){
+    setError('请检查附件。支持 UTF-8 文本、Markdown、JSON、CSV 和非交错 8 位 RGB 或 RGBA PNG，各不超过 1 MiB。');
+   }else if(request.action==='start'&&String(reason).includes('aimp_assistant_unavailable')){
     setError('小K暂时无法处理该任务，请检查助理是否暂停、模型是否可用，以及目标中是否含有密钥。');
    }else if(request.action==='start'&&String(reason).includes('aimp_busy')){
     setError('已有任务在运行，或当前正在投递消息。请先查看进度，再发起新任务。');setPage('history');
@@ -214,7 +220,7 @@ export function AimpCollaboration({joint}:{joint?:JointEntry}={}){
    {page==='history'&&<div className="ac-history">
     {!listError&&!jobs.length&&<p className="ac-hint">还没有联合任务。</p>}
     {jobs.map(item=><button key={item.id} type="button" disabled={busy} onClick={()=>show('progress',item)}>
-     <span><bdi>{item.goal}</bdi><small>{date(item.created)} · {stages[item.phase]}</small></span><ArrowRight size={16} aria-hidden/>
+     <span><bdi>{item.goal}</bdi><small>{date(item.created)} · {label(item)}</small></span><ArrowRight size={16} aria-hidden/>
     </button>)}
    </div>}
    {page==='progress'&&(job?<CollaborationProgress key={job.id} job={job} busy={busy} cancel={()=>void change({action:'cancel',id:job.id})}/>

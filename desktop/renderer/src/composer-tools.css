@@ -24,3 +24,10 @@
 .jc-review button:disabled{opacity:.55;cursor:default}
 .jc-confirm{margin-top:8px}
 .jc-confirm .primary{font-size:12px;min-height:29px;padding:4px 10px}
+.jc-sharing,.jc-routes,.jc-sharing label{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.jc-sharing{margin-top:8px;padding-top:7px;border-top:1px solid var(--line);line-height:1.5;overflow-wrap:anywhere}
+.jc-sharing label{cursor:pointer;gap:5px;color:var(--text-primary,#242725)}
+.jc-sharing input[type=checkbox]{accent-color:var(--green);height:14px;width:14px;margin:0;padding:0}
+.jc-sharing select{color:inherit;background:transparent;font:inherit;border:1px solid var(--line);border-radius:6px;padding:2px 4px}
+.jc-routes{width:100%}
+.jc-review{max-height:min(54vh,456px);overflow:auto}

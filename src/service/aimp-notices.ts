@@ -10,7 +10,8 @@ export class AimpNotices{
  private running?:Promise<void>;
  private checking?:Promise<void>;
  private closed=false;
- constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration){}
+ constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration,
+    private attachments?:{tick():Promise<void>;close():Promise<void>}){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
@@ -35,6 +36,7 @@ export class AimpNotices{
   if(this.closed)return Promise.resolve();
   return this.running??=this.collect().finally(()=>{
    this.running=undefined;
+   if(!this.closed)void this.attachments?.tick().catch(()=>{});
    if(!this.closed)void this.collaboration?.drain().catch(()=>{});
    if(!this.closed)void this.replies?.drain().catch(()=>{/* Retry preflight on the next scan. */});
   });
@@ -78,6 +80,6 @@ export class AimpNotices{
   this.closed=true;
   clearInterval(this.timer);
   await this.running?.catch(()=>{});
-  await Promise.all([this.checking,this.replies?.close(),this.collaboration?.close()]);
+  await Promise.all([this.checking,this.attachments?.close(),this.replies?.close(),this.collaboration?.close()]);
  }
 }

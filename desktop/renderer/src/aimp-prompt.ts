@@ -3,7 +3,13 @@ import {canSelect,type Collaborator} from './aimp-collab-model.js';
 export type JointPrompt={goal:string;recipients?:[string,string]};
 const fields=['commands','names','labels','services','polite','assist','create','units','assign',
  'join','separators','actions','pairedActions','optional','ambiguous','exclude','question'] as const;
-type Vocabulary=Record<typeof fields[number],string[]>;
+type Vocabulary=Record<typeof fields[number],string[]>&Partial<Record<'attachments'|'lan'|'tailscale'|'r2',string[]>>;
+
+export function attachmentHints(words:Vocabulary,goal:string){
+ const has=(list:unknown)=>Array.isArray(list)&&list.length<=64&&list.some(w=>typeof w==='string'&&w.trim().length&&
+  w.length<=48&&goal.toLowerCase().includes(w.toLowerCase()));
+ return {suggested:has(words.attachments),routes:(['lan','tailscale','r2'] as const).filter(r=>has(words[r]))};
+}
 
 // The selected Skill supplies literal phrases, never script, regular expressions,
 // recipients, permissions or shared text. Reject unknown schema versions.

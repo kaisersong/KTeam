@@ -64,9 +64,14 @@ export type AimpLetter={
 };
 export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};
 
+export type AttachmentSharing={
+ routes:('lan'|'tailscale'|'r2')[];lan:'peers'|'all';uploads?:{roomId:string;ids:string[]};
+};
+export type AttachmentProgress=Pick<import('../vendor/aimp-attachments/session.js').Snapshot,
+ 'phase'|'expected'|'counts'|'expectedAnalyses'|'rows'|'analyses'|'verified'|'cloudChecks'|'acknowledged'|'routes'|'lan'|'source'>;
 export type CollaborationAction =
  | {action:'list'}
- | {action:'start';revision:string;goal:string;peers:[string,string]}
+ | {action:'start';revision:string;goal:string;peers:[string,string];attachments?:AttachmentSharing}
  | {action:'cancel';id:string};
 export type CollaborationMember={
  address:string;task?:string;sent?:boolean;draft?:string;review?:string;revision?:string;
@@ -74,6 +79,6 @@ export type CollaborationMember={
 export type CollaborationJob={
  id:string;goal:string;created:number;until:number;
  phase:'planning'|'dispatching'|'waiting'|'summarizing'|'complete'|'failed'|'cancelled';
- members:CollaborationMember[];summary?:string;error?:string;
+ members:CollaborationMember[];summary?:string;error?:string;attachments?:AttachmentProgress;
 };
 export type CollaborationView={jobs:CollaborationJob[]};

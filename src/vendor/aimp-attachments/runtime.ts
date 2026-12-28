@@ -1,0 +1,190 @@
+import type {Server} from "node:https";
+import {createServer} from "node:net";
+import {existsSync,readFileSync,lstatSync,mkdirSync,writeFileSync,renameSync} from "node:fs";
+import {join} from "node:path";
+import {check,digest,hash,hex32,idOf,keyOf,formats,maxBytes,policy,Rejected,validPacket,verifyProof,
+  type Card,type Config,type Edge,type Grid,type Intent,type Kind,type Lease,type Packet,type Peer,type Policy,type Route,
+  type Proof,type Receipt,type Slot,type Ticket} from "./contract.js";
+import {load} from "./wire.js";
+import {extract} from "./materials.js";
+
+export type Artifact = {name:string;size:number;sha256:string};
+export type Material = Partial<Record<Kind,Artifact>>;
+type Ctx = {store:unknown;dir:string;policy:Policy;only:Route;cloud?:Config;lease?:Lease;active:()=>boolean;accept?:(i:Intent)=>boolean};
+type Status = {id?:string;noticeAck?:boolean;status:string;route?:string;reason?:string;path?:string|null;messageId?:string;sha256?:string;bytes?:number};
+export type Engine={
+  createFileCard(store:unknown,peer:Peer,cert:string,port:number,policy:Policy,only?:Route):Promise<Card>;
+  serveFiles(ctx:Ctx,card:Card,key:string,route:string):Promise<Server[]>;
+  sendFiles(ctx:Ctx,cards:Card[],path:string,dryRun:boolean,ticket:{sha256:string;claim:(ids:string[])=>Promise<void>}):Promise<{results:Status[];cloudUploads:number}>;
+  fileStatus(ctx:Ctx,id:string):Promise<Status>;
+  fetchFile(ctx:Ctx,card:Card,key:string,id:string):Promise<Status>;
+};
+export type EngineHost={store:unknown;engine:Engine;cloud?:()=>Config};
+export type FileState={
+  cards:Record<string,Card>;materials:Partial<Record<Slot,Material>>;
+  admitted:Record<string,string>;claims:Record<string,string>;sent:Record<string,Packet>;stored:Record<string,Proof>;
+  receipts:Record<string,Proof>;leases:Record<string,Lease>;
+};
+export function initialFiles():FileState{
+  return {cards:{},materials:{},admitted:{},claims:{},sent:{},stored:{},receipts:{},leases:{}};
+}
+export function info(name:string,raw:Buffer):Artifact{return {name,size:raw.length,sha256:hash(raw)}}
+export function artifactName(slot:Slot,kind:Kind){return "资料-"+slot.toUpperCase()+"."+kind}
+export function manifestMatches(i:Intent,m:Artifact|undefined){
+  return !!m&&m.sha256===i.sha256&&m.name===i.name&&m.size===i.size&&i.size<=maxBytes;
+}
+async function vacantPort(){
+  const server=createServer();
+  await new Promise<void>((ok,fail)=>server.once("error",fail).listen(0,"127.0.0.1",ok));
+  const a=server.address();
+  await new Promise<void>(ok=>server.close(()=>ok()));
+  check(a&&typeof a!=="string");return a.port;
+}
+export class Files{
+  private servers=new Map<string,Server[]>();
+  constructor(private host:EngineHost,readonly dir:string,private g:Grid,private me:Slot,private f:FileState,
+    private live:()=>boolean,private persist:()=>void){}
+  private context(e:Edge,lease?:Lease):Ctx{
+    const {store}=this.host;
+    return {store,dir:join(this.dir,"files"),policy:policy(e.route),only:e.route,active:this.live,
+      ...(lease?{lease}:{}),
+      accept:(i:Intent)=>{
+        if(!this.live()||i.route!==e.route||!hex32(i.id))return false;
+        const material=this.f.materials[e.from];
+        const kind=material&&formats(this.g,e.from).find(k=>manifestMatches(i,material[k]));
+        if(!kind)return false;
+        const k=keyOf({...e,kind}),known=this.f.admitted[k];
+        if(known)return i.id===known;
+        if(Object.values(this.f.admitted).includes(i.id))return false;
+        this.f.admitted[k]=i.id;
+        this.persist();return true;
+      }};
+  }
+  private key(){return readFileSync(join(this.dir,"private.pem"),"utf8")}
+  async listen(e:Edge,cert:string){
+    const k=idOf(e);
+    check(e.to===this.me&&this.live(),"blocked");
+    if(!this.f.cards[k]){
+      this.f.cards[k]=await this.host.engine.createFileCard(this.host.store,this.g.peers[e.from],cert,await vacantPort(),policy(e.route),e.route);
+      this.persist();
+    }
+    if(e.route==="r2"||this.servers.has(k))return;
+    const list=await this.host.engine.serveFiles(this.context(e),this.f.cards[k]!,this.key(),e.route);
+    if(!this.live()){for(const s of list)s.close();throw new Rejected("blocked")}
+    this.servers.set(k,list);
+  }
+  close(){
+    for(const list of this.servers.values())for(const s of list){s.close();s.closeAllConnections?.()}
+    this.servers.clear();
+  }
+  private source(t:Ticket){return join(this.dir,"out",artifactName(t.from,t.kind))}
+  create(bytes:Partial<Record<Kind,Buffer>>){
+    const data={} as Material;
+    mkdirSync(join(this.dir,"out"),{recursive:true,mode:0o700});
+    for(const kind of formats(this.g,this.me)){
+      const raw=bytes[kind]!,name=artifactName(this.me,kind);
+      extract(kind,raw);
+      const file=join(this.dir,"out",name);
+      if(!existsSync(file)){
+        writeFileSync(file+".part",raw,{mode:0o600});renameSync(file+".part",file);
+      }
+      check(hash(readFileSync(file))===hash(raw),"source_changed");
+      data[kind]=info(name,raw);
+    }
+    return data;
+  }
+  private outbound(t:Ticket){
+    const id=this.f.claims[keyOf(t)]!;
+    check(hex32(id));
+    const path=join(this.dir,"files","outgoing",id+".json");
+    check(existsSync(path),"uncertain_send");
+    const j=load<{intent:Intent;card:Card;messageId?:string;receipt?:Receipt;receiptKey?:string;objectKey?:string}>(path);
+    check(j.intent.id===id&&digest(j.card)===digest(this.f.cards[idOf(t)])&&
+      manifestMatches(j.intent,this.f.materials[this.me]![t.kind]),"invalid_journal");
+    return j;
+  }
+  private sending(t:Ticket){
+    check(t.from===this.me&&this.live(),"blocked");
+    const ctx=this.context(t,this.f.leases[keyOf(t)]);
+    if(t.route==="r2"&&this.me==="k"){check(this.host.cloud,"no_storage");ctx.cloud=this.host.cloud()}
+    if(t.route==="r2"&&this.me!=="k")check(ctx.lease,"no_upload_grant");
+    return ctx;
+  }
+  async send(t:Ticket){
+    const k=keyOf(t),ctx=this.sending(t),card=this.f.cards[idOf(t)]!;
+    if(this.f.sent[k])return;
+    const source=this.source(t);
+    let path:string|null|undefined;
+    if(!this.f.claims[k]){
+      const meta=this.f.materials[this.me]![t.kind]!;
+      check(!lstatSync(source).isSymbolicLink()&&hash(readFileSync(source))===meta.sha256,"source_changed");
+      let claimed="";
+      const record=await this.host.engine.sendFiles(ctx,[card],source,false,{sha256:meta.sha256,claim:async ids=>{
+        check(this.live()&&!this.f.claims[k]&&ids.length===1&&hex32(ids[0]),"uncertain_send");
+        claimed=ids[0];this.f.claims[k]=claimed;this.persist();
+      }});
+      const r=record.results[0];
+      check(r&&r.id===claimed&&r.route===t.route&&record.cloudUploads===Number(t.route==="r2"),
+        r?.reason&&/^[a-z_]{1,40}$/.test(r.reason)?r.reason:"wrong_route");
+      check(["waiting","received","pending"].includes(r.status),"send_failed");
+      path=r.path;
+    }
+    // If a process died between dispatch and commit, inspect only the original ID.
+    const journal=this.outbound(t);
+    const packet:Packet={intent:journal.intent,path:t.route==="tailscale"?path??"unknown":null,
+      ...(journal.messageId?{messageId:journal.messageId}:{})};
+    validPacket(this.g,t,packet,card);
+    this.f.sent[k]=packet;this.persist();
+  }
+  async receipt(t:Ticket){
+    const k=keyOf(t);
+    if(this.f.receipts[k])return;
+    const p=this.f.sent[k]!,ctx=this.sending(t);
+    const status=await this.host.engine.fileStatus(ctx,p.intent.id);
+    if(status.status==="pending")return;
+    check(status.status==="received"&&status.route===t.route&&status.sha256===p.intent.sha256&&status.bytes===p.intent.size,"invalid_status");
+    const j=this.outbound(t);
+    check(j.receipt,"missing_receipt");
+    const proof={...p,receipt:j.receipt};
+    verifyProof(this.g,t,proof,this.f.cards[idOf(t)]);
+    this.f.receipts[k]=proof;this.persist();
+  }
+  private location(id:string){
+    check(hex32(id));return join(this.dir,"files","received",id);
+  }
+  read(t:Ticket){
+    const p=this.f.stored[keyOf(t)]!;
+    verifyProof(this.g,t,p,this.f.cards[idOf(t)]);
+    const file=join(this.location(p.intent.id),"content");
+    const s=lstatSync(file);
+    check(s.isFile()&&s.size===p.intent.size&&s.size<=maxBytes,"file_changed");
+    const raw=readFileSync(file);
+    check(hash(raw)===p.intent.sha256,"file_changed");
+    return raw;
+  }
+  async receive(t:Ticket,p:Packet){
+    const k=keyOf(t),card=this.f.cards[idOf(t)];
+    check(t.to===this.me&&this.live()&&card,"blocked");
+    validPacket(this.g,t,p,card);
+    const i=p.intent,folder=this.location(i.id);
+    check(manifestMatches(i,this.f.materials[t.from]![t.kind]),"content_mismatch");
+    if(this.f.stored[k])return;
+    check(!this.f.admitted[k]||this.f.admitted[k]===i.id,"conflicting_transfer");
+    if(t.route==="r2"){
+      const got=await this.host.engine.fetchFile(this.context(t),card,this.key(),i.id);
+      if(got.status==="pending"||got.noticeAck===false)return;
+      check(got.status==="received"&&got.sha256===i.sha256&&got.bytes===i.size,"receipt_pending");
+    }
+    check(digest(load(join(folder,"file.json")))===digest(i),"content_mismatch");
+    const proof={...p,receipt:load<Receipt>(join(folder,"receipt.json"))};
+    verifyProof(this.g,t,proof,card);
+    this.f.stored[k]=proof;
+    try{this.read(t)}catch(e){delete this.f.stored[k];throw e}
+    this.persist();
+  }
+  objectKeys(t:Ticket){
+    const j=this.outbound(t);
+    check(j.objectKey&&j.receiptKey);
+    return {object:j.objectKey,receipt:j.receiptKey};
+  }
+}
