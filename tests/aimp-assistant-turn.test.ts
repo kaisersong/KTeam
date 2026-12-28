@@ -146,9 +146,11 @@ test('only a completed blank planning response is eligible for the empty-plan re
  assert.equal(calls.length,4);
 });
 
-test('a completed malformed 200 stream repairs once under the same task, without forwarding the failed output',async t=>{
+for(const failure of ['format','reference'])test('a completed 200 stream with invalid '+failure+' repairs once before either task leaves',async t=>{
  const {run,response,calls,root,store}=await fixture(t);
- const goal='评审 AIMP 双向权限预检与回程条件',peers=['one@one.example','two@two.example'];
+ const goal='评审 AIMP 双向权限预检与回程条件'+(failure==='reference'?'\nA. 协议\nB. 回程\nC. 测试':'');
+ const invalid=failure==='reference'?'{"a":"检查协议","b":"评审C与材料A/B/E"}':'incomplete marker, not a plan';
+ const peers=['one@one.example','two@two.example'];
  const sent:Array<{address:string;id:string;task:string;goal:string}>=[];
  const host=new AimpCollaboration(root,{
   noticeScope:()=>'active',
@@ -162,14 +164,18 @@ test('a completed malformed 200 stream repairs once under the same task, without
   }
  },run,()=>true,()=>{});
  try{
-  response.before=()=>{response.text=calls.length===1?'incomplete marker, not a plan':'{"a":"评审去程门槛","b":"核对回程条件"}';};
+  response.before=()=>{response.text=calls.length===1?invalid:'{"a":"评审去程门槛","b":"核对回程条件"}';};
   const job=(await host.action({action:'start',goal,revision:'1',peers})).jobs[0]!;
   await Promise.all([host.drain(),host.drain()]);
   assert.equal((await host.action({action:'list'})).jobs[0]?.phase,'waiting');
   assert.equal(calls.length,2);
   assert.equal(store.operationsWithPrefix('request-attempt:').filter(v=>v.counted).length,2);
   assert.match(calls[1].messages[0].content,/格式修复/);
-  assert.doesNotMatch(JSON.stringify(calls[1]),/incomplete marker/);
+  assert.doesNotMatch(JSON.stringify(calls[1]),/incomplete marker|评审C与材料/u);
+  for(const call of calls){
+   assert.equal(call.messages[0].content.includes('sourceLabels'),failure==='reference');
+   if(failure==='reference')assert.deepEqual(JSON.parse(JSON.parse(call.messages[1].content).proposal).sourceLabels,['A','B','C']);
+  }
   assert.deepEqual(sent,peers.map((address,i)=>({address,id:job.id,goal,task:i?'核对回程条件':'评审去程门槛'})));
  }finally{await host.close();}
 });

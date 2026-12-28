@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
 import type {CollaborationJob,CollaborationView} from '../protocol/aimp-network.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
+import {planSources,validPlanSources} from './aimp-plan-sources.js';
 import {presentReview} from './aimp-review.js';
 import {collaborationSummary} from './aimp-synthesis.js';
 import type {AimpNetwork} from './aimp-network.js';
@@ -20,7 +21,7 @@ type Turn=(body:string,signal:AbortSignal,purpose:'plan'|'summary')=>Promise<str
 const peers=(job:Delivery)=>job.members.map(m=>m.address);
 const thread=(job:Delivery,index:number)=>'collab_'+job.id+'_'+slots[index];
 
-const repair='上次分工格式无效，请重新拆分。只返回 {"a":"…","b":"…"} 两个不同的单行短句，无其他字符、转义或代码块。';
+const repair='上次分工未通过校验，请根据原始目标重新拆分。只返回 {"a":"…","b":"…"} 两个不同的单行短句，无其他字符、转义或代码块。';
 
 function safePlanText(value:string){
  try{return plainAimpText(value);}
@@ -53,6 +54,7 @@ function parsePlan(value:string){
 function planFailure(err:unknown){
  const code=err instanceof KTeamError?err.code:'';
  if(code==='aimp_plan_unsafe')return '分工未通过安全校验，已停止处理，未外发。';
+ if(code==='aimp_plan_source')return '小K重新分工后仍引用了目标中没有的资料段，未外发。';
  if(code==='aimp_plan_format')return '小K自动重新分工后仍未得到两份有效且不同的分工，未外发。';
  if(code==='aimp_stale')return '任务已过期或当前授权发生变化，已停止分工，未外发。';
  return '小K的分工请求未取得确定结果，已停止处理，未外发。';
@@ -205,13 +207,14 @@ export class AimpCollaboration{
   if(job.phase==='planning'){
    if(job.inFlight||job.members.some(m=>m.sent||m.task))throw new KTeamError('aimp_stale');
    job.inFlight='plan';this.persist(job);
-   const input=JSON.stringify({goal:job.goal,participants:peers(job),repair:job.planRetry?repair:undefined});
+   const labels=planSources(job.goal);
+   const input=JSON.stringify({goal:job.goal,participants:peers(job),sourceLabels:labels.length?labels:undefined,repair:job.planRetry?repair:undefined});
    let plan:string[]|undefined;
    try{plan=parsePlan(await this.turn(input,signal,'plan'));}
    catch(err){if(!(err instanceof KTeamError&&err.code==='aimp_plan_empty'))throw err;}
    if(!this.live(job)||signal.aborted)throw new KTeamError('aimp_stale');
-   if(!plan){
-    if(job.planRetry)throw new KTeamError('aimp_plan_format');
+   if(!plan||!validPlanSources(labels,plan)){
+    if(job.planRetry)throw new KTeamError(plan?'aimp_plan_source':'aimp_plan_format');
     // Only this boundary is restartable. An outstanding model call on either
     // attempt keeps its in-flight marker and is never replayed after a crash.
     job.planRetry=true;delete job.inFlight;this.persist(job);
@@ -223,6 +226,9 @@ export class AimpCollaboration{
    delete job.inFlight;job.phase='dispatching';this.persist(job);
   }
   if(job.phase==='dispatching'){
+   // A journal created before this check may already have a partial dispatch.
+   if(!validPlanSources(planSources(job.goal),job.members.map(m=>m.task!)))
+    return this.fail(job,'分工引用了目标中没有的资料段，已停止后续派发。');
    for(const [i,member] of job.members.entries()){
     if(member.sent)continue;
     const success=await this.network.sendCollaboration(job.scope,peers(job),job.grants,i,thread(job,i),assignment(job,i),()=>{
