@@ -1,5 +1,6 @@
 import {factBoundaries} from './fact-boundaries.js';
 import {combine} from './excerpts.js';
+import {calendarSummary} from './calendar-summary.js';
 import {withRecordDates} from './answer-dates.js';
 import {asksAboutTime,recentMatches,selectEvidence,type Excerpt} from './gaps.js';
 import {evidenceStage,reviewAssertions} from './assertion.js';
@@ -32,7 +33,8 @@ function assemble(question:string,t:EvidenceTimeline,retrieved:readonly Excerpt[
     // unchanged except where decision and status wording need separating.
     const annotate=e.stage && (!present || (supplemented &&
       (e.stage==='决策表述' || e.stage==='纪要共识' || e.stage==='进展' || e.stage==='开放')));
-    const stage=annotate?(e.source==='meeting'?'':'群·')+evidenceStage(e):e.source==='meeting'?'日程':'群消息';
+    const stage=e.calendarOrigin==='detail'?'仅日程说明或纪要提及，不能算作该主题会议':
+      e.calendarOrigin==='mixed'?'日程及说明':annotate?(e.source==='meeting'?'':'群·')+evidenceStage(e):e.source==='meeting'?'日程':'群消息';
     // Reposts still have independent times, stages and citation keys.
     const text=excerpts.map(x=>JSON.stringify(x)).join(' … ');
     const current='['+cites.key(e.ref)+']';
@@ -40,16 +42,17 @@ function assemble(question:string,t:EvidenceTimeline,retrieved:readonly Excerpt[
     // Even for repeated titles every occurrence gets its own line.
     const key=e.source+' '+text,first=quoted.get(key);
     lines.push(current+' '+label+' '+stage+' '+(first?'同文 '+first:text));
-    if (!first && text.length>24) quoted.set(key,current);
+    if (!first && text.length>(e.source==='meeting'?24:10)) quoted.set(key,current);
   }
   const subject=t.term&&supplemented&&!question.includes(t.term)?' · '+JSON.stringify(t.term):'';
   const guidance=guide && factBoundaries(question,windows.flatMap(w=>w.e.source==='message'?w.excerpts:[]));
+  const calendar=calendarSummary(question,t,entries,cites.key);
   const calendarsKept=omitted && entries.some(e=>e.source==='meeting') &&
     t.entries.every(e=>e.source!=='meeting' || entries.includes(e));
   const prompt=['问题',question,...(guidance?[guidance+'。']:[]),'资料'+subject+'（北京时间，摘录未经认证）',
     ...(omitted?[calendarsKept?'日程条目均保留，群消息仅给出相关摘录，不据此统计消息总量或断言不存在。':'仅给出相关摘录，不据此统计总量或断言不存在。']:[]),
     ...t.warnings.filter(w=>w!==defaultEvidenceNotice),
-    ...(official.length?['正式口径优先',...official]:[]),...lines].join('\n');
+    ...(official.length?['正式口径优先',...official]:[]),...lines,...(calendar?[calendar]:[])].join('\n');
   return {
     prompt,refs,omitted,
     coverage:{covered,extended,added:entries.length-known.size},

@@ -5,6 +5,17 @@ import type {Observation} from './types.js';
 const words = new Intl.Segmenter('zh',{granularity:'word'});
 const characters = new Intl.Segmenter('zh',{granularity:'grapheme'});
 const generic = /^(?:工作|项目|产品|业务|会议|需求|讨论|管理|进展|沟通|汇报|培训|安排|计划|时间|相关|同步|方案|评审|分享|周会|例会|线上|视频|参加|大家|通知|邀请|今天|明天|下午|上午|平台|服务|发布|频道|版本|问题|更新|内部|专项|小组|情况|重点|开发|系统|应用|功能|对接|跟进|团队|公司|客户|测试|流程|确认|启动|周报|本周|下周|本月|下月|其他|支持|会议室|日程|日常|交流|以及|关于|进行|推进|优化|说明|总结|内容|报告|落实|资料|的|和|会)+$/u;
+// Function words and common query labels can be extracted as standalone
+// headings. An explicit user selection or a quoted name may still use them.
+export function incidentalSubject(term:string) {
+  const key=entityKey(term);
+  return generic.test(key) ||
+    /^(?:由于|对于|有关|针对|通过|因为|期间|之间|此前|之后|之前|目前|现在|最近|哪个|哪些|什么|分别|多少|是否|如何|怎么|何时|统计|时间线|消息|群聊|群消息|记录|会议纪要|纪要|共识|结论|决定|决策|目标|范围|日期|计划|上线|开放|建议|提到|中间)$/.test(key) ||
+    /^(?:周例|评审|讨论|研讨|复盘|对齐|碰头|交流|培训|沟通|分享|晨|月|季|年)会$/.test(key) ||
+    /^(?:and|or|the|for|to|of|by|from|with|is|in|on|at|as|via|into|about|within|after|before|when|over|under|between|what|how|many|out|all|are|was|were|can|will|have|has|do|did|does)$/.test(key) ||
+    /^(?:\d{4}年度?|(?:\d{4}年)?(?:\d{1,2}月(?:\d{1,2}[日号])?|第?[一二三四1-4]季度|q[1-4]))$/.test(key);
+}
+
 const mixedSpace = /(?<=\p{Script=Han}) (?=[a-z])|(?<=[a-z]) (?=\p{Script=Han})/gu;
 
 // Remove typographic padding only at Han/Latin boundaries. A line break,
@@ -59,11 +70,16 @@ function canInflectAt(key:string,start:number,end:number) {
     !/^(?:[\p{Script=Latin}\p{M}’']|\.[a-z]|[ ._-]?v?\d)/u.test(key.slice(end));
 }
 
-function locate(text:string,key:string,term:string,inflectedFrom?:string): Span|undefined {
+function locate(text:string,key:string,term:string,inflectedFrom?:string,strictVersion=false): Span|undefined {
   if (term.length<2 || /[\r\n\u2028\u2029]|\.\.\.|\*{2,}/u.test(term)) return;
   let boundaries: Set<number>|undefined;
   for (let at=key.indexOf(term); at>=0; at=key.indexOf(term,at+1)) {
     const end = at+term.length;
+    if (strictVersion) {
+      const suffix=key.slice(end,end+16);
+      if (/^[ ._-]?v?\d/.test(suffix) && !/^ ?(?:\d{4}年)?\d{1,2}月/.test(suffix)) continue;
+      if (/\bv\d+(?:\.\d+)*[ -]$/.test(key.slice(0,at))) continue;
+    }
     if (/^[a-z\d_]/.test(term) && /[a-z\d_]/.test(key[at-1] ?? '')) continue;
     if (/[a-z\d_]$/.test(term) && /[a-z\d_]/.test(key[end] ?? '')) continue;
     if (/^\d/.test(term) && /\d\.$/.test(key.slice(Math.max(0,at-2),at))) continue;
@@ -89,9 +105,10 @@ export function exactMentionSpan(text:string,term:string):Span|undefined {
   return locate(text,folded(text),entityKey(term));
 }
 
-export function mentionSpan(text:string,term:string):Span|undefined {
+export function mentionSpan(text:string,term:string,strictVersion=false):Span|undefined {
   const key = folded(text), name = entityKey(term);
-  const exact = locate(text,key,name);
+  const exact = locate(text,key,name,undefined,strictVersion);
+  if (strictVersion) return exact;
   if (exact) return exact;
   const variant = inflection(term);
   if (variant) return locate(text,key,variant,term);
@@ -215,4 +232,55 @@ export function linkMentions(rows:EvidenceInput[],records:Observation[]) {
         kind:'Concept',relation:'mentions',confidence:exact?0.5:0.4});
     }
   }
+}
+
+// Distinct calendar titles may name the same series even without a chat
+// anchor. Keep only repeated whole-word prefixes, excluding generic labels.
+export function calendarPrefixes(titles:Iterable<string>) {
+  const seen=new Set<string>(),labels=new Map<string,string>();
+  for (const title of titles) {
+    const key=entityKey(title);
+    for (const term of phrases(key)) {
+      if (term.length<4 || !key.startsWith(term) || incidentalSubject(term)) continue;
+      if (seen.has(term)) {
+        const span=locate(title,key,term);
+        if (span) labels.set(term,title.slice(span.start,span.end));
+      }
+      seen.add(term);
+    }
+  }
+  return labels;
+}
+
+// A preview can hold fewer signals per row than the source actually names.
+// Search for established subjects in a single pass over this authorized scan.
+// Only exact, bounded mentions can supply a missing link. Never link variants
+// or extend a versioned name with a shorter unversioned prefix.
+export function exactSubjects(names:Iterable<string>) {
+  type Node={next:Map<string,Node>;term?:string};
+  const root:Node={next:new Map()};
+  for (const term of names) {
+    if (term.length<3 || term.length>80 || incidentalSubject(term)) continue;
+    let node=root;
+    for (let i=0;i<term.length;i++) {
+      const ch=term[i]!;
+      if (!node.next.has(ch)) node.next.set(ch,{next:new Map()});
+      node=node.next.get(ch)!;
+    }
+    node.term=term;
+  }
+  return (text:string)=>{
+    const names=new Set<string>(),checked=new Set<string>(),key=folded(text);
+    for (let i=0;i<key.length;i++) {
+      let node:Node|undefined=root;
+      for (let j=i;j<key.length;j++) {
+        node=node.next.get(key[j]!);
+        if (!node) break;
+        if (!node.term || checked.has(node.term)) continue;
+        checked.add(node.term);
+        if (locate(text,key,node.term,undefined,true)) names.add(node.term);
+      }
+    }
+    return names;
+  };
 }

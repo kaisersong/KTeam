@@ -1,0 +1,31 @@
+dialog.nebula-dialog {
+ width:min(394px,95vw);margin:auto;max-width:none;max-height:none;border:1px solid #89c7cb33;
+ border-radius:22px;padding:0;background:#061323;color:#e5f2f7;overflow:hidden;-webkit-app-region:no-drag;
+ box-shadow:0 24px 95px #0006;
+}
+.nebula-dialog::backdrop,.nebula-proof::backdrop {background:#02091596;backdrop-filter:blur(7px)}
+.nebula-dialog.has-chart {width:96vw;height:94vh}
+.nebula-start {
+ padding:38px 30px 28px;background:radial-gradient(ellipse at 20% 2%,#1f696470,transparent 63%),#071627;
+ display:grid;gap:12px;position:relative;
+}
+.nebula-start>svg {color:#63e6c5}
+.nebula-start h2 {font-size:25px;letter-spacing:1px;margin:0;color:inherit}
+.nebula-start p,.nebula-start small {margin:0 0 8px;line-height:1.65;color:#aec2ce}
+.nebula-start small {margin:5px 0 0;font-size:12px}
+.nebula-start button,.nebula-info button {
+ display:flex;align-items:center;gap:10px;justify-content:center;background:#d9f5ff0a;
+ padding:12px;color:inherit;border:1px solid #8dbfd04a;border-radius:12px;cursor:pointer;
+}
+.nebula-start button:nth-of-type(2) {background:#76ecd4;color:#082226;font-weight:600}
+.nebula-start button:hover,.nebula-info button:hover {border-color:#ddfdfa;filter:brightness(1.08)}
+.nebula-start .nebula-close {position:absolute;top:14px;right:14px;padding:7px;border:none;background:transparent}
+.nebula-info,.nebula-partial {
+ position:absolute;z-index:10;left:50%;bottom:15%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
+ background:#103349;color:white;padding:8px 14px;border-radius:12px;
+}
+.nebula-partial {bottom:auto;top:68px;pointer-events:none;font-size:12px}
+.nebula-info button {padding:2px}
+.nebula-proof {width:min(580px,92vw);max-height:80vh;border:none;border-radius:20px;padding:24px;color:var(--text);background:var(--panel,#f8faf9)}
+@media(max-width:680px){.nebula-dialog.has-chart{width:100vw;height:100dvh;border:none;border-radius:0}}
+@media(max-width:680px){.nebula-partial{top:auto;bottom:118px;white-space:nowrap}}

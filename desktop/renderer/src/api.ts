@@ -1,3 +1,4 @@
+import type {NebulaSnapshot} from '../../../src/ontology/nebula';
 import type {Definition,Candidate,PackItem,ScanSummary,EvidenceTimeline} from '../../../src/ontology/types';
 import type {OntologyChange,OntologyScan,OntologyPreview,OntologyTopic} from '../../semantic-api';
 import type {CollaborationAction,CollaborationView,AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
@@ -26,10 +27,11 @@ export interface Message {mentions?:string[];introductionSuggestions?:string[];i
 import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/protocol/screen-assist';
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
+ openOntologySnapshot():Promise<NebulaSnapshot|null>;
  ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
  ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
  ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
- previewOntology(input:OntologyScan):Promise<{previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ previewOntology(input:OntologyScan):Promise<{nebula?:NebulaSnapshot;nebulaLimited?:boolean;previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
  ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
  askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
  clearOntologyPreview(input:OntologyPreview):Promise<{ok:true}>;

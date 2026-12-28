@@ -23,11 +23,11 @@ function prose(answer:string) {
 
 function datesIn(text:string) {
   const found=new Set<string>();
-  const dates=/(?<![\d.])(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})(?!\d|\.\d)[日号]?(?:[-~～至到–—、](\d{1,2})[日号])?/g;
-  for (const [,year,month,day,end] of text.normalize('NFKC').replace(/(?<=\d)\s*([年月日号./-])\s*(?=\d)/g,'$1').matchAll(dates)) {
+  const dates=/(?<![\d.])(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})(?!\d|\.\d)[日号]?((?:[-~～至到–—、和及]\d{1,2}[日号]?)*[-~～至到–—、和及]\d{1,2}[日号])?/g;
+  for (const [,year,month,day,rest] of text.normalize('NFKC').replace(/(?<=\d)\s*([年月日号./-])\s*(?=\d)/g,'$1').matchAll(dates)) {
     const prefix=(year?year+'-':'')+month!.padStart(2,'0')+'-';
     found.add(prefix+day!.padStart(2,'0'));
-    if (end) found.add(prefix+end.padStart(2,'0'));
+    for (const other of rest?.match(/\d+/g)??[]) found.add(prefix+other.padStart(2,'0'));
   }
   return found;
 }
@@ -36,7 +36,8 @@ const heading='\n\n来源记录（北京时间）';
 export function withRecordDates(answer:string,entries:readonly EvidenceEvent[]):string {
   if (entries.length<2 || answer.includes(heading)) return answer;
   const cited=new Map<string,Set<string>>();
-  for (const sentence of prose(answer).split(/[。！？;；\n]/)) {
+  const body=prose(answer).replace(/([。！？;；])((?: *\[[GH]\d+\])+)[ \t]*$/gm,'$2$1');
+  for (const sentence of body.split(/[。！？;；\n]/)) {
     const dates=datesIn(sentence);
     for (const [,ref] of sentence.matchAll(/\[([GH]\d+)\]/g)) {
       const seen=cited.get(ref!)??new Set<string>();

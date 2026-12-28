@@ -88,6 +88,7 @@ export type EvidenceEvent = {
   source: 'message' | 'meeting';
   occurredAt: number;
   stage: string;
+  calendarOrigin?: 'detail'|'mixed';
   evidence?: {status:'candidate';version:string;confidence:number;relation:Signal['relation']};
   excerpt: string;
 };

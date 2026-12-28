@@ -1,3 +1,4 @@
+import {readOntologySnapshot} from './ontology-snapshot.js';
 import {messageHtmlOpener} from './message-html-window.js';
 import {webLinkUrl} from '../src/protocol/web-link.js';
 import {grokBotDraftUrl} from './grok-bot-draft.js';
@@ -21,7 +22,7 @@ import {artifactSaveName,saveArtifact} from './artifact-download.js';
 /** File locations and canonical speech content stay in main; renderer supplies only Room IDs. */
 export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined){
  let speech:ChildProcess|undefined,speakingId:string|undefined;
- let savingArtifact=false;
+ let savingArtifact=false,pickingSnapshot=false;
  const fail=(code:string):never=>{throw Object.assign(Error(code),{code});};
  const field=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=256?value:fail('invalid_input');
  const scope=(input:any)=>'/v1/teams/'+encodeURIComponent(field(input?.roomId));
@@ -29,6 +30,18 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
  const voiceSettings=async()=>{const value=await hostRequest(root,'kteam-main','/v1/app/integrations');return (value.settings as any).voice;};
  const speak=async(text:string,id:string)=>{if(process.platform!=='darwin')fail('speech_unavailable');const config=await voiceSettings();await stop();const child=spawn('/usr/bin/say',[...(config.voice?['-v',config.voice]:[]),'-r',String(config.rate),'--',text.slice(0,32768)],{stdio:'ignore'});await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(Object.assign(Error('speech_unavailable'),{code:'speech_unavailable'})));});speech=child;speakingId=id;child.once('close',()=>{if(speech===child){speech=undefined;speakingId=undefined;}});return {ok:true,speakingId};};
  return {
+  openOntologySnapshot:async()=>{
+   const win=getWindow();
+   if(!win||win.isDestroyed()||pickingSnapshot)return null;
+   pickingSnapshot=true;
+   try{
+    const choice=await dialog.showOpenDialog(win,{title:'打开本体星云快照',properties:['openFile'],
+     filters:[{name:'本体星云',extensions:['json']}]});
+    if(choice.canceled||choice.filePaths.length!==1||win.isDestroyed()||getWindow()!==win)return null;
+    return await readOntologySnapshot(choice.filePaths[0]!);
+   }catch{return fail('ontology_snapshot_invalid');}
+   finally{pickingSnapshot=false;}
+  },
   openMessageHtml:messageHtmlOpener(root,getWindow),
   openArtifactFolder:async(input:unknown)=>{
    const source=artifactDownloadIdentity(input);

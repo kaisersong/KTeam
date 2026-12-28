@@ -1,6 +1,7 @@
 import {reportsExecution} from './assertion.js';
 import {safeSourceText} from './extract.js';
-import {mentionSpan} from './mentions.js';
+import {exactMentionSpan,mentionSpan} from './mentions.js';
+import {focusWords} from './retrieval.js';
 import type {Observation} from './types.js';
 
 const minutes = /纪要|会议小结|会议结论|会上结论|会后同步|会议记录|会议要点|会议决议|会议共识/;
@@ -166,7 +167,58 @@ function bounded(block:string, start:number, end:number, limit:number) {
   return keep+(a?'…':'')+piece+(b<block.length?'…':'');
 }
 
-export function episode(row:Observation,term:string):{excerpt:string;stage:string}|undefined {
+function ordinal(value:string) {
+  const digit=(s:string)=>' 一二三四五六七八九'.indexOf(s);
+  if (/^\d+$/.test(value)) return Number(value);
+  const [tens,ones]=value.split('十');
+  return ones===undefined ? digit(value) : (tens?digit(tens):1)*10+(ones?digit(ones):0);
+}
+
+function sectionEnd(text:string) {
+  const maskedAt=text.search(/\n\n|…|\.{3,}|\*{2,}/u);
+  const end=maskedAt<0?text.length:maskedAt;
+  for (const match of text.slice(0,end).matchAll(/\n([^\n]+)/gu)) {
+    const line=match[1]!.trim();
+    if (!itemNumber.test(line) && labelLine.test(line)) return match.index;
+  }
+  return end;
+}
+
+// A query may refer to an item by number or by its subject. A heading
+// licenses that lookup only inside its own contiguous, unmasked list.
+function matchingItem(text:string,markers:number[],term:string,query:string,governs:boolean,strictVersion:boolean) {
+  const words=focusWords(query,term);
+  const wanted=query.normalize('NFKC').match(/第\s*([一二三四五六七八九十\d]{1,3})\s*[项条点]/)?.[1];
+  let best:{start:number;end:number;score:number}|undefined;
+  for (const [i,at] of markers.entries()) {
+    const raw=text.slice(at,markers[i+1]);
+    const boundary=sectionEnd(raw);
+    const item=raw.slice(0,boundary);
+    const direct=mentionSpan(item,term,strictVersion);
+    if (governs || direct) {
+      const number=item.match(/^[(【]?([一二三四五六七八九十\d]{1,3})[、).】]/)?.[1];
+      const numbered=wanted && number && ordinal(wanted)===ordinal(number);
+      let score=0;
+      // With an explicit parent the subject survives in the heading, so a
+      // long item can be clipped around the requested detail instead.
+      let focus=governs && item.length>excerptLimit ? undefined : direct;
+      const lower=item.toLowerCase();
+      for (const {word,weight} of words) {
+        const start=lower.indexOf(word);
+        if (start<0) continue;
+        score+=weight;
+        focus??={start,end:start+word.length};
+      }
+      const hit={start:at+(focus?.start??0),end:at+(focus?.end??1),score};
+      if (numbered) return hit;
+      if (score && (!best || score>best.score)) best=hit;
+    }
+    if (governs && boundary<raw.length) break;
+  }
+  return best;
+}
+
+export function episode(row:Observation,term:string,query='',strictVersion=false):{excerpt:string;stage:string}|undefined {
   // Use the unabridged title for the evidence, not the recurring-meeting grouping key.
   let text=safeSourceText(row.text);
   if (!text || !term.trim() || term.length>80) return;
@@ -174,16 +226,20 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
   // Reuse the title sanitizer in that case, never reinsert unsanitized text.
   if (row.kind==='meeting' && /\d\. *…|… *\.\d/.test(text.split('\n',1)[0]!))
     text=safeSourceText(row.text,true);
-  let hit=mentionSpan(text,term);
+  let hit=mentionSpan(text,term,strictVersion);
   if (!hit) return;
   const markers=Array.from(text.matchAll(marker),m=>m.index+Number(/^[\s。;!?:]/u.test(m[0])));
   const first=markers[0]??text.length;
   const title=headingOf(text.slice(0,first));
-  const governs=hit.start<first && first<text.length && (minutes.test(title) || labelLine.test(title.trim())) && !!mentionSpan(title,term);
-  if (governs) {
+  const governs=hit.start<first && first<text.length && (minutes.test(title) || labelLine.test(title.trim())) && !!mentionSpan(title,term,strictVersion);
+  const selected=query && (governs || hit.start>=first) && markers.length
+    ? matchingItem(text,markers,term,query,governs,strictVersion):undefined;
+  if (selected) hit=selected;
+  else if (governs) {
     // Prefer an explicit item. If the title is the only mention, the first item
     // carries the substance, including any follow-up sentences within that item.
-    const detail=mentionSpan(text.slice(first),term);
+    const list=text.slice(first);
+    const detail=mentionSpan(list.slice(0,sectionEnd(list)),term,strictVersion);
     hit={start:first+(detail?.start??0),end:first+(detail?.end??1)};
   }
 
@@ -209,17 +265,19 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
   a=cuts[i]!;
   b=cuts[i+1]!;
   const focus=text.slice(a,b).trim();
+  // Adjacent sentences can repeat the same name for an independent version.
+  const differentVersion=(part:string)=>strictVersion && exactMentionSpan(part,term) && !mentionSpan(part,term,true);
   if (hit.start<first) {
     // Only look one sentence back. A paragraph break or a redaction terminates
     // context even when a repeated noun would otherwise link both sides.
     if (a>0) {
       const previous=text.slice(cuts[i-1],a);
-      if (related(previous.trim(),focus)) lead=previous;
+      if (!differentVersion(previous) && related(previous.trim(),focus)) lead=previous;
     }
     // A separate goal, qualifier or rescheduling notice often follows the topic.
     for (const cut of cuts.slice(i+2)) {
       const next=text.slice(b,cut);
-      if (!next.trim() || masked.test(next) || differentActor(focus,next)) break;
+      if (!next.trim() || masked.test(next) || differentVersion(next) || differentActor(focus,next)) break;
       if (!continuation.test(next.trim())) {
         if (related(focus,next.trim()) || labelLine.test(focus) && !labelLine.test(next.trim())) tail=next;
         break;
@@ -231,19 +289,19 @@ export function episode(row:Observation,term:string):{excerpt:string;stage:strin
     // separately attributed action starts a different subject.
     for (let j=i-1;j>=0;j--) {
       const previous=text.slice(cuts[j],a);
-      if (!previous.trim() || masked.test(previous) || differentActor(previous,focus)) break;
+      if (!previous.trim() || masked.test(previous) || differentVersion(previous) || differentActor(previous,focus)) break;
       a=cuts[j]!;
       if (labelLine.test(previous.trim().replace(itemNumber,''))) break;
     }
     for (let j=i+2;j<cuts.length;j++) {
       const next=text.slice(b,cuts[j]);
-      if (!next.trim() || masked.test(next) || labelLine.test(next.trim()) || differentActor(focus,next)) break;
+      if (!next.trim() || masked.test(next) || differentVersion(next) || labelLine.test(next.trim()) || differentActor(focus,next)) break;
       b=cuts[j]!;
     }
   }
-  let heading=headingOf(text.slice(0,hit.start<first?a:itemStart));
+  let heading=selected && governs ? title : headingOf(text.slice(0,hit.start<first?a:itemStart));
   const block=text.slice(a,b).trimEnd().replace(/,$/,'');
-  if (heading && block.trimStart().startsWith(heading)) heading='';
+  if (heading && (differentVersion(heading) || block.trimStart().startsWith(heading))) heading='';
   const clipped=b===text.length&&row.text.length>12000;
   const limit=excerptLimit-heading.length-Number(clipped);
   const body=bounded(block,hit.start-a,hit.end-a,limit);

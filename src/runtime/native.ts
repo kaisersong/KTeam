@@ -55,19 +55,23 @@ export async function loadModelContext(modelId:string){
  const identity={core,adapter,origin:new URL(binding.baseUrl).origin,model:adapter.getModelName(),fingerprint:hash({modelId,providerId:binding.providerId,protocol:binding.protocol,baseUrl:binding.baseUrl,wireModel:binding.wireModel,runtimeOptions:binding.runtimeOptions})};
  return {identity,config};
 }
-async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
+async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
  // Isolated summaries and first-step candidate selection need no calendar.
  // A read-only answer still needs time context.
  const sequence=input.voiceVision==='sequence';
  if(sequence!==(typeof input.onPlanDelta==='function'))throw new KTeamError('assist_invalid',400);
  const observing=input.voiceVision==='summary',answering=input.voiceVision==='answer',selecting=input.voiceVision==='selection'||sequence,planning=input.voiceVision==='plan';
- if((observing||answering||selecting||planning)&&(input.requestKind!=='routing'||input.tools?.length!==0||input.disallowToolCalls!==true||
-  input.maxIterations!==1||input.images?.length!==1||input.images[0]?.type!=='image'||
-  !input.fingerprint||!input.onRequest||input.requestAccountingMode==='shadow'||input.prepareRuntime||
-  input.registryOptions||input.takePendingInput||input.contextRecovery||input.finalAnswerOnLimit))
-  throw new KTeamError('assist_invalid',400);
- if((selecting||planning)&&(input.onInputReady||input.onInputCheckpoint||input.onInputClosed||input.onText||input.onThinking||input.onToolAdmission))
-  throw new KTeamError('assist_invalid',400);
+ // Only explicitly selected read-only, metered calls can opt out of reasoning.
+ // Never infer this from routing alone: other users of routing keep model defaults.
+ const evidence=input.ontologyAnswer===true,vision=observing||answering||selecting||planning;
+ if((vision||evidence)&&(input.requestKind!=='routing'||input.tools?.length!==0||input.disallowToolCalls!==true||
+  input.maxIterations!==1||!input.fingerprint||!input.onRequest||input.requestAccountingMode==='shadow'||input.prepareRuntime||
+  input.registryOptions||input.takePendingInput||input.contextRecovery||input.finalAnswerOnLimit||
+  (vision&&(input.images?.length!==1||input.images[0]?.type!=='image'))||
+  (evidence&&(input.voiceVision||input.images?.length||input.memoryContent))))
+  throw new KTeamError(evidence?'ontology_invalid_input':'assist_invalid',400);
+ if((selecting||planning||evidence)&&(input.onInputReady||input.onInputCheckpoint||input.onInputClosed||input.onText||input.onThinking||input.onToolAdmission))
+  throw new KTeamError(evidence?'ontology_invalid_input':'assist_invalid',400);
  const {core,adapter,model,fingerprint,origin}=await modelIdentity(input.modelId);
  if(input.fingerprint&&input.fingerprint!==fingerprint)throw new KTeamError('model_binding_changed',409);
  const tools=input.tools??[];
@@ -102,7 +106,7 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
   ...snapshot.segments,{key:'dynamic_context',title:'Host clock',kind:'background_context',text:time,cacheable:false},
  ]};
  const rawMemory=owner?.rawMemory;
- const runtime=new core.AgentRuntime({...(observing||answering||selecting||planning?{reasoningMode:'disabled'}:{}),...(!sequence&&(answering||selecting||planning)?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages(),content=>{
+ const runtime=new core.AgentRuntime({...(vision||evidence?{reasoningMode:'disabled'}:{}),...(!sequence&&(answering||selecting||planning)?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages(),content=>{
   if(rawMemory)owner.memoryStore.writeRawMessage?.(rawMemory.sessionId,'user',content,'human').catch(()=>owner.onEvent({type:'memory_write_deferred'}));
  })){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,...(input.finalAnswerOnLimit?{finalAnswerInstruction,finalAnswerRecovery:finalAnswerRecovery(toolsEnabled)}:{})});
  try{

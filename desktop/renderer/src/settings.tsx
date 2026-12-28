@@ -61,7 +61,7 @@ export function SettingsWorkspace({request,initialPage='general',initialTool,ini
  {page==='decision'&&<DecisionPanel/>}
  {page==='connectors'&&<ConnectorSettings initialConnector={initialConnector} bots={bots.filter(bot=>bot.directoryMember)} onBot={onBot} onCreate={onCreate} onOpenConversation={onOpenConversation}/>}
  {page==='tools'&&<ToolsSettings tab={toolsTab} onTabChange={setToolsTab} skills={<SkillSettings preferences={preferences} onSaved={onPreferences}/>}/>}
- {page==='ontology'&&<OntologySettings/>}
+ {page==='ontology'&&<OntologySettings startEvidence={initialPage==='ontology'}/>}
  {page==='memory'&&<MemorySettings/>}{page==='voice'&&<>
   {clientPlatform()==='mac'&&<AssistSettings openModels={()=>setPage('models')}/>}
   <VoiceSettings/>
