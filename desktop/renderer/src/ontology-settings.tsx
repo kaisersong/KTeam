@@ -33,7 +33,7 @@ function Evidence({item}:{item:Candidate}){
 
 function DraftEditor({domain,origin,save,cancel,renew}:{domain:string;origin:Origin;save:Change;cancel:()=>void;renew:()=>void}){
  const {candidate,base}=origin;
- const [kind,setKind]=useState<Definition['kind']>(candidate&&candidate.kind!=='Decision'?candidate.kind:base?base.kind:'Concept');
+ const [kind,setKind]=useState<Definition['kind']>(candidate?candidate.kind:base&&base.kind!=='Decision'?base.kind:'Concept');
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{
   event.preventDefault();
   const data=new FormData(event.currentTarget);
