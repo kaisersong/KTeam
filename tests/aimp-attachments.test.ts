@@ -10,7 +10,9 @@ import {AimpFileStorage} from '../src/service/aimp-file-storage.js';
 import {AimpAttachments,attachmentFailure,selectedFiles,sharing} from '../src/service/aimp-attachments.js';
 import {fileTransport,localPeer} from '../src/service/aimp-file-transport.js';
 import {canonical,digest,prefix,type Config} from '../src/vendor/aimp-attachments/contract.js';
-import {author} from '../src/vendor/aimp-attachments/materials.js';
+import {assignmentFor,sampleFindings} from '../src/vendor/aimp-attachments/assignment.js';
+import {independentAdvice,reviewExcerpt} from '../src/vendor/aimp-attachments/evidence.js';
+import {author,composeSample,SampleError,sampleReadout} from '../src/vendor/aimp-attachments/materials.js';
 import {newGrid} from '../src/vendor/aimp-attachments/session.js';
 import {AimpNetwork,collaborationBinding} from '../src/service/aimp-network.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
@@ -148,6 +150,8 @@ test('Attachment failures identify a single responsible participant, including o
  assert.equal(attachmentFailure('peer_k_peer_a_invalid_series'),attachmentFailure('peer_a_invalid_series'));
  assert.match(attachmentFailure('peer_b_invalid_peak'),/协作者 B.*唯一峰值/);
  assert.match(attachmentFailure('series_metric'),/小K.*指标名/);
+ assert.match(attachmentFailure('peer_a_series_role_conflict'),/协作者 A.*冲突.*趋势/);
+ assert.match(attachmentFailure('peer_b_series_trend'),/协作者 B.*变化趋势/);
  assert.match(attachmentFailure('peer_a_sample_write_failed'),/协作者 A.*保存/);
  assert.match(attachmentFailure('no_shared_route'),/no_shared_route/);
  assert.match(attachmentFailure('constructor'),/仅已核验/);
@@ -216,4 +220,29 @@ test('Late signed controls reach the sealed inbox on the ordinary scan without r
   assert.ok(!existsSync(join(dir,'private.pem')));
   assert.equal(activity,0);
  }finally{await notices.close();peer.close();}
+});
+
+test('A generated example and its PNG must match the requested sender, even when the model omits the peak',()=>{
+ const goal='各自生成五期样本。乙（b）逐期增长，第五期最高。甲（a）第二期唯一最高。';
+ const {assignment}=assignmentFor(goal,'a');
+ const draft=JSON.stringify({metric:'占用率',values:[10,25,35,40,66]});
+ assert.equal(assignment.requiredPeak,2);
+ assert.deepEqual(sampleFindings(assignmentFor(goal,'b').assignment,[10,25,35,40,66]),[]);
+ let failure:unknown;
+ try{composeSample(draft,'a',undefined,assignment);}catch(error){failure=error;}
+ assert.ok(failure instanceof SampleError);
+ assert.deepEqual(failure.retry,{code:'invalid_peak',requiredPeak:2,periods:5});
+ const sample=composeSample(draft,'a',failure.retry,assignment);
+ const measured=sampleReadout('a',sample.files.csv,sample.files.png);
+ assert.ok(measured.matched);
+ assert.deepEqual(sampleFindings(assignment,measured.values),[]);
+ assert.deepEqual(measured.periods,[2]);
+});
+
+test('Reported opinions use their verified reviewer and source even when a draft attributes them backwards',()=>{
+ const recorded={by:'k',from:'a',analysis:'峰值位置不符。请核对目标。'} as const;
+ assert.match(reviewExcerpt(recorded),/^小K 核对 A 原文节选「峰值位置不符。」/);
+ const advice=independentAdvice('A称峰值位置不符。建议检查阈值。');
+ assert.doesNotMatch(advice,/A称/);
+ assert.match(advice,/建议检查阈值/);
 });

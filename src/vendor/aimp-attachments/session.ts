@@ -6,9 +6,10 @@ import {canonical,check,digest,edges,hash,hex32,hex64,idOf,keyOf,keys,formats,li
 import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thread,unwrap,wrap,
   type WireEnvelope,type Stage} from "./wire.js";
 import {analysisInstruction,authorInstruction,composeSample,extract,SampleError,sampleHint,sampleReadout,summaryInstruction,type SampleRetry} from "./materials.js";
+import {assignmentFor,sampleFindings} from "./assignment.js";
 import {agreePaths,selectPaths} from "./routing.js";
 import {Files,initialFiles,type EngineHost,type FileState,type Material,artifactName} from "./runtime.js";
-import {report,reviewed,rows,validateReports,validateReview,type Completion,type Evidence} from "./evidence.js";
+import {independentAdvice,reviewExcerpt,roleLabels as labels,report,reviewed,rows,validateReports,validateReview,type Completion,type Evidence} from "./evidence.js";
 import {allocate,inspectObjects,lease,type Pair} from "./storage.js";
 
 export type Host=EngineHost & {
@@ -34,7 +35,6 @@ type Job={
   sampleRetry?:SampleRetry;sampleAligned?:boolean;
 };
 const others=(me:Slot)=>slots.filter(s=>s!==me);
-const labels={k:"小K",a:"A",b:"B"} as const;
 const routeLabels={lan:"局域网",tailscale:"Tailscale",r2:"加密 R2"} as const;
 const onDisk=(root:string,id:string)=>join(root,id,"exchange.json");
 const schedule=(s:Job)=>s.paths?{...s.g,paths:s.paths}:s.g;
@@ -220,12 +220,13 @@ export class Exchange{
     const s=this.s,{g,me}=s;
     if(!formats(g,me).length)s.files.materials[me]={};
     if(!s.files.materials[me]){
+      const scope=assignmentFor(s.goal!,me);
       for(;;){
         const retry=s.sampleRetry;
-        const draft=await this.model("author",{instruction:authorInstruction,source:me,role:labels[me],goal:s.goal,
+        const draft=await this.model("author",{instruction:authorInstruction,source:me,role:labels[me],...scope,
           repair:!!retry,...(retry?{correction:sampleHint(retry)}:{})});
         let sample;
-        try{sample=composeSample(draft,me,retry)}
+        try{sample=composeSample(draft,me,retry,scope.assignment)}
         catch(error){
           if(!(error instanceof SampleError)||retry)throw error;
           // Persist the reason, never the raw answer. Restart resumes the one
@@ -362,7 +363,12 @@ export class Exchange{
           materials[kind]=extract(kind,copies[0]!);
         }
         const a=s.files.materials[from]!;
-        const text=await this.model("analyze",{instruction:analysisInstruction,goal:s.goal,from,recipient:me,untrustedAttachments:materials});
+        const scope=s.source==="selected"?{goal:s.goal}:assignmentFor(s.goal!,from);
+        const values=materials.png&&"barsFromPixels" in materials.png?materials.png.barsFromPixels:undefined;
+        const objectiveFindings=values&&"assignment" in scope?sampleFindings(scope.assignment,values):undefined;
+        const received={count:expected.length,routes:[...new Set(expected.map(t=>t.route))]};
+        const text=await this.model("analyze",{instruction:analysisInstruction,...scope,
+          from,recipient:me,received,objectiveFindings,untrustedAttachments:materials});
         s.answers[from]={from,by:me,analysis:text,ids:expected.map(t=>s.files.stored[keyOf(t)]!.intent.id),
           digests:Object.fromEntries(formats(g,from).map(k=>[k,a[k]!.sha256]))};
         this.persist();
@@ -430,11 +436,13 @@ export class Exchange{
           const t=work.find(t=>t.from===from&&t.to===me&&t.kind===kind);
           check(t,"missing_sample");return this.files.read(t);
         };
-        return sampleReadout(from,bytes("csv"),bytes("png"));
+        const data=sampleReadout(from,bytes("csv"),bytes("png"));
+        const {assignment}=assignmentFor(s.goal!,from);
+        return {...data,objectiveFindings:data.matched?sampleFindings(assignment,data.values):[]};
       });
       const reports=slots.flatMap(slot=>s.evidence.reviews[slot]!.map(({from,by,analysis})=>({from,by,analysis})));
-      const advice=await this.model("summary",{instruction:summaryInstruction,goal:s.goal,profiles:labels,
-        samples,reports,confirmed:work.length});
+      const advice=await this.model("summary",{instruction:summaryInstruction,goal:s.goal,
+        samples,reports:reports.map(({from,analysis})=>({from,analysis})),confirmed:work.length});
       const counts=g.routes.flatMap(r=>{
         const n=work.filter(t=>t.route===r).length;
         return n?[routeLabels[r]+" "+n+" 份"]:[];
@@ -445,10 +453,12 @@ export class Exchange{
         const fact=!row?"":row.matched?
           "示例值 "+row.values.join("、")+"，峰值 "+row.peak+"%（第 "+row.periods.join("、")+" 期）。":
           "未能核实示例表格与图片一致。";
-        return labels[from]+" 的资料由 "+reviewers+" 核对。"+fact;
+        const problem=row?.objectiveFindings.length?" 示例偏差："+row.objectiveFindings.join("，")+"。":"";
+        return labels[from]+" 的资料由 "+reviewers+" 核对。"+fact+problem;
       });
       s.summary=["实测签收 "+work.length+" 份（"+counts.join("，")+"），收到 "+reports.length+" 份分析。",
-        ...sources,"","小K 研判",advice].join("\n");
+        ...sources,"","小K 研判",independentAdvice(advice),"","按资料来源核对各方意见",
+        ...slots.flatMap(from=>reports.filter(r=>r.from===from).map(reviewExcerpt))].join("\n");
       this.persist();
     }
     for(const to of others(me))await this.send(to,"finish",{verified:s.verified});

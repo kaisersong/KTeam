@@ -79,3 +79,26 @@ export function reviewed(t:Ticket,by:Review[],f:FileState){
   const sent=f.sent[keyOf(t)];
   return review&&sent&&review.ids.includes(sent.intent.id)&&review.digests[t.kind]===sent.intent.sha256;
 }
+
+export const roleLabels={k:"小K",a:"A",b:"B"} as const;
+
+// Each excerpt is taken verbatim from one verified review. Never let the
+// synthesis turn pick a speaker or rewrite a quote. Full text stays in reviews.
+export function reviewExcerpt(r:Pick<Review,"from"|"by"|"analysis">){
+  const parts=r.analysis.split(/(?<=[。！？!?；;])|[\r\n]/u).map(t=>t.trim()).filter(Boolean);
+  const sentence=parts.find(t=>/不符|不一致|错位|异议|质疑|未满足|偏差|缺失|反对|不同意/u.test(t))??
+    parts.find(t=>/建议|风险/u.test(t))??parts[0]!;
+  const chars=Array.from(sentence);
+  const snippet=chars.length>100?chars.slice(0,100).join("")+"…":sentence;
+  return roleLabels[r.by]+" 核对 "+roleLabels[r.from]+" 原文节选「"+snippet+"」";
+}
+
+// The independent recommendation cannot serve as the source for an opinion.
+// Drop a free-form paraphrase of speakers rather than credit it to a reviewer.
+export function independentAdvice(text:string){
+  const attribution=/(?:\b[abk]\b|小\s*k|(?:发件|收件|评审|协作)(?:方|人|者)|声称|表示|指出|提到|主张|持异议|称[该其此这]|\S认为|\S说[过道了]?|一致(?:认为|同意|认可)|达成(?:了)?共识|(?:各方|双方|三方|两方|大家)(?:均|都|一致|同意|认同|确认|建议))/iu;
+  const parts=text.split(/(?<=[。！？!?])|[\r\n]+/u);
+  const advice=parts.filter(line=>!attribution.test(line.normalize("NFKC")));
+  if(advice.length===parts.length)return text;
+  return [advice.join("").trim(),"已省略转述各方意见的语句，意见归属以原文为准。"].filter(Boolean).join("\n");
+}

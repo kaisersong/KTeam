@@ -40,6 +40,8 @@ export function attachmentFailure(code:string){
   series_value:'给出的数值超出 1 到 100 的整数范围',
   series_peak_index:'指定的峰值期号无效',
   series_peak_conflict:'重做示例时改变了峰值期或期数',
+  series_role_conflict:'的示例要求有冲突或超出范围，请核对期数、趋势和峰值位置',
+  series_trend:'生成的示例不符合指定的逐期变化趋势',
   invalid_peak:'生成的示例未满足唯一峰值要求',
   sample_write_failed:'未能保存生成的示例',
   source_changed:'的附件与原始内容不符',
