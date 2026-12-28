@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {privateTempDir} from './helpers/private-temp.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
+import {AimpCollaboration} from '../src/service/aimp-collaboration.js';
 import {createAimpAssistantTurn,isAssistantAvailable} from '../src/service/aimp-assistant-turn.js';
 import type {LocalAgents} from '../src/service/local-agents.js';
 import {TeamStore} from '../src/service/team-store.js';
@@ -50,7 +51,7 @@ async function fixture(t:TestContext){
  const localAgents={turn:()=>assert.fail('must never run a CLI session')} as unknown as LocalAgents;
  const run=createAimpAssistantTurn(store,localAgents,{async verifyDailyScope(){guard.checks++;if(!guard.valid)throw Error('private scope');}});
  const ask=(body='请计算任务 A1 的 11 加 15',signal=AbortSignal.timeout(10_000))=>run(body,signal);
- return {store,calls,response,binding,settings,guard,ask};
+ return {store,calls,response,binding,settings,guard,ask,run,root};
 }
 
 test('isolates AIMP text from private context, host clock, other turns and tools',async t=>{
@@ -126,4 +127,55 @@ test('one provider attempt per proposal, with the assistant room budget enforced
  assert.equal(await ask(),response.text);
  await assert.rejects(ask(),{message:'aimp_assistant_unavailable'});
  assert.equal(calls.length,2);
+});
+
+test('only a completed blank planning response is eligible for the empty-plan repair path',async t=>{
+ const {run,response,calls}=await fixture(t);
+ const input=JSON.stringify({goal:'评审 AIMP 回程权限预检能否用于自动发单',participants:['a','b']});
+ const signal=AbortSignal.timeout(10000);
+ response.text=' ';
+ await assert.rejects(run(input,signal,'plan'),/aimp_plan_empty/);
+ response.text='<tool_call>not allowed</tool_call>';
+ await assert.rejects(run(input,signal,'plan'),/aimp_plan_unsafe/);
+ response.text='{"a":"first","b":"second"}';
+ assert.equal(await run(input,signal,'plan'),response.text);
+ assert.match(calls[2].messages[0].content,/回程检查发起方/);
+ response.text='{}';
+ await run(input,signal,'summary');
+ assert.match(calls[3].messages[0].content,/manual.*admission/);
+ assert.equal(calls.length,4);
+});
+
+for(const failure of ['format','reference'])test('a completed 200 stream with invalid '+failure+' repairs once before either task leaves',async t=>{
+ const {run,response,calls,root,store}=await fixture(t);
+ const goal='评审 AIMP 双向权限预检与回程条件'+(failure==='reference'?'\nA. 协议\nB. 回程\nC. 测试':'');
+ const invalid=failure==='reference'?'{"a":"检查协议","b":"评审C与材料A/B/E"}':'incomplete marker, not a plan';
+ const peers=['one@one.example','two@two.example'];
+ const sent:Array<{address:string;id:string;task:string;goal:string}>=[];
+ const host=new AimpCollaboration(root,{
+  noticeScope:()=>'active',
+  async collaborationAuthority(){return {scope:'active',grants:['g1','g2']};},
+  async verifiedCollaboration(){return undefined;},
+  async sendCollaboration(_scope,addresses,_grants,index,_thread,body,claim){
+   assert.ok(claim());
+   const data=JSON.parse(body.slice(body.indexOf('\n')+1));
+   sent.push({address:addresses[index]!,id:data.id,task:data.task,goal:data.goal});
+   return true;
+  }
+ },run,()=>true,()=>{});
+ try{
+  response.before=()=>{response.text=calls.length===1?invalid:'{"a":"评审去程门槛","b":"核对回程条件"}';};
+  const job=(await host.action({action:'start',goal,revision:'1',peers})).jobs[0]!;
+  await Promise.all([host.drain(),host.drain()]);
+  assert.equal((await host.action({action:'list'})).jobs[0]?.phase,'waiting');
+  assert.equal(calls.length,2);
+  assert.equal(store.operationsWithPrefix('request-attempt:').filter(v=>v.counted).length,2);
+  assert.match(calls[1].messages[0].content,/格式修复/);
+  assert.doesNotMatch(JSON.stringify(calls[1]),/incomplete marker|评审C与材料/u);
+  for(const call of calls){
+   assert.equal(call.messages[0].content.includes('sourceLabels'),failure==='reference');
+   if(failure==='reference')assert.deepEqual(JSON.parse(JSON.parse(call.messages[1].content).proposal).sourceLabels,['A','B','C']);
+  }
+  assert.deepEqual(sent,peers.map((address,i)=>({address,id:job.id,goal,task:i?'核对回程条件':'评审去程门槛'})));
+ }finally{await host.close();}
 });

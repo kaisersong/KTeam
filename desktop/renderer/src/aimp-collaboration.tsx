@@ -1,9 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowRight,Check,History,Network,Plus,RefreshCw,Users} from 'lucide-react';
+import {ArrowRight,Check,History,Plus,RefreshCw,Users} from 'lucide-react';
 import type {CollaborationAction,CollaborationJob,CollaborationMember,NetworkView} from '../../../src/protocol/aimp-network';
 import {api} from './api';
 import {Modal} from './components';
 import {canSelect,collaborationCandidates,isActive,readyToShare,stages,type Collaborator} from './aimp-collab-model';
+import {JointComposer,type JointEntry} from './joint-composer';
 import './aimp-collaboration.css';
 
 const date=(stamp:number)=>new Date(stamp).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -98,7 +99,7 @@ export function CollaborationForm({network,goal,setGoal,busy,start,refresh}:{
 type Page='new'|'history'|'progress';
 const newest=(jobs:CollaborationJob[])=>[...jobs].sort((a,b)=>b.created-a.created);
 
-export function AimpCollaboration(){
+export function AimpCollaboration({joint}:{joint?:JointEntry}={}){
  const [open,setOpen]=useState(false),[page,setPage]=useState<Page>('new');
  const [jobs,setJobs]=useState<CollaborationJob[]>([]);
  const [selected,select]=useState('');
@@ -108,6 +109,7 @@ export function AimpCollaboration(){
  const [busy,setBusy]=useState(false),writing=useRef(false);
  const epoch=useRef(0),lookup=useRef(0);
  const running=jobs.find(isActive),job=jobs.find(j=>j.id===selected);
+ const current=running??jobs[0];
  const refresh=useRef<()=>void>(()=>{});
  useEffect(()=>{
   // Only a write invalidates an outstanding snapshot. A slow read must not
@@ -161,37 +163,44 @@ export function AimpCollaboration(){
   setPage(next);select(item?.id??'');setOpen(true);setError('');refresh.current();
   if(next==='new')void directory();
  }
- async function change(request:Exclude<CollaborationAction,{action:'list'}>){
+ async function change(request:Exclude<CollaborationAction,{action:'list'}>,fromInput?:()=>void){
   if(writing.current)return;
   writing.current=true;setBusy(true);setError('');epoch.current++;
   try{
    const next=newest((await api.aimpCollaboration(request)).jobs);
    setJobs(next);failed(false);
    const item=request.action==='start'?next.find(j=>!jobs.some(old=>old.id===j.id)&&j.goal===request.goal):next.find(j=>j.id===request.id);
-   if(request.action==='start')setGoal('');
+   if(fromInput){
+    if(!item)throw Error('aimp_start_unconfirmed');
+    fromInput();setOpen(true);
+   }else if(request.action==='start')setGoal('');
    if(item){setPage('progress');select(item.id);}
    else setPage('history');
   }catch(reason){
+   if(fromInput){
+    joint?.edit();
+    setPage('history');setOpen(true);
+   }
    if(request.action==='start'&&String(reason).includes('aimp_assistant_unavailable')){
     setError('小K暂时无法处理该任务，请检查助理是否暂停、模型是否可用，以及目标中是否含有密钥。');
    }else if(request.action==='start'&&String(reason).includes('aimp_busy')){
     setError('已有任务在运行，或当前正在投递消息。请先查看进度，再发起新任务。');setPage('history');
    }else if(request.action==='start'&&/aimp_stale|permission_required|invalid_peers/.test(String(reason))){
-    setError('权限或连接已变化，目标已保留。请重新选择两个账号。');void directory();
+    setError('权限或连接已变化，目标已保留。请重新核对两个账号。');if(!fromInput)void directory();
    }else{
     setError('操作结果待核对。请先查看历史任务，避免重复发送。');setPage('history');
    }
   }finally{writing.current=false;setBusy(false);refresh.current();}
  }
  return <>
-  <div className="ac-toolbar">
-   <button type="button" aria-haspopup="dialog" aria-label="AIMP 联合任务" className="ac-launch" onClick={()=>show(running?'progress':'new',running)}>
-    <Network size={15} aria-hidden/>联合任务
-   </button>
-   {(running??jobs[0])&&<button type="button" className="ac-link" onClick={()=>show('progress',running??jobs[0])}>
-    {running?stages[running.phase]:stages[jobs[0]!.phase]}<ArrowRight size={13} aria-hidden/>
-   </button>}
-  </div>
+  <button type="button" aria-haspopup="dialog" aria-label="AIMP 联合任务" className="icon-button composer-tool"
+   data-hint="联合任务" onClick={()=>show(current?'progress':'new',current)}>
+   <svg aria-hidden="true" width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <circle cx="5.35" cy="7" r="4.3"/><circle cx="10.65" cy="7" r="4.3"/>
+   </svg>
+  </button>
+  {joint&&!open&&<JointComposer entry={joint} busy={busy} listError={listError} running={!!running}
+   progress={()=>show('progress',running)} start={(request,consumed)=>change(request,consumed)}/>}
   {open&&<Modal title="AIMP 联合任务" className="aimp-collaboration" onClose={()=>{setOpen(false);lookup.current++;}}>
    <div className="ac-tabs">
     <button type="button" aria-pressed={page==='new'} disabled={busy} onClick={()=>show('new')}><Plus size={15}/>发起任务</button>

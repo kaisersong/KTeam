@@ -1,9 +1,7 @@
-.ac-toolbar,.ac-launch,.ac-link,.ac-row,.ac-tabs,.ac-tabs button,.ac-mark,.ac-consent,.ac-editor-label,.ac-history button,.ac-peers button{display:flex;align-items:center;gap:8px}
-.ac-toolbar{margin-block:0 6px;min-width:0;flex-wrap:wrap}
-.ac-launch,.ac-link,.ac-tabs button{font-size:12px;font-weight:550;line-height:1.5}
-.ac-launch{padding:5px 11px;border:1px solid var(--line);border-radius:18px;color:var(--green);background:var(--surface-panel,#fff)}
+.ac-link,.ac-row,.ac-tabs,.ac-tabs button,.ac-mark,.ac-consent,.ac-editor-label,.ac-history button,.ac-peers button{display:flex;align-items:center;gap:8px}
+.ac-link,.ac-tabs button{font-size:12px;font-weight:550;line-height:1.5}
 .ac-link{padding:5px 8px;color:var(--green);border-radius:7px}
-.ac-launch:hover,.ac-link:hover,.ac-history button:hover{background:color-mix(in srgb,var(--green) 7%,transparent)}
+.ac-link:hover,.ac-history button:hover{background:color-mix(in srgb,var(--green) 7%,transparent)}
 .modal.aimp-collaboration{max-width:680px;font-size:13px;line-height:1.65;overflow-wrap:anywhere;overscroll-behavior:contain;min-width:0}
 .modal.aimp-collaboration>header{margin-bottom:14px}
 .aimp-collaboration h3,.aimp-collaboration h4{font-size:14px;margin:0;font-weight:600}
@@ -12,7 +10,7 @@
 .ac-tabs{gap:20px;border-bottom:1px solid var(--line);margin-bottom:18px}
 .ac-tabs button{border-bottom:2px solid transparent;color:var(--text-secondary,#61685d);padding:8px 2px;font-size:13px}
 .ac-tabs button[aria-pressed=true],.ac-tabs button:hover{color:var(--green);border-bottom-color:currentColor}
-.aimp-collaboration :is(button,summary,textarea):focus-visible,.ac-toolbar button:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.aimp-collaboration :is(button,summary,textarea):focus-visible{outline:2px solid var(--green);outline-offset:2px}
 .ac-peers,.ac-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(236px,100%),1fr));gap:10px;margin:8px 0 16px}
 .ac-peers{max-height:24vh;overflow:auto;padding:4px;margin-inline:-4px}
 .ac-peers button,.ac-member{min-width:0;padding:11px 12px;border:1px solid var(--line);border-radius:12px;text-align:left}
