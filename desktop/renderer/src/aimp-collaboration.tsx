@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowRight,Check,History,Network,Plus,RefreshCw,Users} from 'lucide-react';
+import {ArrowRight,Check,Handshake,History,Plus,RefreshCw,Users} from 'lucide-react';
 import type {CollaborationAction,CollaborationJob,CollaborationMember,NetworkView} from '../../../src/protocol/aimp-network';
 import {api} from './api';
 import {Modal} from './components';
@@ -108,6 +108,7 @@ export function AimpCollaboration(){
  const [busy,setBusy]=useState(false),writing=useRef(false);
  const epoch=useRef(0),lookup=useRef(0);
  const running=jobs.find(isActive),job=jobs.find(j=>j.id===selected);
+ const current=running??jobs[0];
  const refresh=useRef<()=>void>(()=>{});
  useEffect(()=>{
   // Only a write invalidates an outstanding snapshot. A slow read must not
@@ -184,14 +185,10 @@ export function AimpCollaboration(){
   }finally{writing.current=false;setBusy(false);refresh.current();}
  }
  return <>
-  <div className="ac-toolbar">
-   <button type="button" aria-haspopup="dialog" aria-label="AIMP 联合任务" className="ac-launch" onClick={()=>show(running?'progress':'new',running)}>
-    <Network size={15} aria-hidden/>联合任务
-   </button>
-   {(running??jobs[0])&&<button type="button" className="ac-link" onClick={()=>show('progress',running??jobs[0])}>
-    {running?stages[running.phase]:stages[jobs[0]!.phase]}<ArrowRight size={13} aria-hidden/>
-   </button>}
-  </div>
+  <button type="button" aria-haspopup="dialog" aria-label="AIMP 联合任务" className="icon-button composer-tool"
+   data-hint="联合任务" onClick={()=>show(current?'progress':'new',current)}>
+   <Handshake size={19} aria-hidden/>
+  </button>
   {open&&<Modal title="AIMP 联合任务" className="aimp-collaboration" onClose={()=>{setOpen(false);lookup.current++;}}>
    <div className="ac-tabs">
     <button type="button" aria-pressed={page==='new'} disabled={busy} onClick={()=>show('new')}><Plus size={15}/>发起任务</button>

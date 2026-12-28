@@ -77,7 +77,7 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
 async function renderer(t:TestContext){
  const buildResult=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
-   "export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
+   "export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
   bundle:true,platform:'node',packages:'external',jsx:'automatic',format:'esm',write:false,loader:{'.css':'empty'},
   define:{window:'hostWindow',document:'hostDocument',setTimeout:'schedule',clearTimeout:'cancel'},
   banner:{js:`
@@ -267,5 +267,48 @@ test('a read started before confirmed cancellation cannot roll the view back to 
   assert.match(dom.markup(),/已取消/);assert.doesNotMatch(dom.markup(),/等待双方互评与修订/);
   assert.equal(timers.size,0);
   assert.deepEqual(writes,[{action:'cancel',id:job.id}]);
+ });
+});
+
+
+test('composer tools keep collaboration and quoting icon-only and open the latest result, creation and history',async t=>{
+ const {api,ComposerTools}=await renderer(t);
+ const job={...activeJob(),phase:'complete',summary:'latest review'};
+ const older={...job,id:'c'.repeat(32),created:1,goal:'older review',phase:'failed',summary:undefined};
+ const requests:CollaborationAction[]=[];
+ api.aimpCollaboration=async(req:CollaborationAction)=>{requests.push(req);return {jobs:[older,job]};};
+ api.aimpNetwork=async()=>snapshot();
+ let references=0;
+ const onReference=()=>{references++;};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ComposerTools,{assistant:true,externalDraft:false,onReference}));
+  const html=dom.markup();
+  assert.equal(html.match(/<button /g)?.length,2);
+  assert.match(html,/aria-label="AIMP 联合任务"/);
+  assert.match(html,/data-hint="联合任务"/);assert.match(html,/data-hint="引用其他会话"/);
+  assert.match(html,/lucide-handshake/);assert.match(html,/lucide-quote/);
+  assert.doesNotMatch(html,/汇总完成|协作失败|lucide-network|>联合任务|>引用其他会话/);
+  await dom.click('引用其他会话');assert.equal(references,1);
+  await dom.click('AIMP 联合任务');assert.match(dom.markup(),/latest review/);
+  await dom.click('发起任务');assert.match(dom.markup(),/确认共享并开始/);
+  await dom.click('历史任务');await dom.click('older review');
+  assert.match(dom.markup(),/协作失败/);
+  assert.ok(requests.every(req=>req.action==='list'));
+ });
+});
+
+test('reference remains available in ordinary conversations and is absent from external drafts',async t=>{
+ const {api,ComposerTools}=await renderer(t);
+ let references=0,reads=0;
+ api.aimpCollaboration=async()=>{reads++;return {jobs:[]};};
+ const onReference=()=>{references++;};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ComposerTools,{assistant:false,externalDraft:false,onReference}));
+  assert.doesNotMatch(dom.markup(),/AIMP 联合任务/);assert.equal(reads,0);
+  await dom.click('引用其他会话');assert.equal(references,1);
+  await dom.mount(createElement(ComposerTools,{assistant:true,externalDraft:true,onReference}));
+  assert.doesNotMatch(dom.markup(),/引用其他会话/);
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/确认共享并开始/);
  });
 });
