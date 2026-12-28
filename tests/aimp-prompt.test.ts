@@ -1,7 +1,24 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {jointPrompt,promptPeers} from '../desktop/renderer/src/aimp-prompt.js';
+import {readFileSync} from 'node:fs';
+import {jointPrompt as match,promptPeers,vocabulary} from '../desktop/renderer/src/aimp-prompt.js';
 import type {Collaborator} from '../desktop/renderer/src/aimp-collab-model.js';
+
+const asset=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
+const words=vocabulary(asset)!;
+const jointPrompt=(text:string)=>match(text,words);
+
+test('only literal phrases from a valid Skill activate a joint preview',()=>{
+ const custom=vocabulary({...asset,labels:['双人复核','a.*'],actions:['携手']})!;
+ assert.equal(match('联合任务：评审',custom),undefined);
+ assert.deepEqual(match('双人复核：评审',custom),{goal:'评审'});
+ assert.equal(match('abc：评审',custom),undefined);
+ assert.equal(match('让 alpha 和 bravo 一起评审',custom),undefined);
+ assert.deepEqual(match('让 alpha 和 bravo 携手评审',custom),{goal:'评审',recipients:['alpha','bravo']});
+ for(const bad of [null,[],{...asset,version:2},{...asset,join:['']},{...asset,exclude:[42]},{...asset,commands:['bad\nname']}]){
+  assert.equal(vocabulary(bad),undefined);
+ }
+});
 
 const peer=(handle:string,agent='desk',link=handle):Collaborator=>({handle,link,address:agent+'@'+handle+'.aimp.space'});
 const left=peer('team-alpha-7'),right=peer('studio-bravo-8');
@@ -9,7 +26,7 @@ const all=[left,right];
 const select=(a:string,b:string,candidates=all)=>promptPeers({goal:'审稿',recipients:[a,b]},candidates);
 
 test('joint task commands keep the actual goal, including line breaks and source material',()=>{
- for(const lead of ['联合任务：','请帮我发起一个联合任务，','小K，请新建一项联合任务：','/joint ','  联合任务\n']){
+ for(const lead of ['/aimp ','/skill aimp ','联合任务：','请帮我发起一个联合任务，','小K，请新建一项联合任务：','/joint ','  联合任务\n']){
   const goal='评审草案\nA. 保留标点，勿改动\nB. 让 alpha 和 bravo 一起检查';
   assert.deepEqual(jointPrompt(lead+goal+' '),{goal});
  }
@@ -21,7 +38,7 @@ test('joint task commands keep the actual goal, including line breaks and source
 test('only an explicit leading pair names collaborators',()=>{
  for(const text of ['小K，让 alpha 和 bravo 一起评审候选稿','让alpha和bravo一起评审候选稿','@alpha @bravo 一起评审候选稿','让 alpha、bravo 联合评审候选稿',
   '请 alpha 和 bravo 协作评审候选稿','联合任务：让 @alpha 和 @bravo 一起评审候选稿',
-  '联合任务 @alpha @bravo 评审候选稿','联合任务 alpha 和 bravo 评审候选稿','请 @alpha @bravo 一起评审候选稿','/joint @alpha @bravo 评审候选稿','小k，请让 alpha与bravo 共同评审候选稿']){
+  '/aimp @alpha @bravo 评审候选稿','联合任务 @alpha @bravo 评审候选稿','联合任务 alpha 和 bravo 评审候选稿','请 @alpha @bravo 一起评审候选稿','/joint @alpha @bravo 评审候选稿','小k，请让 alpha与bravo 共同评审候选稿']){
   const value=jointPrompt(text);
   assert.deepEqual(value,{goal:'评审候选稿',recipients:['alpha','bravo']},text);
   assert.deepEqual(promptPeers(value!,all),all);
@@ -36,7 +53,7 @@ test('discussion, questions, quotations, negation and other commands stay in cha
   '请不要发起联合任务，评审草稿','联合任务：不要外发','不要让 alpha 和 bravo 一起评审',
   '例如：让 alpha 和 bravo 一起评审','“联合任务：评审”','> 联合任务：评审','示例\n联合任务：评审',
   '让 alpha 和 bravo 一起评审可以吗？','alpha 和 bravo 一起评审了方案','请 alpha 和 bravo 各自回复',
-  '请转发 alpha 和 bravo 的消息','/jointly hello','/other 联合任务：评审','小K，别发起联合任务']){
+  '请转发 alpha 和 bravo 的消息','/aimp-other 评审','/jointly hello','/other 联合任务：评审','小K，别发起联合任务']){
   assert.equal(jointPrompt(text),undefined,text);
  }
 });

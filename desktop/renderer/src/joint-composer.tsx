@@ -3,10 +3,11 @@ import type {CollaborationAction,NetworkView} from '../../../src/protocol/aimp-n
 import {messageAnchors} from '../../../src/protocol/message-reference';
 import {canSelect,collaborationCandidates,readyToShare,type Collaborator} from './aimp-collab-model';
 import {jointPrompt,promptPeers,type JointPrompt} from './aimp-prompt';
+import {useAimpSkill} from './aimp-skill';
 import {loadAimpDirectory} from './aimp-directory';
 
 type Draft={
- room?:string;value:string;enabled:boolean;busy:boolean;hasReply:boolean;hasFiles:boolean;
+ room?:string;bot?:string;value:string;enabled:boolean;busy:boolean;hasReply:boolean;hasFiles:boolean;
  consumed:()=>void;
 };
 type Start=Extract<CollaborationAction,{action:'start'}>;
@@ -22,14 +23,15 @@ export function jointBlock(prompt:JointPrompt,value:string,hasReply:boolean,hasF
 // confirmation control can start a signed collaboration.
 export function useJointComposer(input:Draft){
  const {room,value,enabled,hasReply,hasFiles,busy,consumed}=input;
+ const skill=useAimpSkill(room,input.bot);
  const [staged,setStaged]=useState<{room?:string;value:string;mode:'preview'|'plain'}>();
  const choice=staged&&staged.room===room&&staged.value===value?staged.mode:undefined;
  const setChoice=(mode?:'preview'|'plain')=>setStaged(mode?{room,value,mode}:undefined);
  const preview=useRef<HTMLDivElement>(null);
- useEffect(()=>setStaged(undefined),[room,value,enabled,hasReply,hasFiles]);
- const prompt=room&&enabled&&choice!=='plain'?jointPrompt(value):undefined;
- if(!prompt)return;
- return {prompt,busy,preview,consumed,prepared:choice==='preview',
+ useEffect(()=>setStaged(undefined),[room,value,enabled,hasReply,hasFiles,input.bot,skill?.version]);
+ const prompt=room&&enabled&&skill&&choice!=='plain'?jointPrompt(value,skill.words):undefined;
+ if(!prompt||!skill)return;
+ return {prompt,skill,busy,preview,consumed,prepared:choice==='preview',
   block:jointBlock(prompt,value,hasReply,hasFiles),
   plain:()=>setChoice('plain'),edit:()=>setChoice(undefined),
   prepare:()=>{
@@ -57,7 +59,9 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
  const [network,setNetwork]=useState<NetworkView>();
  const [chosen,choose]=useState<Collaborator[]>([]);
  const [retry,refresh]=useState(0);
- const submitted=useRef(false);
+ const submitted=useRef(false),mounted=useRef(false);
+ const [checking,check]=useState(false),[stale,changed]=useState(false);
+ useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
  useEffect(()=>{
   let live=true;
   setNetwork(undefined);choose([]);
@@ -71,19 +75,24 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
  const available=collaborationCandidates(network);
  const [a,b]=chosen;
  const ready=readyToShare(available,chosen,prompt.goal);
- const disabled=busy||entry.busy;
+ const disabled=busy||entry.busy||checking;
  const canPair=available.some(peer=>available.some(other=>canSelect([peer],other)));
- const hint=!network?'正在核对共享权限…':!canPair?'需要两位已关联、双向 L3 且开启自动处理的协作者。':
+ const hint=stale?'技能已变化或暂时不可用。请返回编辑，重新核对。':!network?'正在核对共享权限…':!canPair?'需要两位已关联、双向 L3 且开启自动处理的协作者。':
   !ready?prompt.recipients&&!chosen.length?'未能唯一匹配两位协作者，请手动选择。':'请选择两位协作者':'两位协作者都能看到目标和分工，并直接互评。';
  const confirm=async()=>{
   if(disabled||submitted.current||!network||!ready||!a||!b)return;
-  submitted.current=true;
-  try{await start({action:'start',goal:prompt.goal,peers:[a.address,b.address],revision:network.revision},entry.consumed);}
-  finally{submitted.current=false;}
+  if(stale)return;
+  submitted.current=true;check(true);
+  try{
+   const current=await entry.skill.current();
+   if(!mounted.current)return;
+   if(!current){changed(true);return;}
+   await start({action:'start',goal:prompt.goal,peers:[a.address,b.address],revision:network.revision},entry.consumed);
+  }finally{submitted.current=false;if(mounted.current)check(false);}
  };
  return <div className="jc-review" ref={entry.preview} tabIndex={-1} role="group" aria-label="确认联合任务">
   <div className="jc-title"><strong>联合任务</strong>
-   <button className="jc-link" type="button" disabled={disabled} onClick={entry.edit}>返回编辑</button></div>
+   <button className="jc-link" type="button" disabled={disabled} onClick={()=>{entry.edit();if(stale)entry.skill.reload();}}>返回编辑</button></div>
   <div className="jc-goal" dir="auto">{prompt.goal}</div>
   <div className="jc-peers">
    {available.map(p=>{
@@ -95,7 +104,7 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
   </div>
   <div className="jc-confirm"><span role="status">{hint}</span>
    {!canPair&&network&&<button className="jc-link" type="button" disabled={disabled} onClick={()=>refresh(n=>n+1)}>刷新名单</button>}
-   <button className="primary" type="button" disabled={!ready||disabled} onClick={()=>void confirm()}>确认共享并开始</button>
+   <button className="primary" type="button" disabled={!ready||disabled||stale} onClick={()=>void confirm()}>确认共享并开始</button>
   </div>
  </div>;
 }

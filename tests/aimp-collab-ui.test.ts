@@ -1,10 +1,10 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {rmSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
-import {act,createElement} from 'react';
+import {act,createElement,useState} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {privateTempDir} from './helpers/private-temp.js';
 import {withClickDom} from './helpers/react-act-dom.js';
@@ -93,7 +93,13 @@ async function renderer(t:TestContext){
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const file=join(dir,'renderer.mjs');
  writeFileSync(file,buildResult.outputFiles[0]!.text);
- return import(pathToFileURL(file).href);
+ const result=await import(pathToFileURL(file).href);
+ result.api.botCapabilities=async()=>skillView();
+ return result;
+}
+const vocabulary=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
+function skillView(patch:Record<string,unknown>={}){
+ return {supported:true,roomId:'assistant',skills:[{name:'aimp',enabled:true,version:'fixture',aimpPrompts:vocabulary,...patch}]};
 }
 
 test('one confirmation shares a multiline goal with exactly the selected pair',async t=>{
@@ -329,9 +335,9 @@ test('one local prompt previews the exact pair and goal, then starts once and op
  };
  let submit!:()=>void;
  function Fixture(){
-  const joint=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+  const joint=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
    value:'让 studio 和 reviewer 一起'+goal,consumed:()=>{consumed++;}});
-  submit=joint.prepare;
+  if(joint)submit=joint.prepare;
   return createElement(ComposerTools,{joint,assistant:true,externalDraft:false,onReference:()=>{}});
  }
  await withClickDom(async dom=>{
@@ -357,7 +363,7 @@ test('joint input protects conversations, referenced text, files, replies and ov
  api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[]};};
  let entry:any;
  function Fixture(overrides:Record<string,unknown>){
-  entry=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
    value:'联合任务：评审',consumed:()=>assert.fail(),...overrides});
   return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
  }
@@ -386,7 +392,7 @@ test('unnamed pair stays unselected, stale and uncertain starts preserve the com
   };
   let entry:any;
   function Fixture(){
-   entry=useJointComposer({room:'assistant',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
     value:'联合任务：帮我评审',consumed:()=>{consumed++;}});
    return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
   }
@@ -400,4 +406,41 @@ test('unnamed pair stays unselected, stale and uncertain starts preserve the com
    assert.match(dom.markup(),reason==='aimp_stale'?/请重新核对/:/避免重复发送/);
   });
  }
+});
+
+test('the selected skill owns matching and is rechecked before a preview can dispatch',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ let entry:any,view=skillView(),reads=0,writes=0;
+ api.botCapabilities=async(input:unknown)=>{
+  assert.deepEqual(input,{botId:'helper',roomId:'assistant'});
+  reads++;return view;
+ };
+ api.aimpNetwork=async()=>snapshot();
+ api.aimpCollaboration=async(input:CollaborationAction)=>{if(input.action!=='list')writes++;return {jobs:[]};};
+ let edit!:(value:string)=>void;
+ function Fixture({value:initial}:{value:string}){
+  const [value,set]=useState(initial);
+  edit=set;
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value,consumed:()=>assert.fail()});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ const value='/aimp @studio @reviewer 评审';
+ for(const patch of [{enabled:false},{versionChanged:true},{sourceError:'missing'},{aimpPrompts:null}]){
+  view=skillView(patch);
+  await withClickDom(async dom=>{await dom.mount(createElement(Fixture,{value}));assert.equal(entry,undefined);});
+ }
+ await withClickDom(async dom=>{
+  view=skillView({aimpPrompts:{...vocabulary,labels:['双人核稿']}});
+  await dom.mount(createElement(Fixture,{value:'联合任务：评审'}));assert.equal(entry,undefined);
+  const before=reads;
+  await act(async()=>edit('双人核稿：评审'));assert.match(dom.markup(),/发送后确认/);
+  await act(async()=>edit(value));assert.equal(reads,before);
+  await act(async()=>entry.prepare());assert.equal(dom.markup().match(/aria-pressed="true"/g)?.length,2);
+  view=skillView({version:'newer'});
+  await dom.click('确认共享并开始');assert.equal(writes,0);
+  assert.match(dom.markup(),/技能已变化/);
+  view=skillView({enabled:false});
+  await dom.click('返回编辑');assert.equal(entry,undefined);assert.equal(writes,0);
+ });
 });
