@@ -37,6 +37,7 @@ export interface KTeamAPI {
  ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
  ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
  previewOntology(input:OntologyScan):Promise<{nebula?:NebulaSnapshot;nebulaLimited?:boolean;previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ reviewOntology(input:{domain:string;term:string;since:string}):Promise<{previewId:string;candidates:Candidate[];partial:boolean;summary:ScanSummary}>;
  ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
  askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
  clearOntologyPreview(input:OntologyPreview):Promise<{ok:true}>;
@@ -338,6 +339,7 @@ Object.assign(reasons,{
  ontology_range_invalid:'请选择不超过 180 天的日期范围，并核对工作群和会议选项。',
  ontology_group_unverified:'无法确认群权限，请重新选择最近会话里的工作群。',
  ontology_source_changed:'预览已过期，或账号、来源已变化。请重新预览并核对。',
+ ontology_no_readable_source:'此主题暂无可回查的来源。可在数据源中核对更新状态。',
  ontology_topic_missing:'当前预览中找不到这个主题，请重新预览后选择。',
  ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
  ontology_source_unavailable:'暂时无法读取云之家，请检查连接器登录状态。',

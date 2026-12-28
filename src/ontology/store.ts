@@ -9,7 +9,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {fields, KTeamError, record, text} from '../errors.js';
 import {LOCAL_HUMAN} from '../service/collaboration.js';
 import {ensurePrivateRoot} from '../service/config.js';
-import {entityKey} from './mentions.js';
+import {entityKey,exactMentionSpan} from './mentions.js';
+import {safeSourceText} from './extract.js';
 import {contextPack, normalize, timestamp} from './context.js';
 import {candidates, digest, evidenceSchema, ingest, observations, storedSnippets, type EvidenceInput, type Snippet} from './evidence.js';
 import type {Definition, Metric, Observation, PackItem} from './types.js';
@@ -189,9 +190,24 @@ export class OntologyStore {
     return {added, duplicates, observed:rows.length, total:grouped.length, candidates:preview, links, evidence:snippets.length};
   }
   // Trusted connector entrypoint. The host never accepts records or actors from the wire.
-  observe(domain: string, account: string, records: Observation[], index?: (snippets:Snippet[])=>void) {
+  observe(domain: string, account: string, records: Observation[], index?: (snippets:Snippet[])=>void,subject?:string) {
     this.requireDomain(domain);
     const rows = observations(records,account);
+    if(subject){
+      const key=entityKey(subject);
+      for(const [i,row]of rows.entries()){
+        row.signals=row.signals.filter(s=>entityKey(s.term)===key);
+        if(row.signals.length)continue;
+        // A cross-source subject may lack its original title anchor in a
+        // small review sample. An exact text hit is still only a mention.
+        const body=safeSourceText(records[i]!.text,row.source==='meeting');
+        const hit=exactMentionSpan(body,subject);
+        if(!hit)continue;
+        const excerpt=body.slice(Math.max(0,hit.start-48),hit.end+48);
+        row.signals.push({term:subject,kind:'Concept',relation:'mentions',confidence:.5,excerpt});
+      }
+      if(!rows.some(r=>r.signals.length))throw new KTeamError('ontology_source_changed',409);
+    }
     return this.transaction(() => this.capture(domain,rows,index));
   }
 

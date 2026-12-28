@@ -5,6 +5,7 @@ import type {OntologyMap} from '../../../src/ontology/home.js';
 import type {Candidate} from '../../../src/ontology/types.js';
 import type {NebulaGraph} from './ontology-nebula-model.js';
 import type {RelationSnapshot} from '../../../src/ontology/relation-types.js';
+import {addPeople} from './ontology-network.js';
 
 type Preview={nebula?:NebulaSnapshot;candidates:Candidate[]};
 
@@ -87,14 +88,16 @@ export function relationGraph(data:RelationSnapshot):NebulaGraph{
     if(relation==='discusses')meetingTitles.set(s,meetingTitles.has(s)?undefined:topics[t]);
     return {from:'T'+t,to:sources[s]![0],relation};
   });
-  const nodes:NebulaGraph['nodes']=topics.map((label,i)=>({id:'T'+i,label,kind:'topic',count:counts[i],tags:tags[i]}));
+  const nodes:NebulaGraph['nodes']=topics.map((label,i)=>({id:'T'+i,label,kind:'topic',count:counts[i],tags:tags[i],storedTerm:label}));
   for(const [i,[id,time,origin,group]]of sources.entries()){
     const kind=id.startsWith('G')?'message':id.startsWith('H')?'meeting':'document';
     const label=kind==='message'&&group!==undefined?data.groupNames?.[group]:kind==='meeting'?meetingTitles.get(i):undefined;
     const source=group!==undefined&&hint.has(group)?origin+' · '+hint.get(group):origin;
     nodes.push({id,label:label||origin+' · '+(kind==='message'?'群消息':kind==='meeting'?'会议':'文档'),origin:source,kind,time});
   }
-  return {nodes,edges};
+  const graph={nodes,edges};
+  addPeople(graph,data);
+  return graph;
 }
 
 export function taggedGraph(graph:NebulaGraph,tag:string):NebulaGraph{

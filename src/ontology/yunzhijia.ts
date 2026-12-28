@@ -37,11 +37,14 @@ function excerpt(v:unknown,limit=512) {
     .replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim().slice(0,limit);
 }
 
-export async function yunzhijiaAccount(connector:Connector,signal?:AbortSignal) {
+export async function yunzhijiaProfile(connector:Connector,signal?:AbortSignal) {
   signal?.throwIfAborted();
   const user = record(await connector.dailyYzj(['whoami'],signal));
   if (user.tokenStatus==='expired' || !value(user.orgId) || !value(user.openId)) throw new KTeamError('yzj_login_required',403);
-  return digest(user.orgId,user.openId);
+  return {account:digest(user.orgId,user.openId),id:value(user.openId),name:value(user.name)};
+}
+export async function yunzhijiaAccount(connector:Connector,signal?:AbortSignal) {
+  return (await yunzhijiaProfile(connector,signal)).account;
 }
 
 // Project only the fields needed for the observation. Group names are only requested for the picker.
@@ -87,10 +90,13 @@ async function read(connector:Connector, signal:AbortSignal|undefined, args:stri
   return record(await connector.dailyYzj([...args,'--jq',projection],signal,1024*1024));
 }
 
-async function history(connector:Connector, signal:AbortSignal|undefined, groupId:string, cursor:string,full=false) {
+const routing='replyMsgId,replyOpenId,atOpenIds,mentionOpenIds,notifyToOpenIds,notifyToAll';
+const interactionFields=routing+',param:(.param|if type=="object" then {'+routing+'} else null end),extFields:(.extFields|if type=="object" then {'+routing+'} else null end)';
+async function history(connector:Connector, signal:AbortSignal|undefined, groupId:string, cursor:string,full=false,people=false) {
   const mode = cursor ? ['old','--msg-id',cursor] : ['newest'];
+  const projection=people?messages.replace('fromOpenId,','fromOpenId,'+interactionFields+','):messages;
   const page = await read(connector,signal,['im','message','list','--group-id',groupId,'--type',...mode,'--limit','20'],
-    full?messages.replace('.[:900]','.[:12000]'):messages);
+    full?projection.replace('.[:900]','.[:12000]'):projection);
   if (page.groupId!==groupId || (page.groupType!=null && page.groupType!==2)) throw changed();
   const entries = rows(page).map(msg=>{
     const time = stamp(msg.sendTime), id = value(msg.msgId);

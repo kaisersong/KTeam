@@ -4,11 +4,12 @@ import {indexTopics} from './timeline.js';
 import {safeSourceText} from './extract.js';
 import type {Observation} from './types.js';
 import type {Relation,RelationKind} from './relation-types.js';
+import type {Collaboration} from './relation-people.js';
 
-export type SourceItem=Observation & {title?:string;sequence?:number;removed?:boolean};
+export type SourceItem=Observation & {title?:string;sequence?:number;removed?:boolean;people?:Collaboration[]};
 export type IndexedItem={
   sourceId:string;kind:RelationKind;at:number;version:string;sequence:number;removed:boolean;
-  links:Map<string,Relation>;
+  links:Map<string,Relation>;people?:Collaboration[];
 };
 
 export function safeLabel(value:string){
@@ -17,15 +18,31 @@ export function safeLabel(value:string){
   return label;
 }
 
-// Extraction is independent of governance. Store topics and reversible links, never
-// bodies, model input, raw account IDs, sender names, group names or connector cursors.
+// Keep the same per-source distinct terms as the evidence store, without
+// writing evidence or publishing a definition.
+export function relationTopics(records:Observation[]){
+  const rows=observations(records,'local');
+  const snippets=rows.flatMap((row,i)=>{
+    const seen=new Set<string>();
+    return row.signals.flatMap((signal,j)=>{
+      const key=entityKey(signal.term);
+      if(seen.has(key))return [];
+      seen.add(key);
+      return [{...signal,source:row.source,sourceId:row.sourceId,occurredAt:row.occurredAt,version:row.version,id:i+'/'+j}];
+    });
+  });
+  return {index:indexTopics(records,snippets,[]),snippets};
+}
+
+// Extraction is independent of governance. The private projection does not
+// retain bodies, raw account IDs or connector cursors.
 export function extractLinks(input:SourceItem[],known:ReadonlyMap<string,string>):IndexedItem[]{
   const items=new Map<string,IndexedItem>(),labels=new Map(known);
   const records:SourceItem[]=[];
   for(const row of input){
     const version=row.version??digest([row.kind,row.occurredAt,row.text,row.title,row.removed]);
     const item:IndexedItem={sourceId:row.sourceId,kind:row.kind,at:row.occurredAt,
-      version,sequence:row.sequence??0,removed:!!row.removed,links:new Map()};
+      version,sequence:row.sequence??0,removed:!!row.removed,links:new Map(),people:row.people};
     items.set(row.sourceId,item);
     if(row.removed)continue;
     records.push(row);
@@ -37,11 +54,7 @@ export function extractLinks(input:SourceItem[],known:ReadonlyMap<string,string>
     labels.set(key,label);
     if(!item.links.has(label))item.links.set(label,relation);
   };
-  const rows=observations(records,'local');
-  const snippets=rows.flatMap((row,i)=>row.signals.map((signal,j)=>({
-    ...signal,source:row.source,sourceId:row.sourceId,occurredAt:row.occurredAt,version:row.version,id:i+'/'+j,
-  })));
-  const index=indexTopics(records,snippets,[]);
+  const {index,snippets}=relationTopics(records);
   for(const {term,edges} of index.values())for(const edge of edges){
     attach(items.get(edge.sourceId)!,term,edge.evidence?.relation??'mentions');
   }

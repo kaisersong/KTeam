@@ -4,6 +4,7 @@ import {enterpriseReader} from './relation-enterprise.js';
 import {extractLinks,type SourceItem} from './relation-extract.js';
 import {day,mismatch,sourceIdentity,yunzhijiaReader,type Connectors,type Group} from './relation-source.js';
 import {denied,type Feed,type RelationStore,type Update} from './relation-store.js';
+import {yunzhijiaProfile} from './yunzhijia.js';
 
 export const frequency=30*60_000;
 export const retry=5*60_000;
@@ -22,14 +23,16 @@ export async function pullRelations(store:RelationStore,feed:Feed,connector:Conn
   const check=async()=>{
     signal.throwIfAborted();
     if(paused())throw new KTeamError('work_paused',409);
-    const identity=await sourceIdentity(connector,provider,signal);
+    const profile=provider==='yzj'?await yunzhijiaProfile(connector,signal):undefined;
+    const identity=profile?.account??await sourceIdentity(connector,provider,signal);
     signal.throwIfAborted();
     if(paused())throw new KTeamError('work_paused',409);
     if(identity!==account)throw mismatch();
     store.check(feed);
+    return profile;
   };
-  await check();
-  const reader=provider==='yzj'?yunzhijiaReader(connector,account,signal):enterpriseReader(connector,provider,account,signal);
+  const profile=await check();
+  const reader=provider==='yzj'?yunzhijiaReader(connector,account,signal,profile):enterpriseReader(connector,provider,account,signal);
   const prior=store.cursors(feed.id),calendar=digest([account,'calendar']);
   // Allow for command latency inside the seven-day history window.
   // A verified archive carries a different extraction/version scheme. Overlap

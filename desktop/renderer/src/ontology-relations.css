@@ -69,3 +69,35 @@
  .kg-topic small {grid-area:2/1;text-align:left}
  .kg-topic time {display:inline;margin-left:10px}
 }
+.kg-chart>.on-legend {position:absolute;bottom:23px;left:14px}
+.kg-chart-head .on-views+span {margin-right:auto;margin-left:6px}
+.kg-auto-summary {display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between;
+ padding:12px 0 16px;font-size:12px;color:var(--muted)}
+.kg-auto-summary select {appearance:auto;height:30px;margin:0;padding:4px 8px;max-width:100%;cursor:pointer;
+ background:var(--surface-panel,#fff);color:inherit;border:1px solid var(--line);border-radius:8px}
+.kg-auto .kg-auto-head {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;text-align:left;width:100%;
+ padding:0;border:0;background:none;cursor:pointer;color:inherit;font:inherit;min-height:28px}
+.kg-auto-head strong {font-size:14px;font-weight:560;overflow-wrap:anywhere;min-width:0}
+.kg-auto-head>svg {color:var(--muted);transition:transform .18s}
+.kg-auto-head[aria-expanded=false]>svg {transform:rotate(-90deg)}
+.kg-auto-head:hover strong,.kg-auto-head[aria-expanded=true] strong {color:var(--green)}
+.kg-auto{padding:10px 0}
+.kg-auto-body {margin:12px 0 4px 23px}
+.kg-auto-evidence {display:flex;flex-direction:column;align-items:flex-start;gap:7px;background:var(--rail);border-radius:9px;padding:12px 14px}
+.kg-auto-evidence .text-link {display:inline-flex;gap:5px 10px;align-items:center;text-align:left;white-space:normal;flex-wrap:wrap;font-size:12px}
+.kg-auto-evidence time,.kg-auto-evidence span {color:var(--muted)}
+.kg-auto-evidence bdi {text-align:left;max-width:100%;overflow-wrap:anywhere}
+.kg-auto-evidence>.text-link:last-child {padding-top:3px}
+.kg-auto-list {margin-bottom:12px}
+.kg-auto-list~.secondary,.kg-auto-list>.secondary {margin-top:12px}
+@container (max-width:630px) {
+ .kg-chart>.on-legend {top:57px;bottom:auto;left:11px}
+ .kg-chart-head .on-views+span {margin-left:auto;margin-right:4px}
+}
+@container (max-width:480px) {
+ .kg-chart-head {inset:10px 10px auto;gap:3px}
+ .kg-chart-head .on-views+span {display:none}
+ .kg-chart-head .on-views button {padding:4px 7px}
+ .kg-auto-body {margin-left:0}
+ .kg-auto small {margin-left:24px;flex-basis:100%}
+}

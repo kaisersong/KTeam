@@ -34,6 +34,7 @@ test('群名与会议标题直接显示，同名群消息不合并且兼容编�
   assert.equal(searchGraph(stars,'G17')[0]!.label,'交付工作群');
   assert.equal(searchGraph(stars,'飞书 · 群消息 G22')[0]!.label,'交付工作群');
   assert.equal(searchGraph(stars,'H3')[0]!.label,'交付评审会');
+  assert.equal(searchGraph(stars,'交付评审会')[0]!.kind,'topic');
   assert.equal(searchGraph(stars,'H4')[0]!.label,'钉钉 · 会议');
   assert.equal(searchGraph(stars,'G23')[0]!.label,'企业微信 · 群消息');
 });
@@ -50,7 +51,7 @@ test('星云只画有效的主题与记录连线，重复记录保留不同关�
       {from:'a',to:'missing',relation:'mentions'}, {from:'a',to:'n',relation:'   '}],
   });
   assert.equal(result.total,7);
-  assert.deepEqual(result.counts,{topic:4,meeting:1,message:2,tag:0,document:0});
+  assert.deepEqual(result.counts,{topic:4,meeting:1,message:2,tag:0,document:0,person:0});
   const a=searchGraph(result.stars,' 云 朵Ａ ')[0]!;
   assert.equal(a.id,'a');
   const m=searchGraph(result.stars,'g7')[0]!;

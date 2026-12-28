@@ -6,6 +6,12 @@ export type PullSource='yzj'|EnterpriseCliProvider;
 export type FeedType=PullSource|'mcp';
 export type Relation=Signal['relation'];
 export type RelationKind='message'|'meeting'|'document';
+export type Interaction='reply_in'|'reply_out'|'mention_in'|'mention_out'|'calendar';
+export type Network={
+  owner:string;
+  names:string[];
+  ties:[person:number,source:number,interaction:Interaction][];
+};
 export type SyncIssue='account'|'unavailable'|'partial'|'paused'|'gap';
 export type FeedStatus={
   id:string;provider:FeedType;label:string;enabled:boolean;revision:number;
@@ -20,6 +26,7 @@ export type RelationQuery={
 export type RelationSnapshot={
   topics:string[];
   groupNames?:string[];
+  network?:Network;
   sources:[ref:string,occurredAt:number,source:string,group?:number][];
   links:[topic:number,source:number,relation:Relation][];
 };

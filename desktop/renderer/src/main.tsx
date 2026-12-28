@@ -848,7 +848,7 @@ function App(){
   if(target.toolCallId)void showGeneratedFile({roomId:target.roomId,toolCallId:target.toolCallId})
    .catch(error=>setError(explain(error)));
  }}/>}
- {modal==='ontology-orbit'&&<NebulaDialog onClose={()=>setModal(undefined)} onScan={()=>{setOntologyTerm(undefined);setSettingsTab('ontology');setModal('settings');}}
+ {modal==='ontology-orbit'&&<NebulaDialog onClose={()=>setModal(undefined)} onSources={()=>{setOntologyTerm(undefined);setSettingsTab('ontology');setModal('settings');}}
   onKnowledge={term=>{setOntologyTerm(term);setSettingsTab('ontology');setModal('settings');}}/>}
  {modal==='assistant-today'&&<Modal title="简报" onClose={()=>setModal(undefined)}><AssistantDailyToday onPlan={customizeDailyPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={(target,text)=>{
   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));

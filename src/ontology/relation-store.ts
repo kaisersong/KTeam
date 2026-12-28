@@ -10,6 +10,7 @@ import {sourceNames,type FeedStatus,type FeedType,type PullSource,type RelationS
 import type {IndexedItem} from './relation-extract.js';
 import {cloudReader} from './yunzhijia.js';
 import type {Group} from './relation-source.js';
+import {networkSchema,networkSnapshot,writeNetwork} from './relation-network.js';
 
 export const relationFile='ontology-relations.sqlite';
 export const invalid=()=>new KTeamError('ontology_invalid_input',400);
@@ -45,6 +46,7 @@ const schema=`
   PRIMARY KEY(seq,label)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS changes(
   seq INTEGER PRIMARY KEY,feed TEXT NOT NULL REFERENCES feeds(id),action TEXT NOT NULL,at INTEGER NOT NULL,affected INTEGER NOT NULL);
+ ${networkSchema}
 `;
 
 // Private projection owned by the authenticated host. No body, URL, external
@@ -153,8 +155,8 @@ export class RelationStore{
     this.transaction(()=>{
       this.check(feed);
       const linked=new Set(this.db.prepare(`SELECT s.scope FROM streams s WHERE feed=? AND hidden=0 AND calendar=0
-        AND EXISTS(SELECT 1 FROM origins o JOIN edges e USING(seq)
-          WHERE o.feed=s.feed AND o.scope=s.scope AND o.removed=0)`).all(feed.id).map(s=>s.scope));
+        AND EXISTS(SELECT 1 FROM origins o WHERE o.feed=s.feed AND o.scope=s.scope AND o.removed=0
+          AND (EXISTS(SELECT 1 FROM edges WHERE seq=o.seq) OR EXISTS(SELECT 1 FROM interactions WHERE seq=o.seq)))`).all(feed.id).map(s=>s.scope));
       const save=this.db.prepare(`INSERT INTO stream_names VALUES(?,?,?)
         ON CONFLICT(feed,scope) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`);
       const erase=this.db.prepare('DELETE FROM stream_names WHERE feed=? AND scope=?');
@@ -183,6 +185,7 @@ export class RelationStore{
       const prior=this.db.prepare('SELECT seq,kind,version,sequence,removed,scope FROM origins WHERE feed=? AND source=?');
       const erase=this.db.prepare('DELETE FROM edges WHERE seq=?'),put=this.db.prepare('INSERT INTO edges VALUES(?,?,?)');
       const remove=this.db.prepare('DELETE FROM origins WHERE seq=?');
+      const network=writeNetwork(this.db);
       const wasHidden=this.db.prepare('SELECT hidden FROM streams WHERE feed=? AND scope=?');
       let affected=0,duplicates=0,restored=false;
       for(const change of changes){
@@ -198,11 +201,17 @@ export class RelationStore{
           const row=prior.get(feed.id,item.sourceId);
           if(row){
             if(row.scope!==scope||row.kind!==item.kind||Number(row.sequence)>item.sequence)throw changed();
-            if(row.version===item.version&&row.sequence===item.sequence&&row.removed===Number(item.removed)){duplicates++;continue;}
+            if(row.version===item.version&&row.sequence===item.sequence&&row.removed===Number(item.removed)){
+              // Participant changes do not necessarily change a calendar title.
+              if(feed.provider==='yzj'&&item.people&&network(Number(row.seq),item.kind,item.people))affected++;
+              else duplicates++;
+              continue;
+            }
             if(item.sequence&&item.sequence===row.sequence)throw changed();
           }
           const seq=upsert.get(feed.id,scope,item.sourceId,item.kind,item.at,item.version,item.sequence,Number(item.removed))!.seq!;
           erase.run(seq);
+          if(feed.provider==='yzj')network(Number(seq),item.kind,item.removed?[]:item.people??[]);
           if(!item.removed)for(const [label,relation]of item.links)put.run(seq,label,relation);
           affected++;
         }
@@ -233,15 +242,18 @@ export class RelationStore{
     }
     return status;
   }
-  snapshot(feeds:Feed[]){
+  snapshot(feeds:Feed[],owner?:string){
     const result:RelationSnapshot={topics:[],sources:[],links:[]};
     const names=new Map<string,number>(),groups=new Map<string,number>();
     const select=this.db.prepare(`SELECT o.seq,o.kind,o.occurred,e.label,e.relation,g.name,g.scope AS group_scope FROM origins o JOIN streams s USING(feed,scope)
-      JOIN edges e USING(seq) LEFT JOIN stream_names g USING(feed,scope)
-      WHERE o.feed=? AND s.hidden=0 AND o.removed=0 ORDER BY o.seq,e.label`);
+      LEFT JOIN edges e USING(seq) LEFT JOIN stream_names g USING(feed,scope)
+      WHERE o.feed=? AND s.hidden=0 AND o.removed=0
+        AND (e.label IS NOT NULL OR (?=1 AND EXISTS(SELECT 1 FROM interactions WHERE seq=o.seq))) ORDER BY o.seq,e.label`);
     for(const feed of feeds){
       let prior=0;
-      for(const row of select.iterate(feed.id)){
+      const people=feed.provider==='yzj'&&owner;
+      const indexes=new Map<number,number>();
+      for(const row of select.iterate(feed.id,people?1:0)){
         if(row.seq!==prior){
           prior=Number(row.seq);
           const ref=(row.kind==='meeting'?'H':row.kind==='message'?'G':'F')+prior;
@@ -251,11 +263,17 @@ export class RelationStore{
             if(!groups.has(key))groups.set(key,(result.groupNames??=[]).push(row.name)-1);
             source.push(groups.get(key)!);
           }
+          if(people)indexes.set(prior,result.sources.length);
           result.sources.push(source);
         }
+        if(row.label===null)continue;
         const label=String(row.label),key=entityKey(label);
         if(!names.has(key))names.set(key,result.topics.push(label)-1);
         result.links.push([names.get(key)!,result.sources.length-1,row.relation as Relation]);
+      }
+      if(people){
+        const network=networkSnapshot(this.db,feed.id,people,indexes);
+        if(network)result.network=network;
       }
     }
     return result;

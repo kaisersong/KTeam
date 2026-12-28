@@ -181,8 +181,8 @@ export class OntologyHost {
       }
       return this.knowledge.work(name,facts,input.id===undefined?undefined:text(input.id,'id'));
     }
-    if (action==='scan'||action==='home-scan') {
-      const personal=action==='home-scan'&&!this.shared;
+    if (action==='scan'||action==='home-scan'||action==='review-topic') {
+      const personal=action!=='scan'&&!this.shared;
       const name = personal?this.knowledge.requireHome(domain):this.knowledge.requireDomain(domain);
       if (this.scan) throw new KTeamError('ontology_scan_busy',409);
       this.clear();
@@ -191,10 +191,14 @@ export class OntologyHost {
       try {
         const {includeNebula,...range}=input;
         if(includeNebula!==undefined && typeof includeNebula!=='boolean')throw new KTeamError('ontology_invalid_input',400);
-        const result = await collectYunzhijia(range as YunzhijiaRange,this.connector,signal);
+        const subject=action==='review-topic'?text(input.term,'term',80):undefined;
+        if(subject)fields(input,['term','since']);
+        const result = subject
+          ?await this.relations!.review(subject,text(input.since,'since',64),signal)
+          :await collectYunzhijia(range as YunzhijiaRange,this.connector,signal);
         signal.throwIfAborted();
         let snippets:Snippet[] = [];
-        const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;});
+        const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;},subject);
         if (this.shared) {
           await this.shared.ingest(projection.candidates);
           signal.throwIfAborted();
@@ -242,10 +246,15 @@ export class OntologyHost {
       const name=this.knowledge.requireDomain(domain);
       const source=this.knowledge.cloudSource(name,action,input);
       if (source) {
-        const preview=this.preview;
-        if (!preview || preview.domain!==name) throw new KTeamError('ontology_source_changed',409);
-        await preview.verify(source.sourceId,source.version,AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(30000)]));
-        if (this.preview!==preview) throw new KTeamError('ontology_source_changed',409);
+        const signal=AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(180000)]);
+        if(action!=='draft'&&await this.relations?.recheck(source,signal)){
+          this.knowledge.requireHome(name);
+        }else{
+          const preview=this.preview;
+          if (!preview || preview.domain!==name) throw new KTeamError('ontology_source_changed',409);
+          await preview.verify(source.sourceId,source.version,signal);
+          if (this.preview!==preview) throw new KTeamError('ontology_source_changed',409);
+        }
       }
     }
     return this.knowledge.admin(value);

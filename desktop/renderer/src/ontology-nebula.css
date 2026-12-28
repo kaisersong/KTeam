@@ -170,3 +170,20 @@
   .on-filters {left:12px;right:12px;transform:none;max-width:none;gap:1px;justify-content:center}
   .ontology-nebula .on-filters button {gap:5px;padding:6px 5px}
 }
+.on-person {color:#99cfff}
+.on-views,.on-legend {display:flex;align-items:center}
+.on-views {gap:2px;padding:3px;background:#061b2ecc;border-radius:11px;border:1px solid #90dbec33;pointer-events:auto}
+.ontology-nebula .on-views button,.kg-chart-head .on-views button {
+ padding:5px 9px;border-radius:8px;font-size:12px;color:#b2c8d5;border:none;background:transparent;white-space:nowrap
+}
+.ontology-nebula .on-views button[aria-pressed=false] {text-decoration:none;opacity:1}
+.ontology-nebula .on-views button[aria-pressed=true],.kg-chart-head .on-views button[aria-pressed=true] {
+ color:#b1fff4;background:#296361ad;font-weight:600
+}
+.on-legend {color:#bcd5e6;gap:6px;font-weight:400;font-size:11px;pointer-events:none}
+.on-legend i {width:6px;height:6px;border-radius:50%;background:#99cfff;box-shadow:0 0 6px #99cfff80;margin-left:9px}
+.on-legend i+i {background:#c4afff;box-shadow:0 0 6px #c4afff80}
+@container (max-width:540px) {
+ .on-filters>.on-legend {display:none}
+ .ontology-nebula .on-views button {padding:4px 7px}
+}

@@ -1,8 +1,10 @@
-import {isNebulaSnapshot,type NebulaSnapshot} from './nebula.js';
+import {isNebulaSnapshot,nebulaGraph} from './nebula.js';
 import {safeSourceText} from './extract.js';
 import {digest} from './evidence.js';
 import {entityKey} from './mentions.js';
 import {invalid,changed,denied,RelationStore} from './relation-store.js';
+import {relationTopics,type SourceItem} from './relation-extract.js';
+import {writeNetwork} from './relation-network.js';
 
 type Bindings={
   format:1;account:string;cut:number;from:number;count:number;
@@ -11,25 +13,36 @@ type Bindings={
 };
 const hash=(value:string)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 
-// For a verified local migration only. A user-opened JSON file alone is never
-// proof of which connector, group or message its scan-local numbers stood for.
-export function importVerifiedGraph(store:RelationStore,account:string,graph:NebulaSnapshot,verified:Bindings,now:number){
+// Report snapshots can have rewritten labels. Require fresh connector
+// observations in the order of the verified binding ledger and derive every
+// label from those observations. No exported graph is a migration input.
+export function verifiedProjection(account:string,records:SourceItem[],verified:Bindings,now:number){
   if(!hash(account)||verified.account!==account)throw denied();
   const {from,cut,count,rows,groups}=verified;
-  if(verified.format!==1||!isNebulaSnapshot(graph)||rows.length!==count||
-    !Number.isSafeInteger(from)||from<=0||!Number.isSafeInteger(cut)||cut<from||cut>now||
-    new Set(graph.topics.map(entityKey)).size!==graph.topics.length||
-    graph.topics.some(t=>!safeSourceText(t)))throw invalid();
+  if(verified.format!==1||!Array.isArray(records)||records.length!==count||rows.length!==count||
+    !Number.isSafeInteger(from)||from<=0||!Number.isSafeInteger(cut)||cut<from||cut>now)throw invalid();
   const calendar=digest([account,'calendar']);
   const allowed=new Set(groups.map(([scope])=>scope));
   if(allowed.size!==groups.length||allowed.has(calendar)||Array.from(allowed).some(x=>!hash(x)))throw invalid();
   const index=new Map(rows.map(r=>[r[0],r]));
   if(index.size!==count||new Set(rows.map(row=>row[2])).size!==count)throw invalid();
-  const ref=graph.sources.map(([id,t])=>{
-    const n=Number(id.slice(1))+1,row=index.get(n);
-    if(!row||row[3]!==t||id[0]!== (row[1]===calendar?'H':'G'))throw invalid();
-    return n;
+  records.forEach((item,i)=>{
+    const row=index.get(i+1);
+    if(!row||!hash(row[2])||!Number.isSafeInteger(row[3])||row[3]<from||row[3]>cut||
+      item.scope!==row[1]||item.sourceId!==row[2]||item.occurredAt!==row[3]||item.version!==row[4]||
+      (item.scope!==calendar&&!allowed.has(item.scope))||item.kind!==(item.scope===calendar?'meeting':'message')||
+      item.removed||typeof item.text!=='string'||digest([item.text,item.occurredAt,item.actor])!==row[4])throw invalid();
   });
+  const graph=nebulaGraph(relationTopics(records).index);
+  if(!isNebulaSnapshot(graph)||new Set(graph.topics.map(entityKey)).size!==graph.topics.length||
+    graph.topics.some(t=>!safeSourceText(t)))throw invalid();
+  return graph;
+}
+
+export function importVerifiedGraph(store:RelationStore,account:string,records:SourceItem[],verified:Bindings,now:number){
+  const graph=verifiedProjection(account,records,verified,now);
+  const {from,cut,count,groups}=verified,calendar=digest([account,'calendar']);
+  const ref=graph.sources.map(([id])=>Number(id.slice(1))+1);
   return store.transaction(()=>{
     // This operation constructs a new private projection before the file is
     // installed. Never replace an existing user's feeds or pending edits.
@@ -37,14 +50,12 @@ export function importVerifiedGraph(store:RelationStore,account:string,graph:Neb
     const feed=store.add('yzj',account,from,now);
     const stream=store.db.prepare("INSERT INTO streams VALUES(?,?,?,?,?,'',0)");
     stream.run(feed.id,calendar,1,cut,now);
-    for(const scope of allowed)stream.run(feed.id,scope,0,cut,now);
+    for(const [scope] of groups)stream.run(feed.id,scope,0,cut,now);
     const put=store.db.prepare('INSERT INTO origins VALUES(?,?,?,?,?,?,?,0,0)');
-    for(let seq=1;seq<=count;seq++){
-      const record=index.get(seq);
-      if(!record)throw invalid();
-      const [,scope,key,at,version]=record;
-      if(!hash(key)||!hash(version)||!(scope===calendar||allowed.has(scope))||!Number.isSafeInteger(at)||at<from||at>cut)throw invalid();
-      put.run(seq,feed.id,scope,key,scope===calendar?'meeting':'message',at,version);
+    const network=writeNetwork(store.db);
+    for(const [i,item] of records.entries()){
+      put.run(i+1,feed.id,item.scope,item.sourceId,item.kind,item.occurredAt,item.version!);
+      if(item.people?.length)network(i+1,item.kind,item.people);
     }
     const link=store.db.prepare('INSERT INTO edges VALUES(?,?,?)');
     for(const [topic,source,relation]of graph.links)link.run(ref[source]!,graph.topics[topic]!,relation);

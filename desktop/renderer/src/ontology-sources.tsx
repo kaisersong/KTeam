@@ -42,8 +42,8 @@ function Feed({feed,source,onConnect}:{feed:FeedStatus;source:Relations;onConnec
  </div>;
 }
 
-export function OntologySources({source,onConnect}:{source:Relations;onConnect?:()=>void}){
- const [open,setOpen]=useState(false),[label,setLabel]=useState(''),[saved,setSaved]=useState(false);
+export function OntologySources({source,onConnect,initiallyOpen=false}:{source:Relations;onConnect?:()=>void;initiallyOpen?:boolean}){
+ const [open,setOpen]=useState(initiallyOpen),[label,setLabel]=useState(''),[saved,setSaved]=useState(false);
  const feeds=source.feeds;
  const counts=feeds.filter(f=>f.enabled&&f.provider!=='mcp');
  const latestFeed=feeds.find(f=>f.issue||f.running)??counts[0]??feeds[0];
@@ -62,7 +62,7 @@ export function OntologySources({source,onConnect}:{source:Relations;onConnect?:
    {onConnect&&/连接器|账号/.test(source.error)&&<button type="button" className="text-link" onClick={onConnect}>打开连接器</button>}
    <button type="button" className="text-link" onClick={source.refresh}>刷新</button></div>}
   {open&&<fieldset className="kg-options" disabled={source.writing}>
-   <p>只读取已授权的工作群和会议，不读取单聊。首次回查最多 180 天，企微群消息最多 7 天。KTeam 后台运行时每 30 分钟更新，暂停后保留已有关系。
+   <p>小 K 根据已授权的工作群和会议整理知识，不读取单聊。云之家的群内回复、定向提及和共同日程用于展示协作关系。首次回查最多 180 天，企微群消息最多 7 天。后台每 30 分钟更新，暂停后保留已有关系。
     {onConnect&&<button type="button" className="text-link" onClick={onConnect}>管理连接器</button>}</p>
    {feeds.map(f=><Feed key={f.id} feed={f} source={source} onConnect={onConnect}/>)}
    {(Object.keys(sourceNames) as PullSource[]).filter(p=>!feeds.some(f=>f.provider===p)).map(provider=>

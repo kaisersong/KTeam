@@ -148,6 +148,8 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  ontologyList:async({domain,offset}: {domain:string;offset?:number})=>(await call('/v1/ontology',{action:'list',domain:text(domain),offset})).result,
  previewOntology:async({domain,from,to,groupIds,meetings}:OntologyScan)=>
   (await call('/v1/ontology',{action:'home-scan',domain,from,to,groupIds,meetings,includeNebula:true})).result,
+ reviewOntology:async({domain,term,since}:{domain:string;term:string;since:string})=>
+  (await call('/v1/ontology',{action:'review-topic',domain:text(domain),term:text(term),since:text(since)})).result,
  ontologyTimeline:async({domain,previewId,term}:OntologyTopic)=>
   (await call('/v1/ontology',{action:'timeline',domain:text(domain),previewId:text(previewId),term:text(term)})).result,
  askOntology:async({domain,previewId,term,question}:OntologyTopic&{question:string})=>{

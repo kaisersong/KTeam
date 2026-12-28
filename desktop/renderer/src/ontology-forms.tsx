@@ -1,10 +1,8 @@
 import React,{useState} from 'react';
 import type {Candidate,Definition,Metric,PackItem} from '../../../src/ontology/types';
-import type {OntologyChange,OntologyScan} from '../../semantic-api';
+import type {OntologyChange} from '../../semantic-api';
 import type {KnowledgeEntry} from '../../../src/ontology/home';
-import {api,explain} from './api';
-import {SettingField,SettingsSearch} from './settings-shared';
-import {matchesTopic} from './ontology-topic';
+import {SettingField} from './settings-shared';
 
 const kinds={Concept:'概念',Metric:'指标',Rule:'规则',Page:'知识页',Term:'术语',Class:'类',Property:'属性',Relationship:'关系',SourceMapping:'数据映射',TypedPage:'结构化知识页'};
 const labels={decided:'已定案',draft:'草稿',review:'待审核',published:'已发布',certified:'已认证',deprecated:'已停用',rejected:'已驳回',superseded:'已替代'};
@@ -31,7 +29,7 @@ export function DraftEditor({origin,save,cancel,renew}:{origin:Origin;save:Chang
  const [kind,setKind]=useState<Definition['kind']>(candidate?.kind??(base?.kind==='Decision'?undefined:base?.kind)??'Concept');
  if(origin.expiredId)return <div className="ontology-editor">
   <p>来源预览已失效，重新核对后再起草。</p>
-  <div className="integration-buttons"><button type="button" className="primary" onClick={renew}>按原范围重新预览</button>
+  <div className="integration-buttons"><button type="button" className="primary" onClick={renew}>重新核对来源</button>
    <button type="button" className="secondary" onClick={cancel}>取消</button></div>
  </div>;
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{
@@ -53,57 +51,6 @@ export function DraftEditor({origin,save,cancel,renew}:{origin:Origin;save:Chang
   {kind==='Metric'&&<div className="ontology-grid">{metrics.map(([key,label])=>
    <SettingField key={key} label={label}><input required name={key} defaultValue={base?.metric?.[key]} maxLength={key==='formula'?1000:200}/></SettingField>)}</div>}
   <div className="integration-buttons"><button className="primary">保存草稿</button><button className="secondary" type="button" onClick={cancel}>取消</button></div>
- </form>;
-}
-
-function GroupPicker({domain,selected,setSelected}:{domain:string;selected:string[];setSelected:(ids:string[])=>void}){
- const [groups,setGroups]=useState<{id:string;name:string}[]>(),[query,setQuery]=useState('');
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
- async function read(){
-  setBusy(true);setError('');setSelected([]);setGroups(undefined);setQuery('');
-  try{setGroups((await api.ontologyGroups({domain})).groups);}catch(e){setError(explain(e));}finally{setBusy(false);}
- }
- const filtered=groups?.filter(g=>matchesTopic(g.name,query));
- return <div className="ontology-groups">
-  <div className="ontology-tools">
-   <button type="button" className="secondary" disabled={busy} onClick={()=>void read()}>{busy?'正在读取…':groups?'刷新群列表':'选择工作群'}</button>
-   <span className="form-note">已选 {selected.length} / 5 个群。仅查会议可留空。</span>
-  </div>
-  {error&&<p role="alert" className="settings-error">{error}</p>}
-  {groups&&<>
-   <SettingsSearch label="搜索最近的工作群" value={query} onChange={setQuery}/>
-   <div className="ontology-options">{filtered?.length?filtered.map(group=>{
-    const checked=selected.includes(group.id);
-    return <label key={group.id} className="ontology-check">
-     <input type="checkbox" checked={checked} disabled={!checked&&selected.length>=5}
-      onChange={()=>setSelected(checked?selected.filter(id=>id!==group.id):[...selected,group.id])}/>{group.name}
-    </label>;
-   }):<p className="form-note">没有匹配的工作群。</p>}</div>
-  </>}
-  {!!selected.length&&<div className="ontology-tools">{selected.map(id=><button key={id} type="button" className="text-link"
-   onClick={()=>setSelected(selected.filter(value=>value!==id))}>{groups?.find(g=>g.id===id)?.name??id} ×</button>)}</div>}
- </div>;
-}
-
-export function ScanForm({domain,scan,close}:{domain:string;scan:(range:OntologyScan)=>void;close:()=>void}){
- const [meetings,setMeetings]=useState(false),[groupIds,setGroupIds]=useState<string[]>([]);
- return <form className="ontology-editor" onSubmit={event=>{
-  event.preventDefault();
-  const data=new FormData(event.currentTarget);
-  scan({domain,groupIds,meetings,from:String(data.get('from')),to:String(data.get('to'))});
- }}>
-  <h3>从云之家提取</h3>
-  <p className="form-note">仅按所选范围读取。预览摘录不入库。起草、提交和发布时会重新核验来源，预览 30 分钟后失效。日期按北京时间计算，最多 180 天。</p>
-  <div className="ontology-grid">
-   <SettingField label="开始日期"><input required type="date" name="from" defaultValue={date(Date.now()-6*day)}/></SettingField>
-   <SettingField label="结束日期"><input required type="date" name="to" defaultValue={date(Date.now())}/></SettingField>
-  </div>
-  <GroupPicker domain={domain} selected={groupIds} setSelected={setGroupIds}/>
-  <div className="integration-buttons">
-   <label className="ontology-check"><input type="checkbox" checked={meetings} onChange={e=>setMeetings(e.target.checked)}/>读取会议和纪要</label>
-   <button className="primary" disabled={!(meetings||groupIds.length)||groupIds.length>5}>提取并自动归类</button>
-   <button type="button" className="secondary" onClick={close}>收起</button>
-  </div>
  </form>;
 }
 

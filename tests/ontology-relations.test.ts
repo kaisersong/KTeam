@@ -31,14 +31,18 @@ test('已核验迁入保持来源序号、截止点和旧关系，拒绝伪造�
     const account=digest('fixture'),scope=groupScope(account,'room');
     const graph:NebulaSnapshot={format:'kteam-nebula/1',topics:['交付验收流程'],sources:[['G0',noon-5000],['H2',noon]],
       links:[[0,0,'mentions'],[0,1,'discusses']]};
-    const verified:Parameters<typeof importVerifiedGraph>[3]={format:1,from:noon-day,cut:noon,count:3,account,groups:[[scope,noon]],rows:[
-      [1,scope,digest('entry-1'),noon-5000,digest('v1')],
-      [2,scope,digest('entry-2'),noon-50,digest('v2')],
-      [3,digest([account,'calendar']),digest('entry-3'),noon,digest('v3')],
-    ]};
-    const migrate=()=>importVerifiedGraph(store,account,graph,verified,noon);
-    assert.throws(()=>importVerifiedGraph(store,digest('wrong'),graph,verified,noon),/access_denied/);
-    assert.throws(()=>importVerifiedGraph(store,account,{...graph,sources:[['G0',noon],['H2',noon]]},verified,noon),/invalid/);
+    const records:Parameters<typeof importVerifiedGraph>[2]=['《交付验收流程》','收到','交付验收流程'].map((text,i)=>{
+      const occurredAt=[noon-5000,noon-50,noon][i]!;
+      return {kind:i===2?'meeting':'message',scope:i===2?digest([account,'calendar']):scope,
+        text,sourceId:digest(['entry',i]),occurredAt,version:digest([text,occurredAt,undefined])};
+    });
+    const verified:Parameters<typeof importVerifiedGraph>[3]={format:1,from:noon-day,cut:noon,count:3,account,groups:[[scope,noon]],
+      rows:records.map((r,i)=>[i+1,r.scope,r.sourceId,r.occurredAt,r.version!])};
+    const migrate=()=>importVerifiedGraph(store,account,records,verified,noon);
+    assert.throws(()=>importVerifiedGraph(store,digest('wrong'),records,verified,noon),/access_denied/);
+    assert.throws(()=>importVerifiedGraph(store,account,{...graph,topics:['替代名称']} as never,verified,noon),/invalid/);
+    assert.throws(()=>importVerifiedGraph(store,account,records.map(r=>({...r,text:'替代名称'})),verified,noon),/invalid/);
+    assert.throws(()=>importVerifiedGraph(store,account,records.map(r=>({...r,occurredAt:noon})),verified,noon),/invalid/);
     verified.rows[1]![1]=digest('other');
     assert.throws(migrate,/invalid/);
     assert.deepEqual(store.feeds(),[]);
@@ -263,8 +267,10 @@ test('图谱分段读取仅接受同一版本，连续多段保留全局关系�
     topics:Array.from({length:3600},(_,i)=>'测试主题'+i),
     sources:[['G0',noon]],links:Array.from({length:3600},(_,i)=>[i,0,'mentions'])};
   try{
-    importVerifiedGraph(store,account,graph,{format:1,from:noon-day,cut:noon,count:1,account,groups:[[scope,noon]],
-      rows:[[1,scope,digest('single'),noon,digest('v1')]]},noon);
+    const feed=store.add('yzj',account,noon-day,noon);
+    store.apply(feed,[{scope,calendar:false,from:noon-day,through:noon,checked:noon,marker:'',reconcile:true,
+      items:[{sourceId:digest('single'),kind:'message',at:noon,version:digest('v1'),sequence:0,removed:false,
+        links:new Map(graph.topics.map(label=>[label,'mentions' as const]))}]}]);
   }finally{store.close();}
   // Use the connector's real account encoding when checking the active view.
   const one=new RelationService(root,{dailyYzj:async()=>({orgId:'org',openId:'user-a'})});

@@ -4,20 +4,25 @@ import {fields,KTeamError,record,text} from '../errors.js';
 import {digest} from './evidence.js';
 import {ingestSource} from './relation-mcp.js';
 import {pullRelations,retry} from './relation-pull.js';
+import {personName} from './relation-people.js';
+import {yunzhijiaProfile} from './yunzhijia.js';
+import {recheckLinked,reviewSources} from './relation-review.js';
 import {day,sourceIdentity,type Connectors} from './relation-source.js';
 import {changed,denied,invalid,relationFile,RelationStore,type Feed} from './relation-store.js';
 import {sourceNames,type FeedStatus,type PullSource,type RelationResponse,type RelationSnapshot} from './relation-types.js';
 
 function graphPage(graph:RelationSnapshot,page:number){
   // Keep every transport frame below the semantic client's bounded response size.
-  const {topics,sources,links,groupNames}=graph;
-  const width=[3500,13000,32000,1800] as const;
+  const {topics,sources,links,groupNames,network}=graph;
+  const width=[3500,13000,32000,1800,1800,14000] as const;
   const pages=Math.max(1,Math.ceil(topics.length/width[0]),Math.ceil(sources.length/width[1]),
-    Math.ceil(links.length/width[2]),Math.ceil((groupNames?.length??0)/width[3]));
+    Math.ceil(links.length/width[2]),Math.ceil((groupNames?.length??0)/width[3]),
+    Math.ceil((network?.names.length??0)/width[4]),Math.ceil((network?.ties.length??0)/width[5]));
   if(page>=pages)throw invalid();
   const slice=<T>(items:T[],size:number)=>items.slice(page*size,(page+1)*size);
   return {page,more:page+1<pages,graph:{topics:slice(topics,width[0]),sources:slice(sources,width[1]),
-    links:slice(links,width[2]),...groupNames?{groupNames:slice(groupNames,width[3])}:{}}};
+    links:slice(links,width[2]),...groupNames?{groupNames:slice(groupNames,width[3])}:{},
+    ...network?{network:{owner:network.owner,names:slice(network.names,width[4]),ties:slice(network.ties,width[5])}}:{}}};
 }
 
 export class RelationService{
@@ -106,9 +111,17 @@ export class RelationService{
   private async authorize(feed:Feed){
     if(feed.provider==='mcp')return;
     let account:string;
-    try{account=await this.identity(feed.provider);}
+    let owner:string|undefined;
+    try{
+      if(feed.provider==='yzj'){
+        const profile=await yunzhijiaProfile(this.connector,AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)]));
+        account=profile.account;
+        owner=personName(profile.name,profile.id);
+      }else account=await this.identity(feed.provider);
+    }
     catch{throw new KTeamError('ontology_connector_required',403);}
     if(account!==feed.account)throw new KTeamError('ontology_account_changed',403);
+    return owner;
   }
   private async change(input:Record<string,unknown>){
     const {operation,provider,id,revision}=input;
@@ -144,6 +157,19 @@ export class RelationService{
       this.schedule();
     }else throw invalid();
   }
+  async recheck(key:{sourceId:string;version:string},signal:AbortSignal){
+    const store=this.existing();
+    return !!store&&recheckLinked(store,key,this.connector,signal,this.paused);
+  }
+  async review(term:string,version:string,signal:AbortSignal){
+    if(this.paused())throw new KTeamError('work_paused',409);
+    const status=await this.request({operation:'status'});
+    if(status.version!==version)throw changed();
+    const store=this.existing();
+    if(!store)throw denied();
+    const feeds=status.feeds.filter(f=>f.enabled&&f.provider!=='mcp'&&f.issue!=='account').map(f=>store.byId(f.id));
+    return reviewSources(store,feeds,term,this.connector,signal,this.paused);
+  }
   async request(value:unknown):Promise<RelationResponse>{
     const input=record(value);
     const {operation='read'}=input;
@@ -155,12 +181,14 @@ export class RelationService{
     if(!db)return {feeds:[],version:'empty'};
     const available:Feed[]=[],feeds:FeedStatus[]=[];
     const candidates=db.feeds();
-    const permissions=await Promise.all(candidates.map(f=>this.authorize(f).then(()=>true,()=>false)));
+    const permissions=await Promise.all(candidates.map(f=>this.authorize(f).then(owner=>({owner}),()=>undefined)));
+    let owner:string|undefined;
     this.lifetime.signal.throwIfAborted();
     for(const [i,feed]of candidates.entries()){
       const f=db.byId(feed.id);
       if(f.revision!==feed.revision)throw changed();
       if(permissions[i]){
+        if(f.provider==='yzj')owner=permissions[i]!.owner;
         available.push(f);
         const status=db.status(f,this.active.has(f.id));
         if(this.paused()&&status.enabled&&f.provider!=='mcp')status.issue='paused';
@@ -170,11 +198,11 @@ export class RelationService{
           from:0,last:0,next:0,through:0,running:false,groups:0,blocked:0,messages:0,meetings:0,documents:0,issue:'account'});
       }
     }
-    const version=digest(available.map(f=>[f.id,f.generation]));
+    const version=digest([owner,available.map(f=>[f.id,f.generation])]);
     if(this.cache?.version!==version)this.cache=undefined;
     if(page&&since!==version)throw changed();
     if(operation!=='read'||!page&&since===version)return {feeds,version};
-    const snapshot=this.cache??={version,graph:db.snapshot(available)};
+    const snapshot=this.cache??={version,graph:db.snapshot(available,owner)};
     return {feeds,version,...graphPage(snapshot.graph,page)};
   }
 }

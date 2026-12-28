@@ -35,6 +35,11 @@ export function useRelations(enabled=true){
       graph.topics.push(...next.graph.topics);
       graph.sources.push(...next.graph.sources);
       if(next.graph.groupNames)(graph.groupNames??=[]).push(...next.graph.groupNames);
+      if(graph.network?.owner!==next.graph.network?.owner)throw Error('ontology_revision_conflict');
+      if(graph.network&&next.graph.network){
+       graph.network.names.push(...next.graph.network.names);
+       graph.network.ties.push(...next.graph.network.ties);
+      }
       for(const edge of next.graph.links)graph.links.push(edge);
       more=next.more;
      }
