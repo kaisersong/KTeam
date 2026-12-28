@@ -218,26 +218,27 @@ test('实际主题入口只允许主机选源，答后仍核验例外证据，�
       if(state.withdraw)state.missing=true;
       return '使用卷材';
     });
-  t.after(()=>host.close());
-  const admin=(v:unknown)=>host.admin(v) as Promise<any>;
-  const {domain}=await admin({action:'home'});
-  const {version:since}=await admin({action:'relations',operation:'status'});
-  const {previewId}=await admin({action:'review-topic',domain,term,since});
-  const request={action:'ask',domain,term,previewId,question:'2月屋顶防水材料是什么？'};
-  const preview=await admin({...{domain,term,previewId},action:'timeline'});
-  assert.equal(preview.entries.length,6);
-  assert.doesNotMatch(JSON.stringify(preview),/卷材/);
-  await assert.rejects(admin({...request,refs:['G8']}),/unknown_field/);
-  await assert.rejects(admin({...request,term:'其他站点'}),/topic_missing/);
-  assert.equal(state.calls,0);
-  assert.equal((await admin(request)).answer,'使用卷材');
-  state.withdraw=true;
-  await assert.rejects(admin(request),/source_changed/);
-  state.missing=false;
-  state.withdraw=false;
-  store.control(feed.id,feed.revision,'pause',date(9));
-  await assert.rejects(admin(request),/revision_conflict/);
-  assert.equal(state.calls,2);
+  try{
+    const admin=(v:unknown)=>host.admin(v) as Promise<any>;
+    const {domain}=await admin({action:'home'});
+    const {version:since}=await admin({action:'relations',operation:'status'});
+    const {previewId}=await admin({action:'review-topic',domain,term,since});
+    const request={action:'ask',domain,term,previewId,question:'2月屋顶防水材料是什么？'};
+    const preview=await admin({...{domain,term,previewId},action:'timeline'});
+    assert.equal(preview.entries.length,6);
+    assert.doesNotMatch(JSON.stringify(preview),/卷材/);
+    await assert.rejects(admin({...request,refs:['G8']}),/unknown_field/);
+    await assert.rejects(admin({...request,term:'其他站点'}),/topic_missing/);
+    assert.equal(state.calls,0);
+    assert.equal((await admin(request)).answer,'使用卷材');
+    state.withdraw=true;
+    await assert.rejects(admin(request),/source_changed/);
+    state.missing=false;
+    state.withdraw=false;
+    store.control(feed.id,feed.revision,'pause',date(9));
+    await assert.rejects(admin(request),/revision_conflict/);
+    assert.equal(state.calls,2);
+  }finally{host.close();}
 });
 
 test('同一次核对只保留目录位置，页码漂移后重新定位，已退群时即使历史可用也拒绝',async t=>{
