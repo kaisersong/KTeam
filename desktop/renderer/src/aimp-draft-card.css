@@ -1,0 +1,39 @@
+.aimp-draft-card,.aimp-access-card,.aimp-card-note{
+  color:var(--text-primary);overflow-wrap:anywhere;font-size:13px;line-height:1.55;
+}
+.aimp-draft-card,.aimp-access-card{
+  margin:14px 0 4px;border-radius:16px;border:1px solid var(--line);padding:15px 16px;
+  background:var(--surface-panel,#fff);box-shadow:0 2px 8px #182f2606;scroll-margin:14px;
+}
+.aimp-draft-card>header,.aimp-draft-card footer,.aimp-act-options,.aimp-card-note,.aimp-tier,.aimp-draft-close{
+  display:flex;align-items:center;gap:10px;
+}
+.aimp-draft-symbol,.aimp-draft-card .aimp-act-options button[aria-pressed=true]{
+  background:color-mix(in srgb,var(--green) 10%,transparent);color:var(--green);
+}
+.aimp-draft-symbol{display:grid;place-items:center;border-radius:50%;width:34px;height:34px;flex:none}
+.aimp-draft-to{flex:1;min-width:0}
+.aimp-draft-card small,.aimp-review-kind{display:block;color:var(--text-secondary);font-size:12px}
+.aimp-draft-to strong{font-weight:600;user-select:text}
+.aimp-draft-card .aimp-tier,.aimp-draft-close{
+  color:var(--text-secondary);gap:4px;justify-content:center;padding:5px;font-size:12px;border-radius:8px;flex:none;min-height:30px;
+}
+.aimp-draft-close{width:30px}
+.aimp-draft-card :is(.aimp-draft-close,button.aimp-tier):hover{background:var(--hover-surface);color:var(--text-primary)}
+.aimp-act-options{gap:6px;margin-top:13px;flex-wrap:wrap}
+.aimp-act-options button,.aimp-draft-card footer button,.aimp-card-note button,.aimp-actions .text-button{
+  display:inline-flex;justify-content:center;align-items:center;gap:5px;
+  width:auto;padding:5px 10px;min-height:30px;font-size:12px;border-radius:8px;
+}
+.aimp-act-options button{padding-inline:16px;border:1px solid var(--line);color:var(--text-secondary)}
+.aimp-act-options button[aria-pressed=true]{padding-inline:6px 7px}
+.aimp-act-options button:hover,.aimp-draft-card .aimp-act-options button[aria-pressed=true]{border-color:var(--green);color:var(--green)}
+.aimp-draft-card>small{margin-top:8px}
+.aimp-draft-card .aimp-consent,.aimp-access-card .aimp-consent{background:transparent;margin:0;padding:0}
+.aimp-draft-card .aimp-consent{margin-top:12px;padding-top:10px;border-radius:0;border-top:1px solid var(--line)}
+.aimp-review-content{margin-top:12px}
+.aimp-review-body{white-space:pre-wrap;user-select:text;max-height:32vh;overflow:auto;margin:6px 0 14px;line-height:1.7;font-size:14px}
+.aimp-draft-card footer{justify-content:flex-end}
+.aimp-card-note{margin:10px 0;flex-wrap:wrap;gap:6px;color:var(--text-secondary)}
+.aimp-card-note button,.aimp-actions .text-button{color:var(--green);padding:3px 6px}
+.aimp-draft-hint button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--green);vertical-align:top}

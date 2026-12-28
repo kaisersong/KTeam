@@ -1,0 +1,138 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {watchAimpUpdates} from '../desktop/aimp-updates.js';
+import {setTimeout as wait} from 'node:timers/promises';
+import {renameSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+import {act,createElement} from 'react';
+import {withClickDom} from './helpers/react-act-dom.js';
+import {privateTempDir} from './helpers/private-temp.js';
+import type {AimpConversationView,AimpLetter} from '../src/protocol/aimp-network.js';
+import {aimpConversationRefreshMs,aimpMailLabel,mergeAimpConversation} from '../desktop/renderer/src/aimp-feedback.js';
+import {aimpTimeline} from '../desktop/renderer/src/aimp-timeline.js';
+
+const address='worker@peer.aimp.space';
+const at=(n:number)=>new Date(n*1000).toISOString();
+const old:AimpLetter={id:'old',at:at(5),address,act:'propose',thread:'t',body:'first',status:'waiting'};
+const recent:AimpLetter={...old,id:'recent',at:at(30),body:'second'};
+const delivered:AimpLetter={...old,status:'delivered'};
+const snapshot=(...outgoing:AimpLetter[]):AimpConversationView=>({revision:'r',incoming:[],outgoing});
+
+test('refresh visible snapshots for historical and recent receipts, stop for settled or unidentified messages',()=>{
+ const now=Date.parse(at(140));
+ assert.equal(aimpConversationRefreshMs(snapshot(old),now),15000);
+ assert.equal(aimpConversationRefreshMs(snapshot(old,recent),now),3000);
+ for(const status of ['held_for_review','unknown'] as const)assert.ok(aimpConversationRefreshMs(snapshot({...old,status}),now));
+ assert.equal(aimpConversationRefreshMs(snapshot(delivered,{...old,status:'rejected'},{...old,status:'expired'},
+  {...old,status:'unknown',id:'local-'+old.at}),now),0);
+ assert.equal(aimpConversationRefreshMs({...snapshot(old),incoming:[{...recent,status:undefined,autoStatus:'running'}]},now),3000);
+});
+
+test('a late snapshot cannot undo a confirmed receipt or copy it to other rows',()=>{
+ const previous=snapshot(delivered);
+ for(const status of ['waiting','held_for_review','unknown'] as const){
+  assert.equal(mergeAimpConversation(previous,snapshot({...old,status})).outgoing[0]?.status,'delivered');
+  assert.equal(aimpMailLabel(delivered,false,status),'已投递');
+ }
+ for(const other of [{id:'new'},{address:'other@peer.aimp.space'},{at:at(8)}]){
+  const next=snapshot({...old,...other});
+  assert.deepEqual(mergeAimpConversation(previous,next),next);
+ }
+ assert.deepEqual(mergeAimpConversation(previous,snapshot()),snapshot());
+ assert.deepEqual(mergeAimpConversation(snapshot(old),snapshot(delivered)),snapshot(delivered));
+});
+
+test('delivery of an earlier proposal is not a response to a later one on the same thread',()=>{
+ const answer:AimpLetter={id:'answer',at:at(15),address,thread:'t',act:'deliver',body:'result'};
+ const view={...snapshot(delivered,recent),incoming:[answer]};
+ const labels=aimpTimeline([],view).map(({m,receivedDelivery})=>aimpMailLabel(m,receivedDelivery));
+ assert.deepEqual(labels,['已投递 · 同一会话已收到交付','已收到对方交付','等待投递']);
+});
+
+test('active assistant refreshes local receipts without a new inbox id, an external query or a draft reset',async t=>{
+ const output=await build({
+  stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),loader:'tsx',contents:`
+   import {useAimpMessages} from './aimp-conversation';
+   export {api} from './api';
+   export const controls={ticks,page};
+   export function Messages(){
+    const messages=useAimpMessages(true,'unchanged',[],async()=>{});
+    const draft=messages.composer()?.props.children[0].props.value;
+    return <><button onClick={()=>messages.start('${address}','保留这份草稿','r')}>起草</button>
+     <div>{draft}</div>{messages.rows([])}</>;
+   }`},
+  platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
+  loader:{'.css':'empty'},define:{window:'testWindow',document:'page',setInterval:'schedule',clearInterval:'cancel',requestAnimationFrame:'queueMicrotask'},
+  banner:{js:`const testWindow={kteam:{}},page=Object.assign(new EventTarget(),{visibilityState:'visible',querySelector:()=>null});
+   const ticks=new Map(),schedule=(fn,ms)=>{ticks.set(ms,fn);return ms;},cancel=ms=>ticks.delete(ms);`},
+  plugins:[{name:'omit-avatar-and-composer',setup(b){
+   b.onResolve({filter:/^\.\/components$/},()=>({path:'components',namespace:'isolated'}));
+   b.onLoad({filter:/.*/,namespace:'isolated'},()=>({contents:'export function Avatar(){} export function Composer(){}'}));
+  }}],
+ });
+ const dir=privateTempDir(join(process.cwd(),'node_modules/.kteam-receipts-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const file=join(dir,'receipts.mjs');
+ writeFileSync(file,output.outputFiles[0]!.text);
+ const {Messages,api,controls:{ticks,page}}=await import(pathToFileURL(file).href);
+ let notify:(()=>void)|undefined;
+ api.onAimpChanged=(fn:()=>void)=>{notify=fn;return ()=>{notify=undefined;};};
+ let current=snapshot(old,{...recent,at:new Date().toISOString()}),reads=0,queries=0;
+ api.aimpNetwork=async()=>({revision:'r',status:'disconnected'});
+ api.aimpConversation=async()=>{reads++;return current;};
+ api.aimpMessage=async()=>{queries++;return {last:{...recent,status:'waiting'}};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Messages));
+  await dom.click('起草');
+  assert.match(dom.markup(),/保留这份草稿/);
+  assert.equal(dom.markup().match(/等待投递/g)?.length,2);
+  assert.equal(reads,1);
+  page.visibilityState='hidden';
+  await act(async()=>{ticks.get(3000)();});
+  assert.equal(reads,1);
+  current=snapshot(delivered,{...current.outgoing[1]!,status:'delivered'});
+  await act(async()=>{notify!();});
+  assert.equal(reads,2);
+  assert.match(dom.markup(),/保留这份草稿/);
+  assert.equal(dom.markup().match(/已投递/g)?.length,2);
+  page.visibilityState='visible';
+  await act(async()=>{page.dispatchEvent(new Event('visibilitychange'));});
+  assert.equal(queries,0);
+  assert.equal(reads,2);
+  assert.equal(dom.markup().match(/已投递/g)?.length,2);
+  assert.match(dom.markup(),/保留这份草稿/);
+  assert.equal(ticks.has(3000),false);
+  assert.equal(ticks.has(15000),false);
+  // An older progress read for the latest peer cannot shadow the local record.
+  await dom.click('查看进展');
+  assert.equal(queries,1);
+  assert.equal(dom.markup().match(/已投递/g)?.length,2);
+ });
+ assert.equal(ticks.size,0);
+ assert.equal(notify,undefined);
+});
+
+test('desktop observes replacement of the host receipt file and unsubscribes on quit',async t=>{
+ const dir=privateTempDir(join(process.cwd(),'node_modules/.kteam-receipts-'));
+ const names=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite','aimp-collaboration.sqlite'];
+ for(const name of names)writeFileSync(join(dir,name),'initial');
+ let calls=0;
+ const stop=watchAimpUpdates(dir,()=>{calls++;},25);
+ t.after(()=>{stop();rmSync(dir,{recursive:true,force:true});});
+ writeFileSync(join(dir,'other'),'unrelated');
+ await wait(240);
+ assert.equal(calls,0);
+ for(const name of names){
+  const before:number=calls;
+  writeFileSync(join(dir,'temp'),'new metadata');
+  renameSync(join(dir,'temp'),join(dir,name));
+  for(let i=0;i<150&&calls===before;i++)await wait(20);
+  assert.equal(calls,before+1);
+ }
+ stop();
+ writeFileSync(join(dir,names[0]!), 'after quit');
+ await wait(240);
+ assert.equal(calls,names.length);
+});

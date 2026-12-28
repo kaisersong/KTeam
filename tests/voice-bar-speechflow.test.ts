@@ -489,6 +489,68 @@ test('正在暂挂时短叫停可以快速断句，仍须以终稿决定撤销�
  }
 });
 
+test('暂挂中的完整叫停允许短断句，续说、改口、撤回及疑问仍保留原窗口',async()=>{
+ for(const mode of ['stop','keep','negative','withdraw','reword','append','resume','continued','repunctuated','question','unfinished','correction','late','latePrefix','noGrowth','changedTail']){
+  const preview=mode==='keep'?'改口，请保持现状，别再执行。':mode==='negative'?'不要按下保存，保持原样。':
+   mode==='question'?'停吗？':mode==='unfinished'?'停，':mode==='correction'?'不对。':mode==='append'||mode==='continued'?'停':'停，不要再执行。';
+  let partial=mode==='latePrefix'||mode==='noGrowth'?'':preview,delayed=false,release!:(reply:{text:string})=>void;
+  const pending=new Promise<{text:string}>(resolve=>{release=resolve;});
+  const s=session(a=>{
+   if(a.action==='draft'&&a.sequence===1)return new Promise(()=>{});
+   if(a.action!=='audio')return;
+   const p=a.packet;
+   if(p.action==='audio'&&p.id==='stream-2')return delayed?pending:Promise.resolve({text:partial});
+   if(p.action==='finish')return p.id==='stream-1'?Promise.resolve({text:'点击图表'}):pending;
+  });
+  await s.feed(35,950);await s.feed(65,0);
+  for(let j=0;j<45;j++){
+   s.receive(Int16Array.from({length:320},(_,i)=>{
+    const t=(320*j+i)/16000,phase=2*Math.PI*(165*t+280*t*t);
+    return 1200*(Math.sin(phase)+.3*Math.sin(2*phase));
+   }));
+   if(j%5===4)await flush();
+  }
+  await s.feed(10,0);
+  if(mode==='withdraw'){partial='';await s.feed(5,0);partial=preview;}
+  if(mode==='reword')partial='保持现状。';
+  if(mode==='append')partial='停，不要继续操作。';
+  if(mode==='resume')await s.feed(10,1200);
+  if(mode==='continued'){
+   await s.feed(5,1200);partial='停。不要再执行。';await s.feed(10,1200);
+  }
+  if(mode==='latePrefix'||mode==='noGrowth'){
+   partial=mode==='latePrefix'?'请先':'请先停下。';
+   await s.feed(10,1200);partial='请先停下。';await s.feed(10,1200);
+  }
+  if(mode==='changedTail')partial='停，不要再执行。接着打开菜单。';
+  if(mode==='repunctuated')partial='停。不要再执行。';
+  if(mode==='late'){await s.feed(4,0);delayed=true;}
+  await s.feed(mode==='late'?10:mode==='continued'?20:14,0);
+  assert.deepEqual(s.model(),['draft','hold'],mode);
+  if(['stop','keep','negative','continued','repunctuated'].includes(mode)){
+   assert.equal(s.ends.length,2,mode);
+   if(mode==='repunctuated')assert.ok(s.ends[1]!>=320&&s.ends[1]!<=480,mode);
+   else assert.deepEqual(s.ends,[1300,320],mode);
+   release({text:mode==='keep'?'':partial});await flush();
+   assert.deepEqual(s.model(),mode==='keep'?['draft','hold']:['draft','hold','interrupt','draft','accept'],mode);
+  }else{
+   assert.deepEqual(s.ends,[1300],mode);
+   if(['append','latePrefix','noGrowth','changedTail','withdraw','reword','resume'].includes(mode)){
+    await s.feed(14,0);
+    assert.deepEqual(s.model(),['draft','hold'],mode);
+    if(mode==='append'||mode==='latePrefix'){
+     assert.equal(s.ends.length,2,mode);
+     assert.ok(s.ends[1]!>=400&&s.ends[1]!<=760,mode);
+     release({text:mode==='append'?partial:''});await flush();
+     assert.deepEqual(s.model(),mode==='append'?['draft','hold','interrupt','draft','accept']:['draft','hold'],mode);
+    }else assert.deepEqual(s.ends,[1300],mode);
+   }
+  }
+  s.controller.abort();release({text:''});await flush();
+  assert.deepEqual(s.errors,[],mode);
+ }
+});
+
 test('增长后出现续音、快照迟到或换词时撤销短停顿，旧指令不派发',async()=>{
  for(const mode of ['resume','late','replaced','old','punctuation']){
   let partial=mode==='punctuation'?'请打开颜色面板':'请打开',delay=false,release!:(result:{text:string})=>void;
@@ -633,5 +695,33 @@ test('目标后的感叹号不重置稳定窗口，疑问与修订仍取消提�
    assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:text}]);
   }else{assert.deepEqual(s.ends,[]);assert.deepEqual(s.model(),[]);}
   s.controller.abort();assert.deepEqual(s.errors,[]);
+ }
+});
+
+test('反向口令等待第二个控件完整出现，半个名称不提前封包，终稿仍可撤回',async()=>{
+ for(const mode of ['complete','distinct','cancel']){
+  let text='先展开工具面板，然后收起';
+  const s=session(a=>{
+   if(a.action!=='audio')return;
+   if(a.packet.action==='audio')return Promise.resolve({text});
+   if(a.packet.action==='finish')return Promise.resolve({text:'停止。'});
+  });
+  await s.feed(36,1000);
+  text+='工具';await s.feed(6,1000);
+  for(let i=0;i<9;i++)await s.feed(1,0);
+  assert.ok(s.packets().every(p=>!p.quietTail),mode);
+  assert.deepEqual(s.ends,[]);
+  if(mode==='cancel')s.interrupt();
+  else{
+   text+=mode==='complete'?'面板':'选项';
+   for(let i=0;i<8;i++)await s.feed(1,0);
+   assert.equal(s.packets().some(p=>p.quietTail),mode==='complete',mode);
+  }
+  if(mode==='complete'){
+   assert.deepEqual(s.ends,[260]);
+   assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:'停止。'}]);
+  }else assert.deepEqual(s.model(),[]);
+  s.controller.abort();
+  assert.deepEqual(s.errors,[]);
  }
 });

@@ -1,8 +1,10 @@
+import {type VoiceVocabulary} from '../protocol/voice-vocabulary.js';
 import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record} from '../errors.js';
 import {readIntegrations,integrationRevision} from './integration-settings.js';
 import {dangerousVoiceControl} from '../protocol/voice-control.js';
-import {prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
+import {prepareShortClip} from './voice-short-clip.js';
+import {isVoiceConfirmation,prepareVoiceUtterance,stripLeadingFillers} from '../protocol/voice-utterance.js';
 import {applyPersonalWords} from '../protocol/voice-personal-words.js';
 import {volcHeaders} from './voice.js';
 import {openVolcengine} from './voice-volcengine.js';
@@ -43,8 +45,8 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
  const tail=capture.tail;
  if(!tail)return capture.socket.write(pcm,final);
  // Finish collecting the bounded, in-memory control clip after a socket
- // reset. A cancelled clip never reaches the one-shot recognition below.
- if(capture.socket.disconnected&&capture.bytes<=8*32000){
+ // reset or transient provider failure. A cancelled clip cannot resume.
+ if(capture.socket.recoverable&&capture.bytes<=8*32000){
   tail.audio.push(pcm);
   return '';
  }
@@ -73,7 +75,7 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
    return capture.socket.write(pcm,true);
   }
  }else release(capture);
- return capture.socket.write(pcm,final);
+ return capture.socket.write(pcm,final,capture.tail===tail&&tail.silence>=pcm.length);
 }
 export class VoiceStream {
  private active?:Capture;
@@ -96,7 +98,7 @@ export class VoiceStream {
   clearTimeout(this.timeout);
   this.timeout=setTimeout(()=>this.end(capture),ms);
  }
- private async recognizeAgain(capture:Capture,tail:Tail){
+ private async recognizeAgain(capture:Capture,tail:Tail,short=false){
   // Charge the same utterance at most one extra recognition. Consume its
   // audio before awaiting a result; never replay a control or a model call.
   const revision=await integrationRevision();
@@ -105,6 +107,7 @@ export class VoiceStream {
   const clip=Buffer.concat(tail.audio);
   release(capture);
   try{
+   if(short&&!prepareShortClip(clip))throw new KTeamError('voice_no_speech',502);
    capture.socket=tail.open();
    for(let i=0;i<clip.length;i+=6400)capture.socket.write(clip.subarray(i,i+6400),i+6400>=clip.length);
   }finally{clip.fill(0);}
@@ -113,7 +116,7 @@ export class VoiceStream {
   if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
   return result;
  }
- async handle(value:unknown,{prepareFinal=false,quiet=false}:{prepareFinal?:boolean;quiet?:boolean}={}){
+ async handle(value:unknown,{prepareFinal=false,quiet=false,vocabulary}:{prepareFinal?:boolean;quiet?:boolean;vocabulary?:VoiceVocabulary}={}){
   const v=record(value);
   if(v.action==='start'){
    fields(v,['action','expectedRevision']);
@@ -125,7 +128,7 @@ export class VoiceStream {
    if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
    if(this.stopped||this.active)throw new KTeamError('voice_stream_busy',409);
    const id=randomUUID();
-   const open=()=>openVolcengine(profile,volcHeaders(profile));
+   const open=()=>openVolcengine(profile,volcHeaders(profile),vocabulary);
    const personalWords=Array.isArray(voice.personalWords)?voice.personalWords:[];
    this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,open}:undefined};
    this.resetTimeout(this.active);
@@ -170,8 +173,17 @@ export class VoiceStream {
     try{result=await originalSocket.result;}
     catch(error){
      if(!tail||this.active!==capture||capture.bytes>8*32000)throw error;
-     if(originalSocket.disconnected)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
-     if(!(error instanceof KTeamError)||error.code!=='voice_no_speech'||!originalSocket.blankPreview)throw error;
+     if(originalSocket.recoverable)return {ok:true,text:this.deliver(await this.recognizeAgain(capture,tail),capture.personalWords)};
+     if(!(error instanceof KTeamError)||error.code!=='voice_no_speech')throw error;
+     if(originalSocket.explicitSilence&&capture.bytes<=3*32000&&!tail.sealed){
+      // An absent result, a retracted partial and an explicit empty
+      // result are different. Only the last can use acoustic recovery.
+      const raw=await this.recognizeAgain(capture,tail,true);
+      const text=this.deliver(raw,capture.personalWords);
+      if(!text||[raw,text].some(s=>dangerousVoiceControl.test(s)||isVoiceConfirmation(stripLeadingFillers(s))))throw error;
+      return {ok:true,text};
+     }
+     if(!originalSocket.blankPreview)throw error;
      result='';
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
@@ -184,15 +196,22 @@ export class VoiceStream {
      return {ok:true,text:this.deliver(second,capture.personalWords)};
     }
     if(!result)throw new KTeamError('voice_no_speech',502);
-    const preview=tail?.preview;
-    const original=preview&&navigation(result);
-    if(tail&&preview&&original&&!original.object&&original.command===preview.command){
+    const seen=tail?.preview;
+    const last=tail&&originalSocket.finalPreview&&navigation(originalSocket.finalPreview);
+    const original=last&&navigation(result);
+    // The provider may send a longer partial immediately before the
+    // final, after the last renderer poll. Do not combine disagreeing
+    // targets, a withdrawal, a different verb or a late negation.
+    if(tail&&last&&original&&!original.object&&original.command===last.command&&
+       (!seen||last.command===seen.command&&(!last.object||last.object.toLowerCase().startsWith(seen.object.toLowerCase())))&&
+       (last.object||seen?.object)){
+     const prefix=last.object||seen!.object;
      const second=await this.recognizeAgain(capture,tail);
      const verified=navigation(second);
      // A conflicting target remains unresolved. Only the full final
      // transcript ever reaches the planner, with its original punctuation.
      if(verified?.object&&verified.command===original.command&&
-        verified.object.toLowerCase().startsWith(preview.object.toLowerCase()))result=second;
+        verified.object.toLowerCase().startsWith(prefix.toLowerCase()))result=second;
     }
     if(this.active!==capture)throw new KTeamError('voice_stream_closed',409);
     const spoken=this.deliver(result,capture.personalWords);

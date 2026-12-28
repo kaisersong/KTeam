@@ -1,0 +1,71 @@
+import {ArrowUpRight,Check,ChevronDown,Globe2,RefreshCw,Reply,ShieldCheck,X} from 'lucide-react';
+import {useLayoutEffect,useRef,useState} from 'react';
+import type {AimpAct,AimpLetter,Grant,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
+import {PermissionRow} from './aimp-permission';
+import './aimp-draft-card.css';
+
+export type Draft={address:string;body:string;act:AimpAct;reply?:AimpLetter};
+export const needs:Record<AimpAct,Tier>={chat:'L1',propose:'L2',deliver:'L2',request:'L3'};
+const types:Record<AimpAct,string>={chat:'沟通',propose:'任务提案',deliver:'交付',request:'执行请求'};
+
+type Props={
+ draft:Draft;grant?:Grant;busy:boolean;checking:boolean;review:boolean;issue:string;
+ onAct:(act:AimpAct)=>void;onChange:(change:PermissionChange)=>void;onRetry?:()=>void;
+ onCancel:()=>void;onEdit:()=>void;onConfirm:()=>void;
+};
+
+export function AimpDraftCard({draft,grant,busy,checking,review,issue,onAct,onChange,onRetry,onCancel,onEdit,onConfirm}:Props){
+ const [details,setDetails]=useState(false);
+ const card=useRef<HTMLElement>(null);
+ const required=needs[draft.act];
+ const insufficient=!!grant&&grant.tier<required;
+ const pending=grant?.request?.status==='pending';
+ const showPermissions=!review&&!!grant&&(insufficient||pending||details);
+ useLayoutEffect(()=>{
+  const row=card.current,scroll=row?.closest('.message-scroll');
+  if(!row||!scroll)return;
+  // The final card ends above the scroller's padding. Keep that padding in view
+  // while the card grows, unless the user has scrolled back into history.
+  scroll.scrollTop=scroll.scrollHeight;
+  let height=row.offsetHeight;
+  const observer=new ResizeObserver(()=>{
+   const growth=row.offsetHeight-height;
+   height=row.offsetHeight;
+   if(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=growth+2)scroll.scrollTop=scroll.scrollHeight;
+  });
+  observer.observe(row);
+  return ()=>observer.disconnect();
+ },[]);
+ return <article ref={card} className="aimp-draft-card" aria-label={review?'确认外发':'外发草稿'}>
+  <header>
+   <div className="aimp-draft-symbol">{draft.reply?<Reply size={17}/>:<Globe2 size={17}/>}</div>
+   <div className="aimp-draft-to">
+    <small>{review?'确认发送给':draft.reply?'回复外部 Agent':'发给外部 Agent'}</small>
+    <strong><bdi>{draft.address}</bdi></strong>
+   </div>
+   {grant&&!review&&(insufficient||pending||grant.tier==='L3'
+    ?<span className="aimp-tier"><ShieldCheck size={14}/>{grant.tier}</span>
+    :<button type="button" className="aimp-tier" aria-expanded={details} aria-label={'当前权限 '+grant.tier+'，查看权限选项'} disabled={busy} onClick={()=>setDetails(!details)}>
+     <ShieldCheck size={14}/>{grant.tier}<ChevronDown size={12}/>
+    </button>)}
+   <button className="aimp-draft-close" aria-label="取消外发" title="取消外发，保留草稿" type="button" disabled={busy} onClick={onCancel}><X size={17}/></button>
+  </header>
+  {review?<div className="aimp-review-content">
+   <div className="aimp-review-kind">{types[draft.act]} · {required}{draft.act==='request'?' · 由对方逐次审批':''}</div>
+   <div className="aimp-review-body" dir="auto">{draft.body}</div>
+   <footer>
+    <button type="button" disabled={busy} onClick={onEdit}>继续编辑</button>
+    <button type="button" className="primary" disabled={busy||checking||!!issue||insufficient||!grant} onClick={onConfirm}>确认发送<ArrowUpRight size={15}/></button>
+   </footer>
+  </div>:<>
+   <div className="aimp-act-options" role="group" aria-label="消息类型">
+    {(Object.keys(types) as AimpAct[]).map(act=><button type="button" key={act} aria-pressed={draft.act===act} disabled={busy} onClick={()=>{setDetails(false);onAct(act);}}>
+     {draft.act===act&&<Check size={14}/>}{types[act]}
+    </button>)}
+   </div>
+   {draft.act==='request'&&!insufficient&&<small>每次执行都需要对方审批。</small>}
+   {showPermissions&&<PermissionRow key={grant.address+grant.request?.id+grant.request?.status+grant.tier+required} grant={grant} busy={busy||checking} need={required} compact change={onChange}/>}
+  </>}
+  {issue&&<div role="alert" className="aimp-card-note">{issue}{onRetry&&<button type="button" disabled={checking||busy} onClick={onRetry}><RefreshCw size={13}/>重新核对</button>}</div>}
+ </article>;
+}

@@ -80,7 +80,7 @@ export class VoiceTiming{
   const n={verified:0,observations:0,observeMs:0,approvalMs:0,prefetched:0,
    calls:0,inputTokens:0,outputTokens:0,modelMs:0,corrected:0,usageReported:1};
   let dispatch:number|undefined,webInverse:number|undefined,lastVerified:number|undefined;
-  let accepted=false,done=false;
+  let accepted=false,done=false,streamPending=false;
   const metric=(event:StepEvent,ms=0)=>{
    if(done)return;
    switch(event){
@@ -132,6 +132,15 @@ export class VoiceTiming{
      if(dispatch!==undefined)values[event+'Ms']??=ms;
      break;
     case 'localReceipt':values.localReceiptMs??=ms;break;
+    // A declined eligibility probe precedes dispatch. Keep its cost out
+    // of both the driver acknowledgement and the effect interval.
+    case 'nativeProbe':case 'nativeDeclined':{
+     if(dispatch!==undefined||n.verified>=7)break;
+     const suffix=n.verified?String(n.verified+1):'';
+     if(event==='nativeProbe')values['nativeProbe'+suffix+'Ms']=ms;
+     else values['nativeDeclined'+suffix]=1;
+     break;
+    }
     case 'driverAck':case 'repaintWait':case 'axRead':case 'receiptCheck':case 'nativePinned':case 'nativeProven':case 'earlyReceipt':case 'nativeDispatch':{
      // These intervals may overlap. Keep the original keys for step one
      // and attribute subsequent probes only to their active dispatch.
@@ -151,8 +160,9 @@ export class VoiceTiming{
    }
   };
   const localFields=['localModelCalls','localReadCalls','localModelMs','localModelFallbacks','localModelSkipped','localInputTokens','localOutputTokens'] as const;
-  const usage=(m?:Partial<Record<typeof localFields[number],number>>&{calls:number;inputTokens:number;outputTokens:number;modelMs:number;corrected:boolean;usageReported:boolean})=>{
+  const usage=(m?:Partial<Record<typeof localFields[number],number>>&{calls:number;inputTokens:number;outputTokens:number;modelMs:number;corrected:boolean;usageReported:boolean;streamPending?:boolean})=>{
    if(!m){n.usageReported=0;return;}
+   if(typeof m.streamPending==='boolean')streamPending=m.streamPending;
    for(const k of ['calls','inputTokens','outputTokens','modelMs'] as const)if(Number.isFinite(m[k]))n[k]+=m[k];
    for(const k of localFields)if(Number.isFinite(m[k]))values[k]=(values[k]??0)+m[k]!;
    if(m.corrected)n.corrected++;
@@ -161,6 +171,7 @@ export class VoiceTiming{
   const finish=(failed=false,interrupted=false,error?:unknown)=>{
    if(done)return;
    done=true;
+   if(streamPending)n.usageReported=0;
    if(failed&&!interrupted)values.failureKind=error instanceof Error?failures.get(error.message)??0:0;
    const current=media?.stats??empty();
    for(const key of Object.keys(current) as (keyof Stats)[])values[key]=current[key]-this.previous[key];

@@ -92,6 +92,10 @@ export interface ToolExecutionContext {
   /** Desktop scoped dispatch observer, appended only after provider projection.
    * Not an input field or permission; called at the actual bound invocation. */
   onToolInvocationStarted?: () => void;
+  /** Host-only post-dispatch observer, invoked only after validation/approval/hooks pass. */
+  onToolDispatched?: (info: { toolName: string; permission: PermissionClass }) => void;
+  /** Host-only callback when a dispatched write tool fails with uncertain external outcome. */
+  onToolOutcomeUncertain?: (info: import('./ai/runtime/outcome-uncertain.js').OutcomeUncertainInfo) => void;
   /** Host-only correlation fields. They are never part of tool input/model payloads. */
   compoundPhase?: import('./runtime/sol-pi/compound-native-phase.js').CompoundNativePhasePort;
   toolInvocationId?: string;

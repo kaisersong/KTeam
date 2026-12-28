@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import sharp from 'sharp';
-import {performWithRecheck,VoiceSelectionChanged} from '../desktop/assist-capture.js';
+import {AssistImageGuard,performWithRecheck,VoiceSelectionChanged} from '../desktop/assist-capture.js';
 import {voiceSurface,verifyLocalChange,type VoiceAction,type VoiceSurface} from '../desktop/voice-controls.js';
 import {choiceForConfirmation,disclosureSample,recordControlRegions} from '../desktop/voice-region.js';
 
@@ -114,7 +114,15 @@ test('仅已确认的网页面板入口可容忍远处同组倒计时递减，�
  },signal);
  const repaint=await picture('0:19',399);
  assert.equal(await settle(repaint,repaint),repaint);
- assert.equal(await settle(after),after);
+ const guard=new AssistImageGuard();
+ assert.equal(guard.needsStill(before,click),false);
+ guard.noteStill(after);
+ assert.equal(guard.needsStill(after,click),true);
+ assert.equal(guard.needsStill(after,click,true),false);
+ assert.equal(new AssistImageGuard().needsStill(after,click),false);
+ const last=await picture('0:18',102);
+ assert.equal(await settle(after,last),last);
+ await assert.rejects(settle(after,await picture('0:17',102,'destination')),/assist_changed/);
  const fresh=await picture('0:05',106);
  assert.equal(await settle(fresh,await picture('0:05',106)).then(x=>x.revision),fresh.revision);
  await assert.rejects(settle(fresh,await picture('0:01',108),fresh),/assist_changed/);

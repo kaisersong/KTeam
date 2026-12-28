@@ -77,3 +77,17 @@ test('中止、关闭和异常均擦除临时整帧，异常后可重新准备�
   }else assert.equal(await live.enqueue(frame),false);
  }
 });
+
+test('本机概览单独缩小，不丢失源图，预处理不提供推理就绪信号',async()=>{
+ const frame=await picture(960,600),original=Buffer.from(frame.bytes);
+ const live=new VoiceObserver({root:'',start:0,modelId:'test',fingerprint:'test',signal:new AbortController().signal,
+  local:{target:{model:'test',url:'http://localhost/'},settled:()=>assert.fail()},
+  admit:async()=>assert.fail(),prepare:async bytes=>{
+   const meta=await sharp(bytes).metadata();
+   assert.deepEqual([meta.width,meta.height],[256,160]);
+   return {image:{},resized:true};
+  }});
+ assert.equal(await live.enqueue(frame),false);
+ assert.equal(live.recentLocalMs,undefined);
+ assert.deepEqual(frame.bytes,original);
+});

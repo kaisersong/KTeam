@@ -7,17 +7,18 @@ import {recordControlRegions} from '../desktop/voice-region.js';
 
 const bounds={x:0,y:0,width:640,height:400};
 const click={action:'click',id:1} as const;
-type Layout={drift?:number;paint?:number;title?:string;label?:string;x?:number};
+type Layout={caption?:string;strip?:boolean;drift?:number;paint?:number;title?:string;label?:string;x?:number};
 type Sample=Layout&{preceding?:Layout};
-async function scene(token:string,{drift=0,paint=drift,title='窗口',label='隐藏侧边栏',x=100}:Layout){
+async function scene(token:string,{caption='远处文字',strip=false,drift=0,paint=drift,title='窗口',label='隐藏侧边栏',x=100}:Layout){
  const {width,height}=bounds;
  const root={role:'AXWindow',subrole:'AXStandardWindow',element_index:0,depth:0,frame:{x:0,y:0,w:width,h:height}};
  const page={role:'AXWebArea',element_index:1,parent_index:0,depth:1,frame:root.frame};
  const button={role:'AXButton',element_index:2,parent_index:1,depth:2,element_token:token+':2',
   enabled:true,visible:true,label,actions:['AXPress'],frame:{x,y:100,w:32,h:32}};
  const text={role:'AXStaticText',element_index:3,parent_index:1,depth:2,element_token:token+':3',
-  visible:true,enabled:true,label:'远处文字',value:'远处文字',actions:[],frame:{x:400+drift,y:250,w:80,h:16}};
+  visible:true,enabled:true,label:caption,value:caption,actions:[],frame:{x:400+drift,y:250,w:80,h:16}};
  const pixels=Buffer.alloc(width*height*3,225);
+ if(strip)pixels[110*width*3+500*3]=50;
  const start=(250*width+400+paint)*3;
  pixels.fill(20,start,start+80*3);
  const png=await sharp(pixels,{raw:{width,height,channels:3}}).png().toBuffer();
@@ -27,7 +28,7 @@ async function scene(token:string,{drift=0,paint=drift,title='窗口',label='隐
  return {...result,frame};
 }
 
-async function check(samples:Sample[],expected:'sent'|'changed'|'cancelled'|'unknown',renewed=false){
+async function check(samples:Sample[],expected:'sent'|'changed'|'cancelled'|'unknown',renewed=false,quick=false){
  const approved=await scene('approval',{});
  assert.ok(quickNavigationTarget(approved.surface,click));
  const controller=new AbortController(),sent:string[]=[];
@@ -47,7 +48,7 @@ async function check(samples:Sample[],expected:'sent'|'changed'|'cancelled'|'unk
   },prior?.surface);
   if(expected==='cancelled')controller.abort();
   return current.frame;
- },renewed?'superseded':undefined);
+ },renewed?'superseded':undefined,undefined,false,false,quick);
  if(expected==='sent')await task;
  else await assert.rejects(task,expected==='unknown'?/assist_effect_unknown/:expected==='cancelled'?/assist_cancelled|AbortError/:/assist_changed/);
  assert.equal(reads,samples.length);
@@ -79,4 +80,17 @@ test('任何一棵树换窗、换目标或移动目标均不得重采，续批�
 test('只读重采前取消不派发，派发后结果未知不重试',async()=>{
  await check([split],'cancelled');
  await check([split,{}],'unknown');
+});
+
+test('自动可逆导航遇到远处文案连同画面更新时，必须经独立完整复采且只能使用新令牌',async()=>{
+ const update={caption:'新的被动提示',paint:3};
+ await check([update,update],'sent',false,true);
+ await check([update],'changed');
+ await check([update],'changed',true,true);
+ await check([update,{...update,paint:4}],'changed',false,true);
+ await check([update,{...update,x:102}],'changed',false,true);
+ await check([update,{...update,title:'另一个窗口'}],'changed',false,true);
+ await check([{...update,strip:true}],'changed',false,true);
+ await check([update],'cancelled',false,true);
+ await check([update,update],'unknown',false,true);
 });

@@ -1,8 +1,12 @@
+import {dangerousVoiceControl} from '../src/protocol/voice-control.js';
+import {spokenControlNoun} from '../src/service/spoken-navigation.js';
+
 export const DEFAULT_PREWARM_TTL_MS=3000;
 export const MAX_PREWARM_UTTERANCE_LENGTH=20;
 
 export type PrewarmIntent=
  |{kind:'navigation';target:'sidebar'|'toolbar';action:'show'|'hide';canonical:string}
+ |{kind:'inspect';canonical:string}
  |{kind:'switch_app';app:string;canonical:string};
 
 export type PrewarmInvalidationReason=
@@ -39,7 +43,7 @@ const SIDEBAR_SHOW=/^(?:帮我|请)?(?:展开|打开|显示)(?:左侧|右边|右
 const SIDEBAR_HIDE=/^(?:帮我|请)?(?:收起|隐藏|折叠)(?:左侧|右边|右侧)?(?:侧边栏|侧栏|边栏)[。！!？?]*$/u;
 const TOOLBAR_SHOW=/^(?:帮我|请)?(?:展开|打开|显示)工具栏[。！!？?]*$/u;
 const TOOLBAR_HIDE=/^(?:帮我|请)?(?:收起|隐藏|折叠)工具栏[。！!？?]*$/u;
-const SWITCH_APP=/^(?:帮我|请)?(?:切换到|切到|切回|切换到应用|切到应用)\s*([\p{Script=Han}A-Za-z0-9._ -]{1,14})[。！!？?]*$/u;
+const SWITCH_APP=/^(?:帮我|请)?(?:切换到应用|切到应用|切换到|切到|切回|打开|启动)\s*([\p{Script=Han}A-Za-z0-9._ -]{1,14})[。！!？?]*$/u;
 
 function normalizeSpeech(raw:string){
  return raw.normalize('NFKC').trim().replace(/\s+/gu,' ');
@@ -57,6 +61,9 @@ export function matchPrewarmWhitelist(raw:string):PrewarmIntent|undefined{
  if(SIDEBAR_HIDE.test(text))return {kind:'navigation',target:'sidebar',action:'hide',canonical:'nav:sidebar:hide'};
  if(TOOLBAR_SHOW.test(text))return {kind:'navigation',target:'toolbar',action:'show',canonical:'nav:toolbar:show'};
  if(TOOLBAR_HIDE.test(text))return {kind:'navigation',target:'toolbar',action:'hide',canonical:'nav:toolbar:hide'};
+ const noun=spokenControlNoun(text);
+ if(noun&&!dangerousVoiceControl.test(noun.target)&&!/(?:然后|接着|再|并|顺便|如果|还是)/u.test(noun.target))
+  return {kind:'inspect',canonical:'inspect:'+noun.target};
  const appMatch=text.match(SWITCH_APP);
  if(appMatch){
   const app=appMatch[1]!.trim();

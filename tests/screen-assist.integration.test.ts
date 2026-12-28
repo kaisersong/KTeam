@@ -16,6 +16,7 @@ import {ScreenAssist} from '../desktop/screen-assist.js';
 import {VoiceBar} from '../desktop/voice-bar.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {verifyLocalChange,voiceSurface} from '../desktop/voice-controls.js';
+import {recordControlRegions} from '../desktop/voice-region.js';
 import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
 import {calendarWindow} from '../src/runtime/calendar.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
@@ -54,6 +55,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
  let decision='none',beforeDecision=()=>{};
  let pickerContent='{"id":7}',beforePick=async()=>{};
  let beforeReply:()=>Promise<void>=async()=>{};
+ let controlFeed:((push:(chunk:string)=>void)=>Promise<void>)|undefined;
  let beforeRecognition:()=>Promise<void>=async()=>{};
  let recognizedSpeech='核实范围',badReply=false,controlReply:string|undefined,providerDown=false;
  const provider=createServer(async(req,res)=>{
@@ -84,6 +86,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   res.writeHead(200,{'content-type':'text/event-stream'});
   const chunk=(delta:object,finish_reason:string|null)=>'data: '+JSON.stringify({id:'image',object:'chat.completion.chunk',model:'fixture',
    choices:[{index:0,delta,finish_reason}],...(finish_reason&&controlReply?{usage:{prompt_tokens:13,completion_tokens:4}}:{})})+'\n\n';
+  if(controlFeed){
+   await controlFeed(content=>res.write(chunk({role:'assistant',content},null)));
+   res.end(chunk({},'stop')+'data: [DONE]\n\n');return;
+  }
   res.end(chunk({role:'assistant',content:badReply?'?':controlReply??JSON.stringify({...answer,box:{x:0,y:0,w:.01,h:.01},anchor:'本机标签'})},null)+chunk({},'stop')+'data: [DONE]\n\n');
  });
  await new Promise<void>(done=>provider.listen(0,'127.0.0.1',done));
@@ -733,6 +739,27 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     }finally{recognizedSpeech=prior;}
    });
 
+   await controlTest.test('接续回答仅消费新终稿，拒绝替换、固定窗口、重复及跨路由重放',async()=>{
+    const prior=recognizedSpeech,initial=calls.length;
+    const claim={action:'voiceReply',sequence:1};
+    try{
+     recognizedSpeech='第二个';
+     const pinned=await start();
+     try{await assert.rejects(pinned({...claim,controlId:(await pinned(clip(1))).controlId}),/assist_invalid/);}
+     finally{await pinned({action:'stop'});}
+     const run=await start(true);
+     try{
+      const request={...claim,controlId:(await run(clip(1))).controlId};
+      await assert.rejects(run({...request,reply:'第一个'}),/assist_invalid/);
+      await assert.rejects(run({...request,controlId:randomUUID()}),/assist_stale/);
+      assert.deepEqual(await run(request),{ok:true,reply:'第二个'});
+      await assert.rejects(run(request),/assist_stale/);
+      await assert.rejects(run({...frame,controlId:request.controlId}),/assist_stale/);
+      assert.equal(calls.length,initial);
+     }finally{await run({action:'stop'});}
+    }finally{recognizedSpeech=prior;}
+   });
+
    await controlTest.test('仅跟随前台的消息草稿可领取最终口述，拒绝自填收件人、正文、授权、重放及旁路',async()=>{
     const prior=recognizedSpeech,initial=calls.length;
     const claim={action:'voiceMessage',sequence:1};
@@ -765,6 +792,20 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       await assert.rejects(run({...claim,sequence:4,controlId}),/assist_stale/);
       const ordinary=await run({...frame,png:undefined,navigationOnly:true,sequence:4,controlId});
       assert.deepEqual(ordinary.plan,{action:'answer',text:manualSendHint});
+      recognizedSpeech='在星海里面发消息说你说昨天提交了两份报告，怎么找不到？';
+      const current={...claim,sequence:5,controlId:(await run(clip(5))).controlId};
+      assert.deepEqual(await run(current),{ok:true,message:{app:'星海',text:'你说昨天提交了两份报告，怎么找不到？'}});
+      await assert.rejects(run(current),/assist_stale/);
+      recognizedSpeech='在星海发条消息';
+      const partial={sequence:6,controlId:(await run(clip(6))).controlId};
+      await assert.rejects(run({...claim,...partial}),/assist_stale/);
+      const clarification=await run({...frame,png:undefined,controls:[],navigationOnly:true,...partial});
+      assert.partialDeepStrictEqual(clarification.plan,{action:'answer'});
+      assert.match(JSON.stringify(clarification.plan),/想发什么/);
+      recognizedSpeech='在星海给青禾发消息你说昨天提交了两份报告，怎么找不到？';
+      const named={...claim,sequence:7,controlId:(await run(clip(7))).controlId};
+      assert.deepEqual(await run(named),{ok:true,message:{app:'星海',name:'青禾',text:'你说昨天提交了两份报告，怎么找不到？'}});
+      await assert.rejects(run(named),/assist_stale/);
       assert.equal(calls.length,initial);
      }finally{await run({action:'stop'});}
     }finally{recognizedSpeech=prior;}
@@ -903,6 +944,67 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     await assert.rejects(named({...next,results}),/assist_stale/);
     assert.equal(calls.length,initial);
    }finally{recognizedSpeech='核实范围';await named({action:'stop'});}
+
+   await controlTest.test('同一视觉请求逐行返回用途选项，尾包阻塞时先交付完整首步，后一步仍核对回执并重绑定',async()=>{
+    const run=await start(),before=recognizedSpeech,initial=calls.length,local=picks.length;
+    let release!:()=>void;
+    const tail=new Promise<void>(resolve=>{release=resolve;});
+    try{
+     recognizedSpeech='先选择用于查找往来邮件的选项卡，然后切换到用于规划行程的标签页。';
+     const controlId=(await run(clip(1))).controlId;
+     const {png,...scene}={...frame,controlId,controls:['收件箱','路线图'].map((label,i)=>
+      ({id:i+6,role:'AXRadioButton',value:'未选中',label,actions:['click']}))};
+     const offer={...scene,navigationOnly:true,streamChoices:true};
+     assert.deepEqual(await run(offer),{ok:true,needsFrame:true,focus:{ids:[6,7]}});
+     await assert.rejects(run(offer),/assist_stale/);
+     await assert.rejects(run({...scene,png,controls:[...scene.controls].reverse()}),/assist_stale/);
+     controlReply='sequence';
+     controlFeed=async push=>{
+      push('{"step":1,"id":');push('6}\n');await tail;push('{"step":2,"id":7}');
+     };
+     const first=await Promise.race([run({...scene,png}),new Promise<never>((_,reject)=>{
+      setTimeout(()=>reject(new Error('first proposal still waiting for stream end')),3500).unref();
+     })]);
+     assert.partialDeepStrictEqual(first,{visualSequence:true,finalAction:false,metrics:{calls:1,streamPending:true},plan:{action:'click',id:6}});
+     assert.equal(calls.at(-1).response_format,undefined);
+     await assert.rejects(run({...scene,png}),/assist_stale/);
+     const next={...scene,step:2,navigationOnly:true,controls:[{...scene.controls[1],id:76}]};
+     await assert.rejects(run({...next,results:['点击「路线图」，已核对窗口变化']}),/assist_stale/);
+     const results=['点击「收件箱」，已核对窗口变化'];
+     release();
+     const second=await run({...next,results});
+     assert.partialDeepStrictEqual(second,{visualSequence:true,finalAction:true,metrics:{calls:0,streamPending:false,
+      inputTokens:13,outputTokens:4,usageReported:true},plan:{action:'click',id:76}});
+     await assert.rejects(run({...next,results}),/assist_stale/);
+     const done=await run({...next,step:3,controls:[],results:[...results,'点击「路线图」，已核对窗口变化']});
+     assert.partialDeepStrictEqual(done,{localNavigation:true,plan:{action:'answer'},metrics:{calls:0,inputTokens:0,outputTokens:0}});
+     assert.equal(calls.length,initial+1);
+     assert.equal(picks.length,local);
+    }finally{release();recognizedSpeech=before;controlReply=undefined;controlFeed=undefined;await run({action:'stop'});}
+   });
+
+   await controlTest.test('明确说出用途中的完整选项名只作本地提议，要求双次绑定和真实回执',async()=>{
+    const run=await start(),before=recognizedSpeech,initial=calls.length,local=picks.length;
+    try{
+     recognizedSpeech='请切换到关于季度趋势的选项卡。';
+     const controlId=(await run(clip(1))).controlId;
+     const {png,...scene}={...frame,sequence:1,controlId,controls:['年度统计','季度趋势'].map((label,i)=>
+      ({id:i+6,role:'AXRadioButton',value:'未选中',label,actions:['click']}))};
+     assert.equal((await run({...scene,navigationOnly:true})).needsFrame,true);
+     await assert.rejects(run({...scene,png,controls:[...scene.controls].reverse()}),/assist_stale/);
+     const offer=await run({...scene,png});
+     assert.deepEqual(offer.plan,{action:'click',id:7});
+     assert.partialDeepStrictEqual(offer.metrics,{calls:0});
+     assert.equal(offer.localNavigation,undefined);
+     await assert.rejects(run({...scene,png}),/assist_stale/);
+     const next={...scene,step:2,navigationOnly:true,controls:[]};
+     await assert.rejects(run({...next,results:['点击「年度统计」，已核对窗口变化']}),/assist_stale/);
+     const done=await run({...next,results:['点击「季度趋势」，已核对窗口变化']});
+     assert.partialDeepStrictEqual(done.plan,{action:'answer'});
+     assert.equal(calls.length,initial);
+     assert.equal(picks.length,local);
+    }finally{recognizedSpeech=before;await run({action:'stop'});}
+   });
 
    await controlTest.test('文本候选命中只计一次，弃选回到工作模型，配置变更消耗本轮且不派发',async()=>{
     const path=join(modelRoot,'config.json'),original=readFileSync(path);
@@ -1079,11 +1181,18 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       assert.partialDeepStrictEqual(uncertain.metrics,{calls:2,localModelCalls:1,localReadCalls:1,localModelFallbacks:1,
        inputTokens:28,outputTokens:9,usageReported:true});
       assert.equal(calls.length,priorCalls+1);
+      assert.partialDeepStrictEqual(await pick(cancel,4),{metrics:{calls:2,localModelFallbacks:1}});
+      // Two abstentions suppress only the read lane. The next bound choice
+      // must still reach the local endpoint and remain interruptible.
+      assert.partialDeepStrictEqual(await pick(cancel,5),{plan:JSON.parse(reply),
+       metrics:{calls:1,localModelSkipped:1,inputTokens:13,outputTokens:4}});
+      assert.equal(calls.length,priorCalls+3);
+      assert.equal(picks.length,priorPicks+3);
       recognizedSpeech='客户姓名李四问如果点击筛选按钮会怎样？';
-      const visualRead=await pick(cancel,4);
+      const visualRead=await pick(cancel,6);
       assert.deepEqual(visualRead.plan,JSON.parse(reply));
-      assert.equal(calls.length,priorCalls+2);
-      assert.equal(picks.length,priorPicks+2);
+      assert.equal(calls.length,priorCalls+4);
+      assert.equal(picks.length,priorPicks+3);
       recognizedSpeech=selection;
       pickerContent='{"id":7}';
       controlReply=click;
@@ -1092,12 +1201,12 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       const started=new Promise<void>(resolve=>{ready=resolve;});
       const block=new Promise<void>(resolve=>{unblock=resolve;});
       beforePick=async()=>{ready();await block;};
-      const pending=assert.rejects(pick(cancel,5),/assist_cancelled|assist_changed|assist_expired/);
+      const pending=assert.rejects(pick(cancel,7),/assist_cancelled|assist_changed|assist_expired/);
       try{
        await Promise.race([started,pending.then(()=>assert.fail('未收到本地选择请求'))]);
        assert.equal(picks.length,count+1);
        assert.equal(JSON.parse(picks[count].messages[1].content).question,recognizedSpeech);
-       await cancel({...stopTurn,sequence:5});
+       await cancel({...stopTurn,sequence:7});
        await pending;
        assert.equal(calls.length,sent);
       }finally{unblock();beforePick=async()=>{};}
@@ -1442,6 +1551,76 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(acted.length,3);
     await invoke({action:'stop',id});
    }finally{recognizedSpeech='核实范围';controlReply=undefined;bar.close();}
+  });
+
+  await t.test('桌面接收单次视觉流，每步单独确认和复核，拒绝第二步后不再点击',async()=>{
+   const app='项目',windowId=randomUUID(),bounds={x:0,y:0,width:320,height:140};
+   const question='先选择用于查找往来邮件的选项卡，然后切换到用于规划行程的标签页。';
+   const labels=['收件箱','路线图'];
+   for(const mode of ['legacy','stream','deny']){
+    const deny=mode==='deny',legacy=mode==='legacy';
+    let reported=0,outTokens=0;
+    const clicks:string[]=[],steps:any[]=[],approvals:string[]=[],initial=calls.length;
+    const computer=new VoiceComputer({
+     async controlList(){return [{id:windowId,label:app,app,frontmost:true}];},
+     async observe(_id,signal){
+      const {width,height}=bounds;
+      const png=await sharp({create:{width,height,channels:3,background:{r:20+clicks.length*30,g:32,b:80}}}).png().toBuffer();
+      const {surface}=voiceSurface(app,'面板',bounds,labels.map((label,i)=>({
+       role:'AXRadioButton',label,value:clicks.at(-1)===label?'1':'0',enabled:true,actions:['AXPress'],
+       element_token:'local-only:'+i,frame:{x:12+135*i,y:10,w:120,h:48}
+      })),png);
+      const frame={png,width,height};
+      await recordControlRegions(surface,frame,bounds,signal);
+      return {app,surface,frame};
+     },
+     async perform(_id,prior,action,signal,dispatch){
+      signal.throwIfAborted();
+      assert.equal(approvals.length,clicks.length+1);
+      dispatch!();clicks.push(prior.controls.find(c=>c.id===action.id)!.label);
+     },
+     close(){}
+    });
+    const bar=new VoiceBar(async(url,body:any)=>{
+     if(body.action==='controlStep'){
+      steps.push(body);
+      if(legacy)controlReply=JSON.stringify(body.step<=2?{action:'click',id:body.step}:
+       {action:'answer',text:'已逐步核对 2 步操作。'});
+     }
+     const response=await call(url,body);
+     if(body.action==='beginVoice'&&legacy)return {...response,streamChoices:undefined};
+     if(body.action==='controlStep'&&response.metrics){
+      const usage=response.metrics as {inputTokens:number;outputTokens:number};
+      reported+=usage.inputTokens;
+      outTokens+=usage.outputTokens;
+     }
+     return response;
+    },undefined,()=>computer,{notify(_id,{sequence,approval}){
+     if(!approval)return;
+     approvals.push(approval.id);
+     computer.decide(sequence,approval.id,!deny||approvals.length===1);
+    }});
+    const invoke=(input:object):Promise<any>=>bar.invoke(target,input);
+    try{
+     const {stamp}=await invoke({action:'inspect',control:true});
+     const {id}=await invoke({action:'begin',control:true,stamp,confirmed:true,quickNavigation:true});
+     recognizedSpeech=question;
+     controlReply='{"step":1,"id":1}\n{"step":2,"id":2}';
+     await invoke({action:'audio',id,packet:{...recordingPacket.packet,id:randomUUID()}});
+     const result=await invoke({action:'draft',id,sequence:1,question});
+     assert.match(result.answer.suggestion,deny?/取消/:/已逐步核对 2 步操作/);
+     const requests=legacy?3:1;
+     assert.equal(calls.length,initial+requests);
+     // Fixed provider accounting validates completed-turn aggregation,
+     // not a production cost estimate.
+     assert.deepEqual([reported,outTokens],[requests*13,requests*4]);
+     assert.equal(new Set(approvals).size,2);
+     assert.deepEqual(clicks,deny?labels.slice(0,1):labels);
+     assert.equal(steps.filter(s=>s.png).length,requests);
+     assert.deepEqual(steps.map(s=>s.results.length),deny?[0,0,1]:[0,0,1,2]);
+     await invoke({action:'stop',id});
+    }finally{recognizedSpeech='核实范围';controlReply=undefined;bar.close();}
+   }
   });
 
   await t.test('an in-flight voice draft does not block ASR, cancellation or the corrected draft',async streams=>{

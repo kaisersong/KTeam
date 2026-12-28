@@ -20,15 +20,36 @@ function bytes(path:string,root:string,max:number){
  if(!within(root,path)||realpathSync(path)!==resolve(path)||!within(realpathSync(root),realpathSync(path)))throw new KTeamError('skill_source_unavailable',409);
  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);try{const before=fstatSync(fd);if(!before.isFile()||before.nlink!==1||before.size>max)throw new KTeamError('skill_source_unavailable',409);const buffer=Buffer.alloc(before.size+1),count=readSync(fd,buffer,0,buffer.length,0),after=fstatSync(fd);if(count!==before.size||after.nlink!==1||before.ino!==after.ino||before.dev!==after.dev||before.size!==after.size||before.mtimeMs!==after.mtimeMs||realpathSync(path)!==path)throw new KTeamError('skill_source_changed',409);return buffer.subarray(0,count);}finally{closeSync(fd);}
 }
-export function skillSnapshot(skill:any,budget={remaining:16*1024*1024}){
+// A project (or another extra root, also tagged "builtin") may shadow a skill.
+// Only the application's own AIMP asset can supply local composer hints.
+function bundledAimpAsset(skill:any,path:string,root:string){
+ if(skill.name!=='aimp'||skill.source!=='builtin')return;
+ const trusted=resolve(process.env.KTEAM_SKILLS_ROOT||'desktop/skills','aimp');
+ if(root===trusted&&path===join(trusted,'SKILL.md'))return join(trusted,'assets','joint-prompts.json');
+}
+function promptObject(body:Buffer):Record<string,unknown>|undefined{
+ if(body.length>16*1024)return;
+ try{
+  const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));
+  if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed;
+ }catch{/* An unreadable optional hint must not make the skill unavailable. */}
+}
+export function skillSnapshot(skill:any,budget={remaining:16*1024*1024},includeAimpPrompts=false){
  try{
   let total=0;const root=resolve(skill.rootDir??dirname(skill.path)),path=resolve(skill.path);
   const read=(path:string,limit:number)=>{const body=bytes(path,root,Math.min(limit,budget.remaining,16*1024*1024-total));total+=body.length;budget.remaining-=body.length;return body;};
   const raw=read(path,256*1024),resources=[...(skill.referencesManifest??[]),...(skill.scriptsManifest??[]),...(skill.assetsManifest??[])].sort((a,b)=>a.relativePath.localeCompare(b.relativePath));
   if(resources.length>1000)throw new KTeamError('skill_source_unavailable',409);
   const hash=createHash('sha256').update(path+'\n').update(raw);
-  for(const file of resources)hash.update('\n'+file.relativePath+'\n').update(read(resolve(file.absolutePath),2*1024*1024));
-  return {version:hash.digest('hex'),content:raw.toString('utf8'),bytes:total,resources:resources.map(file=>({path:file.relativePath,kind:file.kind,bytes:file.size}))};
+  const promptsPath=includeAimpPrompts?bundledAimpAsset(skill,path,root):undefined;
+  let aimpPrompts:Record<string,unknown>|undefined;
+  for(const file of resources){
+   const absolute=resolve(file.absolutePath),body=read(absolute,2*1024*1024);
+   hash.update('\n'+file.relativePath+'\n').update(body);
+   // Parse the exact bytes committed to this version, without reopening the file.
+   if(absolute===promptsPath&&file.kind==='asset'&&file.relativePath==='assets/joint-prompts.json')aimpPrompts=promptObject(body);
+  }
+  return {version:hash.digest('hex'),content:raw.toString('utf8'),bytes:total,resources:resources.map(file=>({path:file.relativePath,kind:file.kind,bytes:file.size})),...(aimpPrompts?{aimpPrompts}:{})};
  }catch(error){if(error instanceof KTeamError)throw error;throw new KTeamError('skill_source_unavailable',409);}
 }
 export function skillSource(skill:any,scope?:SkillScope){return typeof skill.path!=='string'?'missing':scope&&within(join(skillBindingRoot(scope),'skills'),resolve(skill.path))?'room':skill.source;}

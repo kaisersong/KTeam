@@ -163,6 +163,11 @@ jobs:
         # runner has passed the suite and then lost the last minutes of this step.
         timeout-minutes: ${{ runner.os == 'Windows' && 75 || 20 }}
         working-directory: kteam
+      - name: Check ontology permissions and SQL on isolated PostgreSQL
+        if: runner.os == 'Linux'
+        run: bash scripts/ontology-postgres-test.sh
+        timeout-minutes: 3
+        working-directory: kteam
       - name: Preserve test coverage report
         if: always()
         uses: actions/upload-artifact@v4

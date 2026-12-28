@@ -1,6 +1,14 @@
+import type {Definition,Metric} from '../src/ontology/types.js';
 import {randomBytes} from 'node:crypto';
 import {LINGEE_SESSION_AGENT,sessionAgentWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
+export type OntologyScan={domain:string;from:string;to:string;groupIds:string[];meetings:boolean};
+export type OntologyPreview={domain:string;previewId:string};
+export type OntologyTopic=OntologyPreview&{term:string};
+export type OntologyChange=
+ | {action:'create';domain:string}
+ | {action:'draft';domain:string;term:string;kind:Definition['kind'];definition:string;evidence?:string;metric?:Metric}
+ | {action:'submit'|'reject'|'publish';domain:string;id:string;revision:number;reason?:string;validFrom?:number;validUntil?:number};
 type Call=(route:string,value?:unknown)=>Promise<any>;
 const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32768)throw Error('invalid_input');return value;};
 const room=(value:unknown)=>encodeURIComponent(text(value));
@@ -50,6 +58,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  imessageSettings:()=>options.nativeActions?.imessageSettings?.()??Promise.reject(Error('imessage_unavailable')),
  controlIMessage:(input:unknown)=>options.nativeActions?.controlIMessage?.(input)??Promise.reject(Error('imessage_unavailable')),
  aimpConversation:()=>call('/v1/aimp-network/conversation'),
+ aimpCollaboration:(input:unknown)=>call('/v1/aimp-network/collaboration',input),
  aimpMessage:(input:unknown)=>call('/v1/aimp-network/message',input),
  aimpNetwork:()=>call('/v1/aimp-network'),
  changeAimpNetwork:(input:unknown)=>call('/v1/aimp-network',input),
@@ -125,6 +134,27 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  githubConnector:()=>options.nativeActions?.githubConnector?.()??Promise.reject(Error('desktop_action_unavailable')),
  controlGitHubConnector:(input:unknown)=>options.nativeActions?.controlGitHubConnector?.(input)??Promise.reject(Error('desktop_action_unavailable')),
  mailConnectors:()=>call('/v1/app/mail-connectors'),controlMailConnector:(input:unknown)=>call('/v1/app/mail-connectors',input),
+ ontologyGroups:async(input:{domain:string})=>(await call('/v1/ontology',{action:'groups',domain:text(input.domain)})).result,
+ ontologyDomains:async()=>(await call('/v1/ontology',{action:'domains'})).result,
+ ontologyList:async({domain,offset}: {domain:string;offset?:number})=>(await call('/v1/ontology',{action:'list',domain:text(domain),offset})).result,
+ previewOntology:async({domain,from,to,groupIds,meetings}:OntologyScan)=>
+  (await call('/v1/ontology',{action:'scan',domain,from,to,groupIds,meetings})).result,
+ ontologyTimeline:async({domain,previewId,term}:OntologyTopic)=>
+  (await call('/v1/ontology',{action:'timeline',domain:text(domain),previewId:text(previewId),term:text(term)})).result,
+ askOntology:async({domain,previewId,term,question}:OntologyTopic&{question:string})=>{
+  const prompt=text(question).trim();
+  if(!prompt||prompt.length>1000)throw Error('invalid_question');
+  return (await call('/v1/ontology',{action:'ask',domain:text(domain),previewId:text(previewId),term:text(term),question:prompt})).result;
+ },
+ clearOntologyPreview:async({domain,previewId}:OntologyPreview)=>{
+  await call('/v1/ontology',{action:'clear',domain:text(domain),previewId:text(previewId)});
+  return {ok:true};
+ },
+ changeOntology:async(input:OntologyChange)=>{
+  if(!['create','draft','submit','reject','publish'].includes(input?.action))throw Error('desktop_method_forbidden');
+  await call('/v1/ontology',input);
+  return {ok:true};
+ },
  enterpriseConnectors:()=>call('/v1/app/enterprise-connectors'),controlEnterpriseConnector:(input:unknown)=>call('/v1/app/enterprise-connectors',input),
  toolLifecycle:(input:unknown)=>call('/v1/app/tool-lifecycle',input),
  toolPermissions:()=>call('/v1/app/tool-permissions'),revokeToolPermission:(input:unknown)=>call('/v1/app/tool-permissions/revoke',input),

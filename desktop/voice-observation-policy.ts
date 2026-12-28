@@ -1,3 +1,4 @@
+import {sampledFrameIntervalMs} from '../src/protocol/assist-voice.js';
 import {narrationOnly,operationRequested} from '../src/service/spoken-navigation.js';
 import type {VoiceChange} from './voice-tiles.js';
 
@@ -12,6 +13,15 @@ export class VoiceObservationPolicy{
   const previous=this.intent;
   this.intent=!value?'unknown':narrationOnly(value)?'watch':operationRequested(value,1)?'navigate':'watch';
   return this.sampled&&previous!==this.intent&&this.intent==='watch';
+ }
+ // The first image must have been acknowledged by the ordinary observer.
+ // Never defer a live stream or a question about what the user is seeing.
+ get canProbe(){
+  if(!this.sampled||this.acceptedAt===undefined||this.intent==='watch')return false;
+  // Before the first useful word, a checked frame can outlive several
+  // timer ticks. Avoid competing with overview inference on this machine.
+  const age=this.now()-this.acceptedAt;
+  return this.intent==='navigate'||age>=0&&age<sampledFrameIntervalMs;
  }
  accepted(){this.acceptedAt=this.now();}
  expired(){this.acceptedAt=undefined;}
@@ -29,6 +39,6 @@ export class VoiceObservationPolicy{
   if(elapsed<0)return false;
   if(this.intent==='watch')return true;
   if(this.intent==='navigate')return change.axChanged&&elapsed>=3000;
-  return elapsed>=3000||change.axChanged&&change.subtle&&change.regions>0&&elapsed>=900;
+  return elapsed>=3000||change.axChanged&&change.subtle&&change.regions>0&&elapsed>=sampledFrameIntervalMs;
  }
 }

@@ -133,6 +133,23 @@ test('首帧只记录本段各阶段的首次到达，缺失的回执和下一�
  assert.deepEqual([b.videoClipMs,b.videoFirstSampleMs,b.videoFirstTicketMs,b.videoFirstBaseMs],[42,undefined,undefined,undefined]);
 });
 
+test('流式计划仅在末包结算一次，提前停止不得把未知用量记作零消耗',async t=>{
+ const {metrics,read}=fixture(t);
+ const {VoiceTiming}=await import('../desktop/voice-timing.js');
+ const timing=new VoiceTiming(()=>500,metrics);
+ const begin={calls:1,inputTokens:0,outputTokens:0,modelMs:30,corrected:false,usageReported:true,streamPending:true};
+ for(const sequence of [1,2]){
+  timing.start();timing.end(0);
+  const turn=timing.turn(sequence);
+  turn.usage(begin);
+  if(sequence===2)turn.usage({...begin,calls:0,inputTokens:41,outputTokens:9,modelMs:2,streamPending:false});
+  turn.finish(false,sequence===1);
+ }
+ timing.close();
+ assert.deepEqual(read().map(row=>[row.calls,row.inputTokens,row.outputTokens,row.usageReported]),
+  [[1,0,0,0],[1,41,9,1]]);
+});
+
 test('首次派发与生效之间的并行耗时单独累计，下一步和下一段不能覆盖',async t=>{
  const {metrics,read}=fixture(t);
  const {VoiceTiming}=await import('../desktop/voice-timing.js');
@@ -144,7 +161,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  timing.video('tile',100);
  timing.end(50);
  const first=timing.turn(1);
- first.metric('axRead',88);
+ first.metric('axRead',88);first.metric('nativeProbe',97);first.metric('nativeDeclined',1);
  now+=70;
  first.metric('dispatch');
  first.metric('nativePinned',1);
@@ -152,7 +169,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  first.metric('repaintWait',50);first.metric('driverAck',64);first.metric('receiptCheck',54);
  now+=92;
  first.metric('verified');
- first.metric('dispatch');first.metric('driverAck',800);first.metric('nativeProven',1);
+ first.metric('nativeProbe',55);first.metric('dispatch');first.metric('driverAck',800);first.metric('nativeProven',1);
  first.metric('earlyReceipt',1);first.metric('axRead',233);first.metric('receiptCheck',9);
  now+=810;first.metric('verified');first.metric('axRead',13);
  first.finish();
@@ -164,6 +181,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  assert.deepEqual([a.axReadMs,a.repaintWaitMs,a.driverAckMs,a.receiptCheckMs],[41,50,64,54]);
  assert.deepEqual([a.driverAck2Ms,a.axRead2Ms,a.receiptCheck2Ms,a.nativeProven2,b.driverAck2Ms],[800,233,9,1,undefined]);
  assert.deepEqual([a.axReads,a.axFirstMs,a.axLastMs],[2,25,16]);
+ assert.deepEqual([a.nativeProbeMs,a.nativeDeclined,a.nativeProbe2Ms,a.nativeDeclined2,b.nativeProbeMs],[97,1,55,undefined,undefined]);
  assert.deepEqual([a.axReads2,a.axFirst2Ms,a.axLast2Ms,b.axReads],[1,233,233,undefined]);
  assert.deepEqual([a.earlyReceipt,a.earlyReceipt2,b.earlyReceipt2],[undefined,1,undefined]);
  assert.equal(a.nativePinned,1);assert.equal(a.nativeProven,undefined);

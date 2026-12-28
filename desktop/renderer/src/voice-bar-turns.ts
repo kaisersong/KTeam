@@ -1,29 +1,31 @@
 import type {VoicePacket} from '../../../src/protocol/assist-voice.js';
 import {controlStepLimit,dangerousVoiceControl,type PartialControlResult} from '../../../src/protocol/voice-control.js';
 import type {AssistText} from '../../../src/protocol/screen-assist.js';
+import {pureNavigationStop} from '../../../src/protocol/voice-navigation-stop.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,stripLeadingFillers,voiceStitchGapMs} from '../../../src/protocol/voice-utterance.js';
-import {encodeMonoWav,PauseDetector,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
+import {encodeMonoWav,PauseDetector,PlaybackMeter,PlaybackSpeechFilter,type SpeechBoundary,type SpeechEndpoint} from './voice-audio.js';
 
 export type VoiceBarState={
  phase:'listening'|'checking'|'speaking'|'drafting'|'acting'|'preview'|'ready'|'interrupted'|'unanswered';
- text:string;answer?:AssistText;sequence?:number;control?:boolean;issue?:PartialControlResult['issue'];verifiedSteps?:number;
+ text:string;answer?:AssistText;awaitingReply?:true;localReply?:true;sequence?:number;control?:boolean;issue?:PartialControlResult['issue'];verifiedSteps?:number;
 };
 type Input={action:'audio';packet:VoicePacket;tentative?:true}|{action:'draft';sequence:number;question:string}|
  {action:'interrupt'|'accept'|'hold';sequence:number};
 type Transcript={text?:string};
 type Options={
- signal:AbortSignal;streaming:boolean;control?:boolean;
+ signal:AbortSignal;streaming:boolean;control?:boolean;hearComputer?:boolean;
  awaitingConfirmation?:boolean|(()=>boolean);
  onSpeechStart?():void;onSpeechQuiet?():void;onSpeechEnd?(silentMs:number,kind?:SpeechEndpoint):void;
  onTranscript?:(segment:number,text:string,final:boolean)=>void;
- request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;partial?:PartialControlResult;ok?:boolean}>;
+ request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;awaitingReply?:true;localReply?:true;partial?:PartialControlResult;ok?:boolean}>;
  update:(state:VoiceBarState)=>void;fail:(error:unknown)=>void;
 };
-type Draft={sequence?:number;answer?:AssistText};
+type Draft={sequence?:number;answer?:AssistText;awaitingReply?:true;localReply?:true};
 type Turn={
+ filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
- text:string;continuing?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
+ text:string;continuing?:boolean;haltRevised?:boolean;haltPrefix?:string;haltExtended?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
 };
 
 // ASR commonly adds a sentence stop in its final packet. Question marks,
@@ -31,6 +33,15 @@ type Turn={
 function comparable(text:string){
  return text.replace(/(\p{L})[。.]$/u,'$1');
 }
+// A bare correction or an open clause can stop work but is not a complete
+// replacement utterance. Only the final recognition may retire the hold.
+function closedStop(text:string){
+ return !/(?:不对(?:一下|操作|执行|吧)?|[，,])(?:[。.!！]+)?$/u.test(text)&&pureNavigationStop(text);
+}
+// A recognizer may insert spaces and clause delimiters after a breath.
+// Use this only to track growth. The actual words, every question mark,
+// and the exact final recognition still determine whether to stop.
+const stopWords=(text:string)=>text.replace(/[\s，,。.!！]/gu,'');
 // Endpoints affect only the wait for silence. No label or action inferred
 // here is used to plan or authorize a step.
 const missingTarget=/^(?:现在)?(?:请|麻烦|劳驾)?你?(?:帮我|替我|给我)?(?:直接)?(?:打开|启动|调出|切换到|切到|切回|点击|单击|点按|选择)(?:一下)?[。.!！]?$/u;
@@ -121,21 +132,20 @@ function prepareRecognition(turn:Turn,quiet:number){
  // Never seal on a verb alone. A quiet or foreign-language object
  // can still be arriving after the last loud syllable of the verb.
  if(quiet<160||turn.grewAt===undefined||dangerousVoiceControl.test(text)||/吗|么|呢|不|别|或者|取消|填写|输入|然后$|接着$/u.test(text))return false;
- if(/^(?:请|麻烦)?(?:帮我)?(?:点击|单击|点按|选择|展开|收起|隐藏|显示|折叠)(?!展开$|收起$|隐藏$|显示$|折叠$)[\p{L}]{1,3}$/u.test(text))return true;
- // A second, opposite verb can arrive before the ASR repeats the
- // object. Verify that the object so far matches the first one.
- const pair=/^(?:请|麻烦)?(?:帮我)?(?:先)?(显示|隐藏|展开|收起)([\p{L}\p{N}]{2,20})[，,]?(?:然后|再|接着)(显示|隐藏|展开|收起)([\p{L}\p{N}]{1,20})$/u.exec(text);
- return !!pair&&pair[2]!.startsWith(pair[4]!)&&
-  inversePair(pair[1]!+pair[2]!,`然后${pair[3]}${pair[2]}`);
+ // Keep receiving the entire second object of a sequence. A prefix of
+ // the first name does not establish that both names are the same. Only
+ // the complete sequence check above may prepare an inverse pair.
+ return /^(?:请|麻烦)?(?:帮我)?(?:点击|单击|点按|选择|展开|收起|隐藏|显示|折叠)(?!展开$|收起$|隐藏$|显示$|折叠$)[\p{L}]{1,3}$/u.test(text);
 }
 function clear(frames:Int16Array[]){
  for(const frame of frames)frame.fill(0);
  frames.length=0;
 }
-function encode(frames:Int16Array[],wave:boolean){
+function encode(frames:Int16Array[],wave:boolean,filter?:PlaybackSpeechFilter){
  const samples=new Int16Array(frames.length*320);
  frames.forEach((frame,index)=>samples.set(frame,index*320));
  clear(frames);
+ filter?.apply(samples);
  const floats=wave?Float32Array.from(samples,x=>x/32768):undefined;
  const bytes=new Uint8Array(floats?encodeMonoWav(floats):samples.buffer);
  floats?.fill(0);
@@ -147,11 +157,12 @@ function encode(frames:Int16Array[],wave:boolean){
 
 /** Audio keeps flowing while a provisional draft is in flight. Each lane has
  * its own handoff so a slow model can never hold up the next microphone frame. */
-export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
+export function voiceBarTurns({signal,streaming,control=false,hearComputer=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
  const confirming=()=>typeof awaitingConfirmation==='function'?awaitingConfirmation():awaitingConfirmation;
  // Preserve the 100 ms preview cadence while speaking. Use shorter packets
  // only during the decision window. The 200 ms catch-up cap still applies.
  const packetFrames=control?10:5;
+ const playback=control&&hearComputer?new PlaybackMeter():undefined;
  let detector=new PauseDetector(650),current:Turn|undefined,running=!signal.aborted;
  // When the microphone picks up a possible correction, freeze future
  // dispatch first. The final ASR result decides which turn survives.
@@ -220,14 +231,14 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
  }
 
  function publish(turn:Turn){
-  const {answer,sequence:number}=turn.draft??{};
+  const {answer,sequence:number,awaitingReply,localReply}=turn.draft??{};
   if(!answer||number===undefined)return;
   if(!turn.final){update({phase:'preview',text:turn.text,answer});return;}
   // Only the final transcript can make an answer context for the next turn.
   turn.draft=undefined;
   modelGate=request({action:'accept',sequence:number}).then(()=>{
    if(current!==turn)return;
-   current=undefined;update({phase:'ready',text:turn.text,answer,...(control?{control:true}:{})});
+   current=undefined;update({phase:'ready',text:turn.text,answer,...(control?{control:true}:{}),...(awaitingReply?{awaitingReply}:localReply?{localReply}:{})});
   }).catch(failed);
  }
  async function draft(turn:Turn){
@@ -252,7 +263,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
     return;
    }
    if(!result.answer)throw Error('assist_model');
-   job.answer=result.answer;
+   job.answer=result.answer;job.awaitingReply=result.awaitingReply;job.localReply=result.localReply;
    publish(turn);
   }catch(error){
    if(held?.turn===turn)await held.settled;
@@ -289,6 +300,21 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
    // neither a word nor a correction. Keep the exact text for the host.
    const spoken=(s:string)=>s.replace(/(\p{L})[。.!！]$/u,'$1');
    const changed=spoken(text)!==spoken(turn.text);
+   // Recognition can trail the breath between clauses. If no prefix was
+   // known at resumption, start tracking one now. It cannot by itself end
+   // the turn: a later, fresh packet must add words to that exact prefix.
+   const words=held?stopWords(text):'';
+   if(held&&turn.haltPrefix===''&&recent&&sentThrough>(turn.resumedAt??0)&&/[\p{L}\p{N}]/u.test(words)){
+    turn.haltPrefix=words;
+    turn.haltExtended=true;
+   }
+   const prior=held&&changed?stopWords(turn.text):'';
+   const sameStopWords=held&&changed&&!!text&&words===prior;
+   const appending=!!held&&changed&&recent&&!!prior&&words.startsWith(prior)&&words.length>prior.length;
+   if(held&&changed&&!sameStopWords&&turn.text){
+    if(!appending)turn.haltRevised=true;
+    else if(sentThrough>lastVoice&&closedStop(turn.text))turn.haltExtended=true;
+   }
    if(!recent){
     if(sentThrough>lastVoice&&turn.text)turn.tailRevised=true;
     turn.grewAt=undefined;
@@ -300,7 +326,10 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
     const clause=comparable(previous);
     const old=turn.resumedAt!==undefined&&clause!==previous&&next.startsWith(clause)&&
      /^[，,、。]?(?:然后|接着|再|最后)/u.test(next.slice(clause.length))?clause:previous;
-    if(sentThrough>lastVoice&&!next.startsWith(old))turn.tailRevised=true;
+    if(sentThrough>lastVoice&&!next.startsWith(old)&&!sameStopWords){
+     if(appending&&closedStop(text))turn.haltExtended=true;
+     else turn.tailRevised=true;
+    }
     if(sentThrough<=(turn.resumedAt??0)||old.length<2||!next.startsWith(old))turn.grewAt=undefined;
     else if(/[\p{L}\p{N}]/u.test(next.slice(old.length)))turn.grewAt=sentThrough;
    }
@@ -315,9 +344,15 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
    const freshWord=grew&&!turn.tailRevised&&turn.grewAt!==undefined&&
     (turn.grewAt<=lastVoice?unchanged>=4:turn.grewAt===turn.quietStableFrom&&unchanged>=2);
    const hint=boundary(text,stable||freshWord,grew,turn.resumedAt!==undefined);
-   // A one-word stop may never produce an incremental transcript. It can
-   // shorten only a held turn, where dispatch is already suspended.
-   turn.boundary=held&&stable&&!turn.resumedAt&&isVoiceStop(text)?
+   // A complete standalone or compound stop may shorten only a held turn,
+   // after unchanged snapshots in the same stretch of actual silence.
+   const continuedStop=turn.haltPrefix&&sentThrough>(turn.resumedAt??0)&&
+    words.startsWith(turn.haltPrefix)&&/[\p{L}\p{N}]/u.test(words.slice(turn.haltPrefix.length));
+   // A delayed extension of a stop needs twice the normal stable silence
+   // after its last word. Replacements, withdrawals and late packets
+   // still cannot shorten the wait, even if the text later looks valid.
+   const stableStop=turn.haltExtended?unchanged>=20:stable;
+   turn.boundary=held&&stableStop&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    turn.boundaryFrame=sentThrough;
   }
@@ -400,7 +435,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
        turn.frames.length<=packetFrames&&prepareRecognition(turn,quiet)){
      turn.quietTail=true;
     }
-    const pcm=encode(turn.frames.splice(0,packetFrames),false);
+    const pcm=encode(turn.frames.splice(0,packetFrames),false,turn.filter);
     const sentThrough=turn.count-turn.frames.length;
     const result=await request({action:'audio',packet:{
      action:final?'finish':'audio',id,sequence:turn.next++,pcm,...(turn.quietTail?{quietTail:true as const}:{})
@@ -413,7 +448,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
     // packet. A delayed reply, a revision or a resumed voice keeps listening.
     const hint=turn.boundary,queued=turn.frames.length;
     if(control&&current===turn&&!turn.ended&&!turn.tailRevised&&
-       navigationHint(hint)&&turn.boundaryFrame===sentThrough&&
+       (navigationHint(hint)||hint==='halt')&&turn.boundaryFrame===sentThrough&&
        queued>0&&queued<5&&detector.silentMs>queued*20){
      const kind=detector.endpoint(true,hint);
      if(kind)endSpeech(turn,kind);
@@ -436,7 +471,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
   if(current!==turn)return;
   try{
    const id=turn.id=crypto.randomUUID();
-   const audioBase64=encode(turn.frames,true);
+   const audioBase64=encode(turn.frames,true,turn.filter);
    const result=await request({action:'audio',packet:{action:'transcribe',id,audioBase64},...(held?{tentative:true}:{})});
    turn.id=undefined;
    transcript(turn,result,true);
@@ -451,7 +486,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
   // A delayed partial may describe an earlier clause. Keep listening
   // when acknowledgements stop or the unsent queue covers a full packet.
   let hint=current?.ended?undefined:current?.boundary;
-  if(navigationHint(hint)&&current?.sending)hint=undefined;
+  if((navigationHint(hint)||hint==='halt')&&current?.sending)hint=undefined;
   if(hint&&hint!=='open'&&current&&(current.frames.length>=5||
      current.count-(current.boundaryFrame??0)>=(hint==='sentence'?15:8)))hint=undefined;
   // Keep a breath after a trailing connector in the same recording. Do
@@ -459,7 +494,10 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
   if(!held&&current?.continuing&&!current.ended&&!navigationHint(hint)&&hint!=='halt')
    hint='continuation';
   const priorQuiet=detector.silentMs;
-  const started=detector.started,ended=detector.push(pcm,replacing,control,hint);
+  const started=detector.started;
+  const activity=playback?.measure(pcm,started);
+  const ended=detector.push(activity??pcm,replacing,control,hint);
+  activity?.fill(0);
   if(!detector.started){
    if(pending){
     pending.quiet+=20;
@@ -468,7 +506,9 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
    lead.push(pcm);
    // Retain initial consonants while waiting for a voiced syllable. Trim
    // promptly if the old answer arrives before this becomes a correction.
-   while(lead.length>(replacing?25:12))lead.shift()!.fill(0);
+   // Five voiced frames can follow a long unvoiced onset. Keep the
+   // preceding half second for control speech, without delaying onset.
+   while(lead.length>(replacing||control?25:12))lead.shift()!.fill(0);
    return;
   }
   if(!started){
@@ -476,7 +516,7 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
    if(replacing&&current&&number!==undefined)hold(current,number);
    else discard();
    const frames=lead.splice(0);
-   current={segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
+   current={filter:playback?new PlaybackSpeechFilter(frames):undefined,segment:++segment,frames,count:frames.length,ended:false,next:0,sending:false,text:'',stable:0,previewClosed:false,final:false};
    if(streaming)startStream(current);
    update({phase:held?'checking':'speaking',text:''});
   }
@@ -487,7 +527,10 @@ export function voiceBarTurns({signal,streaming,control=false,awaitingConfirmati
   const silentMs=detector.silentMs,kind=detector.endpointKind;
   if(control&&priorQuiet&&silentMs===0){
    if(turn.quietTail)turn.quietTail=false;
-   if(priorQuiet>=160){turn.resumedAt=turn.count;turn.grewAt=undefined;}
+   if(priorQuiet>=160){
+    turn.resumedAt=turn.count;turn.grewAt=undefined;
+    if(held)turn.haltPrefix=stopWords(turn.text);
+   }
    turn.boundary=undefined;turn.quietStableFrom=undefined;turn.tailRevised=undefined;
   }
   try{
