@@ -25,12 +25,16 @@ export function contextPack(matches: PackItem[], budget: unknown = 8000, tokens:
   const conflict=matches.some(item=>item.conflict);
   if (conflict) warnings.push('存在口径冲突，请使用已发布版本，并向负责人反馈差异。');
   if (matches.some(item => item.stale)) warnings.push('部分来源已变化，使用前请复核。');
+  if (matches.some(item => item.kind==='Decision' && item.status==='superseded'))
+    warnings.push('包含已被替代的决策，仅用于溯源，请以现行决策为准。');
   const trimmed={noSource:0,budget:0};
   const pack = {items: [] as PackItem[], warnings, conflict, omitted: matches.length, budgetBytes:budget,
     tokenBudget:tokens, accounting:'utf8-byte-upper-bound', trimmed};
   for (const item of matches) {
     if (!item.source?.approval || !item.source.steward || !item.version ||
-      !['certified','published'].includes(item.status)) {trimmed.noSource++;continue;}
+      !(['certified','published'].includes(item.status) ||
+        (item.kind==='Decision' && ['decided','superseded'].includes(item.status))))
+      {trimmed.noSource++;continue;}
     pack.items.push(item);
     pack.omitted--;
     // Reserve space for counters that can still grow during selection.

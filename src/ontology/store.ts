@@ -291,6 +291,52 @@ export class OntologyStore {
     return results.sort((a,b)=>rank(b)-rank(a) || b.recordedAt-a.recordedAt);
   }
 
+  // Decided decisions are formal knowledge: they explain why a definition
+  // reads the way it does. Draft/proposed decisions stay private to the
+  // review inbox. Superseded decisions remain searchable, explicitly
+  // labelled, so the replacement chain can be traced. Domain scoping is
+  // the same events-table filter every other read uses; the caller has
+  // already resolved the grant to this domain.
+  private decisions(domain: string, at: number, recorded: number, q: string,
+    definitions: PackItem[]): PackItem[] {
+    type Proposal = {id:string;kind:string;concept:string;version:number;status:string;
+      principal:string;at:number;proposal?:string;reason?:string;reviewer?:string;
+      reviewedAt?:number;replacementId?:string};
+    const latest = new Map<string,Proposal>();
+    for (const row of this.db.prepare(`SELECT detail FROM events
+      WHERE domain=? AND action='collab_proposal' AND at<=? ORDER BY seq`).all(domain,recorded)) {
+      const item = JSON.parse(String(row.detail)) as Proposal;
+      if (item.kind === 'Decision') latest.set(item.id,item);
+    }
+    const terms = new Map(definitions.map(item => [item.id,item.term]));
+    const replacedBy = new Map<string,string>();
+    for (const item of latest.values())
+      if (item.replacementId) replacedBy.set(item.id,item.replacementId);
+    const replaces = new Map([...replacedBy].map(([prior,next]) => [next,prior]));
+    const results: PackItem[] = [];
+    for (const item of latest.values()) {
+      if (item.status !== 'decided' && item.status !== 'superseded') continue;
+      const decidedAt = item.reviewedAt ?? item.at;
+      if (decidedAt > at || !item.proposal) continue;
+      const term = terms.get(item.concept) ?? '';
+      if (!matches({term,definition:item.proposal},q)) continue;
+      results.push({
+        id:item.id, kind:'Decision', term, definition:item.proposal,
+        status:item.status, version:item.version,
+        validFrom:decidedAt, recordedAt:decidedAt,
+        source:{approval:item.id, steward:item.reviewer ?? owner},
+        confidence:1, conflict:false, stale:false,
+        decision:{concept:item.concept, conceptVersion:item.version, principal:item.principal,
+          ...(item.reason ? {reason:item.reason} : {}),
+          ...(replaces.has(item.id) ? {replaces:replaces.get(item.id)} : {}),
+          ...(replacedBy.has(item.id) ? {supersededBy:replacedBy.get(item.id)} : {})},
+      });
+    }
+    // Current decisions before superseded ones, newest first within each.
+    return results.sort((a,b) =>
+      Number(a.status==='superseded')-Number(b.status==='superseded') || b.recordedAt-a.recordedAt);
+  }
+
   answerPack(domain:string,term:string) {
     this.requireDomain(domain);
     const at=this.now();
@@ -316,8 +362,15 @@ export class OntologyStore {
     fields(input,[get?'id':'query','asOf',...(pack?['budget','tokenBudget']:[]),...(principal===owner?['recordedAt']:[])]);
     const id = get ? text(input.id,'id',200) : undefined;
     const q = get ? '' : query(input.query);
-    const items = this.formal(domain,input.asOf===undefined?this.now():timestamp(input.asOf),
-      input.recordedAt===undefined?this.now():timestamp(input.recordedAt),q,id);
+    const at = input.asOf===undefined?this.now():timestamp(input.asOf);
+    const recorded = input.recordedAt===undefined?this.now():timestamp(input.recordedAt);
+    const definitions = this.formal(domain,at,recorded,q,id);
+    // Search and context packs also surface decided decisions so the
+    // provenance chain (definition -> approval -> decision) is queryable.
+    // get_concept/get_metric stay definition-only by id.
+    const items = get ? definitions
+      : [...definitions, ...this.decisions(domain,at,recorded,q,
+          this.formal(domain,at,recorded,''))];
     const result = pack ? contextPack(items,input.budget,input.tokenBudget) : {items:items.slice(0,50),total:items.length};
     if (get && (!items.length || (items[0]!.kind==='Metric') !== (tool==='ontology_get_metric')))
       throw new KTeamError('ontology_not_found',404);
