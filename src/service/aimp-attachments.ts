@@ -108,7 +108,7 @@ export class AimpAttachments{
    // including an inbound direct connection while another turn is running.
    if(this.closed||Date.now()>=g.until||!this.available()||local!==this.grant(scope,g))throw stale();
    return this.network.attachmentSession(scope);
-  });
+  },()=>host.authorize(g,'k',local));
   let configuration:ReturnType<AimpFileStorage['read']>|undefined;
   const host:Host={...transport,root:join(root,'jobs'),changed:this.changed,
    live:(grid,me,key)=>{

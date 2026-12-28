@@ -92,7 +92,7 @@ test('The installed Bridge library uses the enrolled host and does not persist a
  let s=account('one');
  const peers={k:localPeer(s),a:localPeer(account('two')),b:localPeer(account('three'))};
  const g=newGrid(peers,['tailscale'],'peers');
- const {store}=fileTransport(root,g,()=>s);
+ const {store}=fileTransport(root,g,()=>s,async()=>false);
  assert.deepEqual(selfIdentity(store),peers.k);
  assert.deepEqual(Object.keys(store.loadPins()),[peers.a.address,peers.b.address]);
  assert.ok(!existsSync(join(root,'controls',g.id,'keys')));

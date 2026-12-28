@@ -2,7 +2,7 @@ import type {Server} from "node:https";
 import {createServer} from "node:net";
 import {existsSync,readFileSync,lstatSync,mkdirSync,writeFileSync,renameSync} from "node:fs";
 import {join} from "node:path";
-import {check,digest,hash,hex32,idOf,keyOf,formats,maxBytes,policy,Rejected,validPacket,verifyProof,
+import {check,digest,hash,hex32,idOf,keyOf,formats,maxBytes,policy,Rejected,validPacket,validateCard,verifyProof,
   type Card,type Config,type Edge,type Grid,type Intent,type Kind,type Lease,type Packet,type Peer,type Policy,type Route,
   type Proof,type Receipt,type Slot,type Ticket} from "./contract.js";
 import {load} from "./wire.js";
@@ -89,6 +89,7 @@ export class Files{
       this.f.cards[k]=card;this.persist();
     }
     if(e.route==="r2"||this.servers.has(k))return;
+    validateCard(this.f.cards[k]!,e,this.g,cert);
     const list=await this.host.engine.serveFiles(this.context(e),this.f.cards[k]!,this.key(),e.route);
     if(!this.live()){for(const s of list)s.close();throw new Rejected("blocked")}
     this.servers.set(k,list);
@@ -216,7 +217,11 @@ export class Files{
     if(this.f.stored[k])return;
     check(!this.f.admitted[k]||this.f.admitted[k]===i.id,"conflicting_transfer");
     if(t.route==="r2"){
-      const got=await this.host.engine.fetchFile(this.context(t),card,this.key(),i.id);
+      // Older embedded SDKs lack an admission callback. Reserve this exact
+      // transfer from the signed sent packet before handing them the notice.
+      const ctx=this.context(t);
+      check(ctx.accept?.(i),"conflicting_transfer");
+      const got=await this.host.engine.fetchFile(ctx,card,this.key(),i.id);
       if(got.status==="pending"||got.noticeAck===false)return;
       check(got.status==="received"&&got.sha256===i.sha256&&got.bytes===i.size,"receipt_pending");
     }

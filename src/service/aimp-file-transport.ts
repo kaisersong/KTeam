@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import * as bridge from 'aimp-bridge';
 import {canonical,check,digest,signedBy,type Grid,type Peer} from '../vendor/aimp-attachments/contract.js';
 import {decodeLetter,load,save,validateLetter,type WireEnvelope} from '../vendor/aimp-attachments/wire.js';
+import {listenAttachment} from '../vendor/aimp-attachments/receiver.js';
 import type {Engine} from '../vendor/aimp-attachments/runtime.js';
 import type {Host} from '../vendor/aimp-attachments/session.js';
 import type {AimpNetwork} from './aimp-network.js';
@@ -56,7 +57,7 @@ class SessionStore extends bridge.BridgeStore{
  }
 }
 
-export function fileTransport(root:string,g:Grid,account:()=>Account){
+export function fileTransport(root:string,g:Grid,account:()=>Account,authorize:()=>Promise<boolean>){
  const store=new SessionStore(join(root,'controls',g.id),g,account);
  const client=new bridge.AimpBridgeClient(store);
  const currentRelay=()=>account().relay;
@@ -90,16 +91,31 @@ export function fileTransport(root:string,g:Grid,account:()=>Account){
  // The published 0.3 SDK advertises LAN on private-only cards. Trim and
  // re-sign our own card so a Tailnet probe never discloses a LAN address.
  const sdk=bridge as unknown as Engine;
- const engine:Engine={...sdk,async createFileCard(local,peer,cert,port,policy,only){
-  check(local===store&&!!store.loadPins()[peer.address],'identity_mismatch');
-  const card=await sdk.createFileCard(local,peer,cert,port,policy,only);
-  if(only!=='tailscale'||!card.value.lan.length)return card;
+ function signatureFor(value:unknown){
   const {peer:signer,key}=device(account());
-  signedBy(signer,card);
-  check(digest(card.value.receiver)===digest(signer)&&digest(card.value.sender)===digest(peer),'identity_mismatch');
-  const value={...card.value,lan:[]};
-  const signature=sign(null,Buffer.from('AIMP-FILE/1\0'+canonical({signer,value})),key).toString('base64');
-  return {value,signature};
- }};
+  check(digest(signer)===digest(g.peers.k),'identity_mismatch');
+  return sign(null,Buffer.from('AIMP-FILE/1\0'+canonical({signer,value})),key).toString('base64');
+ }
+ const engine:Engine={...sdk,
+  // The 0.3 SDK has no admission callback on its direct receiver. Use the
+  // shared, manifest-bound receiver before any file or receipt can be stored.
+  async serveFiles(ctx,card,key,route){
+   check(ctx.store===store&&ctx.accept&&ctx.only===route&&(route==='lan'||route==='tailscale'),'denied');
+   return listenAttachment({
+    dir:ctx.dir,active:ctx.active,accept:ctx.accept,
+    authorize:async()=>{check(await authorize(),'denied');},
+    sign:async value=>signatureFor(value),
+   },card,key,route);
+  },
+  async createFileCard(local,peer,cert,port,policy,only){
+   check(local===store&&!!store.loadPins()[peer.address],'identity_mismatch');
+   const card=await sdk.createFileCard(local,peer,cert,port,policy,only);
+   if(only!=='tailscale'||!card.value.lan.length)return card;
+   signedBy(g.peers.k,card);
+   check(digest(card.value.receiver)===digest(g.peers.k)&&digest(card.value.sender)===digest(peer),'identity_mismatch');
+   const value={...card.value,lan:[]};
+   return {value,signature:signatureFor(value)};
+  },
+ };
  return {poll,inbox,post,store,engine};
 }
