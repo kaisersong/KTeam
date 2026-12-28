@@ -5,6 +5,7 @@ import {chmodSync,existsSync,readFileSync,rmSync,statSync,writeFileSync} from 'n
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {selfIdentity} from 'aimp-bridge';
+import {configureTailscaleCli} from '../src/runtime/connector-clis.js';
 import {AimpFileStorage} from '../src/service/aimp-file-storage.js';
 import {AimpAttachments,selectedFiles,sharing} from '../src/service/aimp-attachments.js';
 import {fileTransport,localPeer} from '../src/service/aimp-file-transport.js';
@@ -12,6 +13,17 @@ import {digest,type Config} from '../src/vendor/aimp-attachments/contract.js';
 import {author} from '../src/vendor/aimp-attachments/materials.js';
 import {newGrid} from '../src/vendor/aimp-attachments/session.js';
 import {privateTempDir} from './helpers/private-temp.js';
+
+test('A detached Mac host selects Tailscale CLI mode without inventing a terminal',()=>{
+ const env:NodeJS.ProcessEnv={ELECTRON_RUN_AS_NODE:'1'};
+ configureTailscaleCli(env,'darwin');
+ assert.deepEqual(env,{ELECTRON_RUN_AS_NODE:'1',TAILSCALE_BE_CLI:'1'});
+ for(const platform of ['win32','linux'] as const){
+  const other:NodeJS.ProcessEnv={};
+  configureTailscaleCli(other,platform);
+  assert.deepEqual(other,{});
+ }
+});
 
 function account(name:string){
  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
