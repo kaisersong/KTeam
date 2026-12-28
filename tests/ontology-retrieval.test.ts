@@ -250,3 +250,24 @@ test('全量规范名与预览中的别名指向同一组来源，保留预览�
     }
   } finally {db.close();}
 });
+
+test('主题与描述词局部交叠时不借用描述词的记录，独立重提仍检查并列',async()=>{
+  const {ask,batches}=scan([
+    row('g','《温室育苗》'),row('h','温室育苗',1,'meeting'),row('x','《育苗基地》'),
+  ]);
+  assert.equal((await ask('温室育苗基地的进展如何？')).term,'温室育苗');
+  assert.deepEqual(batches[0]?.sort(),['g','h']);
+  await assert.rejects(ask('温室育苗基地对比育苗基地如何？'),/topic_missing/);
+});
+
+test('无独立会议名时，唯一同时出现于群聊与会议标题的术语可消歧，纪要正文不算标题',async()=>{
+  const records=[row('g','《育种周期》'),row('x','《巡查资料》')];
+  const question='按巡查资料看，育种周期有何变化？';
+  const scanWith=(title:string)=>scan([...records,row('h',title,1,'meeting')]);
+  const {ask,batches}=scanWith('春季育种周期研讨');
+  assert.equal((await ask(question)).term,'育种周期');
+  assert.deepEqual(batches[0]?.sort(),['g','h']);
+  await assert.rejects(ask('巡查资料与育种周期分别说了什么？'),/topic_missing/);
+  await assert.rejects(scanWith('温室周会\n育种周期有变').ask(question),/topic_missing/);
+  await assert.rejects(scanWith('巡查资料和育种周期研讨').ask(question),/topic_missing/);
+});

@@ -8,7 +8,7 @@ import {episode} from './episode.js';
 import {calendarPrefixes, entityKey, exactMentionSpan, exactSubjects, incidentalSubject, mentionSpan} from './mentions.js';
 
 type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'|'evidence'> & {strictVersion?:boolean};
-type Topic = {term:string; edges:Edge[]; conflict:boolean; series?:boolean};
+type Topic = {term:string; edges:Edge[]; conflict:boolean; series?:boolean; titleMention?:boolean};
 export type TopicIndex = Map<string,Topic> & {hints?:Map<string,Set<number>>};
 type ReadBatch = (sources:Edge[],signal:AbortSignal)=>Promise<Map<string,string>>;
 
@@ -68,6 +68,11 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
     if (!row || row.kind==='document') continue;
     const text=safeSourceText(row.text,row.kind==='meeting');
     if (!text) continue;
+    if (row.kind==='meeting') {
+      // A reference inside minutes is weaker than an exact title mention.
+      // Store only the signal, never the title or the source text.
+      for (const key of match(text.split('\n',1)[0]!)) index.get(key)!.titleMention=true;
+    }
     for (const key of match(text)) add(key,i,0.5,'mentions',true);
     if (linked.has(sourceId)) index.hints.set(sourceId,rankingHints(text));
   }
@@ -102,7 +107,15 @@ function questionTopics(index:TopicIndex,question:string) {
   const visible:Hit[] = [];
   const anchors=hits.filter(h=>h.strength===2 && h.exact);
   for (const hit of hits) {
-    if (!hit.strength && !hit.quoted && anchors.some(a=>a.start>=hit.start && a.end<=hit.end)) continue;
+    // Partially overlapping matches cannot be syntactically independent.
+    // Preserve a separate later occurrence, e.g. an explicit comparison.
+    const anchor=!hit.strength && !hit.quoted && anchors.find(a=>a.start<hit.end && hit.start<a.end);
+    if (anchor) {
+      const after=Math.max(anchor.end,hit.end);
+      const next=exactMentionSpan(question.slice(after),hit.topic.term);
+      if (next) visible.push({...hit,exact:true,start:after+next.start,end:after+next.end});
+      continue;
+    }
     const enclosing = visible.find(v=>v.start<=hit.start && v.end>=hit.end);
     if (!enclosing) {visible.push(hit);continue;}
     if (hit.end===enclosing.end && hit.start===enclosing.start) {
@@ -128,8 +141,13 @@ function resolve(index:TopicIndex,term:string|undefined,question:string) {
   // Select the first independently corroborated name, even after a
   // descriptive preamble. Never merge the other candidate's sources.
   const names=hits.filter(h=>h.exact && h.strength);
+  // When no independently named calendar subject exists, a unique exact
+  // topic supported by both a chat and a title may break a tie. Keep all
+  // coordination checks below and do not fall back to popularity.
+  const corroborated=names.length?[]:hits.filter(h=>h.exact && h.topic.titleMention &&
+    h.topic.edges.some(e=>e.source==='message' && !e.strictVersion));
   const subject=names.find(h=>h.strength===2 && !short(h)) ?? names.find(h=>h.strength===2) ??
-    names.find(h=>!short(h)) ?? names[0];
+    names.find(h=>!short(h)) ?? names[0] ?? (corroborated.length===1?corroborated[0]:undefined);
   if (!subject) return;
   const links=new Set(subject.topic.edges.map(e=>e.sourceId));
   for (const hit of hits) {
@@ -147,7 +165,10 @@ function resolve(index:TopicIndex,term:string|undefined,question:string) {
         (/[。？！?!;；,，]$/.test(gap) && /^[”」》】"]?\s*(?:呢|分别|对比|相比|[？?]?$)/.test(tail))) return;
     const predicate=gap.replace(coordinated,'').trim();
     if (predicate!==gap && predicate.length>=2 && tail.startsWith(predicate)) return;
-    if (!independent) continue;
+    if (!independent) {
+      if (hit.quoted && !names.length) return;
+      continue;
+    }
     if (short(hit) && gap!=='的') continue;
     if (gap!=='的' || !hit.topic.edges.some(e=>links.has(e.sourceId))) return;
   }
