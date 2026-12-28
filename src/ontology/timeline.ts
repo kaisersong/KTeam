@@ -8,7 +8,7 @@ import {episode} from './episode.js';
 import {calendarPrefixes, entityKey, exactMentionSpan, exactSubjects, incidentalSubject, mentionSpan} from './mentions.js';
 
 type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'|'evidence'> & {strictVersion?:boolean};
-type Topic = {term:string; edges:Edge[]; conflict:boolean};
+type Topic = {term:string; edges:Edge[]; conflict:boolean; series?:boolean};
 export type TopicIndex = Map<string,Topic> & {hints?:Map<string,Set<number>>};
 type ReadBatch = (sources:Edge[],signal:AbortSignal)=>Promise<Map<string,string>>;
 
@@ -35,9 +35,11 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
   const valid=snippets.filter(s=>(s.source==='message' || s.source==='meeting') && (sequence.get(s.sourceId)??-1)>=0);
   const index:TopicIndex = new Map();
   // The preview is paged and byte-limited. It must not be the search catalog.
-  for (const {term,conflict} of candidates) index.set(entityKey(term),{term,conflict,edges:[]});
-  const other=valid.filter(s=>!index.has(entityKey(s.term)));
-  for (const {term,conflict} of groupCandidates(other)) index.set(entityKey(term),{term,conflict,edges:[]});
+  const preview=new Map(candidates.map(c=>[entityKey(c.term),c]));
+  for (const candidate of groupCandidates(valid)) {
+    const key=entityKey(candidate.term),shown=preview.get(key);
+    index.set(key,{term:shown?.term??candidate.term,conflict:candidate.conflict||!!shown?.conflict,edges:[]});
+  }
   const linked=new Map<string,Set<string>>();
   function add(key:string,number:number,confidence:number,relation:Snippet['relation'],strictVersion=false) {
     const row=records[number]!;
@@ -56,7 +58,7 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
   const titles=new Map(valid.filter(s=>s.source==='meeting' && s.relation==='discusses').map(s=>[s.sourceId,s.term]));
   const names=new Set(valid.map(s=>entityKey(s.term)));
   for (const [key,term] of calendarPrefixes(titles.values())) {
-    if (!index.has(key)) index.set(key,{term,conflict:false,edges:[]});
+    if (!index.has(key)) index.set(key,{term,conflict:false,edges:[],series:true});
     names.add(key);
   }
   const match=exactSubjects(names);
@@ -74,7 +76,14 @@ export function indexTopics(records:Observation[], snippets:Snippet[], candidate
   return index;
 }
 
-type Hit = {topic:Topic; start:number; end:number; exact:boolean};
+// A full-text link is evidence of a mention, not a second independent
+// subject. In particular a word from a meeting note is not its title.
+function subjectStrength(topic:Topic) {
+  const calendar=topic.edges.some(e=>e.source==='meeting' && !e.strictVersion);
+  if (!calendar) return topic.series?1:0;
+  return topic.edges.some(e=>e.source==='message' && !e.strictVersion)?2:1;
+}
+type Hit = {topic:Topic; start:number; end:number; exact:boolean; strength:number; quoted:boolean};
 
 function questionTopics(index:TopicIndex,question:string) {
   const hits:Hit[] = [];
@@ -85,13 +94,15 @@ function questionTopics(index:TopicIndex,question:string) {
     if (!match) continue;
     const quoted=/["“「《【]\s*$/u.test(question.slice(0,match.start)) && /^\s*["”」》】]/u.test(question.slice(match.end));
     if (!quoted && incidentalSubject(topic.term)) continue;
-    hits.push({...match,topic,exact:!!exact});
+    hits.push({...match,topic,exact:!!exact,strength:subjectStrength(topic),quoted});
   }
   // Collapse only overlapping names. A shorter term mentioned independently
   // elsewhere in the question is still a possible second subject.
   hits.sort((a,b)=>a.start-b.start || b.end-a.end || Number(b.exact)-Number(a.exact));
   const visible:Hit[] = [];
+  const anchors=hits.filter(h=>h.strength===2 && h.exact);
   for (const hit of hits) {
+    if (!hit.strength && !hit.quoted && anchors.some(a=>a.start>=hit.start && a.end<=hit.end)) continue;
     const enclosing = visible.find(v=>v.start<=hit.start && v.end>=hit.end);
     if (!enclosing) {visible.push(hit);continue;}
     if (hit.end===enclosing.end && hit.start===enclosing.start) {
@@ -99,36 +110,48 @@ function questionTopics(index:TopicIndex,question:string) {
       continue;
     }
     const repeat = exactMentionSpan(question.slice(enclosing.end),hit.topic.term);
-    if (repeat) visible.push({topic:hit.topic,exact:true,start:enclosing.end+repeat.start,end:enclosing.end+repeat.end});
+    if (repeat) visible.push({...hit,exact:true,start:enclosing.end+repeat.start,end:enclosing.end+repeat.end});
   }
   return visible.sort((a,b)=>a.start-b.start);
 }
 
-const crossSource = (t:Topic)=>t.edges.some(e=>e.source==='meeting') && t.edges.some(e=>e.source==='message');
-const leadIn = /^(?:请问|请帮我看看|我想了解|请介绍|关于|针对|有关|说说|看看|问一下|最近|此前|期间|截至|从|在|到|至|的|于|[\d年月日号]|季度|\s|[:：,，"“「《【./~-])*$/u;
-const parallel = /[。？！?!;；\n]|(?:和|与|及|或|跟|同|以及|还有|对比|相比|比较|并且|再说说|再看|另外|\b(?:and|or|versus|vs\.?)|[、,，/&+])$/i;
+const short=(h:Hit)=>!h.quoted && /^\p{Script=Han}{2,3}$/u.test(h.topic.term);
+const join=/^(?:和|与|及|或|跟|同|以及|还是|还有|对比|相比|比较|并且|and|or|versus|vs\.?|[、/&+])$/i;
+const contrast=/(?:对比|相比|比较|相较|\bversus|\bvs\.?)\s*$/i;
+const coordinated=/(?:和|与|及|或|跟|同|以及|还有|还是|并且|\b(?:and|or)|[、/&+])$/i;
+const restart=/(?:再说说|再看|另[外请]|再问|再谈谈|换成|换到)\s*$/;
 
 function resolve(index:TopicIndex,term:string|undefined,question:string) {
   if (term!==undefined) return index.get(entityKey(term));
-  const [first,...others]=questionTopics(index,question);
-  if (!first || !others.length) return first?.topic;
-
-  // A cross-source subject at the head of the question can be qualified by
-  // incidental terms. Never union their independent records into its answer.
-  if (!first.exact || !crossSource(first.topic) || !leadIn.test(question.slice(0,first.start))) return;
-  for (const hit of others) {
-    if (hit.start<first.end) return;
-    const gap = question.slice(first.end,hit.start).trim().replace(/^[”」》】"]|[“「《【"]$/gu,'').trim();
-    if (!gap || parallel.test(gap)) return;
-    if (hit.topic.edges.some(e=>e.source==='meeting')) {
-      // A possessive qualifier can itself be the name of an independent
-      // series. Only accept this reading when both names share a record.
-      if (gap!=='的') return;
-      const links=new Set(first.topic.edges.map(e=>e.sourceId));
-      if (!hit.topic.edges.some(e=>links.has(e.sourceId))) return;
-    }
+  const hits=questionTopics(index,question);
+  if (hits.length<2) return hits[0]?.topic;
+  // Select the first independently corroborated name, even after a
+  // descriptive preamble. Never merge the other candidate's sources.
+  const names=hits.filter(h=>h.exact && h.strength);
+  const subject=names.find(h=>h.strength===2 && !short(h)) ?? names.find(h=>h.strength===2) ??
+    names.find(h=>!short(h)) ?? names[0];
+  if (!subject) return;
+  const links=new Set(subject.topic.edges.map(e=>e.sourceId));
+  for (const hit of hits) {
+    if (hit===subject) continue;
+    const [left,right]=hit.start<subject.start?[hit,subject]:[subject,hit];
+    if (left.end>right.start) return;
+    const gap=question.slice(left.end,right.start).trim().replace(/^[”」》】"]|[“「《【"]$/gu,'').trim();
+    const tail=question.slice(right.end).trim();
+    const independent=hit.strength>0 && hit.topic.edges.some(e=>e.source==='meeting' && !e.strictVersion &&
+      (!e.evidence || e.evidence.relation==='discusses'));
+    // Directly joined names, comparisons and explicit shifts of subject
+    // still need clarification. A list of attributes in a later clause does
+    // not become a comparison merely because it contains a conjunction.
+    if (join.test(gap) || contrast.test(gap) || restart.test(gap) ||
+        (/[。？！?!;；,，]$/.test(gap) && /^[”」》】"]?\s*(?:呢|分别|对比|相比|[？?]?$)/.test(tail))) return;
+    const predicate=gap.replace(coordinated,'').trim();
+    if (predicate!==gap && predicate.length>=2 && tail.startsWith(predicate)) return;
+    if (!independent) continue;
+    if (short(hit) && gap!=='的') continue;
+    if (gap!=='的' || !hit.topic.edges.some(e=>links.has(e.sourceId))) return;
   }
-  return first.topic;
+  return subject.topic;
 }
 
 export const defaultEvidenceNotice='自动关联的证据仅供核对。日程不证明参会或决议，提议和计划不证明获批或交付。';

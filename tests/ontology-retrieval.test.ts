@@ -200,3 +200,53 @@ test('整年按北京时间截取，未能可靠解析的日期不适合自动�
   for (const label of ['2024年2月29日','2026年2月至3月','2025年到2026年','4月3日至5日','2026年1、3、5月'])
     assert.ok(!unresolvedDates(label+'有几次日程？'),label);
 });
+
+test('大量群聊词出现在日程正文也不升级为并列主语，长问句仍只取原主题',async()=>{
+  const words=['现场记录','观测条件','浮标间距','颜色调整','费用变动','日常巡查','设备状态','维修周期','验收标准',
+    ...Array.from({length:2048},(_,i)=>'观察样本'+i+'号')];
+  const records=words.map((word,i)=>row('g'+i,'《'+word+'》'));
+  for (let i=0;i<words.length;i+=40)
+    records.push(row('h'+i,'档案归类'+i+'号\n'+words.slice(i,i+40).join('、'),i+1,'meeting'));
+  records.push(row('a','《晨露Lab》'),row('b','晨露 Lab',2,'meeting'),row('c','晨露Lab正在校准浮标间距。'),
+    row('short1','《颜色》'),row('short2','颜色',3,'meeting'));
+  const {ask,batches,index}=scan(records);
+  assert.ok(index.size>2000);
+  for (const name of words.slice(0,9)) {
+    const edges=index.get(name)!.edges;
+    assert.ok(edges.some(e=>e.source==='meeting'));
+    assert.ok(edges.every(e=>e.source==='message'||e.strictVersion));
+  }
+  for (const q of [
+    '请结合现场记录和观测条件，梳理晨露 Lab 的浮标间距和颜色调整。费用变动、日常巡查分别有什么结论？',
+    '晨露Lab的设备状态还是维修周期有变化？群里关于验收标准和现场记录分别怎么说？',
+    '晨露ＬＡＢ在4月的观测条件有哪些？哪些涉及浮标间距、颜色调整，哪些只是日常巡查？',
+    '结合现场记录，晨露Lab在4月有哪些变化？对“浮标间距”和“验收标准”是如何描述的？它的维修周期呢？',
+    '晨露Lab，设备状态和颜色有何变化？这次的浮标间距呢？',
+  ]) {
+    const t=await ask(q);
+    assert.equal(t.term,'晨露 Lab');
+    assert.deepEqual(batches.at(-1)?.sort(),['a','b','c']);
+  }
+  await assert.rejects(ask('晨露Lab和现场记录分别如何？'),/topic_missing/);
+  await assert.rejects(ask('晨露Lab对比日常巡查'),/topic_missing/);
+  assert.equal(batches.length,5);
+});
+
+test('全量规范名与预览中的别名指向同一组来源，保留预览冲突标识',async()=>{
+  const rows=[row('m','《晨露 Lab》'),row('h','晨露Lab',1,'meeting')];
+  const db=new DatabaseSync(':memory:');
+  try {
+    db.exec(evidenceSchema);
+    const {snippets}=ingest(db,'garden',observations(rows,'owner'),1);
+    const preview=candidates(snippets).map(c=>({...c,term:'晨露 Ｌａｂ',conflict:true}));
+    const index=indexTopics(rows,snippets,preview);
+    assert.equal(index.size,1);
+    for (const term of ['晨露Lab','晨露 Ｌａｂ','晨露 lab',undefined]) {
+      const t=await buildTimeline(index,term,'晨露lab情况如何？',false,
+        async()=>new Map(rows.map(r=>[r.sourceId,r.text])),new AbortController().signal);
+      assert.ok(t.conflict);
+      assert.equal(t.term,preview[0]!.term);
+      assert.deepEqual(t.entries.map(e=>e.ref),['H1','G0']);
+    }
+  } finally {db.close();}
+});
