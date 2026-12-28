@@ -9,10 +9,20 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {privateTempDir} from './helpers/private-temp.js';
 import {withClickDom} from './helpers/react-act-dom.js';
 import {createDesktopAPI,DESKTOP_METHODS,dispatchDesktop} from '../desktop/semantic-api.js';
-import {canSelect,collaborationCandidates,collaborationPreview,readyToShare} from '../desktop/renderer/src/aimp-collab-model.js';
+import {attachmentDirections,canSelect,collaborationCandidates,collaborationPreview,readyToShare} from '../desktop/renderer/src/aimp-collab-model.js';
 import type {CollaborationAction,CollaborationJob,NetworkView} from '../src/protocol/aimp-network.js';
 
 const self='desk@local.aimp.space',first='agent@studio.aimp.space',second='agent@reviewer.aimp.space';
+test('route totals distinguish a pair, asymmetric delivery, and all three participants',()=>{
+ const sent=(from:'k'|'a'|'b',to:'k'|'a'|'b')=>({from,to,status:'received' as const});
+ const pair=[sent('a','b'),sent('b','a')];
+ assert.equal(attachmentDirections([...pair,...pair],4),'A ↔ B');
+ assert.equal(attachmentDirections([sent('b','k'),sent('k','a')],2),'小K → A，B → 小K');
+ assert.equal(attachmentDirections(pair,4),'');
+ assert.equal(attachmentDirections([{...pair[0]!,status:'stored'},pair[1]!],2),'');
+ assert.equal(attachmentDirections([...pair,sent('k','a'),sent('k','b'),sent('a','k'),sent('b','k')],6),'三方互传');
+});
+
 function snapshot():Extract<NetworkView,{status:'connected'}>{
  const addresses=[first,second];
  return {status:'connected',address:self,handle:'local',revision:'rev',autoReply:addresses,

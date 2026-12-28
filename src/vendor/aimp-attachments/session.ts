@@ -5,7 +5,7 @@ import {canonical,check,digest,edges,hash,hex32,hex64,idOf,keyOf,keys,formats,li
   type Route,type Slot,type Ticket,type Turn} from "./contract.js";
 import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thread,unwrap,wrap,
   type WireEnvelope,type Stage} from "./wire.js";
-import {analysisInstruction,author,authorInstruction,extract,summaryInstruction} from "./materials.js";
+import {analysisInstruction,author,authorInstruction,extract,sampleReadout,summaryInstruction} from "./materials.js";
 import {agreePaths,selectPaths} from "./routing.js";
 import {Files,initialFiles,type EngineHost,type FileState,type Material,artifactName} from "./runtime.js";
 import {report,reviewed,rows,validateReports,validateReview,type Completion,type Evidence} from "./evidence.js";
@@ -33,6 +33,8 @@ type Job={
   summary?:string;failure?:string;verified?:string;retries?:number;retryAfter?:number;
 };
 const others=(me:Slot)=>slots.filter(s=>s!==me);
+const labels={k:"小K",a:"A",b:"B"} as const;
+const routeLabels={lan:"局域网",tailscale:"Tailscale",r2:"加密 R2"} as const;
 const onDisk=(root:string,id:string)=>join(root,id,"exchange.json");
 const schedule=(s:Job)=>s.paths?{...s.g,paths:s.paths}:s.g;
 export function view(s:Job){
@@ -218,7 +220,7 @@ export class Exchange{
     if(!formats(g,me).length)s.files.materials[me]={};
     if(!s.files.materials[me]){
       for(let attempt=0;attempt<2;attempt++){
-        const draft=await this.model("author",{instruction:authorInstruction,goal:s.goal,source:me,repair:!!attempt});
+        const draft=await this.model("author",{instruction:authorInstruction,source:me,role:labels[me],goal:s.goal,repair:!!attempt});
         try{
           const generated=author(draft,me);
           s.files.materials[me]=this.files.create(generated);this.persist();break;
@@ -407,9 +409,34 @@ export class Exchange{
       this.persist();
     }
     if(!s.summary){
-      s.summary=await this.model("summary",{instruction:summaryInstruction,goal:s.goal,profiles:{k:"小K",a:"协作者 A",b:"协作者 B"},
-        reports:slots.flatMap(slot=>s.evidence.reviews[slot]!.map(({from,by,analysis})=>({from,by,analysis}))),
-        confirmed:tickets(g).length});
+      // Use the same verified bytes as the recipients. A model may interpret
+      // evidence but cannot supply the receipt totals, reviewer list or peaks.
+      const work=tickets(g);
+      const samples=s.source==="selected"?[]:slots.map(from=>{
+        const bytes=(kind:Kind)=>{
+          if(from===me)return this.files.original(kind);
+          const t=work.find(t=>t.from===from&&t.to===me&&t.kind===kind);
+          check(t,"missing_sample");return this.files.read(t);
+        };
+        return sampleReadout(from,bytes("csv"),bytes("png"));
+      });
+      const reports=slots.flatMap(slot=>s.evidence.reviews[slot]!.map(({from,by,analysis})=>({from,by,analysis})));
+      const advice=await this.model("summary",{instruction:summaryInstruction,goal:s.goal,profiles:labels,
+        samples,reports,confirmed:work.length});
+      const counts=g.routes.flatMap(r=>{
+        const n=work.filter(t=>t.route===r).length;
+        return n?[routeLabels[r]+" "+n+" 份"]:[];
+      });
+      const sources=slots.filter(from=>reports.some(r=>r.from===from)).map(from=>{
+        const reviewers=reports.filter(r=>r.from===from).map(r=>labels[r.by]).join("、");
+        const row=samples.find(v=>v.from===from);
+        const fact=!row?"":row.matched?
+          "示例值 "+row.values.join("、")+"，峰值 "+row.peak+"%（第 "+row.periods.join("、")+" 期）。":
+          "未能核实示例表格与图片一致。";
+        return labels[from]+" 的资料由 "+reviewers+" 核对。"+fact;
+      });
+      s.summary=["实测签收 "+work.length+" 份（"+counts.join("，")+"），收到 "+reports.length+" 份分析。",
+        ...sources,"","小K 研判",advice].join("\n");
       this.persist();
     }
     for(const to of others(me))await this.send(to,"finish",{verified:s.verified});

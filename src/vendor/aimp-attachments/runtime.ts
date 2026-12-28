@@ -98,6 +98,14 @@ export class Files{
     this.servers.clear();
   }
   private source(t:Ticket){return join(this.dir,"out",artifactName(t.from,t.kind))}
+  original(kind:Kind){
+    const file=join(this.dir,"out",artifactName(this.me,kind));
+    const meta=this.f.materials[this.me]?.[kind],stat=lstatSync(file);
+    check(meta&&stat.isFile()&&stat.size===meta.size&&stat.size<=maxBytes,"source_changed");
+    const bytes=readFileSync(file);
+    check(hash(bytes)===meta.sha256,"source_changed");
+    return bytes;
+  }
   create(bytes:Partial<Record<Kind,Buffer>>){
     const data={} as Material;
     mkdirSync(join(this.dir,"out"),{recursive:true,mode:0o700});
@@ -154,7 +162,7 @@ export class Files{
     let path:string|null|undefined;
     if(!this.f.claims[k]){
       const meta=this.f.materials[this.me]![t.kind]!;
-      check(!lstatSync(source).isSymbolicLink()&&hash(readFileSync(source))===meta.sha256,"source_changed");
+      this.original(t.kind);
       let claimed="";
       const record=await this.host.engine.sendFiles(ctx,[card],source,false,{sha256:meta.sha256,claim:async ids=>{
         check(this.live()&&!this.f.claims[k]&&ids.length===1&&hex32(ids[0]),"uncertain_send");

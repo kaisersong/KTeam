@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import type {CollaborationJob} from '../../../src/protocol/aimp-network';
 import {api} from './api';
+import {attachmentDirections} from './aimp-collab-model';
 
 export const fileStages={negotiating:'正在核对三台设备',preparing:'正在准备附件',exchanging:'收发并校验文件',
  analyzing:'正在分析实收内容',confirming:'核验回执和分析',summarizing:'小K正在汇总',completed:'附件协作完成',failed:'附件协作未完成',cancelled:'已取消'};
@@ -21,8 +22,9 @@ export function AttachmentResults({job}:{job:CollaborationJob}){
   {files.routes.map(r=>{
    const list=files.rows.filter(row=>row.route===r);
    const n=files.counts[r];
+   const coverage=attachmentDirections(list,n??0);
    return <details key={r}>
-    <summary>{routes[r]} · {list.filter(x=>x.status==='received').length} / {n}{files.source==='selected'?' · 小K 分发':n===12?' · 三方互传':''}</summary>
+    <summary>{routes[r]} · {list.filter(x=>x.status==='received').length} / {n}{coverage?' · '+coverage:''}</summary>
     {!list.length&&<div className="ac-hint">尚未收到文件记录</div>}
     {list.map(row=><div className="ac-file" key={row.id}>
      <div className="ac-row">
