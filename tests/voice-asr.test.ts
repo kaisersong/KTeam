@@ -346,13 +346,21 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
    samples.push(gunzipSync(data.subarray(8)));
    const final=!!(data[1]!&2);
    if(attempt===2&&mode==='cancel')return;
-   const partial=mode==='bare'?'请展开':mode==='unsafe'?'请展开密码':'请展开 Re';
+   const partial=mode==='bare'||mode==='late'?'请展开':mode==='unsafe'?'请展开密码':'请展开 Re';
    const complete=mode==='complete'?'请展开 Review。':'请展开。';
    const retry=mode==='changed'?'请隐藏 Review。':mode==='again'?'请展开。':mode==='danger'?'请展开密码。':mode==='conflict'?'请展开侧边栏。':'请展开 Review。';
-   const text=!final?partial:attempt===1?complete:retry;
-   const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
-   const prefix=Buffer.alloc(12);prefix.set([0x11,final?0x93:0x91,0x11,0]);prefix.writeInt32BE(final?-1:1,4);prefix.writeUInt32BE(body.length,8);
-   socket.send(Buffer.concat([prefix,body]));
+   const reply=(text:string,done:boolean)=>{
+    const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
+    const prefix=Buffer.alloc(12);prefix.set([0x11,done?0x93:0x91,0x11,0]);prefix.writeInt32BE(done?-1:1,4);prefix.writeUInt32BE(body.length,8);
+    socket.send(Buffer.concat([prefix,body]));
+   };
+   if(final&&attempt===1){
+    if(mode==='late')reply('请展开 Rev',false);
+    if(mode==='withdrawn')reply('',false);
+    if(mode==='lateConflict')reply('请展开 Other',false);
+    if(mode==='lateUnsafe')reply('请不要展开 Review',false);
+   }
+   reply(!final?partial:attempt===1?complete:retry,final);
   });
  });
  try{
@@ -360,7 +368,7 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
   const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:profile}};
   const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
   const audio=new AssistVoiceAudio(state.revision,true,controller.signal);
-  for(mode of ['lost','sealed','changed','danger','conflict','again','cancel','complete','bare','unsafe','ordinary']){
+  for(mode of ['lost','late','lateConflict','lateUnsafe','withdrawn','sealed','changed','danger','conflict','again','cancel','complete','bare','unsafe','ordinary']){
    streams=[];
    const enabled=mode!=='ordinary';
    const start=await audio.handle({action:'start'},enabled);
@@ -389,9 +397,9 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
     await audio.handle({action:'cancel',id});
     await cancelled;
    }else{
-    const recovered=['lost','sealed','complete'].includes(mode);
+    const recovered=['lost','late','sealed','complete'].includes(mode);
     assert.deepEqual(await result,{ok:true,text:recovered?'请展开 Review。':'请展开。'},mode);
-    const count=['complete','bare','unsafe','ordinary'].includes(mode)?1:2;
+    const count=['complete','lateConflict','lateUnsafe','withdrawn','bare','unsafe','ordinary'].includes(mode)?1:2;
     assert.equal(streams.length,count,mode);
     assert.deepEqual(Buffer.concat(streams.at(-1)!),Buffer.concat(chunks));
     await assert.rejects(send(640,true,true),/voice_stream_closed/);
@@ -403,7 +411,7 @@ test('导航尾词丢失只在同一控制录音中重识别一次，不使用�
  }
 });
 
-test('控制短句只重识别异常断线或有明确预览的空白结果，拒绝冲突、认证失败和二次断线',async()=>{
+test('控制短句只恢复临时服务错误、异常断线或有明确预览的空白结果，拒绝冲突、认证失败和重复派发',async()=>{
  const {AssistVoiceAudio}=await import('../src/service/assist-voice.js');
  const {WebSocketServer}=createRequire(import.meta.url)('ws');
  const f=await fixture(),controller=new AbortController();
@@ -427,6 +435,15 @@ test('控制短句只重识别异常断线或有明确预览的空白结果，�
    parts.push(gunzipSync(data.subarray(8)));
    const final=!!(data[1]!&2);
    if(!final&&attempt===1&&['mid','cancel','changed'].includes(mode)){socket.terminate();return;}
+   if(final&&(attempt===1||mode==='busyTwice')&&['busy','busyTwice','processing','timeout','invalid','truncated','corrupt'].includes(mode)){
+    const code=mode==='processing'?55000001:mode==='timeout'?45000081:mode==='invalid'?45000001:55000031;
+    const frame=Buffer.alloc(12),compressed=mode==='processing'||mode==='corrupt';
+    frame.set([0x11,0xf0,compressed?1:0,0]);
+    const message=Buffer.from('private detail');
+    const body=mode==='processing'?gzipSync(message):message;
+    frame.writeUInt32BE(code,4);frame.writeUInt32BE(body.length+Number(mode==='truncated'),8);
+    socket.send(Buffer.concat([frame,body]));return;
+   }
    if(final&&attempt===1){
     if(mode==='malformed'){socket.send(Buffer.from([0x11]));return;}
     if(mode==='provider'){socket.send(Buffer.from([0x11,0xf0,0,0,0,0,0,0]));return;}
@@ -436,9 +453,15 @@ test('控制短句只重识别异常断线或有明确预览的空白结果，�
    if(final&&attempt===2&&mode==='twice'){socket.terminate();return;}
    let text:string|undefined=phrase;
    if(!final&&(mode==='empty'||mode==='withdraw'&&parts.length>1))text='';
+   if(attempt===1&&mode.startsWith('soft'))text=mode==='softWithdraw'&&parts.length===1?phrase:'';
    if(!final&&mode==='short')text='啊';
    if(!final&&mode==='unsafe')text='请发送短信';
    if(final&&attempt===1)text=mode==='missing'?undefined:mode==='punctuation'?'。':'';
+   if(final&&attempt===1&&mode==='softMissing')text=undefined;
+   if(final&&attempt===2&&mode==='soft')text='下一项。';
+   if(final&&attempt===2&&mode==='softConfirm')text='好。';
+   if(final&&attempt===2&&mode==='softDanger')text='请发送文件';
+   if(final&&attempt===2&&mode==='softEmpty')text='';
    if(final&&attempt===2&&mode==='conflict')text='请显示侧边栏。';
    if(final&&attempt===2&&mode==='different')text=phrase.slice(0,-1);
    const body=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
@@ -451,12 +474,20 @@ test('控制短句只重识别异常断线或有明确预览的空白结果，�
   const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:profile}};
   const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
   const audio=new AssistVoiceAudio(state.revision,true,controller.signal);
-  for(mode of ['mid','drop','twice','ordinary','long','auth','quota','malformed','provider','refused','blank','punctuation','short','unsafe','empty','withdraw','missing','conflict','different','cancel','changed']){
+  for(mode of ['soft','softMissing','softWithdraw','softConfirm','softDanger','softEmpty','softTone','busy','busyTwice','processing','timeout','invalid','truncated','corrupt','mid','drop','twice','ordinary','long','auth','quota','malformed','provider','refused','blank','punctuation','short','unsafe','empty','withdraw','missing','conflict','different','cancel','changed']){
    attempts=0;received=[];
    const enabled=mode!=='ordinary';
    const start=await audio.handle({action:'start'},enabled);
    assert.ok('id'in start&&start.id);
    const id=start.id,clip=[Buffer.alloc(6400,12),Buffer.alloc(640,15),Buffer.alloc(640,0)];
+   if(mode.startsWith('soft')){
+    const voiced=Buffer.alloc(6400);
+    for(let i=0;i<3200;i++){
+     const t=i/16000,phase=2*Math.PI*(168*t+(mode==='softTone'?0:226*t*t));
+     voiced.writeInt16LE(Math.round(880*Math.sin(phase)),2*i);
+    }
+    clip.splice(0,clip.length,Buffer.alloc(6400),voiced,Buffer.alloc(6400));
+   }
    if(mode==='long')clip.unshift(...Array.from({length:40},()=>Buffer.alloc(6400,12)));
    const run=async()=>{
     for(const [sequence,data] of clip.entries()){
@@ -471,17 +502,54 @@ test('控制短句只重识别异常断线或有明确预览的空白结果，�
     }
    };
    const errors:Record<string,RegExp>={auth:/voice_auth_failed/,quota:/voice_quota_exceeded/,cancel:/voice_stream_closed/,changed:/integration_changed/};
-   const success=['mid','drop','blank','punctuation'].includes(mode);
-   if(success)assert.deepEqual(await run(),{ok:true,text:phrase},mode);
-   else await assert.rejects(run(),errors[mode]??(['empty','withdraw','missing','short','unsafe','conflict','different'].includes(mode)?/voice_no_speech/:/voice_transcription_failed/),mode);
+   const success=['busy','processing','timeout','mid','drop','blank','punctuation'].includes(mode);
+   if(mode==='soft')assert.deepEqual(await run(),{ok:true,text:'下一项。'});
+   else if(success)assert.deepEqual(await run(),{ok:true,text:phrase},mode);
+   else await assert.rejects(run(),errors[mode]??(mode.startsWith('soft')||['empty','withdraw','missing','short','unsafe','conflict','different'].includes(mode)?/voice_no_speech/:/voice_transcription_failed/),mode);
    await wait(()=>!server.clients.size);
-   const count=success||['twice','conflict','different'].includes(mode)?2:1;
+   const count=success||['soft','softConfirm','softDanger','softEmpty','busyTwice','twice','conflict','different'].includes(mode)?2:1;
    assert.equal(attempts,count,mode);
-   if(count===2)assert.deepEqual(Buffer.concat(received[1]!),Buffer.concat(clip),mode);
+   if(count===2&&mode.startsWith('soft')){
+    assert.deepEqual(Buffer.concat(received[0]!),Buffer.concat(clip));
+    assert.equal(Buffer.concat(received[1]!).length,Buffer.concat(clip).length);
+    assert.notDeepEqual(Buffer.concat(received[1]!),Buffer.concat(clip));
+   }else if(count===2)assert.deepEqual(Buffer.concat(received[1]!),Buffer.concat(clip),mode);
   }
  }finally{
   controller.abort();for(const socket of server.clients)socket.terminate();server.close();await f.close();
  }
+});
+
+test('控制流合并连续的静音短包，恢复说话和最后一包不丢样本，不跨语段',async()=>{
+ const {openVolcengine}=await import('../src/service/voice-volcengine.js');
+ const {WebSocketServer}=createRequire(import.meta.url)('ws');
+ const f=await fixture(),server=new WebSocketServer({server:f.server});
+ const received:Buffer[]=[];
+ server.on('connection',(socket:any)=>socket.on('message',(raw:Buffer)=>{
+  if(raw[1]!>>4!==2)return;
+  received.push(gunzipSync(raw.subarray(8)));
+  if(!(raw[1]!&2))return;
+  const body=Buffer.from(JSON.stringify({result:{text:'完成'}}));
+  const head=Buffer.alloc(8);head.set([0x11,0x92,0x10,0]);head.writeUInt32BE(body.length,4);
+  socket.send(Buffer.concat([head,body]));
+ }));
+ const connect=()=>openVolcengine({baseUrl:f.baseUrl.replace('http:','ws:'),model:'test'},{});
+ const cancelled=connect(),socket=connect();
+ try{
+  cancelled.write(Buffer.alloc(640,41),false,true);
+  cancelled.close();
+  await assert.rejects(cancelled.result,/voice_stream_closed/);
+  const expected:Buffer[]=[];
+  for(const [n,bytes] of [640,640,1280,640,1280,6400,640,640].entries()){
+   const chunk=Buffer.alloc(bytes,n);
+   expected.push(Buffer.from(chunk));
+   socket.write(chunk,n===7,n!==5);
+   chunk.fill(0);
+  }
+  assert.equal(await socket.result,'完成');
+  assert.deepEqual(received.map(b=>b.length),[3200,3200,4480,1280]);
+  assert.deepEqual(Buffer.concat(received),Buffer.concat(expected));
+ }finally{socket.close();cancelled.close();for(const client of server.clients)client.terminate();server.close();await f.close();}
 });
 
 test("paired phone streams PCM to the configured SAUC socket without receiving credentials or sharing sessions", async () => {

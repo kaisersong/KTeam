@@ -1,10 +1,10 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {rmSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {build} from 'esbuild';
-import {act,createElement} from 'react';
+import {act,createElement,useState} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {privateTempDir} from './helpers/private-temp.js';
 import {withClickDom} from './helpers/react-act-dom.js';
@@ -63,9 +63,12 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
  const message=(data:object)=>'AIMP-COLLAB/1\n'+JSON.stringify({id,slot:'a',...data});
  const proposal={thread,act:'propose',status:'waiting',body:message({kind:'assign',task:'a task'})};
  const result={thread,act:'deliver',body:message({kind:'result',revision:'a change'})};
+ const failure={thread,act:'deliver',body:message({kind:'failure',step:'review',code:'timeout',attempt:2})};
  assert.equal(collaborationPreview(proposal)?.text,'a task');
  assert.equal(collaborationPreview(result)?.text,'a change');
+ assert.deepEqual(collaborationPreview(failure),{title:'联合任务 · 失败报告',text:'互评阶段模型处理超时，已尝试 2 次。'});
  for(const obj of [{...proposal,thread:'other'},{...proposal,status:undefined},{...result,act:'chat'},
+  {...failure,act:'propose'},{...failure,status:'waiting'},{...failure,body:failure.body.replace('timeout','private error')},
   {...result,thread:'collab_'+id+'_b'},{...proposal,body:'AIMP-COLLAB/1\n{'},{...result,body:message({kind:'result',revision:[]})}]){
   assert.equal(collaborationPreview(obj),undefined);
  }
@@ -74,7 +77,7 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
 async function renderer(t:TestContext){
  const buildResult=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
-   "export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
+   "export {useJointComposer} from './joint-composer';export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
   bundle:true,platform:'node',packages:'external',jsx:'automatic',format:'esm',write:false,loader:{'.css':'empty'},
   define:{window:'hostWindow',document:'hostDocument',setTimeout:'schedule',clearTimeout:'cancel'},
   banner:{js:`
@@ -90,7 +93,13 @@ async function renderer(t:TestContext){
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const file=join(dir,'renderer.mjs');
  writeFileSync(file,buildResult.outputFiles[0]!.text);
- return import(pathToFileURL(file).href);
+ const result=await import(pathToFileURL(file).href);
+ result.api.botCapabilities=async()=>skillView();
+ return result;
+}
+const vocabulary=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
+function skillView(patch:Record<string,unknown>={}){
+ return {supported:true,roomId:'assistant',skills:[{name:'aimp',enabled:true,version:'fixture',aimpPrompts:vocabulary,...patch}]};
 }
 
 test('one confirmation shares a multiline goal with exactly the selected pair',async t=>{
@@ -143,6 +152,26 @@ function activeJob():CollaborationJob{
  return {id:'b'.repeat(32),phase:'waiting',goal:'review',created:100,until:8000,
   members:[{address:first,task:'one',sent:true},{address:second,task:'two',sent:true}]};
 }
+
+test('a remote failure refreshes the open job immediately, preserving received text and stopping polling',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job=activeJob(),calls:CollaborationAction[]=[];
+ let notify!:()=>void;
+ api.onAimpChanged=(listener:()=>void)=>{notify=listener;return ()=>{};};
+ api.aimpCollaboration=async(req:CollaborationAction)=>{calls.push(req);return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/等待双方互评与修订/);
+  job.phase='failed';job.error=first+' 在互评阶段模型处理超时，已尝试 2 次。';
+  job.members[1]!.revision='已完成的修订稿';
+  await act(async()=>notify());
+  const html=dom.markup();
+  assert.match(html,/协作失败/);assert.ok(html.includes(job.error));
+  assert.match(html,/已完成的修订稿/);assert.doesNotMatch(html,/取消联合任务|等待双方互评与修订/);
+  assert.equal(timers.size,0);assert.ok(calls.every(c=>c.action==='list'));
+ });
+});
 
 test('host changes and foreground events coalesce behind a slow read without discarding it or replaying a write',async t=>{
  const {api,timers,desktopWindow,desktopDocument,AimpCollaboration}=await renderer(t);
@@ -244,5 +273,174 @@ test('a read started before confirmed cancellation cannot roll the view back to 
   assert.match(dom.markup(),/已取消/);assert.doesNotMatch(dom.markup(),/等待双方互评与修订/);
   assert.equal(timers.size,0);
   assert.deepEqual(writes,[{action:'cancel',id:job.id}]);
+ });
+});
+
+
+test('composer tools keep collaboration and quoting icon-only and open the latest result, creation and history',async t=>{
+ const {api,ComposerTools}=await renderer(t);
+ const job={...activeJob(),phase:'complete',summary:'latest review'};
+ const older={...job,id:'c'.repeat(32),created:1,goal:'older review',phase:'failed',summary:undefined};
+ const requests:CollaborationAction[]=[];
+ api.aimpCollaboration=async(req:CollaborationAction)=>{requests.push(req);return {jobs:[older,job]};};
+ api.aimpNetwork=async()=>snapshot();
+ let references=0;
+ const onReference=()=>{references++;};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ComposerTools,{assistant:true,externalDraft:false,onReference}));
+  const html=dom.markup();
+  assert.equal(html.match(/<button /g)?.length,2);
+  assert.match(html,/aria-label="AIMP 联合任务"/);
+  assert.match(html,/data-hint="联合任务"/);assert.match(html,/data-hint="引用其他会话"/);
+  assert.match(html,/<svg[^>]*width="16" height="14"/);assert.match(html,/<svg[^>]*width="13" height="13"/);
+  assert.doesNotMatch(html,/lucide-handshake|lucide-quote/);
+  assert.doesNotMatch(html,/汇总完成|协作失败|lucide-network|>联合任务|>引用其他会话/);
+  await dom.click('引用其他会话');assert.equal(references,1);
+  await dom.click('AIMP 联合任务');assert.match(dom.markup(),/latest review/);
+  await dom.click('发起任务');assert.match(dom.markup(),/确认共享并开始/);
+  await dom.click('历史任务');await dom.click('older review');
+  assert.match(dom.markup(),/协作失败/);
+  assert.ok(requests.every(req=>req.action==='list'));
+ });
+});
+
+test('reference remains available in ordinary conversations and is absent from external drafts',async t=>{
+ const {api,ComposerTools}=await renderer(t);
+ let references=0,reads=0;
+ api.aimpCollaboration=async()=>{reads++;return {jobs:[]};};
+ const onReference=()=>{references++;};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ComposerTools,{assistant:false,externalDraft:false,onReference}));
+  assert.doesNotMatch(dom.markup(),/AIMP 联合任务/);assert.equal(reads,0);
+  await dom.click('引用其他会话');assert.equal(references,1);
+  await dom.mount(createElement(ComposerTools,{assistant:true,externalDraft:true,onReference}));
+  assert.doesNotMatch(dom.markup(),/引用其他会话/);
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/确认共享并开始/);
+ });
+});
+
+test('one local prompt previews the exact pair and goal, then starts once and opens the active job',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ const goal='评审方案\nA. 仅依据这些资料';
+ const writes:CollaborationAction[]=[];
+ let consumed=0,reads=0;
+ let resolve!:(value:{jobs:CollaborationJob[]})=>void;
+ const pending=new Promise<{jobs:CollaborationJob[]}>(done=>{resolve=done;});
+ const jobs:CollaborationJob[]=[];
+ api.aimpNetwork=async()=>{reads++;return snapshot();};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{
+  if(input.action==='list')return {jobs};
+  writes.push(input);return pending;
+ };
+ let submit!:()=>void;
+ function Fixture(){
+  const joint=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value:'让 studio 和 reviewer 一起'+goal,consumed:()=>{consumed++;}});
+  if(joint)submit=joint.prepare;
+  return createElement(ComposerTools,{joint,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Fixture));
+  assert.equal(reads,0);assert.match(dom.markup(),/发送后确认/);
+  await act(async()=>submit());
+  await act(async()=>{submit();submit();});
+  assert.equal(reads,1);assert.equal(writes.length,0);
+  assert.ok(dom.markup().includes(goal));assert.equal(dom.markup().match(/aria-pressed="true"/g)?.length,2);
+  await dom.click('确认共享并开始');await dom.click('确认共享并开始');
+  assert.equal(consumed,0);
+  assert.deepEqual(writes,[{action:'start',goal,peers:[first,second],revision:'rev'}]);
+  jobs.push({...activeJob(),goal});
+  await act(async()=>resolve({jobs}));
+  assert.equal(consumed,1);assert.match(dom.markup(),/等待双方互评与修订/);
+ });
+});
+
+test('joint input protects conversations, referenced text, files, replies and oversized goals',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ let reads=0;
+ api.aimpNetwork=async()=>{reads++;return snapshot();};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[]};};
+ let entry:any;
+ function Fixture(overrides:Record<string,unknown>){
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value:'联合任务：评审',consumed:()=>assert.fail(),...overrides});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  for(const overrides of [{hasFiles:true},{hasReply:true},{value:'联合任务：评审\n> 原消息 [abc/def]\n> 内容'},{value:'联合任务：'+'字'.repeat(2001)}]){
+   await dom.mount(createElement(Fixture,overrides));await act(async()=>entry.prepare());
+   assert.doesNotMatch(dom.markup(),/确认共享并开始/);
+   assert.match(dom.markup(),/移除附件|2000 字/);
+  }
+  for(const overrides of [{enabled:false},{value:'联合任务怎么使用？'}]){
+   await dom.mount(createElement(Fixture,overrides));assert.equal(entry,undefined);
+  }
+  await dom.mount(createElement(Fixture));await dom.click('改为普通消息');assert.equal(entry,undefined);
+  assert.equal(reads,0);
+ });
+});
+
+test('unnamed pair stays unselected, stale and uncertain starts preserve the composer draft',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ api.aimpNetwork=async()=>snapshot();
+ let consumed=0,writes=0;
+ for(const reason of ['aimp_stale','unknown']){
+  api.aimpCollaboration=async(input:CollaborationAction)=>{
+   if(input.action==='list')return {jobs:[]};
+   writes++;throw Error(reason);
+  };
+  let entry:any;
+  function Fixture(){
+   entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+    value:'联合任务：帮我评审',consumed:()=>{consumed++;}});
+   return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+  }
+  await withClickDom(async dom=>{
+   await dom.mount(createElement(Fixture));
+   await act(async()=>entry.prepare());
+   const before=writes;
+   await dom.click('确认共享并开始');assert.equal(writes,before);
+   await dom.click('选择 '+first);await dom.click('选择 '+second);await dom.click('确认共享并开始');
+   assert.equal(writes,before+1);assert.equal(consumed,0);assert.equal(entry.prepared,false);
+   assert.match(dom.markup(),reason==='aimp_stale'?/请重新核对/:/避免重复发送/);
+  });
+ }
+});
+
+test('the selected skill owns matching and is rechecked before a preview can dispatch',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ let entry:any,view=skillView(),reads=0,writes=0;
+ api.botCapabilities=async(input:unknown)=>{
+  assert.deepEqual(input,{botId:'helper',roomId:'assistant'});
+  reads++;return view;
+ };
+ api.aimpNetwork=async()=>snapshot();
+ api.aimpCollaboration=async(input:CollaborationAction)=>{if(input.action!=='list')writes++;return {jobs:[]};};
+ let edit!:(value:string)=>void;
+ function Fixture({value:initial}:{value:string}){
+  const [value,set]=useState(initial);
+  edit=set;
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+   value,consumed:()=>assert.fail()});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ const value='/aimp @studio @reviewer 评审';
+ for(const patch of [{enabled:false},{versionChanged:true},{sourceError:'missing'},{aimpPrompts:null}]){
+  view=skillView(patch);
+  await withClickDom(async dom=>{await dom.mount(createElement(Fixture,{value}));assert.equal(entry,undefined);});
+ }
+ await withClickDom(async dom=>{
+  view=skillView({aimpPrompts:{...vocabulary,labels:['双人核稿']}});
+  await dom.mount(createElement(Fixture,{value:'联合任务：评审'}));assert.equal(entry,undefined);
+  const before=reads;
+  await act(async()=>edit('双人核稿：评审'));assert.match(dom.markup(),/发送后确认/);
+  await act(async()=>edit(value));assert.equal(reads,before);
+  await act(async()=>entry.prepare());assert.equal(dom.markup().match(/aria-pressed="true"/g)?.length,2);
+  view=skillView({version:'newer'});
+  await dom.click('确认共享并开始');assert.equal(writes,0);
+  assert.match(dom.markup(),/技能已变化/);
+  view=skillView({enabled:false});
+  await dom.click('返回编辑');assert.equal(entry,undefined);assert.equal(writes,0);
  });
 });

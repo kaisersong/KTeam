@@ -397,6 +397,11 @@ if CommandLine.arguments.dropFirst().first == "--assist-application-index" {
     exit(0)
 }
 
+if CommandLine.arguments.dropFirst() == ["--assist-application-words"] {
+    emit(["words":AssistApplication.speechWords(trustedParent:PointPermission.runningApp != nil)])
+    exit(0)
+}
+
 if CommandLine.arguments.dropFirst().first == "--assist-application-source" {
     emit(AssistApplication.sourceCredential(Array(CommandLine.arguments.dropFirst(2)),
                                             trustedParent:PointPermission.runningApp != nil))

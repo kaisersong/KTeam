@@ -55,10 +55,12 @@ export async function loadModelContext(modelId:string){
  const identity={core,adapter,origin:new URL(binding.baseUrl).origin,model:adapter.getModelName(),fingerprint:hash({modelId,providerId:binding.providerId,protocol:binding.protocol,baseUrl:binding.baseUrl,wireModel:binding.wireModel,runtimeOptions:binding.runtimeOptions})};
  return {identity,config};
 }
-async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan';signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
+async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
  // Isolated summaries and first-step candidate selection need no calendar.
  // A read-only answer still needs time context.
- const observing=input.voiceVision==='summary',answering=input.voiceVision==='answer',selecting=input.voiceVision==='selection',planning=input.voiceVision==='plan';
+ const sequence=input.voiceVision==='sequence';
+ if(sequence!==(typeof input.onPlanDelta==='function'))throw new KTeamError('assist_invalid',400);
+ const observing=input.voiceVision==='summary',answering=input.voiceVision==='answer',selecting=input.voiceVision==='selection'||sequence,planning=input.voiceVision==='plan';
  // Only explicitly selected read-only, metered calls can opt out of reasoning.
  // Never infer this from routing alone: other users of routing keep model defaults.
  const evidence=input.ontologyAnswer===true,vision=observing||answering||selecting||planning;
@@ -104,7 +106,7 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
   ...snapshot.segments,{key:'dynamic_context',title:'Host clock',kind:'background_context',text:time,cacheable:false},
  ]};
  const rawMemory=owner?.rawMemory;
- const runtime=new core.AgentRuntime({...(vision||evidence?{reasoningMode:'disabled'}:{}),...(answering||selecting||planning?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages(),content=>{
+ const runtime=new core.AgentRuntime({...(vision||evidence?{reasoningMode:'disabled'}:{}),...(!sequence&&(answering||selecting||planning)?{responseFormat:'json_object'}:{}),toolApprovalPort:owner?.toolApprovalPort,adapter,registry,session:owner?.session??new core.AgentSessionState(),controller:new core.AgentRunController(),systemPrompt,promptSnapshot,memoryStore:owner?.memoryStore,takePendingInput:input.takePendingInput,contextRecovery:input.contextRecovery,checkpoint:owner?async()=>{await owner.persist();if(input.onInputCheckpoint?.(owner.session.getMessages(),content=>{
   if(rawMemory)owner.memoryStore.writeRawMessage?.(rawMemory.sessionId,'user',content,'human').catch(()=>owner.onEvent({type:'memory_write_deferred'}));
  })){text='';input.onText?.('');}}:undefined,spillDir:owner?.spillDir,maxIterations:input.maxIterations??3,...(input.finalAnswerOnLimit?{finalAnswerInstruction,finalAnswerRecovery:finalAnswerRecovery(toolsEnabled)}:{})});
  try{
@@ -115,7 +117,9 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
    if(event.type==='tool_started')input.onToolAdmission?.();
    if(owner&&!['assistant_text','assistant_thinking','execution_progress'].includes(event.type))owner.onEvent({...event,...(event.error?{error:{name:event.error.name,message:core.redactSecrets(String(event.error.message??event.error)).text.slice(0,1000)}}:{})});
    if(event.type==='final_answer_started'){text='';input.onText?.('');}
-   if(event.type==='assistant_text'){text+=event.delta;input.onText?.(unexecutedModelToolOutput(text,{toolsEnabled})?'':text);}
+   if(event.type==='assistant_text'){text+=event.delta;
+    if(sequence)input.onPlanDelta!(event.delta);
+    input.onText?.(unexecutedModelToolOutput(text,{toolsEnabled})?'':text);}
    if(event.type==='assistant_thinking')input.onThinking?.(event.delta);
    if(event.type==='usage_updated')observeUsage(event);
    if(event.type==='run_failed')failure=event.error;

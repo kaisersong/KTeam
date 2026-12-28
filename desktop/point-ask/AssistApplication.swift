@@ -60,7 +60,10 @@ enum AssistApplication {
     struct Names {
         let file:String
         let declared:[String]
-        var aliases:[String] { [file] + declared }
+        // A currently running app may be displayed in a different language.
+        // Runtime and file names are exact-only, never a source of inferred aliases.
+        var running:[String] = []
+        var aliases:[String] { [file] + declared + running }
     }
 
     struct NameMatch {
@@ -103,12 +106,23 @@ enum AssistApplication {
     struct NameIndex {
         private let entries:[Names]
         private var exact:[String:[Int]] = [:]
+        private var spellings:[String:[Int]] = [:]
         private var suffixes:[String:Set<String>] = [:]
         private var sounds:[String:Set<String>] = [:]
 
         private static func eligible(_ word:String) -> Bool {
             (2...8).contains(word.count) && word.unicodeScalars.allSatisfy { $0.properties.isIdeographic } &&
                 !screenTerms.contains(word)
+        }
+
+        // Speech recognizers insert or omit spaces in initials, mixed-script
+        // words and Han names. Require the entire spelling (never a prefix).
+        private static func spelling(_ label:String) -> String? {
+            guard let value = key(label) else { return nil }
+            let joined = value.replacingOccurrences(of:" ",with:"")
+            guard joined.count >= 2, !screenTerms.contains(joined),
+                  joined.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains) else { return nil }
+            return joined
         }
 
         // The persistent reader indexes all names once. Single-shot checks
@@ -118,7 +132,15 @@ enum AssistApplication {
             for (index,entry) in entries.enumerated() {
                 for alias in Set(entry.aliases.compactMap(key)) { exact[alias,default:[]].append(index) }
             }
-            if let only, exact[only] != nil || !Self.eligible(only) { return }
+            if let only, exact[only] != nil { return }
+            let token = only.flatMap(Self.spelling)
+            for (index,entry) in entries.enumerated() {
+                for word in Set(entry.aliases.compactMap(Self.spelling)) where only == nil || word == token {
+                    spellings[word,default:[]].append(index)
+                }
+            }
+            let only = token ?? only
+            if let only, spellings[only] != nil || !Self.eligible(only) { return }
             for label in Set(entries.flatMap(\.declared)) where (2...16).contains(label.count) && key(label) != nil {
                 for length in 2...min(label.count,8) where only == nil || length == only?.count {
                     let tail = String(label.suffix(length))
@@ -133,6 +155,20 @@ enum AssistApplication {
 
         func match(_ name:String,inspect:Bool) throws -> NameMatch {
             if let found = exact[name] { return NameMatch(indices:found,fullName:nil,suggestion:false) }
+            let name = Self.spelling(name) ?? name
+            if let indices = spellings[name], let first = indices.first {
+                // A second spelling on another installation must not silently
+                // select the first or the currently running application.
+                // File or running labels may signal a collision but cannot
+                // create an inferred spelling on their own.
+                guard let label = entries[first].declared.first(where:{ Self.spelling($0) == name }) else {
+                    throw indices.count > 1 ? Status.ambiguous : Status.notFound
+                }
+                guard let canonical = key(label), exact[canonical] == indices,
+                      indices.allSatisfy({ named(canonical,aliases:entries[$0].declared) })
+                    else { throw Status.ambiguous }
+                return NameMatch(indices:indices,fullName:label,suggestion:false)
+            }
             guard Self.eligible(name) else { throw Status.notFound }
             let literal = suffixes[name]
             let labels = literal ?? pronunciation(name).flatMap { sounds[$0] }
@@ -278,57 +314,133 @@ enum AssistApplication {
         let directories = roots.map(Modification.init)
         // Never enumerate or cold-start system services. Only index regular
         // running applications, as presented by the application switcher.
-        let runningServices:[URL] = NSWorkspace.shared.runningApplications.compactMap { process in
-            guard process.activationPolicy == .regular, let url = process.bundleURL,
-                  url.deletingLastPathComponent().path == services else { return nil }
-            return url
-        }.sorted { $0.path < $1.path }
+        let running:[String:Set<pid_t>] = {
+            var result:[String:Set<pid_t>] = [:]
+            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
+                guard let url = app.bundleURL, roots.contains(url.deletingLastPathComponent().path) else { continue }
+                result[url.path,default:[]].insert(app.processIdentifier)
+            }
+            return result
+        }()
+
+        func displayNames(_ url:URL,_ identifier:String) -> [String] {
+            // Read display names only on an index rebuild. Do not let another
+            // process or a renamed executable extend a bundle's spoken aliases.
+            (running[url.path] ?? []).sorted().compactMap { pid in
+                guard let app = NSRunningApplication(processIdentifier:pid), app.bundleIdentifier == identifier,
+                      app.bundleURL?.path == url.path, let name = app.localizedName, key(name) != nil else { return nil }
+                return name
+            }
+        }
     }
 
     private struct Entry {
         let url:URL
         let identifier:String
-        let names:Names
+        var names:Names
         let modified:Modification?
+    }
+
+    // Read independent bundle metadata in bounded parallel lanes. Keep
+    // the root/path order used to rank copies and build the binding.
+    // Dispatch still performs a fresh read of every candidate.
+    static func orderedMetadata<T>(_ urls:[URL],read:(URL)->T?) -> [T] {
+        let lanes = min(urls.count,4,ProcessInfo.processInfo.activeProcessorCount)
+        guard lanes > 1 else { return urls.compactMap(read) }
+        let lock = NSLock()
+        var results = [T?](repeating:nil,count:urls.count)
+        DispatchQueue.concurrentPerform(iterations:lanes) { lane in
+            for index in stride(from:lane,to:urls.count,by:lanes) {
+                let item = autoreleasepool { read(urls[index]) }
+                lock.lock()
+                results[index] = item
+                lock.unlock()
+            }
+        }
+        return results.compactMap { $0 }
     }
 
     private static func inventory(_ version:Version) -> [Entry] {
         let fm = FileManager.default
-        var inventory:[Entry] = []
+        var urls:[URL] = []
         for root in roots {
             let folder = URL(fileURLWithPath:root,isDirectory:true)
             guard folder.resolvingSymlinksInPath().path == root else { continue }
             let entries:[URL]
             if root == services {
-                entries = version.runningServices
+                entries = version.running.keys.sorted().map { URL(fileURLWithPath:$0,isDirectory:true) }
+                    .filter { $0.deletingLastPathComponent().path == services }
             } else {
                 entries = (try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)) ?? []
             }
-            for url in entries.filter({ $0.pathExtension == "app" }).sorted(by:{ $0.path < $1.path }) {
-                guard url.resolvingSymlinksInPath().path == url.path,
-                      let bundle = Bundle(url:url), let identifier = bundle.bundleIdentifier,
-                      root == services || bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL" else { continue }
-                let fields = ["CFBundleDisplayName","CFBundleName","CFBundleSpokenName"]
-                var aliases:[String] = []
-                for field in fields {
-                    if let value = bundle.infoDictionary?[field] as? String { aliases.append(value) }
-                    if let value = bundle.object(forInfoDictionaryKey:field) as? String { aliases.append(value) }
-                }
-                // A command-line helper can default to English even on a
-                // localized desktop. Resolve the bundle's own localized names.
-                if #available(macOS 15.4, *) {
-                    let languages = (Locale.preferredLanguages + ["zh-Hans"]).map { Locale.Language(identifier:$0) }
+            urls += entries.filter { $0.pathExtension == "app" }.sorted { $0.path < $1.path }
+        }
+        let fields = ["CFBundleDisplayName","CFBundleName","CFBundleSpokenName"]
+        let preferred = Locale.preferredLanguages
+        var entries = orderedMetadata(urls) { url -> Entry? in
+            guard url.resolvingSymlinksInPath().path == url.path,
+                  let bundle = Bundle(url:url), let identifier = bundle.bundleIdentifier,
+                  url.deletingLastPathComponent().path == services ||
+                  bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL" else { return nil }
+            var aliases:[String] = []
+            for field in fields {
+                if let value = bundle.infoDictionary?[field] as? String { aliases.append(value) }
+                if let value = bundle.object(forInfoDictionaryKey:field) as? String { aliases.append(value) }
+            }
+            // A command-line helper can default to English even on a
+            // localized desktop. Resolve the bundle's own localized names.
+            if #available(macOS 15.4, *) {
+                // A single preferences list returns just the first language.
+                // Look up Mandarin separately even on an English desktop.
+                let languages = preferred.map { Locale.Language(identifier:$0) }
+                for preference in [languages,[Locale.Language(identifier:"zh-Hans")]] {
                     for field in fields {
-                        let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:languages)
+                        let label = bundle.localizedString(forKey:field,value:nil,table:"InfoPlist",localizations:preference)
                         if label != field { aliases.append(label) }
                     }
                 }
-                let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:aliases)
-                inventory.append(Entry(url:url,identifier:identifier,names:names,
-                                       modified:Modification(url.appendingPathComponent("Contents/Info.plist").path)))
             }
+            let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:Array(Set(aliases)).sorted())
+            return Entry(url:url,identifier:identifier,names:names,
+                         modified:Modification(url.appendingPathComponent("Contents/Info.plist").path))
         }
-        return inventory
+        // AppKit queries and all process and signing checks stay serial.
+        for i in entries.indices {
+            let names = version.displayNames(entries[i].url,entries[i].identifier)
+            entries[i].names.running = names
+        }
+        return entries
+    }
+
+    // Voice recognition accepts short declared names only, never file
+    // names, aliases from a window, UI text, bundle IDs or paths.
+    static func speechWords(trustedParent:Bool) -> [String] {
+        guard trustedParent else { return [] }
+        let parent = getppid(), version = Version(), front = NSWorkspace.shared.frontmostApplication?.bundleURL
+        func rank(_ entry:Entry) -> Int {
+            if entry.url == front { return 0 }
+            if version.running[entry.url.path] != nil { return 1 }
+            return entry.names.declared.contains(where:{ $0.unicodeScalars.contains { $0.properties.isIdeographic } }) ? 2 : 3
+        }
+        let candidates = inventory(version).sorted { rank($0) < rank($1) }
+        var words:[String] = [], seen = Set<String>()
+        for entry in candidates {
+            guard parent > 1, parent == getppid() else { return [] }
+            if words.count >= 20 { break }
+            guard allowed(entry.identifier,entry.names.aliases),
+                  let bundle = Bundle(url:entry.url),
+                  bundle.object(forInfoDictionaryKey:"LSUIElement") == nil || (bundle.object(forInfoDictionaryKey:"LSUIElement") as? NSNumber)?.boolValue == false,
+                  bundle.object(forInfoDictionaryKey:"LSBackgroundOnly") == nil || (bundle.object(forInfoDictionaryKey:"LSBackgroundOnly") as? NSNumber)?.boolValue == false else { continue }
+            let names = entry.names.declared.filter { name in
+                (2...24).contains(name.count) && key(name) != nil &&
+                name.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || $0 == " " }
+            }
+            guard let label = names.first(where:{ $0.unicodeScalars.contains { $0.properties.isIdeographic } }) ?? names.first,
+                  seen.insert(label.lowercased()).inserted,
+                  (try? signed(entry.url,identifier:entry.identifier)) != nil else { continue }
+            words.append(label)
+        }
+        return words
     }
 
     private struct Catalog {
@@ -569,7 +681,19 @@ enum AssistApplication {
         guard id > 0, let row = AssistCapture.streamTarget(pid:pid,id:id), row["stamp"] as? String == stamp,
               let bundle = row["bundle"] as? String, let app = row["app"] as? String,
               allowed(bundle,[app]) else { return false }
-        return AssistCapture.foreground(pid:pid,id:id)
+        var resampled = false
+        guard AssistCapture.foreground(pid:pid,id:id,activationGuard:{
+            resampled = true
+            return watch.interruption == nil
+        }) else { return false }
+        if resampled {
+            // A delayed compositor must not extend the life of the first
+            // identity check. Read the full binding again before activation.
+            guard watch.interruption == nil, let fresh = AssistCapture.streamTarget(pid:pid,id:id),
+                  (row as NSDictionary).isEqual(to:fresh),
+                  AssistCapture.foreground(pid:pid,id:id) else { return false }
+        }
+        return true
     }
 
     static func dispatch(_ plan:Plan,binding:String,sourceCurrent:()->Bool,interruption:()->Status?,
@@ -620,6 +744,10 @@ enum AssistApplication {
             return true
         },verified:{
             // AppKit refreshes NSRunningApplication between run-loop turns.
+            // An in-place activation often needs just the next turn. Use a
+            // short initial cadence, then return to ordinary polling for
+            // slower Space transitions. Never infer success from elapsed time.
+            var interval:TimeInterval = plan.activateOnly ? 0.008 : 0.03
             while watch.interruption == nil {
                 if !waiting {
                     guard let process = target, process.bundleURL == app.url, !process.isTerminated,
@@ -633,7 +761,8 @@ enum AssistApplication {
                             NSWorkspace.shared.frontmostApplication?.processIdentifier == current
                     }
                 }
-                RunLoop.current.run(until:Date(timeIntervalSinceNow:0.03))
+                RunLoop.current.run(until:Date(timeIntervalSinceNow:interval))
+                interval = min(interval * 2,0.03)
             }
             return false
         })

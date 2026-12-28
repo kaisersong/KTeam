@@ -150,6 +150,23 @@ export function remoteCounterChanged(before:VoiceSurface,id:number,after:VoiceSu
    a.link.x>=box.x+box.w||a.link.y>=box.y+box.h)));
 }
 
+// Duplicated names stay unavailable to normal plans. A numbered
+// selection is tied to a fresh observation and one local action object.
+type PickSite={box:Box;token:string;state?:boolean};
+const pickSites=new WeakMap<VoiceSurface,Map<number,PickSite>>();
+const picked=new WeakMap<VoiceAction,{identity:string;revision:string;id:number}>();
+export const voicePickBox=(surface:VoiceSurface,id:number)=>pickSites.get(surface)?.get(id)?.box;
+export function numberedClick(surface:VoiceSurface,id:number):VoiceAction{
+ if(!voicePickBox(surface,id))return fail();
+ const action={action:'click' as const,id};
+ picked.set(action,{identity:surface.identity,revision:surface.axRevision,id});
+ return action;
+}
+function pickSite(surface:VoiceSurface,action:VoiceAction){
+ const proof=picked.get(action);
+ if(action.action==='click'&&proof?.id===action.id&&proof.identity===surface.identity&&proof.revision===surface.axRevision)
+  return pickSites.get(surface)?.get(action.id);
+}
 const guides=new WeakMap<VoiceSurface,Guides>();
 export function localGuideTarget(surface:VoiceSurface,target:{id:number}|{phrase:string}|{send:true}){
  const index=guides.get(surface);
@@ -307,6 +324,7 @@ export function voiceSurface(app:string,title:string,bounds:Rect&{frontTitle?:st
  }
  // Preserve reading order, reserving room for editors near the end of
  // a long window. A partial set of fields cannot establish uniqueness.
+ const sites=new Map<number,PickSite>();
  const completeInputs=visibleInputs===remainingInputs&&remainingInputs<=100&&
   !observations.some(n=>record(n)&&typeof n.role==='string'&&allowedRole(n.role)==='setText'&&inside(n.frame,bounds));
  for(const {node,role,subrole,label,value,action,wheel,token} of candidates){
@@ -338,6 +356,12 @@ export function voiceSurface(app:string,title:string,bounds:Rect&{frontTitle?:st
      (!tip||box.x+box.w<=tip.x||box.y+box.h<=tip.y||box.x>=tip.x+tip.w||box.y>=tip.y+tip.h))
    tokens.set(id,token);
   const location=tokens.has(id)&&guidanceBox(box,bounds,tip);
+  if(action==='click'&&!duplicates.has(token)&&Number.isSafeInteger(node.element_index)&&
+     token.endsWith(':'+node.element_index)&&!node.offscreen&&!node.occluded&&!node.sensitive&&
+     !node.url&&!node.href&&!node.link_url&&candidates.length<=100){
+   const rect=guidanceBox(box,bounds,tip);
+   if(rect)sites.set(id,{box:rect,token,state:typeof node.expanded==='boolean'?node.expanded:selected(node)});
+  }
   if(location){
    guide.actions.set(id,location);
    // Only pressable fields are focus targets. Editing requires a
@@ -421,6 +445,7 @@ export function voiceSurface(app:string,title:string,bounds:Rect&{frontTitle?:st
  const launcher=controls.find(c=>c.panelLauncher);
  const target=launcher&&guide.actions.get(launcher.id);
  if(png.length&&target)recordRemoteClock(surface,bounds,target,elements,observations);
+ pickSites.set(surface,sites);
  guides.set(surface,guide);
  return {surface,tokens};
 }
@@ -428,7 +453,7 @@ function find(surface:VoiceSurface,plan:VoiceAction,direct=false){
  const field=surface.fields.find(f=>f.id===plan.id)??fail();
  const control=surface.controls.find(c=>c.id===plan.id)??fail();
  const selected=direct&&plan.action==='setText'&&guides.get(surface)?.editor?.id===plan.id;
- if(!control.actions.includes(plan.action)||!selected&&surface.fields.filter(f=>f.role===field.role&&f.label===field.label).length!==1)fail();
+ if(!control.actions.includes(plan.action)||!selected&&!pickSite(surface,plan)&&surface.fields.filter(f=>f.role===field.role&&f.label===field.label).length!==1)fail();
  return {field,control};
 }
 export function describeAction(surface:VoiceSurface,plan:VoiceAction,direct=false){
@@ -530,7 +555,9 @@ export function sameFocusSite(before:VoiceSurface,plan:VoiceAction,after:VoiceSu
 export function actionStep(surface:VoiceSurface,tokens:Map<number,string>,plan:VoiceAction,direct=false){
  if(direct&&!directEntrySite(surface,plan))return fail();
  describeAction(surface,plan,direct);
- const element_token=tokens.get(plan.id)??fail();
+ const chosen=pickSite(surface,plan);
+ if(picked.has(plan)&&!chosen)return fail();
+ const element_token=chosen?.token??tokens.get(plan.id)??fail();
  if(plan.action==='setText')return {tool:'set_value',args:{element_token,value:plan.text}};
  if(plan.action==='scroll')return {tool:'scroll',args:{element_token,direction:plan.direction,amount:4,delivery_mode:'background'}};
  return {tool:'click',args:{element_token,delivery_mode:'background'}};
@@ -540,6 +567,13 @@ export function verifyAction(before:VoiceSurface,plan:VoiceAction,after:VoiceSur
  if(before.identity!==after.identity||before.revision===after.revision)return false;
  const {field,control}=find(before,plan);
  const matches=after.fields.filter(f=>f.role===field.role&&f.label===field.label);
+ const chosen=pickSite(before,plan);
+ if(chosen&&before.fields.filter(f=>f.role===field.role&&f.label===field.label).length>1){
+  if(typeof chosen.state!=='boolean')return false;
+  const sites=matches.map(m=>pickSites.get(after)?.get(m.id)).filter(s=>s&&
+   s.box.x===chosen.box.x&&s.box.y===chosen.box.y&&s.box.w===chosen.box.w&&s.box.h===chosen.box.h);
+  return sites.length===1&&sites[0]?.state===!chosen.state;
+ }
  if(plan.action==='setText')return !!field.anchor&&matches.length===1&&matches[0]?.anchor===field.anchor&&matches[0].digest===hash(plan.text);
  if(plan.action==='click'){
   if(control.panelLauncher)return webPanelTarget(before,plan)&&verifyLocalChange(before,plan,after);
@@ -575,9 +609,40 @@ export function canVerifyLocally(before:VoiceSurface,plan:VoiceAction){
  const {field}=find(before,plan);
  const state=guides.get(before)?.states.get(plan.id);
  return (field.role==='AXRadioButton'&&field.checked===false&&!!state)||
+  (field.role==='AXTab'&&!!choiceReceiptTarget(before,plan))||
   (field.role==='AXCheckBox'&&field.checked!==undefined&&!!state)||
   field.role==='AXButton'&&(reversedButton.test(field.label)||webPanelTarget(before,plan)||!!state||
    !!guides.get(before)?.panel?.sections.has(plan.id));
+}
+
+// Only a completely represented, horizontal, single-selection set may
+// use an early state read. No peer text or action token leaves this process.
+export function choiceReceiptTarget(surface:VoiceSurface,action:VoiceAction){
+ if(action.action!=='click')return;
+ const guide=guides.get(surface),state=guide?.states.get(action.id),choice=state?.choice;
+ if(!guide||!state||state.value||state.kind!=='selected'||!choice||choice.rows.length>16)return;
+ const {rows,index}=choice,prior=rows.findIndex(row=>row.selected);
+ const target=surface.controls.find(c=>c.id===action.id),box=rows[index];
+ if(!target||!box||!guide.actions.has(action.id)||prior<0||prior===index||
+    !['AXRadioButton','AXTab'].includes(target.role)||box.w>1024||box.h>1024)return;
+ const labels:string[]=[];
+ for(const control of surface.controls){
+  const member=guide.states.get(control.id)?.choice;
+  if(member?.rows!==rows)continue;
+  if(member.index!==labels.length||control.role!==target.role||!guide.actions.has(control.id)||
+     !control.label||/[\p{C}]/u.test(control.label)||danger.test(control.label))return;
+  labels.push(control.label);
+ }
+ if(labels.length!==rows.length||labels[index]!==target.label)return;
+ const {x,y,w,h}=box;
+ const order=createHash('sha256').update(labels.join('\0')).digest('base64');
+ return {x,y,w,h,label:target.label,choice:{role:target.role,index,prior,count:labels.length,order}};
+}
+
+export function verifiedChoiceExchange(before:VoiceSurface,action:VoiceAction,after:VoiceSurface){
+ const id=verifiedLocalTarget(before,action,after);
+ if(id!==undefined&&exchangedChoice(guides.get(before)?.states.get(action.id)?.choice,
+    guides.get(after)?.states.get(id)?.choice))return id;
 }
 
 // This only classifies a disclosure for observation before its first prompt.
@@ -690,7 +755,7 @@ export function verifiedLocalTarget(before:VoiceSurface,plan:VoiceAction,after:V
   if(panel?.sections.has(plan.id))return changedSection(panel,guides.get(after)?.panel,plan.id,id)?id:undefined;
   const start=guides.get(before)?.states.get(plan.id),end=guides.get(after)?.states.get(id);
   if(!start||!end||start.kind!==end.kind||start.value===end.value||field.role==='AXTab'&&!end.value)return;
-  if(start.key!==end.key)return exchangedChoice(start.choice,end.choice)?id:undefined;
+  if(start.choice||start.key!==end.key)return exchangedChoice(start.choice,end.choice)?id:undefined;
   const verb=field.role==='AXButton'?reversedButton.exec(field.label)?.[1]:undefined;
   if(verb&&(end.kind!=='expanded'||end.value!==(verb==='展开'||verb==='显示')))return;
   return id;

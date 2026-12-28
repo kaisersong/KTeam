@@ -302,7 +302,7 @@ async function connectTransport(command:string,signal:AbortSignal,version:string
 async function capabilities(client:ToolClient,signal:AbortSignal,afterDispatch?:Promise<unknown>){
  check(signal);
  const {tools}=await client.listTools(undefined,{signal,timeout:3000,cacheMode:'refresh'});
- const used=tools.filter(t=>t.name==='click'||t.name==='set_value'||t.name==='set_agent_cursor_enabled'||sessionTools.includes(t.name))
+ const used=tools.filter(t=>t.name==='click'||t.name==='set_value'||t.name==='type_text'||t.name==='set_agent_cursor_enabled'||sessionTools.includes(t.name))
   .sort((a,b)=>a.name.localeCompare(b.name));
  if(new Set(used.map(t=>t.name)).size!==used.length)return fail();
  const prior=client.catalog;
@@ -312,11 +312,16 @@ async function capabilities(client:ToolClient,signal:AbortSignal,afterDispatch?:
  if(!window||!['display_only','pid','window_id','include_accessibility_tree','include_screenshot','max_dimension'].every(k=>Object.hasOwn(window,k)))return fail();
  const permission=properties('check_permissions');
  if(!record(permission?.prompt)||permission.prompt.type!=='boolean')return fail('assist_permission');
- const supportsNoWait=(name:'click'|'set_value')=>{
+ const supportsNoWait=(name:'click'|'set_value'|'type_text')=>{
   const wait=properties(name)?.post_action_wait;
   return record(wait)&&wait.type==='string'&&Array.isArray(wait.enum)&&wait.enum.includes('none');
  };
  const fastClick=supportsNoWait('click'),fastEntry=supportsNoWait('set_value');
+ const typing=properties('type_text');
+ const searchInput=!!typing&&['text','element_token','delivery_mode'].every(name=>{
+  const field=typing[name];
+  return record(field)&&field.type==='string'&&(name!=='delivery_mode'||Array.isArray(field.enum)&&field.enum.includes('foreground'));
+ });
  if(!prior){
   client.catalog=structuredClone(used);
   await client.startSession?.(signal);
@@ -332,7 +337,9 @@ async function capabilities(client:ToolClient,signal:AbortSignal,afterDispatch?:
  const status=parseCuaPermissions(JSON.stringify(result.structuredContent));
  if(result.isError||!status.accessibility||!status.screenRecording)return fail('assist_permission');
  await client.assertCurrent(signal);
- return {fastClick,fastEntry};
+ // Text injection and AX value assignment advertise independent wait
+ // policies. No fast path unless the actual foreground typing tool opts in.
+ return {fastClick,fastEntry,searchInput,fastSearch:searchInput&&supportsNoWait('type_text')};
 }
 
 export async function guardTools(client:ToolClient,signal:AbortSignal,afterDispatch?:Promise<unknown>){
@@ -345,7 +352,7 @@ export async function guardTools(client:ToolClient,signal:AbortSignal,afterDispa
   if(response.isError||!record(data)||data.screenshot_file_path)return fail();
   return {data,content:response.content};
  };
- const {fastClick,fastEntry}=await capabilities(client,signal,afterDispatch);
+ const {fastClick,fastEntry,searchInput,fastSearch}=await capabilities(client,signal,afterDispatch);
  const observe=client.catalog?.find(tool=>tool.name==='run_steps')?.inputSchema.properties?.observe;
  const tree=client.catalog?.find(tool=>tool.name==='get_window_state')?.inputSchema.properties;
  const fullObservation=fastClick&&record(observe)&&observe.type==='object'&&!!tree&&
@@ -363,5 +370,5 @@ export async function guardTools(client:ToolClient,signal:AbortSignal,afterDispa
  const toolbarObservation=fullObservation&&record(limit)&&(limit.type==='integer'||limit.type==='number')&&
   (limit.minimum===undefined||typeof limit.minimum==='number'&&limit.minimum<=2)&&
   (limit.maximum===undefined||typeof limit.maximum==='number'&&limit.maximum>=2);
- return Object.assign(call,{fastClick,fastEntry,fullObservation,toolbarObservation});
+ return Object.assign(call,{fastClick,fastEntry,fullObservation,toolbarObservation,searchInput,fastSearch});
 }

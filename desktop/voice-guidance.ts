@@ -2,7 +2,8 @@ import {asksToSend,manualSendHint} from '../src/protocol/manual-send.js';
 import {controlPlan} from '../src/protocol/voice-control.js';
 import {describeAction,localGuideTarget,type VoiceAction,type VoiceSurface} from './voice-controls.js';
 
-export type Guide={kind:'point'|'answer';text:string;x?:number;y?:number;w?:number;h?:number};
+export type Guide={kind:'numbers';text:'';boxes:{x:number;y:number;w:number;h:number}[]}|Annotation;
+type Annotation={kind:'point'|'answer';text:string;x?:number;y?:number;w?:number;h?:number};
 
 function concise(text:string){
  const line=text.replace(/\s+/gu,' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim();
@@ -10,7 +11,7 @@ function concise(text:string){
  return line.slice(0,159).replace(/[\uD800-\uDBFF]$/u,'')+'…';
 }
 
-export function actionGuide(surface:VoiceSurface,action:VoiceAction):Guide|undefined{
+export function actionGuide(surface:VoiceSurface,action:VoiceAction):Annotation|undefined{
  const plan=controlPlan.safeParse(action).data;
  if(!plan||plan.action==='answer')return;
  const box=localGuideTarget(surface,{id:plan.id});
@@ -33,7 +34,7 @@ function quotedPhrase(text:string){
  if(matches.size===1)return matches.values().next().value;
 }
 
-export function answerGuide(surface:VoiceSurface,question:string,answer:string):Guide|undefined{
+export function answerGuide(surface:VoiceSurface,question:string,answer:string):Annotation|undefined{
  if(asksToSend(question)){
   const box=localGuideTarget(surface,{send:true});
   return box?{kind:'point',text:'',...box}:{kind:'answer',text:manualSendHint};

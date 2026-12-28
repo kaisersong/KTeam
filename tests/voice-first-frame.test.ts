@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {setImmediate as tick} from 'node:timers/promises';
-import {ControlStream} from '../desktop/assist-capture.js';
+import {bindVideoRead,ControlStream,type VideoSink} from '../desktop/assist-capture.js';
 import {WindowStream} from '../desktop/assist-stream.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {voiceSurface} from '../desktop/voice-controls.js';
@@ -14,7 +14,7 @@ const title='窗口';
 test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取消和权限变化不得重试',async t=>{
  let now=0;
  t.mock.method(performance,'now',()=>now);
- for(const mode of ['ready','fast','miss','paint','blur','denied','title','cancel','lost']){
+ for(const mode of ['ready','fast','scanned','miss','paint','blur','denied','title','cancel','lost']){
   const cancel=new AbortController();
   const target={label:'概览',x:10,y:50,w:60,h:20,expanded:false};
   let reads=0,checks=0;
@@ -28,7 +28,7 @@ test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取�
    override async pinSection(row:typeof target){
     assert.deepEqual(row,target);
     reads++;
-    now+=mode==='fast'?20:125;
+    now+=mode==='fast'?20:mode==='scanned'?175:125;
     if(mode==='lost')throw Error('assist_stream_unavailable');
     return reads===2&&mode==='ready';
    }
@@ -42,12 +42,30 @@ test('仅首个耗尽预算的分节定位可在同窗同帧补读一次，取�
    else assert.equal(await read(),mode==='ready');
    const repeated=mode==='ready'||mode==='miss';
    assert.equal(reads,repeated?2:1,mode);
-   assert.equal(checks,['fast','lost'].includes(mode)?1:2,mode);
+   assert.equal(checks,['fast','scanned','lost'].includes(mode)?1:2,mode);
    if(repeated){
     assert.equal(await read(),false);
     assert.equal(reads,3);
    }
   }finally{stream.close();}
+ }
+});
+
+test('后台连续导航只借用同一窗口近期耗时，未确认、过期和已用的计时不提前读',()=>{
+ const create=()=>new ControlStream(ref,()=>undefined);
+ const stream=create();
+ assert.equal(stream.inverseDelay(10),165);
+ stream.inverseVerified(0,190,261);
+ assert.equal(create().inverseDelay(300),165);
+ assert.equal(stream.inverseDelay(300),119);
+ assert.equal(stream.inverseDelay(301),165);
+ stream.inverseVerified(0,190,261);
+ stream.close();
+ assert.equal(stream.inverseDelay(301),165);
+ for(const [ack,done,now,expected] of [[130,240,250,80],[500,530,540,165],[190,260,6000,165],
+  [190,260,259,165],[190,189,190,165],[190,NaN,201,165]] as const){
+  stream.inverseVerified(0,ack,done);
+  assert.equal(stream.inverseDelay(now),expected);
  }
 });
 
@@ -284,5 +302,63 @@ test('首个实时片段到达时合并在途热读，只追加一次新观察�
   computer.close();
   await tick();
   assert.ok(frames.filter((_,i)=>mode!=='unsafe'||i!==1).every(png=>png.every(value=>value===0)));
+ }
+});
+
+
+test('收音开始时已有的看屏通道可在排队期间就绪，过期、换段与中止均不转交画面',()=>{
+ let live=true,ready=false,calls=0;
+ const original=Object.assign(()=>{calls++;},{ready:()=>ready});
+ const frame={} as Parameters<VideoSink>[0];
+ assert.equal(bindVideoRead(undefined,()=>true),undefined);
+ const send=bindVideoRead(original,()=>live)!;
+ assert.equal(send.ready(),false);
+ send(frame);
+ assert.equal(calls,0);
+ ready=true;
+ assert.equal(send.ready(),true);
+ send(frame);
+ assert.equal(calls,1);
+ ready=false;
+ send(frame);
+ live=false;
+ ready=true;
+ assert.equal(send.ready(),false);
+ send(frame);
+ assert.equal(calls,1);
+});
+
+test('中断后仅新语音段可重新连接已供帧后失联的通道，换窗、撤权和未决操作仍停止',async()=>{
+ for(const mode of ['resume','pending','revoked','close','cancel','replaced','rename','lostAgain','differentDoc']){
+  const f=fixture(false,mode==='differentDoc'?'changed':undefined);
+  const original=Symbol(),next=Symbol();
+  await f.stream.check(signal);
+  const initial=f.stream.evidence('1');
+  f.stream.endStartup(original);
+  if(mode==='pending')f.stream.dispatched('1',false);
+  if(mode==='revoked'){
+   f.change();
+   await assert.rejects(f.stream.check(signal),/assist_changed/);
+  }else await f.stream.frame(title,signal,true);
+  await f.stream.renewFirstVideo(original,title,signal);
+  assert.equal(f.opened,1);
+  if(mode==='close')f.stream.close();
+  if(mode==='rename')f.rename();
+  const reconnect=f.stream.renewFirstVideo(next,mode==='replaced'?'other':title,mode==='cancel'?AbortSignal.abort():signal);
+  if(mode==='replaced'||mode==='rename')await assert.rejects(reconnect,/assist_changed/);
+  else if(mode==='cancel')await assert.rejects(reconnect,/assist_cancelled/);
+  else await reconnect;
+  if(mode==='lostAgain')await f.stream.frame(title,signal,true);
+  await f.stream.renewFirstVideo(next,title,signal);
+  await f.stream.renewFirstVideo(Symbol(),title,signal);
+  assert.equal(f.opened,['resume','lostAgain','rename'].includes(mode)?2:1,mode);
+  if(mode==='resume'){
+   assert.ok(f.stream.boundTitle);
+   assert.notEqual(f.stream.evidence('1'),initial);
+   assert.equal(f.events.filter(x=>x==='verify').length,2);
+   f.recover();
+   assert.equal((await f.stream.frame(title,signal,true))?.png.toString(),'fresh');
+  }
+  f.stream.close();
  }
 });

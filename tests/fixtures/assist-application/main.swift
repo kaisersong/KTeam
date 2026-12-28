@@ -19,6 +19,7 @@ if CommandLine.arguments.count > 1 {
     exit(0)
 }
 
+precondition(Action.speechWords(trustedParent:false).isEmpty)
 precondition(Action.key("  Ｅxample   助手  ") == "example 助手")
 for unsafe in [""," --help","tool\n","/tmp/Example","file:///foo","com.example.app","https://example.org",
                "app;cmd","$(cmd)","foo|bar","foo\u{202e}app",String(repeating:"a",count:65)] {
@@ -37,6 +38,29 @@ precondition(!Action.named("example",aliases:aliases))
 precondition(!Action.named("studio",aliases:["Example Studio"]))
 precondition(!Action.named("studio",aliases:["Studio Beta"]))
 precondition(!Action.named("studio",aliases:["Studios"]))
+
+// Out-of-order completion must preserve every copy, including duplicate
+// labels. A later inventory must see additions, removals and replacements.
+do {
+    let paths = ["Alpha","Missing","Other","Beta","Copy","Gamma"].map {
+        URL(fileURLWithPath:"/Example/\($0).app")
+    }
+    let titles = ["Alpha":"One","Other":"Another","Beta":"Two","Copy":"One","Gamma":"Three"]
+    func inventory(_ urls:[URL],_ names:[String:String]) -> [String] {
+        Action.orderedMetadata(urls) { url in
+            if url == urls.first { Thread.sleep(forTimeInterval:0.005) }
+            return names[url.deletingPathExtension().lastPathComponent]
+        }
+    }
+    precondition(inventory([],titles).isEmpty)
+    precondition(inventory([paths[0]],titles) == ["One"])
+    precondition(inventory(paths,titles) == ["One","Another","Two","One","Three"])
+    var updated = titles
+    updated["Alpha"] = "Replacement"
+    updated["Other"] = nil
+    updated["Missing"] = "Added"
+    precondition(inventory(paths,updated) == ["Replacement","Added","Two","One","Three"])
+}
 
 func match(_ name:String,in entries:[Action.Names],inspect:Bool) throws -> Action.NameMatch {
     try Action.NameIndex(entries).match(name,inspect:inspect)
@@ -92,6 +116,29 @@ for word in ["侧边栏","联系人","信息","面板","输入框","消息","设
     let explicit = try match(word,in:[appName(word)],inspect:true)
     precondition(explicit.fullName == nil && !explicit.suggestion)
 }
+
+// The cached resolver and the separate launch check must agree after ASR
+// inserts/omits spaces. A running display name can only match exactly.
+let localized = Action.Names(file:"Other",declared:["Other"],running:["蓝天星图"])
+let runtimeMatch = try match("蓝天星图",in:[localized],inspect:false)
+precondition(runtimeMatch.indices == [0] && !runtimeMatch.suggestion)
+nameFailure("星图",[localized])
+nameFailure("蓝天星图",[appName("Other")])
+for (spoken,label) in [("b l m","BLM"), ("projectboard","Project Board"), ("新 x 1","新X1"),
+                       ("星 河 青 禾","星河青禾"), ("青 河","星河青禾"), ("星 河 青 河","星河青禾")] {
+    for only:String? in [nil,spoken] {
+        for inspect in [true,false] {
+            let result = try Action.NameIndex([appName(label)],only:only).match(spoken,inspect:inspect)
+            precondition(result.indices == [0] && !result.suggestion && result.fullName == label)
+        }
+    }
+}
+nameFailure("b l m",[appName("B LM"),appName("BLM")],.ambiguous)
+nameFailure("b l m",[.init(file:"BLM",declared:["Other"])])
+nameFailure("pro ject board",[.init(file:"ProjectBoard",declared:["Other"]),appName("Project Board")],.ambiguous)
+nameFailure("projectboard",[appName("Project Board"),.init(file:"Project Board",declared:["Other"])],.ambiguous)
+nameFailure("侧 边 栏",[appName("侧边栏")])
+nameFailure("晴 禾",pair,inspect:false)
 
 // A switch binding exposes no application, process start, window title,
 // document or capture stamp. It cannot survive input or a window change.

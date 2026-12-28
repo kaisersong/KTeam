@@ -336,7 +336,7 @@ function validateMessageBlockSchema(block: MessageBlock): void {
       assertExactOwnKeys(
         block,
         ['type', 'tool_use_id', 'content'],
-        ['is_error', 'cache_control'],
+        ['is_error', 'cache_control', 'outcome_uncertain', 'reason'],
       );
       assertStringValue(readOwnDataValue(block, 'tool_use_id'));
       assertStringValue(readOwnDataValue(block, 'content'));

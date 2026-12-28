@@ -136,7 +136,7 @@ test('自然停声只补查较早的成功预读，刷新过期或变化的画�
  let now=0;
  t.mock.method(performance,'now',()=>now);
  const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
- for(const mode of ['recent','stable','changed','expired','slow','late','denied','blocked','cancel','replaced'] as const){
+ for(const mode of ['recent','stable','changed','expiring','fresh','deniedLate','expired','slow','late','denied','blocked','cancel','replaced'] as const){
   const id=randomUUID(),frames:Buffer[]=[],checks:string[]=[],plans:string[]=[];
   let resume!:()=>void,checking!:AbortSignal;
   const computer=new VoiceComputer({
@@ -150,7 +150,7 @@ test('自然停声只补查较早的成功预读，刷新过期或变化的画�
    },
    async checkControl(_id,signal,revision){
     checks.push(revision!);
-    if(mode==='denied'&&checks.length===1||mode==='blocked'&&checks.length===2)throw Error('assist_permission');
+    if(mode==='denied'&&checks.length===1||(mode==='blocked'||mode==='deniedLate')&&checks.length===2)throw Error('assist_permission');
     if(mode==='slow'&&checks.length===2)now+=1350;
     if(mode==='cancel'&&checks.length===2){
      checking=signal;
@@ -163,23 +163,25 @@ test('自然停声只补查较早的成功预读，刷新过期或变化的画�
   });
   try{
    await computer.preview();computer.prefetch();await tick();
-   now+=mode==='expired'?1300:200;
+   const nearExpiry=mode==='expiring'||mode==='deniedLate';
+   const recent=mode==='recent'||mode==='fresh'||nearExpiry;
+   now+=mode==='expired'?1300:nearExpiry?1020:mode==='fresh'?650:200;
    computer.prepareTurn(()=>true);await tick();
-   now+=mode==='expired'?50:mode==='recent'?149:180;
+   now+=mode==='expired'?50:recent?149:180;
    computer.prepareTurn(()=>true,true);computer.prepareTurn(()=>true,true);
    await tick();
    if(mode==='cancel'){
     computer.interrupt();assert.equal(checking.aborted,true);resume();await tick();
     assert.equal(frames.length,2);
    }else{
-    const refreshed=['changed','expired','slow','replaced'].includes(mode);
+    const refreshed=['changed','expiring','expired','slow','replaced'].includes(mode);
     assert.equal(frames.length,refreshed?3:2,mode);
     const run=computer.run({sequence:1,controlId:randomUUID(),guard(){},async revalidate(){},
      request:async payload=>{
       plans.push(Buffer.from(String(payload.png),'base64').toString());
       return {action:'answer',text:'已查看'};
      }});
-    if(mode==='denied'||mode==='blocked'||mode==='replaced'){
+    if(mode==='denied'||mode==='blocked'||mode==='deniedLate'||mode==='replaced'){
      await assert.rejects(run,mode==='replaced'?/assist_changed/:/assist_permission/);
      assert.deepEqual(plans,[]);
     }else{
@@ -187,7 +189,7 @@ test('自然停声只补查较早的成功预读，刷新过期或变化的画�
      assert.deepEqual(plans,[refreshed||mode==='late'?'2':'1'],mode);
     }
     const expected=mode==='denied'?['1']:mode==='expired'?['1','2']:
-     mode==='recent'||mode==='blocked'||mode==='replaced'?['1','1']:['1','1',refreshed?'2':'1'];
+     mode==='recent'||mode==='blocked'||mode==='deniedLate'||mode==='fresh'||mode==='replaced'?['1','1']:['1','1',refreshed?'2':'1'];
     assert.deepEqual(checks,expected,mode);
    }
    assert.ok(frames.every(png=>png.every(byte=>byte===0)),mode);

@@ -1,4 +1,5 @@
 import type {CollaborationJob,NetworkView} from '../../../src/protocol/aimp-network.js';
+import {collaborationFailure} from '../../../src/protocol/aimp-collab-failure.js';
 
 export type Collaborator={address:string;handle:string;link:string};
 
@@ -49,6 +50,10 @@ export function collaborationPreview(letter:{thread?:string;act?:string;body:str
   if(data?.id!==thread[1]||data.slot!==thread[2])return;
   const assignment=letter.status&&letter.act==='propose'&&data.kind==='assign';
   const result=!letter.status&&letter.act==='deliver'&&data.kind==='result';
+  if(!letter.status&&letter.act==='deliver'&&data.kind==='failure'){
+   const text=collaborationFailure(letter.body,thread[1]!,thread[2]!);
+   if(text)return {title:'联合任务 · 失败报告',text};
+  }
   if(!assignment&&!result)return;
   const body=assignment?data.task:data.revision;
   if(typeof body!=='string'||!body.trim())return;
