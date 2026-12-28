@@ -4,6 +4,7 @@ import {entityKey} from '../../../src/ontology/mentions.js';
 import type {OntologyMap} from '../../../src/ontology/home.js';
 import type {Candidate} from '../../../src/ontology/types.js';
 import type {NebulaGraph} from './ontology-nebula-model.js';
+import type {RelationSnapshot} from '../../../src/ontology/relation-types.js';
 
 type Preview={nebula?:NebulaSnapshot;candidates:Candidate[]};
 
@@ -20,16 +21,16 @@ export function previewTags({nebula,candidates}:Preview){
   return tags;
 }
 
-// Stored topics can have classification links, but only an authorized
-// preview or a user-chosen snapshot supplies message and meeting edges.
-export function ontologyGraph(home?:OntologyMap,snapshot?:NebulaSnapshot,labels?:Map<string,string[]>):NebulaGraph {
-  const graph:NebulaGraph=snapshot?expandNebula(snapshot):{nodes:[],edges:[]};
+// An authorized projection, a preview or an opened snapshot supplies source edges.
+// Approved knowledge adds its own classifications without granting source access.
+export function ontologyGraph(home?:OntologyMap,snapshot?:NebulaSnapshot,labels?:Map<string,string[]>,saved?:RelationSnapshot):NebulaGraph {
+  const graph:NebulaGraph=snapshot?expandNebula(snapshot):saved?relationGraph(saved):{nodes:[],edges:[]};
   const topics=new Map<string,NebulaGraph['nodes'][number]>();
   const byKey=new Map<string,NebulaGraph['nodes'][number]|undefined>();
-  if(snapshot){
-    const tags=labels??previewTags({nebula:snapshot,candidates:[]});
+  if(snapshot||saved){
+    const tags=snapshot?labels??previewTags({nebula:snapshot,candidates:[]}):undefined;
     for(const node of graph.nodes)if(node.kind==='topic'){
-      node.tags=tags.get(node.label);
+      if(tags)node.tags=tags.get(node.label);
       topics.set(node.label,node);
       const key=entityKey(node.label);
       byKey.set(key,byKey.has(key)?undefined:node);
@@ -60,6 +61,22 @@ export function ontologyGraph(home?:OntologyMap,snapshot?:NebulaSnapshot,labels?
     }
   }
   return graph;
+}
+
+export function relationGraph(data:RelationSnapshot):NebulaGraph{
+  const {topics,sources,links}=data;
+  const tags=graphTags(topics,links),counts=topics.map(()=>0);
+  const edges=links.map(([t,s,relation])=>{
+    counts[t]=counts[t]!+1;
+    return {from:'T'+t,to:sources[s]![0],relation};
+  });
+  const nodes:NebulaGraph['nodes']=topics.map((label,i)=>({id:'T'+i,label,kind:'topic',count:counts[i],tags:tags[i]}));
+  for(const [id,time,origin]of sources){
+    const kind=id.startsWith('G')?'message':id.startsWith('H')?'meeting':'document';
+    const label=origin+' · '+(kind==='message'?'群消息 ':kind==='meeting'?'会议日程 ':'文档 ')+id;
+    nodes.push({id,label,kind,time});
+  }
+  return {nodes,edges};
 }
 
 export function taggedGraph(graph:NebulaGraph,tag:string):NebulaGraph{

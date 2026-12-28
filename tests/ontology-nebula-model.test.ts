@@ -33,7 +33,7 @@ test('星云只画有效的主题与记录连线，重复记录保留不同关�
       {from:'a',to:'missing',relation:'mentions'}, {from:'a',to:'n',relation:'   '}],
   });
   assert.equal(result.total,7);
-  assert.deepEqual(result.counts,{topic:4,meeting:1,message:2,tag:0});
+  assert.deepEqual(result.counts,{topic:4,meeting:1,message:2,tag:0,document:0});
   const a=searchGraph(result.stars,' 云 朵Ａ ')[0]!;
   assert.equal(a.id,'a');
   const m=searchGraph(result.stars,'g7')[0]!;

@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {BookOpen,ChevronDown,Orbit,Plus,RefreshCw,ScanLine,Tags,Workflow} from 'lucide-react';
 import type {HomePage,HomeView} from '../../../src/ontology/home';
 import {tagCounts,unclassified} from '../../../src/ontology/domain-tags';
@@ -10,7 +10,11 @@ import {DraftEditor,DefinitionRow,DomainLabels,ScanForm,Evidence,sources,date,ty
 import {useOntologyHome} from './ontology-home';
 import {previewTags} from './ontology-map';
 import {NebulaDialog} from './nebula-dialog';
+import {useRelations} from './ontology-relations';
+import {OntologyExplorer} from './ontology-explorer';
+import {OntologySources} from './ontology-sources';
 import './ontology-settings.css';
+import './ontology-relations.css';
 
 type Preview=Awaited<ReturnType<typeof api.previewOntology>>&{domain:string;from:string;to:string};
 
@@ -38,8 +42,11 @@ const tabs=[
  {id:'pending',label:'草稿与审核'},{id:'history',label:'历史版本'},
 ] as const;
 
-export function OntologySettings({startEvidence=false,initialTerm=''}:{startEvidence?:boolean;initialTerm?:string}){
+export function OntologySettings({startEvidence=false,initialTerm='',onConnect}:{startEvidence?:boolean;initialTerm?:string;onConnect?:()=>void}){
  const [orbit,setOrbit]=useState(false),[scanning,setScanning]=useState(startEvidence);
+ const [personal,setPersonal]=useState(!!initialTerm||startEvidence);
+ const [location,setLocation]=useState<{node?:string;tag?:string}>({});
+ const expand=useCallback((node?:string,tag?:string)=>{setLocation({node,tag});setOrbit(true);},[]);
  const [preview,setPreview]=useState<Preview>(),[crossOnly,setCrossOnly]=useState(false);
  const [view,setView]=useState<HomeView>('all');
  const [tag,setTag]=useState(''),[query,setQuery]=useState(initialTerm),[editor,setEditor]=useState<Origin>();
@@ -47,6 +54,9 @@ export function OntologySettings({startEvidence=false,initialTerm=''}:{startEvid
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const home=useOntologyHome(view,query,tag);
  const {data}=home;
+ const source=useRelations(!!data&&!data.shared);
+ const connected=!!data&&!data.shared&&!!source.graph?.links.length;
+ const explore=connected&&!personal&&!editor;
  const locked=useRef(false),mounted=useRef(false),alert=useRef<HTMLDivElement>(null);
  const rangeRef=useRef<OntologyScan|undefined>(undefined),previewRef=useRef<Preview|undefined>(undefined);
  const labels=useMemo(()=>preview?previewTags(preview):undefined,[preview]);
@@ -132,19 +142,28 @@ export function OntologySettings({startEvidence=false,initialTerm=''}:{startEvid
  const rows=crossOnly?[]:data?.entries??[];
  const message=error||home.error;
  const first=home.empty&&!preview;
- const openScan=()=>{setOrbit(false);setScanning(true);};
+ const openScan=()=>{setOrbit(false);setPersonal(true);setScanning(true);};
  function openKnowledge(term:string){
-  setOrbit(false);setScanning(false);show('all');setQuery(term);setFocus(term);home.refresh();
+  setOrbit(false);setPersonal(true);setScanning(false);show('all');setQuery(term);setFocus(term);home.refresh();
  }
  return <section className="settings-block ontology-settings">
   <div className="ontology-heading">
-   <h2><BookOpen size={19}/>我的本体</h2>
-   {!editor&&<button className="secondary" aria-haspopup="dialog" disabled={busy} onClick={()=>setOrbit(true)}><Orbit size={16}/>本体星云</button>}
+   <h2><BookOpen size={19}/>知识本体</h2>
+   {!editor&&<button className="secondary" aria-haspopup="dialog" disabled={busy} onClick={()=>expand(undefined,explore?'':tag)}><Orbit size={16}/>本体星云</button>}
   </div>
-  <p className="settings-description">小 K 自动整理知识与口径。一个主题可以有多个领域标签。</p>
-  {orbit&&<NebulaDialog onClose={()=>setOrbit(false)} onScan={openScan} onKnowledge={openKnowledge} initialTag={tag}
-   preview={preview} labels={labels} onExpired={e=>{if(preview)clear(preview,explain(e));}}/>}
-  <fieldset className="ontology-main" disabled={busy} aria-busy={busy||home.loading}>
+  {!connected&&<p className="settings-description">小 K 自动整理主题与关系，并标注领域。</p>}
+  {data&&!data.shared&&!editor&&<OntologySources source={source} onConnect={onConnect}/>}
+  {connected&&!editor&&<div className="kg-tabs" role="group" aria-label="知识本体视图">
+   <button aria-pressed={explore} disabled={busy} onClick={()=>setPersonal(false)}>关系图谱</button>
+   <button aria-pressed={personal} onClick={()=>setPersonal(true)}>知识与口径</button>
+   {explore&&<span>拖动旋转，滚轮缩放，点击查看来源</span>}
+  </div>}
+  {explore&&<OntologyExplorer data={source.graph!} open={expand}/>}
+  {orbit&&<NebulaDialog onClose={()=>setOrbit(false)} onScan={openScan} onKnowledge={openKnowledge}
+   source={source} initialTag={location.tag} initialNode={location.node}
+   preview={explore?undefined:preview} labels={explore?undefined:labels} onExpired={e=>{if(preview)clear(preview,explain(e));}}/>}
+  {!connected&&source.reading&&!personal&&<SettingsLoading/>}
+  <fieldset className="ontology-main" hidden={explore||(!connected&&source.reading&&!personal)} disabled={busy} aria-busy={busy||home.loading}>
    {message&&<div className="settings-error" role="alert" ref={alert}><p>{message}</p>
     <button className="secondary" onClick={()=>{setError('');home.refresh();}}>重新读取</button></div>}
    {notice&&<p className="settings-success" role="status">{notice}</p>}
@@ -153,8 +172,8 @@ export function OntologySettings({startEvidence=false,initialTerm=''}:{startEvid
     {data.shared&&<p className="form-note">共享知识由管理员审核发布。预览仅同步匿名来源标识，不上传群消息或会议原文。</p>}
     {first?!scanning&&<div className="ontology-start">
      <Workflow size={32} strokeWidth={1.5} aria-hidden/>
-     <h3>从群聊和会议开始</h3>
-     <p>选好范围，小 K 就会提取主题和关系。<br/>已有快照可在「本体星云」中打开。</p>
+     <h3>{connected?'从证据中整理口径':'从群聊和会议开始'}</h3>
+     <p>{connected?'选取一段群聊或会议，核对原文后再决定是否起草定义。':'展开「数据源」可开启自动更新。也可以选取范围临时预览。'}</p>
      <button className="primary" onClick={openScan}><ScanLine size={15}/>从云之家提取</button>
     </div>:<div className="ontology-tools">
      <SettingsSearch label="搜索主题" value={query} onChange={q=>{setQuery(q.slice(0,120));setFocus('');}}/>

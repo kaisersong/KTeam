@@ -159,7 +159,7 @@ test('星云可按标签浏览当前已知主题及授权快照，自动归类�
   ]},snapshot);
   assert.deepEqual(snapshot,original);
   assert.equal(taggedGraph(graph,''),graph);
-  assert.deepEqual(indexGraph(graph).counts,{topic:4,message:1,meeting:1,tag:2});
+  assert.deepEqual(indexGraph(graph).counts,{topic:4,message:1,meeting:1,tag:2,document:0});
   const view=taggedGraph(graph,'财务与经营');
   assert.deepEqual(view.nodes.map(node=>node.label),['预算','群消息 G0','财务与经营']);
   assert.equal(view.nodes[0]?.storedTerm,'预算');

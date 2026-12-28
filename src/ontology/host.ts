@@ -9,7 +9,8 @@ import {configuredKnowledge,type PostgreSQLKnowledge} from './postgres-host.js';
 import {digest,type Snippet} from './evidence.js';
 import type {Answer} from './ask.js';
 import {fields, KTeamError, record, text} from '../errors.js';
-import type {EnterpriseConnectors} from '../service/enterprise-connectors.js';
+import type {Connectors} from './relation-source.js';
+import {RelationService} from './relation-service.js';
 import type {PackItem,ScanSummary} from './types.js';
 import {OntologyStore} from './store.js';
 import type {WorkFacts} from '../service/work-facts.js';
@@ -26,8 +27,12 @@ export class OntologyHost {
   private preview?: ActiveScan;
   private reading = false;
   private expiry?: NodeJS.Timeout;
-  constructor(private readonly root:string, private readonly connector:Pick<EnterpriseConnectors,'dailyYzj'>, private readonly work:Pick<WorkFacts,'list'>&Partial<Pick<WorkFacts,'ontology'>>,
-    private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge()) {}
+  private readonly relations?:RelationService;
+  constructor(private readonly root:string, private readonly connector:Connectors, private readonly work:Pick<WorkFacts,'list'>&Partial<Pick<WorkFacts,'ontology'>>,
+    private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge(),paused?:()=>boolean) {
+    if(!shared)this.relations=new RelationService(root,connector,paused);
+  }
+  start(){this.relations?.start();}
   private get knowledge() {
     this.lifetime.signal.throwIfAborted();
     if (this.store) return this.store;
@@ -42,6 +47,7 @@ export class OntologyHost {
   }
   close() {
     this.lifetime.abort();
+    this.relations?.close();
     this.scan?.abort();
     this.clear();
     this.store?.close();
@@ -94,6 +100,11 @@ export class OntologyHost {
     const match = /^Ontology ([0-9a-f]{64})$/.exec(header ?? '');
     if (!match) throw new KTeamError('ontology_access_denied',401);
     const token=match[1]!,request=record(value);
+    if(request.tool==='ontology_ingest'){
+      fields(request,['tool','input']);
+      if(!this.relations)throw new KTeamError('ontology_access_denied',403);
+      return this.relations.ingest(token,request.input);
+    }
     if (this.shared) {
       fields(request,['tool','input']);
       return this.shared.tool(token,text(request.tool,'tool',60),record(request.input));
@@ -105,6 +116,10 @@ export class OntologyHost {
   async admin(value:unknown) {
     const {action,domain,...input} = record(value);
     this.lifetime.signal.throwIfAborted();
+    if(action==='relations'||action==='source-grant'){
+      if('domain' in record(value)||!this.relations)throw new KTeamError('ontology_access_denied',403);
+      return action==='relations'?this.relations.request(input):this.relations.grant(input);
+    }
     if (this.shared) {
       if (action==='home'||action==='home-map') {
         if ('domain' in record(value)) throw new KTeamError('ontology_access_denied',403);
@@ -118,7 +133,7 @@ export class OntologyHost {
         this.lifetime.signal.throwIfAborted();
         const scopes=[{domain,items:[],current:items,candidates:[]}];
         const limited=total>items.length;
-        return action==='home-map'?homeMap(scopes,limited):homePage(scopes,{domain,shared:true,limited},options);
+        return action==='home-map'?{...homeMap(scopes,limited),shared:true}:homePage(scopes,{domain,shared:true,limited},options);
       }
       if (action==='domains') {
         fields(record(value),['action']);

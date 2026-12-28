@@ -1,0 +1,60 @@
+import {observations,digest} from './evidence.js';
+import {entityKey,exactSubjects} from './mentions.js';
+import {indexTopics} from './timeline.js';
+import {safeSourceText} from './extract.js';
+import type {Observation} from './types.js';
+import type {Relation,RelationKind} from './relation-types.js';
+
+export type SourceItem=Observation & {title?:string;sequence?:number;removed?:boolean};
+export type IndexedItem={
+  sourceId:string;kind:RelationKind;at:number;version:string;sequence:number;removed:boolean;
+  links:Map<string,Relation>;
+};
+
+export function safeLabel(value:string){
+  const label=safeSourceText(value).trim();
+  if(!label||label.length>80||/[\p{Cc}\p{Cf}\p{Cs}<>…]/u.test(label))return;
+  return label;
+}
+
+// Extraction is independent of governance. Store topics and reversible links, never
+// bodies, model input, raw account IDs, sender names, group names or connector cursors.
+export function extractLinks(input:SourceItem[],known:ReadonlyMap<string,string>):IndexedItem[]{
+  const items=new Map<string,IndexedItem>(),labels=new Map(known);
+  const records:SourceItem[]=[];
+  for(const row of input){
+    const version=row.version??digest([row.kind,row.occurredAt,row.text,row.title,row.removed]);
+    const item:IndexedItem={sourceId:row.sourceId,kind:row.kind,at:row.occurredAt,
+      version,sequence:row.sequence??0,removed:!!row.removed,links:new Map()};
+    items.set(row.sourceId,item);
+    if(row.removed)continue;
+    records.push(row);
+  }
+  const attach=(item:IndexedItem,name:string,relation:Relation)=>{
+    const term=safeLabel(name);
+    if(!term)return;
+    const key=entityKey(term),label=labels.get(key)??term;
+    labels.set(key,label);
+    if(!item.links.has(label))item.links.set(label,relation);
+  };
+  const rows=observations(records,'local');
+  const snippets=rows.flatMap((row,i)=>row.signals.map((signal,j)=>({
+    ...signal,source:row.source,sourceId:row.sourceId,occurredAt:row.occurredAt,version:row.version,id:i+'/'+j,
+  })));
+  const index=indexTopics(records,snippets,[]);
+  for(const {term,edges} of index.values())for(const edge of edges){
+    attach(items.get(edge.sourceId)!,term,edge.evidence?.relation??'mentions');
+  }
+  for(const row of records){
+    if(row.title)attach(items.get(row.sourceId)!,row.title,'mentions');
+  }
+  for(const s of snippets)if(s.source==='document')attach(items.get(s.sourceId)!,s.term,s.relation);
+  const match=exactSubjects(labels.keys());
+  for(const row of records){
+    const text=safeSourceText(row.text,row.kind==='meeting');
+    if(!text)continue;
+    const item=items.get(row.sourceId)!;
+    for(const key of match(text))attach(item,labels.get(key)!,'mentions');
+  }
+  return [...items.values()];
+}

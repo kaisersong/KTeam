@@ -28,13 +28,13 @@ function stamp(v:unknown) {
     return Date.parse(v.replace(' ','T') + '+08:00');
   return yzjTimestamp(v);
 }
-function excerpt(v:unknown) {
+function excerpt(v:unknown,limit=512) {
   const text = value(v);
   if (!text || /密码|口令|验证码|密钥|私钥|身份证|银行卡|private key/i.test(text)) return '';
   const safe = redactSecrets(text);
   if (safe.redacted || safe.warnings.length) return '';
   return text.replace(/<[^>]{1,300}>|[a-z][\w+.-]{0,14}:\/\/\S+|[\w.+-]*@[\p{L}\p{N}._-]+|(?:\+?\d[ ()-]?){7,}|[\w-]{24,}/giu,'…')
-    .replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim().slice(0,512);
+    .replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim().slice(0,limit);
 }
 
 export async function yunzhijiaAccount(connector:Connector,signal?:AbortSignal) {
@@ -87,9 +87,10 @@ async function read(connector:Connector, signal:AbortSignal|undefined, args:stri
   return record(await connector.dailyYzj([...args,'--jq',projection],signal,1024*1024));
 }
 
-async function history(connector:Connector, signal:AbortSignal|undefined, groupId:string, cursor:string) {
+async function history(connector:Connector, signal:AbortSignal|undefined, groupId:string, cursor:string,full=false) {
   const mode = cursor ? ['old','--msg-id',cursor] : ['newest'];
-  const page = await read(connector,signal,['im','message','list','--group-id',groupId,'--type',...mode,'--limit','20'],messages);
+  const page = await read(connector,signal,['im','message','list','--group-id',groupId,'--type',...mode,'--limit','20'],
+    full?messages.replace('.[:900]','.[:12000]'):messages);
   if (page.groupId!==groupId || (page.groupType!=null && page.groupType!==2)) throw changed();
   const entries = rows(page).map(msg=>{
     const time = stamp(msg.sendTime), id = value(msg.msgId);
@@ -104,7 +105,7 @@ function messageDigest(msg:Row) {
   return digest(msg.content,msg.msgType,msg.sendTime,msg.fromOpenId);
 }
 
-async function meetingEvidence(connector:Connector,signal:AbortSignal|undefined,entry:Row) {
+async function meetingEvidence(connector:Connector,signal:AbortSignal|undefined,entry:Row,full=false) {
   const start = stamp(entry.startDate), finish = stamp(entry.endDate), id = value(entry.id);
   // Disambiguate a separated calendar date from contact numbers before
   // scrubbing. In particular, keep the version digit in "3.2 2027-01-22".
@@ -117,17 +118,19 @@ async function meetingEvidence(connector:Connector,signal:AbortSignal|undefined,
       !(value(entry.roomId) || entry.record===true || /会议|讨论|评审|例会|沟通|培训|对齐|交流|复盘|汇报|分享|研讨|周会|宣讲|workshop/i.test(title))) return;
   let content:unknown;
   if (entry.record===true) {
-    const detail = await read(connector,signal,['calendar','event','get','--id',id],minutes);
+    const detail = await read(connector,signal,['calendar','event','get','--id',id],full?minutes.replace('.[:900]','.[:12000]'):minutes);
     if (detail.id!==id || stamp(detail.startDate)!==start || stamp(detail.endDate)!==finish ||
         stamp(detail.cancelTime)>0 || value(detail.cancelReason)) throw changed();
     content = detail.content;
   }
-  const note = excerpt(content);
+  const note = excerpt(content,full?12000:512);
   const fingerprint = digest(start,finish,entry.title,entry.openid,entry.record,content);
   return {id,start,text:note?title+'\n'+note:title,hasNote:!!note,fingerprint};
 }
 
 type Locator = {id:string;fingerprint:string} & ({groupId:string;cursor:string}|{start:number});
+
+export const cloudReader={stamp,date,read,history,meetingEvidence,calendar,excerpt};
 
 // Keep this closure separate from collection: retain only identifiers, timestamps and digests.
 function verifier(connector:Connector, account:string, index:ReadonlyMap<string,Locator & {version:string}>) {

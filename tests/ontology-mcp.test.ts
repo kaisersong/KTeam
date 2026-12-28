@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
+import {existsSync,readFileSync,statSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
@@ -10,12 +11,14 @@ import {initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
 import {startHost} from '../src/service/server.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
+import {writeSourceConfig} from '../desktop/ontology-source-config.js';
+import type {RelationResponse} from '../src/ontology/relation-types.js';
 
-async function connect(root:string, token:string) {
+async function connect(root:string, token:string,source=false) {
   const transport = new StdioClientTransport({
     command:process.execPath, cwd:root,
-    args:['--preserve-symlinks', fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'ontology', 'mcp'],
-    env:{KTEAM_DATA_DIR:root, KTEAM_ONTOLOGY_TOKEN:token}, stderr:'pipe',
+    args:['--preserve-symlinks', fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'ontology', source?'source-mcp':'mcp'],
+    env:{KTEAM_DATA_DIR:root, [source?'KTEAM_ONTOLOGY_SOURCE_TOKEN':'KTEAM_ONTOLOGY_TOKEN']:token}, stderr:'pipe',
   });
   const client = new Client({name:'ontology-test', version:'1.0.0'});
   try {
@@ -53,7 +56,7 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
       return {id, client, call};
     };
     const reader = await grant(false);
-    for(const action of ['home','home-map','home-scan']){
+    for(const action of ['home','home-map','home-scan','relations','source-grant']){
       await assert.rejects(hostRequest(root,'kteam-companion','/v1/ontology',{action}),/user_action_required/);
     }
     const personal=record(await dispatchDesktop(desktop,'ontologyHome',[{domain:'sales',action:'grant',propose:true}]));
@@ -135,6 +138,92 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
     assert.ok(!(await reader.call('ontology_search', {query:''})).isError);
   } finally {
     await Promise.allSettled(clients.map(client => client.close()));
+    await host?.close();
+    await fixture.close();
+  }
+});
+
+test('数据源 MCP 只接收所属记录，导出独立配置，支持幂等、撤回、重启、拒绝越权和即时撤销',async()=>{
+  const fixture=await realUpstreams();
+  const root=join(fixture.root,'client'),upstream=fixture.upstream.options;
+  let host:Awaited<ReturnType<typeof startHost>>|undefined;
+  const clients:Client[]=[];
+  try{
+    initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl});
+    host=await startHost({root,upstream});
+    const desktop=createDesktopAPI((route,input)=>hostRequest(root,'kteam-main',route,input));
+    const read=async()=>await desktop.ontologyRelations({}) as RelationResponse;
+    const admin=async(params:Record<string,unknown>)=>(await hostRequest(root,'kteam-main','/v1/ontology',params)).result;
+    const path=join(root,'writer.json');
+    await assert.rejects(admin({action:'source-grant',label:'a',domain:'other'}),/access_denied/);
+    await assert.rejects(admin({action:'relations',operation:'read',account:'injected'}),/unknown_field/);
+    await assert.rejects(dispatchDesktop(desktop,'changeOntology',[{action:'source-grant',label:'a'}]),/forbidden/);
+    assert.deepEqual(await writeSourceConfig(root,path,'外部资料',process.execPath,root),{created:true});
+    const cfg=JSON.parse(readFileSync(path,'utf8'));
+    const conf=record(Object.values(cfg.mcpServers)[0]),env=record(conf.env);
+    assert.deepEqual(conf.args,[join(root,'app.asar.unpacked','build','ontology-source.cjs')]);
+    if(process.platform!=='win32')assert.equal(statSync(path).mode&0o777,0o600);
+    const token=text(env.KTEAM_ONTOLOGY_SOURCE_TOKEN,'token');
+    await assert.rejects(writeSourceConfig(root,path,'其他',process.execPath,root),/file_exists/);
+    const failedPath=join(root,'conflict.json');
+    await assert.rejects(writeSourceConfig(root,failedPath,'外部资料',process.execPath,root),/revision_conflict/);
+    assert.equal(existsSync(failedPath),false);
+    const client=await connect(root,token,true);
+    clients.push(client);
+    const {tools}=await client.listTools();
+    assert.deepEqual(tools.map(t=>t.name),['ontology_ingest']);
+    assert.equal(tools[0]!.inputSchema.additionalProperties,false);
+    const write=(client:Client,...records:unknown[])=>client.callTool({name:'ontology_ingest',arguments:{records}});
+    const doc={id:'customer-doc',version:1,kind:'document',occurredAt:Date.now()-60000,title:'账期规则',text:'《账期规则》新增收款方式。内部说明不回传。'};
+    const receipt=async(p:ReturnType<typeof write>)=>{
+      const result=await p,block=result.content[0];
+      assert.ok(!result.isError&&block?.type==='text');
+      return JSON.parse(block.text);
+    };
+    const cross=await connect(root,token);
+    clients.push(cross);
+    assert.equal((await cross.callTool({name:'ontology_search',arguments:{query:''}})).isError,true);
+    await admin({action:'create',domain:'test'});
+    const grant=record(await admin({action:'grant',domain:'test',propose:true,collab:false}));
+    const reader=await connect(root,text(grant.token,'token'),true);
+    clients.push(reader);
+    assert.equal((await write(reader,doc)).isError,true);
+    for(const invalid of [{...doc,owner:'personal'},{...doc,removed:true},{...doc,occurredAt:Date.now()+600000},
+      {...doc,version:0},{...doc,relation:'decision_hint'}])assert.equal((await write(client,invalid)).isError,true);
+    assert.equal((await write(client,doc,doc)).isError,true);
+    assert.deepEqual(await receipt(write(client,doc)),{accepted:1,affected:1,duplicates:0});
+    const first=await read();
+    assert.equal(first.feeds.length,1);
+    assert.equal(first.feeds[0]!.documents,1);
+    assert.ok(first.graph!.topics.includes(doc.title));
+    assert.equal(JSON.stringify(first).includes(token),false);
+    assert.doesNotMatch(JSON.stringify(first),/customer-doc|内部说明|token|account/);
+    assert.deepEqual(await receipt(write(client,doc)),{accepted:1,affected:0,duplicates:1});
+    assert.equal((await read()).version,first.version);
+    assert.equal((await write(client,{...doc,id:'transaction'},{...doc,text:'不能覆盖'})).isError,true);
+    assert.equal((await read()).feeds[0]!.documents,1);
+    assert.equal((await write(client,...Array.from({length:6},(_,n)=>({...doc,id:'large-'+n,text:'A'.repeat(2800)})))).isError,true);
+    const next=record(await admin({action:'source-grant',label:'第二来源'}));
+    const other=await connect(root,text(next.token,'token'),true);
+    clients.push(other);
+    assert.equal((await receipt(write(other,{...doc,title:'第二个主题',text:'第二份资料'}))).affected,1);
+    assert.equal((await read()).graph!.sources.length,2);
+    await host.close();
+    host=await startHost({root,upstream});
+    assert.equal((await read()).graph!.sources.length,2);
+    const {id,kind,occurredAt}=doc;
+    assert.equal((await receipt(write(client,{id,kind,occurredAt,removed:true,version:2}))).affected,1);
+    assert.equal((await write(client,doc)).isError,true);
+    assert.deepEqual((await read()).graph!.topics,['第二个主题']);
+    assert.equal((await receipt(write(client,{...doc,version:3}))).affected,1);
+    const origin=first.feeds[0]!;
+    await assert.rejects(desktop.ontologyRelations({operation:'revoke',id:origin.id,revision:0}),/conflict/);
+    await desktop.ontologyRelations({operation:'revoke',id:origin.id,revision:origin.revision});
+    assert.equal((await write(client,{...doc,version:4})).isError,true);
+    assert.deepEqual((await read()).graph!.topics,['第二个主题']);
+    assert.deepEqual(record(await desktop.ontologyHome({})).entries,[]);
+  }finally{
+    await Promise.allSettled(clients.map(c=>c.close()));
     await host?.close();
     await fixture.close();
   }

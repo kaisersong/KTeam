@@ -16,7 +16,7 @@ export type HomePage={
   domain:string;shared:boolean;limited:boolean;entries:HomeEntry[];
   counts:Record<HomeView,number>;tags:ReturnType<typeof tagCounts>;next?:number;
 };
-export type OntologyMap={topics:{term:string;tags:string[]}[];limited:boolean};
+export type OntologyMap={topics:{term:string;tags:string[]}[];limited:boolean;shared?:boolean};
 type Row={view:Exclude<HomeView,'all'>;time:number;term:string;entry:HomeEntry};
 type Options={domain:string;shared:boolean;limited:boolean};
 

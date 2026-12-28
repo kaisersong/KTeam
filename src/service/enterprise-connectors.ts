@@ -57,6 +57,8 @@ export class EnterpriseConnectors{
   const binary=this.seed();
   const result=await connectorCommand(binary,[...args],signal,undefined,maxOutputBytes);
   if(args[0]==='whoami'&&result.code!==0&&yzjLoginRequired(result.code,result.stderr))throw new KTeamError('yzj_login_required',403);
+  if(result.code!==0&&args[0]==='im'&&args[1]==='message'&&args[2]==='list'&&
+    /\b1110003\b/.test(result.stdout+'\n'+result.stderr))throw new KTeamError('ontology_group_unverified',403);
   if(result.code!==0)throw new KTeamError('daily_source_unavailable',503);
   const envelope=JSON.parse(result.stdout);
   if(envelope?.success!==true)throw new KTeamError('daily_source_unavailable',503);
@@ -75,10 +77,10 @@ export class EnterpriseConnectors{
  async dailyEnterpriseIdentity(provider:EnterpriseCliProvider,signal?:AbortSignal){
   return this.enterprise.get(provider)?.dailyIdentity(signal);
  }
- async dailyEnterpriseRead(provider:EnterpriseCliProvider,args:readonly string[],signal:AbortSignal){
+ async dailyEnterpriseRead(provider:EnterpriseCliProvider,args:readonly string[],signal:AbortSignal,maxBytes?:number){
   const service=this.enterprise.get(provider);
   if(!service)throw new KTeamError('daily_source_unavailable',503);
-  const result=await service.dailyRead(args,signal);
+  const result=await service.dailyRead(args,signal,maxBytes);
   return JSON.parse(result.stdout) as unknown;
  }
  async close(){this.closed=true;if(this.update){this.update.controller.abort();await this.update.done;}await Promise.all([this.cloud.dispose(),...[...this.enterprise.values()].map(service=>service.dispose())]);}

@@ -1,4 +1,5 @@
 import {readOntologySnapshot} from './ontology-snapshot.js';
+import {writeSourceConfig} from './ontology-source-config.js';
 import {messageHtmlOpener} from './message-html-window.js';
 import {webLinkUrl} from '../src/protocol/web-link.js';
 import {grokBotDraftUrl} from './grok-bot-draft.js';
@@ -30,6 +31,20 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
  const voiceSettings=async()=>{const value=await hostRequest(root,'kteam-main','/v1/app/integrations');return (value.settings as any).voice;};
  const speak=async(text:string,id:string)=>{if(process.platform!=='darwin')fail('speech_unavailable');const config=await voiceSettings();await stop();const child=spawn('/usr/bin/say',[...(config.voice?['-v',config.voice]:[]),'-r',String(config.rate),'--',text.slice(0,32768)],{stdio:'ignore'});await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(Object.assign(Error('speech_unavailable'),{code:'speech_unavailable'})));});speech=child;speakingId=id;child.once('close',()=>{if(speech===child){speech=undefined;speakingId=undefined;}});return {ok:true,speakingId};};
  return {
+  exportOntologySource:async(input:unknown)=>{
+   const win=getWindow();
+   if(!win||win.isDestroyed()||pickingSnapshot)return {created:false};
+   const {label}=record(input);
+   if(typeof label!=='string'||!label.trim()||label.length>48||/[\p{Cc}\p{Cf}<>]/u.test(label))throw new KTeamError('ontology_invalid_input');
+   pickingSnapshot=true;
+   try{
+    const choice=await dialog.showSaveDialog(win,{title:'保存「'+label.trim()+'」的写入凭据',
+     message:'配置包含专用密钥，仅导入可信的本机 MCP 客户端。它可以提交候选关系，不能读取知识或发布口径。',
+     defaultPath:'kteam-source.json',buttonLabel:'创建并保存',filters:[{name:'MCP 配置',extensions:['json']}]});
+    if(choice.canceled||!choice.filePath||win.isDestroyed()||getWindow()!==win)return {created:false};
+    return await writeSourceConfig(root,choice.filePath,label.trim(),process.execPath,process.resourcesPath);
+   }finally{pickingSnapshot=false;}
+  },
   openOntologySnapshot:async()=>{
    const win=getWindow();
    if(!win||win.isDestroyed()||pickingSnapshot)return null;

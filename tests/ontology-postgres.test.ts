@@ -331,6 +331,9 @@ test('PostgreSQL ontology security, versioning and recovery', {skip:!host && 'ru
         await local.admin({action:'draft',domain:'local',kind:'Concept',term:'offline-draft',definition:'private'});
         await assert.rejects(shared.admin({action:'home',domain:'local'}),denied);
         await assert.rejects(shared.admin({action:'home-map',domain:'sales'}),denied);
+        await assert.rejects(shared.admin({action:'relations'}),denied);
+        await assert.rejects(shared.admin({action:'source-grant',label:'test'}),denied);
+        await assert.rejects(async()=>shared.tool('Ontology '+'1'.repeat(64),{tool:'ontology_ingest',input:{}}),denied);
         await assert.rejects(shared.admin({action:'home',offset:-1}),invalid);
         const personal=record(await shared.admin({action:'home',query:'batch-',offset:40}));
         assert.equal(personal.domain,'sales');

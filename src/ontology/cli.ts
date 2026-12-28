@@ -3,7 +3,12 @@ import {parseJson} from '../protocol/json.js';
 import {hostRequest} from '../service/client.js';
 
 const help = `kteam ontology <操作> [业务域] [--stdin]
-  home                            我的本体，自动归类，可传 query、tag、view 和 offset
+  home                            知识本体，自动归类，可传 query、tag、view 和 offset
+  relations                       查看授权来源、同步进度与统计
+  relations --stdin               读取关系图或控制同步，传 operation 和对应版本
+  source-grant --stdin            传 {"label":"数据源名称"}，创建独立的 MCP 写入凭据，仅返回一次
+  source-mcp                      使用 KTEAM_ONTOLOGY_SOURCE_TOKEN 启动 stdio 服务，只提供 ontology_ingest
+                                  用 relations --stdin 传 operation=revoke、id 和 revision 撤销来源
   domains                         列出本机业务域
   create sales                    创建业务域（小写字母、数字和连字符）
   list sales                      查看候选、审核队列和当前口径
@@ -42,8 +47,9 @@ const help = `kteam ontology <操作> [业务域] [--stdin]
 
 export async function ontologyCli(root:string, args:string[]) {
   const [action,scope,option] = args;
-  const domain=action==='home'?undefined:scope;
-  const mode=action==='home'?scope:option;
+  const personal=action==='home'||action==='relations'||action==='source-grant';
+  const domain=personal?undefined:scope;
+  const mode=personal?scope:option;
   if (!action || ['help','-h','--help'].includes(action)) { process.stdout.write(help); return; }
   if (action==='postgres') {
     const {runOntologyPostgres}=await import('./postgres.js');
@@ -53,11 +59,11 @@ export async function ontologyCli(root:string, args:string[]) {
     const {runCompiler}=await import('./compiler.js');
     return runCompiler(args.slice(1),root);
   }
-  if (action==='mcp' && args.length===1) {
+  if ((action==='mcp'||action==='source-mcp') && args.length===1) {
     const {serveOntology} = await import('./mcp.js');
-    return serveOntology(root);
+    return serveOntology(root,action==='source-mcp');
   }
-  if (args.length>3 || (mode!==undefined && mode!=='--stdin') || (action==='home'?args.length>2:action==='domains'?!!domain:!domain))
+  if (args.length>3 || (mode!==undefined && mode!=='--stdin') || (personal?args.length>2:action==='domains'?!!domain:!domain))
     throw new KTeamError('invalid_arguments');
   let input:Record<string,unknown> = {};
   if (action==='ossie-zip') {
@@ -80,6 +86,7 @@ export async function ontologyCli(root:string, args:string[]) {
     input = record(parseJson(data));
     if ('action' in input || 'domain' in input) throw new KTeamError('invalid_arguments');
   }
+  if(action==='relations'&&mode===undefined)input.operation='status';
   const result = await hostRequest(root,'kteam-main','/v1/ontology',{action,domain,...input});
   process.stdout.write(JSON.stringify(result.result,null,2)+'\n');
 }

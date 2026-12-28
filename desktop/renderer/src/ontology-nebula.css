@@ -55,6 +55,7 @@
 .on-topic {color:#55f3d6}
 .on-message {color:#78adff}
 .on-meeting {color:#ffbc74}
+.on-document {color:#f3aac7}
 .on-filters {position:absolute;z-index:1;top:86px;left:22px;gap:7px}
 .ontology-nebula .on-filters button {padding:6px 9px;color:#dfedfa;font-size:12px}
 .on-filters button span:last-child {font-size:12px;color:#a9becf}

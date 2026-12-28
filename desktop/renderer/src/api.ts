@@ -29,8 +29,10 @@ import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/prot
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
  openOntologySnapshot():Promise<NebulaSnapshot|null>;
+ exportOntologySource(input:{label:string}):Promise<{created:boolean}>;
  ontologyHome(input?:HomeQuery):Promise<HomePage>;
  ontologyMap():Promise<OntologyMap>;
+ ontologyRelations(input?:import('../../../src/ontology/relation-types').RelationQuery):Promise<import('../../../src/ontology/relation-types').RelationResponse>;
  ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
  ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
  ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
@@ -326,6 +328,10 @@ Object.assign(reasons,{
  ontology_domain_missing:'本体来源不可用，请刷新后重试。',
  ontology_access_denied:'没有权限或来源已失效，请重新读取并核对。',
  ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',
+ ontology_connector_required:'请先在「设置 → 连接器」登录对应账号并允许读取群消息和会议。',
+ ontology_account_changed:'当前账号与原来授权的账号不同，请切回原账号。',
+ ontology_config_file_exists:'无法创建文件，请选择可写目录并使用新的文件名。',
+ ontology_config_failed:'无法生成 MCP 配置，请检查数据源授权后重试。',
  ontology_invalid_input:'请核对输入内容和生效区间。新版本的生效日期不能早于上一版。',
  ontology_metric_incomplete:'请补全指标的公式、粒度、时间口径、过滤条件、单位和负责人。',
  ontology_scan_busy:'正在处理预览或提问，请稍后再试。',

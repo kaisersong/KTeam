@@ -10,7 +10,7 @@ import {controls} from './ontology-nebula-controls.js';
 import './ontology-nebula.css';
 
 export type {NebulaGraph} from './ontology-nebula-model.js';
-type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;onKnowledge?:(term:string)=>void;initialTag?:string;actions?:React.ReactNode};
+type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;onKnowledge?:(term:string)=>void;initialTag?:string;initialNode?:string;expand?:(id:string)=>void;actions?:React.ReactNode};
 type Pick=(star?:Star)=>void;
 const count=(n:number)=>n.toLocaleString('zh-CN');
 const when=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',
@@ -91,7 +91,8 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
   const rows=second ? indirect : direct;
   const groups=topic ? direct.filter(s=>s.kind==='message').length : 0;
   const meetings=topic ? direct.filter(s=>s.kind==='meeting').length : 0;
-  const facts=groups+meetings;
+  const documents=topic ? direct.filter(s=>s.kind==='document').length : 0;
+  const facts=groups+meetings+documents;
   return <aside className="on-detail on-glass" aria-label="节点详情">
     <div className="on-line">
       {back && <button type="button" aria-label="上一个节点" title="上一个节点" onClick={back}><ArrowLeft size={17}/></button>}
@@ -102,10 +103,10 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
     {topic && !!center.tags?.length && <div className="on-tags" aria-label="自动领域标签">
       {center.tags.map(tag=><span key={tag}>{tag}</span>)}
     </div>}
-    <p>{topic ? (facts?count(groups)+' 条群消息 · '+count(meetings)+' 场会议':'我的本体 · 暂无关联的群聊或会议')
+    <p>{topic ? (facts?[groups&&count(groups)+' 条群消息',meetings&&count(meetings)+' 场会议',documents&&count(documents)+' 份文档'].filter(Boolean).join(' · '):'知识本体 · 暂无关联来源')
       : [date(center) && date(center)+' 北京时间',count(direct.length)+' 个主题'].filter(Boolean).join(' · ')}</p>
     {onKnowledge && center.storedTerm && <button type="button" className="on-topic-link" onClick={()=>onKnowledge(center.storedTerm!)}>
-      在我的本体中查看 <ArrowUpRight size={14}/>
+      在知识本体中查看 <ArrowUpRight size={14}/>
     </button>}
     {onTopic && topic && facts>0 && <button type="button" className="on-topic-link" onClick={()=>onTopic(center.label)}>
       查看主题时间线 <ArrowUpRight size={14}/>
@@ -128,7 +129,7 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
   </aside>;
 }
 
-export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',actions}:Props) {
+export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',initialNode,expand,actions}:Props) {
   const [tag,setTag]=useState(initialTag);
   const tags=useMemo(()=>tagCounts(graph.nodes.map(node=>node.tags??[])),[graph]);
   const activeTag=tags.some(t=>t.label===tag)?tag:'';
@@ -142,15 +143,19 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
   const selection=useMemo(()=>center && neighbors(center),[center]);
   const scene=useMemo(()=>selection ? focusScene(selection) : overview(index.stars,enabled),[index,selection,enabled]);
   const select=useCallback<Pick>(star=>{
+    if(expand&&star){expand(star.id);return;}
     canvas.current?.focus({preventScroll:true});
     setHistory(h=>!star ? [] : h.at(-1)===star ? h : [...h.slice(-39),star]);
-  },[]);
+  },[expand]);
   useLayoutEffect(()=>{
     const view=controls(canvas.current!,{select,setPercent,setPlaying});
     controller.current=view;
     return ()=>{view.dispose();controller.current=null;};
   },[select]);
-  useLayoutEffect(()=>{setHistory([]);setEnabled(new Set(kinds));},[index]);
+  useLayoutEffect(()=>{
+    const focus=initialNode&&index.stars.find(s=>s.id===initialNode);
+    setHistory(focus?[focus]:[]);setEnabled(new Set(kinds));
+  },[index,initialNode]);
   useLayoutEffect(()=>controller.current?.change(scene),[scene]);
 
   const back=()=>{
@@ -163,7 +168,7 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
       if (selection) { e.stopPropagation(); e.preventDefault(); back(); }
       else if (onClose) { e.preventDefault(); onClose(); }
     }}>
-    <div className="on-top">
+    {!expand&&<div className="on-top">
       <div className="on-title">
         <Orbit size={28} strokeWidth={1.55}/>
         <div><h2>本体星云</h2>
@@ -174,8 +179,8 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
         <X size={20}/>
       </button>}
       <Find key={activeTag} stars={index.stars} select={select}/>
-    </div>
-    <div className="on-filters" aria-label="筛选节点">
+    </div>}
+    {!expand&&<div className="on-filters" aria-label="筛选节点">
       {tags.length>0 && <select aria-label="按领域标签筛选" value={activeTag} onChange={e=>setTag(e.target.value)}>
         <option value="">全部领域</option>
         {tags.map(t=><option key={t.label} value={t.label}>{t.label} · {count(t.count)}</option>)}
@@ -191,7 +196,7 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
           }}><Dot kind={kind}/>{names[kind]} <span>{count(index.counts[kind])}</span></button>
       )}
       {actions}
-    </div>
+    </div>}
     <div className="on-stage">
       <canvas ref={canvas} tabIndex={0}
         aria-label="星云图。方向键旋转，加减号缩放，空格暂停或继续，回车选中，数字 0 复位。"/>
