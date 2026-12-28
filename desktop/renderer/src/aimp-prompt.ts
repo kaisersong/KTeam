@@ -3,12 +3,24 @@ import {canSelect,type Collaborator} from './aimp-collab-model.js';
 export type JointPrompt={goal:string;recipients?:[string,string]};
 const fields=['commands','names','labels','services','polite','assist','create','units','assign',
  'join','separators','actions','pairedActions','optional','ambiguous','exclude','question'] as const;
-type Vocabulary=Record<typeof fields[number],string[]>&Partial<Record<'attachments'|'lan'|'tailscale'|'r2',string[]>>;
+type Vocabulary=Record<typeof fields[number],string[]>&Partial<Record<'attachments'|'lan'|'tailscale'|'r2'|'verifyRoutes'|'privateTransfer'|'onlyRoute'|'forbidRoute'|'viaRoute',string[]>>;
 
-export function attachmentHints(words:Vocabulary,goal:string){
- const has=(list:unknown)=>Array.isArray(list)&&list.length<=64&&list.some(w=>typeof w==='string'&&w.trim().length&&
-  w.length<=48&&goal.toLowerCase().includes(w.toLowerCase()));
- return {suggested:has(words.attachments),routes:(['lan','tailscale','r2'] as const).filter(r=>has(words[r]))};
+export function attachmentHints(words:Vocabulary,goal:string,configured=false){
+ const normalize=(s:string)=>s.toLowerCase().replace(/\s+/gu,'');
+ const text=normalize(goal);
+ const literals=(v:unknown):string[]=>Array.isArray(v)&&v.length<=64?
+  v.filter((s):s is string=>typeof s==='string'&&!!s.trim()&&s.length<=48).map(normalize):[];
+ const has=(v:unknown)=>literals(v).some(w=>text.includes(w));
+ const all=['lan','tailscale','r2'] as const;
+ const linked=(v:unknown,r:typeof all[number])=>literals(v).some(prefix=>literals(words[r]).some(name=>text.includes(prefix+name)));
+ const blocked=(r:typeof all[number])=>linked(words.forbidRoute,r)||r==='r2'&&has(words.privateTransfer);
+ const named=all.filter(r=>!blocked(r)&&has(words[r]));
+ const only=named.filter(r=>linked(words.onlyRoute,r)||named.length===1&&linked(words.viaRoute,r));
+ const verify=named.length>1&&has(words.verifyRoutes);
+ const candidates=verify?named:only.length?only:all.filter(r=>!blocked(r));
+ const needsCloud=!configured&&(verify||only.length>0)&&candidates.includes('r2');
+ const routes=candidates.filter(r=>configured||r!=='r2');
+ return {suggested:has(words.attachments)||verify,mode:verify?'verify' as const:'auto' as const,routes,needsCloud};
 }
 
 // The selected Skill supplies literal phrases, never script, regular expressions,

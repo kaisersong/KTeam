@@ -37,11 +37,13 @@ function project(s:Snapshot):CollaborationJob{
 
 export function sharing(raw:unknown):AttachmentSharing{
  const value=record(raw);
- fields(value,['routes','lan','uploads']);
+ fields(value,['routes','lan','uploads','mode']);
  const list=value.routes,lan=value.lan;
  if(!Array.isArray(list)||list.length<1||list.length>routes.length||new Set(list).size!==list.length||
     !list.every(item=>routes.includes(item))||lan!=='peers'&&lan!=='all')throw denied();
- const result:AttachmentSharing={routes:list as Route[],lan};
+ const mode=value.mode;
+ if(mode!==undefined&&(mode!=='auto'&&mode!=='verify'||lan!=='all'||mode==='verify'&&list.length<2))throw denied();
+ const result:AttachmentSharing={routes:list as Route[],lan,...(mode?{mode}:{})};
  if(value.uploads!==undefined){
   const u=record(value.uploads);
   fields(u,['roomId','ids']);
@@ -207,6 +209,10 @@ export class AimpAttachments{
   return this.storage.import(scope,text(input.path,'file',4096),()=>!this.closed&&
     scope===this.network.noticeScope()&&revision===this.network.conversation().revision);
  }
+ hasStorage(){
+  const scope=this.network.noticeScope();
+  return !!scope&&this.storage.configured(scope);
+ }
  private async start(input:Record<string,unknown>){
   fields(input,['action','peers','goal','revision','attachments']);
   const settings=sharing(input.attachments);
@@ -218,13 +224,13 @@ export class AimpAttachments{
   const scope=this.network.noticeScope();
   if(!scope||revision!==this.network.conversation().revision||this.closed)throw stale();
   const selected=await selectedFiles(settings,this.author,this.room);
-  if(settings.routes.includes('r2')){
+  if(settings.routes.includes('r2')&&settings.mode!=='auto'){
    try{await probe(this.storage.read(scope));}catch{throw new KTeamError('aimp_storage_locked',403);}
   }
   const members=await this.network.attachmentMembers(peers,revision);
   if(scope!==members.scope||this.closed||!this.available()||this.active&&!this.active.exchange.finished)throw stale();
   const self=localPeer(this.network.attachmentSession(scope));
-  const g=newGrid({k:self,a:members.remote[0]!,b:members.remote[1]!},settings.routes,settings.lan,Object.keys(selected??{}) as Kind[]);
+  const g=newGrid({k:self,a:members.remote[0]!,b:members.remote[1]!},settings.routes,settings.lan,Object.keys(selected??{}) as Kind[],settings.mode);
   const session=this.session(scope,g);
   const exchange=Exchange.create(session.host,g,'k',this.grant(scope,g),{goal,selected});
   this.active={...session,exchange};

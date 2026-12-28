@@ -19,6 +19,12 @@ function privateFile(file:string){
 export class AimpFileStorage{
  constructor(private root:string,private network:Pick<AimpNetwork,'attachmentSession'>,private verify=probe){}
  private path(scope:string){return join(this.root,'aimp-storage',digest(scope)+'.enc');}
+ configured(scope:string){
+  try{
+   privateFile(this.path(scope));
+   return true;
+  }catch{return false;}
+ }
  private crypt<T>(scope:string,salt:Buffer,fn:(key:Buffer,aad:Buffer)=>T){
   privateFile(join(this.root,'aimp-network.json'));
   const device=this.network.attachmentSession(scope);

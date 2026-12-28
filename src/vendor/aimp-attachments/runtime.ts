@@ -10,7 +10,7 @@ import {extract} from "./materials.js";
 
 export type Artifact = {name:string;size:number;sha256:string};
 export type Material = Partial<Record<Kind,Artifact>>;
-type Ctx = {store:unknown;dir:string;policy:Policy;only:Route;cloud?:Config;lease?:Lease;active:()=>boolean;accept?:(i:Intent)=>boolean};
+type Ctx = {store:unknown;dir:string;policy:Policy;only:Route;cloud?:Config;lease?:Lease;active:()=>boolean;accept?:(i:Intent,action?:"probe"|"status"|"put")=>boolean};
 type Status = {id?:string;noticeAck?:boolean;status:string;route?:string;reason?:string;path?:string|null;messageId?:string;sha256?:string;bytes?:number};
 export type Engine={
   createFileCard(store:unknown,peer:Peer,cert:string,port:number,policy:Policy,only?:Route):Promise<Card>;
@@ -19,9 +19,9 @@ export type Engine={
   fileStatus(ctx:Ctx,id:string):Promise<Status>;
   fetchFile(ctx:Ctx,card:Card,key:string,id:string):Promise<Status>;
 };
-export type EngineHost={store:unknown;engine:Engine;cloud?:()=>Config};
+export type EngineHost={permitted?:Route[];store:unknown;engine:Engine;cloud?:()=>Config};
 export type FileState={
-  cards:Record<string,Card>;materials:Partial<Record<Slot,Material>>;
+  cards:Record<string,Card>;unavailable?:Record<string,boolean>;materials:Partial<Record<Slot,Material>>;
   admitted:Record<string,string>;claims:Record<string,string>;sent:Record<string,Packet>;stored:Record<string,Proof>;
   receipts:Record<string,Proof>;leases:Record<string,Lease>;
 };
@@ -42,31 +42,51 @@ async function vacantPort(){
 }
 export class Files{
   private servers=new Map<string,Server[]>();
+  private selected?:Set<string>;
   constructor(private host:EngineHost,readonly dir:string,private g:Grid,private me:Slot,private f:FileState,
     private live:()=>boolean,private persist:()=>void){}
   private context(e:Edge,lease?:Lease):Ctx{
     const {store}=this.host;
     return {store,dir:join(this.dir,"files"),policy:policy(e.route),only:e.route,active:this.live,
       ...(lease?{lease}:{}),
-      accept:(i:Intent)=>{
-        if(!this.live()||i.route!==e.route||!hex32(i.id))return false;
+      accept:(i:Intent,action)=>{
+        if(!this.live()||!this.chosen(e)&&action!=="probe"||this.selected&&!this.selected.has(idOf(e))||i.route!==e.route||!hex32(i.id))return false;
         const material=this.f.materials[e.from];
         const kind=material&&formats(this.g,e.from).find(k=>manifestMatches(i,material[k]));
         if(!kind)return false;
         const k=keyOf({...e,kind}),known=this.f.admitted[k];
         if(known)return i.id===known;
         if(Object.values(this.f.admitted).includes(i.id))return false;
+        // A route probe has an ephemeral ID. Reserve the actual transfer only on PUT.
+        if(action==="probe")return true;
+        if(action==="status")return false;
         this.f.admitted[k]=i.id;
         this.persist();return true;
       }};
+  }
+  private chosen(e:Edge){
+    return !this.g.mode||!!this.selected?.has(idOf(e));
+  }
+  restrict(paths:Edge[]){
+    this.selected=new Set(paths.map(idOf));
+    for(const [id,list] of this.servers){
+      if(this.selected.has(id))continue;
+      for(const server of list){server.close();server.closeAllConnections?.()}
+      this.servers.delete(id);
+    }
   }
   private key(){return readFileSync(join(this.dir,"private.pem"),"utf8")}
   async listen(e:Edge,cert:string){
     const k=idOf(e);
     check(e.to===this.me&&this.live(),"blocked");
+    const optional=!!this.g.mode;
+    if(optional&&(this.f.unavailable?.[k]||this.selected&&!this.selected.has(k)))return;
     if(!this.f.cards[k]){
-      this.f.cards[k]=await this.host.engine.createFileCard(this.host.store,this.g.peers[e.from],cert,await vacantPort(),policy(e.route),e.route);
-      this.persist();
+      const card=await this.host.engine.createFileCard(this.host.store,this.g.peers[e.from],cert,await vacantPort(),policy(e.route),e.route);
+      if(optional&&e.route!=="r2"&&!card.value[e.route].length){
+        (this.f.unavailable??={})[k]=true;this.persist();return;
+      }
+      this.f.cards[k]=card;this.persist();
     }
     if(e.route==="r2"||this.servers.has(k))return;
     const list=await this.host.engine.serveFiles(this.context(e),this.f.cards[k]!,this.key(),e.route);
@@ -93,6 +113,23 @@ export class Files{
     }
     return data;
   }
+  async reachable(e:Edge){
+    check(e.from===this.me&&this.live(),"blocked");
+    const card=this.f.cards[idOf(e)];
+    if(!card)return false;
+    // A grant is minted only after all three parties agree to use the relay.
+    if(e.route==="r2")return true;
+    const kind=formats(this.g,this.me)[0]!;
+    const sha256=this.f.materials[this.me]![kind]!.sha256;
+    const result=await this.host.engine.sendFiles(this.context(e),[card],this.source({...e,kind}),true,
+      {sha256,claim:async()=>{throw new Rejected("unsafe_probe")}});
+    const r=result.results[0];
+    check(result.cloudUploads===0&&result.results.length===1&&r,"unsafe_probe");
+    if(r.status==="unreachable"&&r.reason==="paths_exhausted")return false;
+    check(r.status==="ready"&&r.route===e.route,
+      r.reason&&/^[a-z_]{1,40}$/.test(r.reason)?r.reason:"probe_rejected");
+    return true;
+  }
   private outbound(t:Ticket){
     const id=this.f.claims[keyOf(t)]!;
     check(hex32(id));
@@ -104,7 +141,7 @@ export class Files{
     return j;
   }
   private sending(t:Ticket){
-    check(t.from===this.me&&this.live(),"blocked");
+    check(t.from===this.me&&this.live()&&this.chosen(t),"blocked");
     const ctx=this.context(t,this.f.leases[keyOf(t)]);
     if(t.route==="r2"&&this.me==="k"){check(this.host.cloud,"no_storage");ctx.cloud=this.host.cloud()}
     if(t.route==="r2"&&this.me!=="k")check(ctx.lease,"no_upload_grant");
@@ -164,7 +201,7 @@ export class Files{
   }
   async receive(t:Ticket,p:Packet){
     const k=keyOf(t),card=this.f.cards[idOf(t)];
-    check(t.to===this.me&&this.live()&&card,"blocked");
+    check(t.to===this.me&&this.live()&&card&&this.chosen(t),"blocked");
     validPacket(this.g,t,p,card);
     const i=p.intent,folder=this.location(i.id);
     check(manifestMatches(i,this.f.materials[t.from]![t.kind]),"content_mismatch");

@@ -12,7 +12,8 @@ export type Policy = "lan-only" | "private-only" | "cloud-only";
 export const policy = (route:Route):Policy => route==="lan"?"lan-only":route==="tailscale"?"private-only":"cloud-only";
 export type Peer = {address:string; deviceId:string; publicKeyB64:string};
 export type Peers = Record<Slot,Peer>;
-export type Grid = {id:string; start:number; until:number; routes:Route[]; lan:"peers"|"all"; inputs:Kind[]; peers:Peers};
+export type Routing = "auto"|"verify";
+export type Grid = {mode?:Routing;id:string; start:number; until:number; routes:Route[]; lan:"peers"|"all"; inputs:Kind[]; peers:Peers};
 export type Edge = {from:Slot;to:Slot;route:Route};
 export type Ticket = Edge & {kind:Kind};
 export const idOf = (e:Edge) => e.from+"-"+e.to+"-"+e.route;
@@ -53,7 +54,8 @@ export function safeText(s:unknown,max:number):s is string{
     !/[\p{Cf}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]|-----BEGIN|(?:authorization|password|secret|accesskey|api[_-]?key|token)\s*["']?\s*[:=]|X-Amz-|(?:bearer|basic)\s+[\w.+/-]{8,}|aimp_own_|(?:gh[pousr]_|sk-|re_)[\w-]{16,}/iu.test(s);
 }
 export function validateGrid(g:Grid,peers:Peers,now=Date.now()){
-  check(keys(g,"id,inputs,lan,peers,routes,start,until")&&hex32(g.id)&&["peers","all"].includes(g.lan)&&
+  check((g.mode===undefined?keys(g,"id,inputs,lan,peers,routes,start,until"):
+    keys(g,"id,inputs,lan,mode,peers,routes,start,until")&&(g.mode==="auto"||g.mode==="verify")&&g.lan==="all")&&hex32(g.id)&&["peers","all"].includes(g.lan)&&
     Number.isSafeInteger(g.start)&&g.start<=now+60_000&&g.until===g.start+lifetime&&now<g.until&&
     Array.isArray(g.routes)&&g.routes.length>0&&new Set(g.routes).size===g.routes.length&&g.routes.every(r=>routes.includes(r))&&
     Array.isArray(g.inputs)&&g.inputs.length<=kinds.length&&new Set(g.inputs).size===g.inputs.length&&g.inputs.every(k=>kinds.includes(k))&&
@@ -69,11 +71,14 @@ export function validateGrid(g:Grid,peers:Peers,now=Date.now()){
 export function formats(g:Grid,from:Slot):Kind[]{
   return g.inputs.length?(from==="k"?g.inputs:[]):["csv","png"];
 }
-export function edges(g:Grid):Edge[]{
+// The signed invitation is immutable. Only a separate agreed schedule can narrow it.
+export type Schedule=Grid & {paths?:Edge[]};
+export function edges(g:Schedule):Edge[]{
+  if(g.paths)return g.paths;
   return g.routes.flatMap(route=>slots.flatMap(from=>slots.filter(to=>from!==to&&formats(g,from).length>0&&
     !(route==="lan"&&g.lan==="peers"&&(from==="k"||to==="k"))).map(to=>({from,to,route}))));
 }
-export function tickets(g:Grid){
+export function tickets(g:Schedule){
   return edges(g).flatMap(edge=>formats(g,edge.from).map(kind=>({...edge,kind})));
 }
 export function signedBy(signer:Peer,rec:Signed<unknown>){

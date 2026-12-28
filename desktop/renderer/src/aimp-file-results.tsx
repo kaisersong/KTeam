@@ -15,14 +15,14 @@ export function AttachmentResults({job}:{job:CollaborationJob}){
  return <section className="ac-files">
   <div className="ac-hint">{job.members.map((member,index)=><div key={member.address}>{index?'B':'A'} · <bdi>{member.address}</bdi></div>)}</div>
   <div className="ac-row ac-file-counts" aria-live="polite">
-   <strong>回执 {received} / {files.expected}</strong><strong>分析 {files.analyses.length} / {expectedAnalyses}</strong>
+   <strong>{files.expected?'回执 '+received+' / '+files.expected:'自动选路'}</strong><strong>分析 {files.analyses.length} / {expectedAnalyses}</strong>
    {files.routes.includes('r2')&&<strong>云端核验 {files.cloudChecks} / {files.counts.r2}</strong>}
   </div>
   {files.routes.map(r=>{
    const list=files.rows.filter(row=>row.route===r);
    const n=files.counts[r];
    return <details key={r}>
-    <summary>{routes[r]} · {list.filter(x=>x.status==='received').length} / {n}{files.source==='selected'?' · 小K 分发':n===4?' · A 与 B 互传':' · 三方互传'}</summary>
+    <summary>{routes[r]} · {list.filter(x=>x.status==='received').length} / {n}{files.source==='selected'?' · 小K 分发':n===12?' · 三方互传':''}</summary>
     {!list.length&&<div className="ac-hint">尚未收到文件记录</div>}
     {list.map(row=><div className="ac-file" key={row.id}>
      <div className="ac-row">

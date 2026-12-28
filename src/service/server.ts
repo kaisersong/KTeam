@@ -378,14 +378,17 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname==='/v1/aimp-network'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
-        if(req.method==='GET')return send(res,200,await aimpNetwork.run());
+        if(req.method==='GET'){
+          const state=await aimpNetwork.run();
+          return send(res,200,state.status==='connected'&&aimpFiles.hasStorage()?{...state,attachmentStorage:true}:state);
+        }
         if(req.method==='POST'){
           const before=aimpNetwork.noticeScope(),value=await aimpNetwork.run(await body(req));
           if(before!==aimpNetwork.noticeScope()){
             changes.upstreamWrite();
             void aimpNotices.scan().catch(()=>{});
           }
-          return send(res,200,value);
+          return send(res,200,value.status==='connected'&&aimpFiles.hasStorage()?{...value,attachmentStorage:true}:value);
         }
       }
       if(url.pathname==='/v1/shared-groups/settings'||url.pathname==='/v1/shared-groups/client'){

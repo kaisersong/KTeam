@@ -13,7 +13,7 @@ export function save(file:string,data:unknown){
 }
 export const load=<T>(file:string):T=>JSON.parse(readFileSync(file,"utf8")) as T;
 export const random=()=>randomBytes(16).toString("hex");
-export const purpose=["open","hello","plan","cards","ready","sent","analysis","proof","finish","failure","stop"] as const;
+export const purpose=["open","hello","plan","cards","ready","routes","commit","sent","analysis","proof","finish","failure","stop"] as const;
 export type Stage=typeof purpose[number];
 export type Letter={job:string;stage:Stage;from:Slot;to:Slot;data:string};
 export type WireEnvelope={id?:string;received_at?:string;queued_at?:string;aimp_relay:string;from:string;to:string;sender_key_id:string;sent_at:string;

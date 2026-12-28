@@ -460,10 +460,42 @@ test('attachment preview does not grant a route from text or disclose a path',as
   await dom.mount(createElement(Fixture));await act(async()=>entry.prepare());
   const html=dom.markup();
   assert.match(html,/report\.csv/);
-  assert.match(html,/请选择传输方式/);
-  assert.match(html,/Tailscale/);
-  assert.doesNotMatch(html,/opaque|导入 R2 配置/);
+  assert.match(html,/请先在 AIMP 设置里导入 R2 配置/);
+  assert.doesNotMatch(html,/opaque|<input|<select|局域网范围|请选择传输方式|<button[^>]*>导入 R2 配置/);
  });
+});
+
+test('the composer picks routes without switches, confirms the scope once and sends one job',async t=>{
+ for(const [goal,mode,cloud] of [
+  ['交换附件，比较两份报告','auto',false],
+  ['交换图片，分别验证局域网、Tailscale、加密 R2','verify',true],
+  ['交换文件，不要上云','auto',true]
+ ] as const){
+  const {api,ComposerTools,useJointComposer}=await renderer(t);
+  const writes:CollaborationAction[]=[];
+  api.aimpNetwork=async()=>({...snapshot(),attachmentStorage:cloud});
+  api.aimpCollaboration=async(input:CollaborationAction)=>{
+   if(input.action!=='list')writes.push(input);
+   return {jobs:input.action==='start'?[{...activeJob(),goal}]:[]};
+  };
+  let entry:any;
+  function Fixture(){
+   entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+     value:'让 studio 和 reviewer 一起'+goal,consumed:()=>{}});
+   return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+  }
+  await withClickDom(async dom=>{
+   await dom.mount(createElement(Fixture));
+   await act(async()=>entry.prepare());
+   const html=dom.markup();
+   assert.doesNotMatch(html,/type="checkbox"|<select|局域网范围|请选择传输方式|导入 R2 配置/);
+   assert.match(html,mode==='verify'?/按目标逐路验证/:/自动选择/);
+   assert.equal(writes.length,0);
+   await dom.click('确认共享并开始');
+   const routes=mode==='verify'?['lan','tailscale','r2']:['lan','tailscale'];
+   assert.deepEqual(writes,[{action:'start',goal,peers:[first,second],revision:'rev',attachments:{routes,mode,lan:'all'}}]);
+  });
+ }
 });
 
 test('unattended attachment details follow newly confirmed receipts without presenting a text review',async t=>{

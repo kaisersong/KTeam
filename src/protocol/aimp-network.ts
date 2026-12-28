@@ -24,7 +24,7 @@ export type NetworkDirectory = {
   contacts:NetworkContact[];
   pending:{handle:string; canConfirm:boolean}[];
 };
-export type NetworkView = {revision:string; invite?:string} & (
+export type NetworkView = {revision:string; invite?:string; attachmentStorage?:boolean} & (
   | {status:'disconnected'}
   | {status:'pending'; code:string; fingerprint:string; expires:number; paused:boolean}
   | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'}
@@ -65,7 +65,7 @@ export type AimpLetter={
 export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};
 
 export type AttachmentSharing={
- routes:('lan'|'tailscale'|'r2')[];lan:'peers'|'all';uploads?:{roomId:string;ids:string[]};
+ mode?:'auto'|'verify';routes:('lan'|'tailscale'|'r2')[];lan:'peers'|'all';uploads?:{roomId:string;ids:string[]};
 };
 export type AttachmentProgress=Pick<import('../vendor/aimp-attachments/session.js').Snapshot,
  'phase'|'expected'|'counts'|'expectedAnalyses'|'rows'|'analyses'|'verified'|'cloudChecks'|'acknowledged'|'routes'|'lan'|'source'>;

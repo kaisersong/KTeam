@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {jointPrompt as match,promptPeers,vocabulary} from '../desktop/renderer/src/aimp-prompt.js';
+import {attachmentHints,jointPrompt as match,promptPeers,vocabulary} from '../desktop/renderer/src/aimp-prompt.js';
 import type {Collaborator} from '../desktop/renderer/src/aimp-collab-model.js';
 
 const asset=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
@@ -18,6 +18,20 @@ test('only literal phrases from a valid Skill activate a joint preview',()=>{
  for(const bad of [null,[],{...asset,version:2},{...asset,join:['']},{...asset,exclude:[42]},{...asset,commands:['bad\nname']}]){
   assert.equal(vocabulary(bad),undefined);
  }
+});
+
+test('attachment goals restrict automatic routes without granting new cloud access or duplicate sends',()=>{
+ const hints=(text:string,cloud=true)=>attachmentHints(words,text,cloud);
+ assert.deepEqual(hints('交换图片'),{suggested:true,mode:'auto',routes:['lan','tailscale','r2'],needsCloud:false});
+ assert.deepEqual(hints('交换附件',false).routes,['lan','tailscale']);
+ assert.equal(hints('交换文件，优先局域网，然后 Tailscale 和加密 R2').mode,'auto');
+ assert.deepEqual(hints('交换文件，不用加密 R2').routes,['lan','tailscale']);
+ assert.deepEqual(hints('请交换附件，禁止上云').routes,['lan','tailscale']);
+ assert.deepEqual(hints('附件协作，仅走局域网').routes,['lan']);
+ assert.deepEqual(hints('交换图表，只通过 Tailscale').routes,['tailscale']);
+ assert.equal(hints('交换附件，分别测试局域网和加密 R2',false).needsCloud,true);
+ assert.deepEqual(hints('交换附件，分别测试局域网和加密 R2').routes,['lan','r2']);
+ assert.equal(hints('两组通过局域网直传，三方通过 Tailscale 和加密 R2 中转分别双向互传。').mode,'verify');
 });
 
 const peer=(handle:string,agent='desk',link=handle):Collaborator=>({handle,link,address:agent+'@'+handle+'.aimp.space'});

@@ -1,5 +1,4 @@
 import {useEffect,useRef,useState} from 'react';
-import {api} from './api';
 import type {AttachmentDraft} from './composer-attachments';
 import type {AttachmentSharing,CollaborationAction,NetworkView} from '../../../src/protocol/aimp-network';
 import {messageAnchors} from '../../../src/protocol/message-reference';
@@ -66,12 +65,10 @@ export function JointComposer({entry,running,busy,start,progress,listError}:{
 
 function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(request:Start,consumed:()=>void)=>Promise<void>}){
  const {prompt}=entry;
- const hints=attachmentHints(entry.skill.words,prompt.goal);
- const [share,setShare]=useState(!!entry.files||hints.suggested);
- const [routes,setRoutes]=useState<AttachmentSharing['routes']>([]);
- const [lanAll,setLanAll]=useState(!!entry.files);
- const [storage,setStorage]=useState<'busy'|'ok'|'error'>();
  const [network,setNetwork]=useState<NetworkView>();
+ const hints=attachmentHints(entry.skill.words,prompt.goal,network?.attachmentStorage===true);
+ const share=!!entry.files||hints.suggested;
+ const {routes,mode,needsCloud}=hints;
  const [chosen,choose]=useState<Collaborator[]>([]);
  const [retry,refresh]=useState(0);
  const submitted=useRef(false),mounted=useRef(false);
@@ -89,13 +86,13 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
  },[retry]);
  const available=collaborationCandidates(network);
  const [a,b]=chosen;
- const mismatch=share&&(!routes.length||prompt.goal.length>1600||!!entry.files&&routes.length===1&&routes[0]==='lan'&&!lanAll);
+ const mismatch=share&&(!routes.length||needsCloud||prompt.goal.length>1600);
  const ready=readyToShare(available,chosen,prompt.goal)&&!mismatch;
- const disabled=busy||entry.busy||checking||storage==='busy';
+ const disabled=busy||entry.busy||checking;
  const canPair=available.some(peer=>available.some(other=>canSelect([peer],other)));
  const hint=stale?'技能已变化或暂时不可用。请返回编辑，重新核对。':!network?'正在核对共享权限…':!canPair?'需要两位已关联、双向 L3 且开启自动处理的协作者。':
-  mismatch?prompt.goal.length>1600?'附件任务目标最多 1600 字。':!routes.length?'请选择传输方式。':'请为本机选择可用的传输方式。':
-  !ready?prompt.recipients&&!chosen.length?'未能唯一匹配两位协作者，请手动选择。':'请选择两位协作者':share?'三方可查看目标、所选资料和分析，按上方范围自动收发。':'两位协作者都能看到目标和分工，并直接互评。';
+  mismatch?prompt.goal.length>1600?'附件任务目标最多 1600 字。':needsCloud?'此目标需要加密中转，请先在 AIMP 设置里导入 R2 配置。':'目标中没有允许的可用线路。':
+  !ready?prompt.recipients&&!chosen.length?'未能唯一匹配两位协作者，请手动选择。':'请选择两位协作者':share?'仅这三位可查看本次目标和分析。':'两位协作者都能看到目标和分工，并直接互评。';
  const confirm=async()=>{
   if(disabled||submitted.current||!network||!ready||!a||!b)return;
   if(stale)return;
@@ -105,7 +102,7 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
    if(!mounted.current)return;
    if(!current){changed(true);return;}
    const files=entry.files;
-   const attachments:AttachmentSharing={routes,lan:files||lanAll?'all':'peers',...(files?{uploads:{roomId:files.roomId,ids:files.ids}}:{})};
+   const attachments:AttachmentSharing={mode,routes,lan:'all',...(files?{uploads:{roomId:files.roomId,ids:files.ids}}:{})};
    await start({action:'start',goal:prompt.goal,peers:[a.address,b.address],revision:network.revision,
     ...(share?{attachments}:{})},entry.consumed);
   }finally{submitted.current=false;if(mounted.current)check(false);}
@@ -122,31 +119,12 @@ function SharePrompt({entry,busy,start}:{entry:JointEntry;busy:boolean;start:(re
      <span aria-hidden>{selected?'✓ ':'＋ '}</span><bdi>{p.address}</bdi></button>;
    })}
   </div>
-  <div className="jc-sharing">
-   <label><input type="checkbox" disabled={!!entry.files||disabled} checked={share} onChange={e=>setShare(e.target.checked)}/>附件协作</label>
-   {share&&<>
-    <span>{entry.files?<bdi>{entry.files.names.join('、')}</bdi>:'按目标生成示例 CSV 和 PNG 图表'} · 每份 ≤ 1 MiB · 限时 45 分钟</span>
-    <div className="jc-routes">
-     {(['lan','tailscale','r2'] as const).map(r=>{
-      const name={lan:'局域网直传',tailscale:'Tailscale',r2:'加密 R2 中转'}[r];
-      return <label key={r} title={hints.routes.includes(r)?'目标中提到此方式，需手动勾选':undefined}>
-       <input type="checkbox" disabled={disabled} checked={routes.includes(r)}
-        onChange={e=>setRoutes(e.target.checked?[...routes,r]:routes.filter(item=>item!==r))}/>{name}</label>;
-     })}
-    </div>
-    {!entry.files&&routes.includes('lan')&&<label>局域网范围<select disabled={disabled} value={lanAll?'all':'peers'} onChange={e=>setLanAll(e.target.value==='all')}>
-     <option value="peers">仅两位协作者互传</option><option value="all">三台设备互传</option></select></label>}
-    {routes.includes('r2')&&<span>
-     <button className="jc-link" type="button" disabled={disabled} onClick={async()=>{
-      setStorage('busy');
-      try{const result=await api.configureAimpStorage();setStorage(result?.configured?'ok':undefined);}
-      catch{setStorage('error');}
-     }}>导入 R2 配置</button>
-     {storage==='busy'?' 正在核对…':storage==='ok'?' 已在本机加密保存':storage==='error'?' 导入失败，请检查文件权限、已有配置或网络。':' 已配置可跳过，仅在本机加密保存。'}
-    </span>}
-    <div>自动下载、校验并将文件内容摘要交给各自的模型分析，结果在组内回传。{entry.files?'所选资料仅从本机发给两位分析者。':routes.some(r=>r!=='lan')?'Tailscale 或 R2 按三方互传。':''}</div>
-   </>}
-  </div>
+  {share&&<div className="jc-sharing">
+   <div>{entry.files?<bdi>{entry.files.names.join('、')}</bdi>:'按目标生成 CSV 和 PNG 柱状图'} · 每份 ≤ 1 MiB · 45 分钟内有效</div>
+   <div>{mode==='verify'?'按目标逐路验证，自动探测每对设备的可用线路。':routes.includes('r2')?
+    routes.length===1?'按目标使用加密中转。':'自动选择线路，优先直连，必要时加密中转。':'自动选择可用的直连线路。'}
+    {entry.files?'仅向两位协作者发送所选资料。':'三方互传。'}各自的模型分析实收内容摘要，结果在组内共享。</div>
+  </div>}
   <div className="jc-confirm"><span role="status">{hint}</span>
    {!canPair&&network&&<button className="jc-link" type="button" disabled={disabled} onClick={()=>refresh(n=>n+1)}>刷新名单</button>}
    <button className="primary" type="button" disabled={!ready||disabled||stale} onClick={()=>void confirm()}>确认共享并开始</button>

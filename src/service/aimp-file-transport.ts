@@ -1,8 +1,8 @@
-import {createHash,createPrivateKey,createPublicKey} from 'node:crypto';
+import {createHash,createPrivateKey,createPublicKey,sign} from 'node:crypto';
 import {existsSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import * as bridge from 'aimp-bridge';
-import {check,digest,type Grid,type Peer} from '../vendor/aimp-attachments/contract.js';
+import {canonical,check,digest,signedBy,type Grid,type Peer} from '../vendor/aimp-attachments/contract.js';
 import {decodeLetter,load,save,validateLetter,type WireEnvelope} from '../vendor/aimp-attachments/wire.js';
 import type {Engine} from '../vendor/aimp-attachments/runtime.js';
 import type {Host} from '../vendor/aimp-attachments/session.js';
@@ -87,5 +87,19 @@ export function fileTransport(root:string,g:Grid,account:()=>Account){
   if(ids.length)await client.ackPendingMessages(ids,relay);
  }
  const inbox=():WireEnvelope[]=>store.loadInbox().map(row=>row.outer);
- return {poll,inbox,post,store,engine:bridge as unknown as Engine};
+ // The published 0.3 SDK advertises LAN on private-only cards. Trim and
+ // re-sign our own card so a Tailnet probe never discloses a LAN address.
+ const sdk=bridge as unknown as Engine;
+ const engine:Engine={...sdk,async createFileCard(local,peer,cert,port,policy,only){
+  check(local===store&&!!store.loadPins()[peer.address],'identity_mismatch');
+  const card=await sdk.createFileCard(local,peer,cert,port,policy,only);
+  if(only!=='tailscale'||!card.value.lan.length)return card;
+  const {peer:signer,key}=device(account());
+  signedBy(signer,card);
+  check(digest(card.value.receiver)===digest(signer)&&digest(card.value.sender)===digest(peer),'identity_mismatch');
+  const value={...card.value,lan:[]};
+  const signature=sign(null,Buffer.from('AIMP-FILE/1\0'+canonical({signer,value})),key).toString('base64');
+  return {value,signature};
+ }};
+ return {poll,inbox,post,store,engine};
 }
