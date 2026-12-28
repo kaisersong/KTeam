@@ -19,5 +19,6 @@ const common={alias:{'sodium-universal':'sodium-javascript','sodium-native':'sod
 await build({...common,entryPoints:{main:'desktop/main.ts',preload:'desktop/preload.ts','point-assist-preload':'desktop/point-assist-preload.ts','service-owner':'desktop/service-owner-entry.ts','service-child':'desktop/service-child-entry.ts'},outdir:'build',outExtension:{'.js':'.cjs'}});
 await build({...common,entryPoints:['src/runtime/native-child.ts'],outfile:'build/native-child.cjs'});
 await build({...common,entryPoints:['src/agent-cli.ts'],outfile:'build/agent-cli.cjs'});
+await build({...common,entryPoints:['desktop/ontology-source-entry.ts'],outfile:'build/ontology-source.cjs'});
 await build({...common,entryPoints:['desktop/host-entry.ts'],outfile:'build/host.cjs'});
 execFileSync(process.execPath,['node_modules/vite/bin/vite.js','build','--config','desktop/vite.config.ts'],{stdio:'inherit'});

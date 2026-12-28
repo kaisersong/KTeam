@@ -92,6 +92,7 @@ jobs:
           repository: kaisersong/kai-xiaok-plugins
           ref: ${{ steps.pins.outputs.creator_plugins }}
           path: creator-plugins
+          persist-credentials: false
       - uses: ./kteam/.github/actions/windows-arm-helper
         if: runner.os == 'Windows' && matrix.arch == 'arm64'
         with:

@@ -1,4 +1,5 @@
 import type {NebulaSnapshot} from '../../../src/ontology/nebula';
+import type {HomePage,HomeQuery,OntologyMap} from '../../../src/ontology/home';
 import type {Definition,Candidate,PackItem,ScanSummary,EvidenceTimeline} from '../../../src/ontology/types';
 import type {OntologyChange,OntologyScan,OntologyPreview,OntologyTopic} from '../../semantic-api';
 import type {CollaborationAction,CollaborationView,AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
@@ -28,10 +29,15 @@ import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/prot
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
  openOntologySnapshot():Promise<NebulaSnapshot|null>;
+ exportOntologySource(input:{label:string}):Promise<{created:boolean}>;
+ ontologyHome(input?:HomeQuery):Promise<HomePage>;
+ ontologyMap():Promise<OntologyMap>;
+ ontologyRelations(input?:import('../../../src/ontology/relation-types').RelationQuery):Promise<import('../../../src/ontology/relation-types').RelationResponse>;
  ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
  ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
  ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
  previewOntology(input:OntologyScan):Promise<{nebula?:NebulaSnapshot;nebulaLimited?:boolean;previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ reviewOntology(input:{domain:string;term:string;since:string}):Promise<{previewId:string;candidates:Candidate[];partial:boolean;summary:ScanSummary}>;
  ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
  askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
  clearOntologyPreview(input:OntologyPreview):Promise<{ok:true}>;
@@ -319,21 +325,26 @@ Object.assign(reasons,{
  daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
  daily_source_unavailable:'这个事项的原始来源暂不可用。',
  ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
- ontology_managed_domain:'共享领域的审核和授权由领域管理员管理。',
+ ontology_managed_domain:'共享知识的审核和授权由管理员管理。',
  ontology_requires_local_model:'关联了数据库结构，请通过已批准的本地模型链查询。',
  ontology_postgres_operation_unknown:'共享知识库连接中断，请核对操作结果再继续。',
- ontology_domain_missing:'找不到这个领域，请刷新领域列表。',
+ ontology_domain_missing:'本体来源不可用，请刷新后重试。',
  ontology_access_denied:'没有权限或来源已失效，请重新读取并核对。',
  ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',
- ontology_invalid_input:'请核对领域标识、定义和生效区间。新版本的生效日期不能早于上一版。',
+ ontology_connector_required:'请先在「设置 → 连接器」登录对应账号并允许读取群消息和会议。',
+ ontology_account_changed:'当前账号与原来授权的账号不同，请切回原账号。',
+ ontology_config_file_exists:'无法创建文件，请选择可写目录并使用新的文件名。',
+ ontology_config_failed:'无法生成 MCP 配置，请检查数据源授权后重试。',
+ ontology_invalid_input:'请核对输入内容和生效区间。新版本的生效日期不能早于上一版。',
  ontology_metric_incomplete:'请补全指标的公式、粒度、时间口径、过滤条件、单位和负责人。',
- ontology_scan_busy:'正在处理预览或提问，请稍后再试。',
- ontology_range_invalid:'请选择不超过 120 天的日期范围，并核对群 ID 和会议选项。',
- ontology_group_unverified:'无法确认群权限，请重新选择最近会话里的工作群。',
- ontology_source_changed:'预览已过期，或账号、来源已变化。请重新预览并核对。',
- ontology_topic_missing:'当前预览中找不到这个主题，请重新预览后选择。',
+ ontology_scan_busy:'正在核对来源或处理提问，请稍后再试。',
+ ontology_range_invalid:'数据源可读取的时间范围已变化，请刷新知识本体。',
+ ontology_group_unverified:'无法确认工作群的读取权限。请在「数据源」更新后重新核对。',
+ ontology_source_changed:'上次核对已过期，或账号、来源已变化。请重新核对来源。',
+ ontology_no_readable_source:'此主题暂无可回查的来源。可在数据源中核对更新状态。',
+ ontology_topic_missing:'未找到该主题的有效证据，请刷新知识本体。',
  ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
- ontology_source_unavailable:'暂时无法读取云之家，请检查连接器登录状态。',
+ ontology_source_unavailable:'暂时无法读取原始来源，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
  daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
  daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',

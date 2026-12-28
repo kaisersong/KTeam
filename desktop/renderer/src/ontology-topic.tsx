@@ -1,6 +1,7 @@
 import React,{useId,useLayoutEffect,useRef,useState} from 'react';
 import {ChevronDown,ChevronUp,MessageCircleQuestion,Send} from 'lucide-react';
 import type {EvidenceTimeline} from '../../../src/ontology/types';
+export {matchesTopic} from '../../../src/ontology/domain-tags';
 import type {OntologyTopic} from '../../semantic-api';
 import {api,explain} from './api';
 
@@ -8,15 +9,18 @@ type Reply=Awaited<ReturnType<typeof api.askOntology>>;
 const beijing=new Intl.DateTimeFormat('zh-CN',{
  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
-const searchKey=(text:string)=>text.normalize('NFKC').replace(/\s+/gu,'').toLowerCase();
-export const matchesTopic=(name:string,query:string)=>searchKey(name).includes(searchKey(query));
 export const lostSource=(e:unknown)=>['ontology_source_changed','ontology_topic_missing','ontology_group_unverified',
- 'ontology_access_denied','yzj_login_required'].includes(e instanceof Error?e.message:String(e));
+ 'ontology_access_denied','ontology_account_changed','ontology_connector_required','ontology_revision_conflict',
+ 'yzj_login_required'].includes(e instanceof Error?e.message:String(e));
 
 export function Timeline({timeline}:{timeline:EvidenceTimeline}){
  const notices=new Set(timeline.warnings);
- if(timeline.partial)notices.add('仅覆盖部分来源，请缩小范围后重新预览。');
- if(timeline.omitted>0)notices.add('另有 '+timeline.omitted+' 条证据未列入本次时间线。');
+ if(timeline.partial)notices.add('时间线仅覆盖部分来源。可在「查看全部关系」中浏览其余记录。');
+ if(timeline.retrieval){
+  const {linked,checked,supplemented}=timeline.retrieval;
+  notices.add('已从 '+linked.toLocaleString('zh-CN')+' 条关联记录中核对 '+checked+' 条原文'+
+   (supplemented?'，其中 '+supplemented+' 条用于补充子问题的证据。':'。'));
+ }else if(timeline.omitted>0)notices.add('另有 '+timeline.omitted+' 条证据未列入本次时间线。');
  return <section className="ontology-timeline" aria-label={timeline.term+'的证据时间线'}>
   <header>证据时间线 · {timeline.entries.length} 条 <span>北京时间</span></header>
   {!!notices.size&&<div role="status" className="ontology-note">{[...notices].map(text=><p key={text}>{text}</p>)}</div>}

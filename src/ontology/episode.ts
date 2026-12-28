@@ -17,6 +17,15 @@ const schedule = /定于|排期|安排在|召开|参会|会议通知|会议邀�
 const when = /今天|明天|后天|今晚|上午|下午|晚上|下周|周[一二三四五六日天]|星期|\d{1,2}(?:点|月|日|号|:\d\d)/;
 const rescheduled = /改期|改至|(?:会议|开会)时间(?:调整|变更)|调整到|调整至|延期|顺延|延后|推迟|延至|改到|提前(?:到|至)|改在/;
 
+// Coarse vocabulary shared by the query and source index. These are search
+// cues only. Classify the verified passage independently before displaying it.
+const cues=[minutes,consensus,pending,negative,proposal,planned,schedule,rescheduled,
+  /取消|撤销|停开|作废/,/审批|批准|拍板|通过|决策|决定|决议|获批/,
+  /完成|执行|落实|落地|交付|上线|进度|进展/,/反馈|意见|评价|建议/];
+export function intentKeys(value:string){
+  return cues.flatMap((pattern,i)=>pattern.test(value)?[i+1]:[]);
+}
+
 // A stage describes the wording of one source, never a permission or an executed decision.
 function classify(kind:Observation['kind'],heading:string,body:string) {
   if (kind==='meeting') return '会议日程';

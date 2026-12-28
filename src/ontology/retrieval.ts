@@ -114,6 +114,17 @@ export function asksCalendarCensus(question:string) {
   return refersToCalendar(question) && /多少|几[个场次天条项回]|统计|总数|场次|次数|各有|全部|所有|分别|列[举出]|日期|哪[几些天]|每[个月次]|各月|how many/i.test(question);
 }
 
+// A date in a second question about chat is not a second calendar window.
+// Keep short follow-ups such as "2月呢" with their original subject.
+export function calendarScope(question:string) {
+  const parts=question.normalize('NFKC').split(/[?。!;\n]+/);
+  return parts.flatMap(part=>{
+    if(!/群|聊天|消息|发言|纪要/.test(part))return [part];
+    return part.split(',').filter(clause=>refersToCalendar(clause) ||
+      ((hasRequestedDates(clause)||unresolvedDates(clause)) && !/群|聊天|消息|发言|纪要/.test(clause)));
+  }).join(' ');
+}
+
 type Link={sourceId:string;source:string;occurredAt:number};
 export function priorities<T extends Link>(items:T[],question:string,term:string,hints?:Map<string,Set<number>>) {
   const words=focusWords(question,term);

@@ -4,10 +4,11 @@ import {candidates as groupCandidates,digest,type Snippet} from './evidence.js';
 import {safeSourceText} from './extract.js';
 import {priorities,rankingHints} from './retrieval.js';
 import type {contextPack} from './context.js';
+import {planQuestion,type QuestionCatalog} from './question-plan.js';
 import {episode} from './episode.js';
 import {calendarPrefixes, entityKey, exactMentionSpan, exactSubjects, incidentalSubject, mentionSpan} from './mentions.js';
 
-type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'|'evidence'> & {strictVersion?:boolean};
+export type Edge = Pick<Snippet,'sourceId'|'version'|'occurredAt'> & Pick<EvidenceEvent,'ref'|'source'|'evidence'> & {strictVersion?:boolean};
 type Topic = {term:string; edges:Edge[]; conflict:boolean; series?:boolean; titleMention?:boolean};
 export type TopicIndex = Map<string,Topic> & {hints?:Map<string,Set<number>>};
 type ReadBatch = (sources:Edge[],signal:AbortSignal)=>Promise<Map<string,string>>;
@@ -178,45 +179,64 @@ function resolve(index:TopicIndex,term:string|undefined,question:string) {
 export const defaultEvidenceNotice='自动关联的证据仅供核对。日程不证明参会或决议，提议和计划不证明获批或交付。';
 
 export async function buildTimeline(index:TopicIndex,term:string|undefined,question:string,
-    partial:boolean,readBatch:ReadBatch,signal:AbortSignal):Promise<EvidenceTimeline> {
+    partial:boolean,readBatch:ReadBatch,signal:AbortSignal,catalog?:QuestionCatalog):Promise<EvidenceTimeline> {
   signal.throwIfAborted();
   const topic = resolve(index,term,question);
   if (!topic?.edges.length) throw new KTeamError('ontology_topic_missing',404);
-  const chosen = priorities(topic.edges,question,topic.term,index.hints).slice(0,64);
-  const fresh = await readBatch(chosen,signal);
-  signal.throwIfAborted();
+  const scoped=question&&catalog&&entityKey(catalog.term)===entityKey(topic.term)?catalog:undefined;
+  const plan=scoped?planQuestion(scoped,question):undefined;
+  const chosen:Edge[]=plan?.initial??priorities(topic.edges,question,topic.term,index.hints).slice(0,64);
+  const initial=chosen.length;
+  const total=scoped?.edges.length??topic.edges.length;
+  if(scoped)partial=scoped.partial;
   const entries:EvidenceEvent[] = [];
   // Each item pays for one separator. Reserve the remaining array bracket.
   let bytes = 1;
-  for (const {sourceId,occurredAt,source,ref,evidence,strictVersion} of chosen) {
-    const text = fresh.get(sourceId);
-    if (!text) throw new KTeamError('ontology_source_changed',409);
-    const event = episode({sourceId,scope:'',kind:source,occurredAt,text},topic.term,question,strictVersion);
-    if (!event) continue;
-    const entry:EvidenceEvent = {ref,source,occurredAt,...event,...(evidence?{evidence}:{})};
-    if(source==='meeting'&&text.includes('\n')){
-      // A mention in minutes may describe a different, future meeting.
-      const title=safeSourceText(text.split('\n',1)[0]!);
-      if(!mentionSpan(title,topic.term,strictVersion))entry.calendarOrigin='detail';
-      // A source may have a body even when the bounded evidence contains
-      // exactly its title. Only a mixed excerpt needs the more cautious mode.
-      else if(entityKey(title)!==entityKey(event.excerpt))entry.calendarOrigin='mixed';
+  const append=async(batch:Edge[])=>{
+    if(!batch.length)return;
+    const fresh=await readBatch(batch,signal);
+    signal.throwIfAborted();
+    for (const {sourceId,occurredAt,source,ref,evidence,strictVersion} of batch) {
+      const text = fresh.get(sourceId);
+      if (!text) throw new KTeamError('ontology_source_changed',409);
+      const row={sourceId,scope:'',kind:source,occurredAt,text};
+      const event = plan?plan.passage(row,strictVersion):episode(row,topic.term,question,strictVersion);
+      if (!event) continue;
+      const entry:EvidenceEvent = {ref,source,occurredAt,...event,...(evidence?{evidence}:{})};
+      if(source==='meeting'&&text.includes('\n')){
+        // A mention in minutes may describe a different, future meeting.
+        const title=safeSourceText(text.split('\n',1)[0]!);
+        if(!mentionSpan(title,topic.term,strictVersion))entry.calendarOrigin='detail';
+        // A source may have a body even when the bounded evidence contains
+        // exactly its title. Only a mixed excerpt needs the more cautious mode.
+        else if(entityKey(title)!==entityKey(event.excerpt))entry.calendarOrigin='mixed';
+      }
+      const size = Buffer.byteLength(JSON.stringify(entry))+1;
+      if (bytes+size>16000) continue;
+      bytes+=size;
+      entries.push(entry);
     }
-    const size = Buffer.byteLength(JSON.stringify(entry))+1;
-    if (bytes+size>16000) continue;
-    bytes+=size;
-    entries.push(entry);
+  };
+  await append(chosen);
+  if(plan){
+    const extra=plan.supplement(entries);
+    await append(extra);
+    chosen.push(...extra);
   }
   if (!entries.length) throw new KTeamError('ontology_source_changed',409);
   entries.sort((a,b)=>a.occurredAt-b.occurredAt || a.ref.localeCompare(b.ref));
   const warnings = [defaultEvidenceNotice];
-  const omitted = topic.edges.length-entries.length;
+  const omitted = total-entries.length;
+  const retrieval=plan?{linked:total,checked:chosen.length,supplemented:chosen.length-initial,
+    calendarVerified:plan.calendarVerified(entries)}:undefined;
   if (topic.conflict) warnings.push('检测到不同定义，须核对适用范围和时间。');
-  if (partial || omitted) warnings.push('材料不完整，不能据此统计总数或断定没有其他进展。');
+  if (partial || omitted) warnings.push(retrieval?.calendarVerified?
+    '日程统计只覆盖本体中匹配的标题，群消息为摘录，不能断定没有其他进展。':'材料不完整，不能据此统计总数或断定没有其他进展。');
   const trimmed:NonNullable<EvidenceTimeline['trimmed']>=[];
-  if (chosen.length<topic.edges.length) trimmed.push({reason:'source_limit',count:topic.edges.length-chosen.length});
+  if (chosen.length<total) trimmed.push({reason:'source_limit',count:total-chosen.length});
   if (chosen.length>entries.length) trimmed.push({reason:'context_budget',count:chosen.length-entries.length});
-  return {term:topic.term,entries,omitted,partial,warnings,...(trimmed.length?{trimmed}:{}),...(topic.conflict?{conflict:true}:{})};
+  return {term:topic.term,entries,omitted,partial,warnings,...(retrieval?{retrieval}:{}),
+    ...(trimmed.length?{trimmed}:{}),...(topic.conflict?{conflict:true}:{})};
 }
 
 export const beijing = (at:number)=>new Date(at+8*3600000).toISOString().slice(0,16).replace('T',' ');

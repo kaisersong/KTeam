@@ -103,6 +103,7 @@ export type EvidenceTimeline = {
   omitted: number;
   partial: boolean;
   warnings: string[];
+  retrieval?: {linked:number;checked:number;supplemented:number;calendarVerified?:boolean};
   official?: PackItem[];
   conflict?:boolean;
   trimmed?: {reason:'context_budget'|'source_limit';count:number}[];

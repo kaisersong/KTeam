@@ -28,10 +28,10 @@ export class EnterpriseCliConnectorService {
     const connectedAt=this.history.get(connection.orgId??this.provider,connection.openId);
     if(connectedAt)return {...connection,connectedAt};
   }
-  async dailyRead(args:readonly string[],signal?:AbortSignal) {
+  async dailyRead(args:readonly string[],signal?:AbortSignal,maxBytes?:number) {
     if(!this.installed||this.disposed||this.operation)throw new KTeamError('daily_source_unavailable',503);
     const revision=this.state.revision;
-    const result=await connectorCommand(this.installed.binaryPath,[...args],signal,12000);
+    const result=await connectorCommand(this.installed.binaryPath,[...args],signal,12000,maxBytes);
     if(this.disposed||this.state.revision!==revision||result.code!==0)throw new KTeamError('daily_source_unavailable',503);
     return result;
   }
