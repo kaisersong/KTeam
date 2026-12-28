@@ -27,6 +27,7 @@ import {integrationDefaults} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {startHost} from '../src/service/server.js';
 import {parseAssistAnswer,ScreenAssistHost} from '../src/service/screen-assist.js';
+import {VoiceLocalPace} from '../src/service/voice-preparation.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 
 test('screen advice refuses executable suggestions, invalid locations and invisible evidence',()=>{
@@ -1119,6 +1120,13 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.ok(Object.values(rows[0]).every(Number.isFinite));
      assert.equal(picks.length,count+1);
     };
+    // Keep admission and backoff, but don't race the runner's scheduler against
+    // a 200 ms deadline when checking successful responses and their usage.
+    const timeout=VoiceLocalPace.prototype.timeout;
+    const responseWindow=localTest.mock.method(VoiceLocalPace.prototype,'timeout',
+     function(this:VoiceLocalPace,...args:Parameters<typeof timeout>){
+      return timeout.apply(this,args)===undefined?undefined:2000;
+     });
     const run=await start();
     try{
      await warm(run,2);
@@ -1276,6 +1284,37 @@ test('isolated screen and voice turns refuse the other client, discard late resu
         }finally{release();beforePick=async()=>{};await pending;}
        }
       }finally{isolated.close();}
+     });
+
+     responseWindow.mock.restore();
+     await localTest.test('本地选择超时后只回退一次，迟到的结果不能用于下一步',async()=>{
+      await select(true);
+      const slow=await start();
+      let release!:()=>void;
+      const held=new Promise<void>(resolve=>{release=resolve;});
+      try{
+       await warm(slow,1);
+       const sent=calls.length,count=picks.length,prior=charged();
+       pickerContent='{"id":4}';
+       beforePick=()=>held;
+       const guard=setTimeout(release,5000);
+       try{
+        const result=await pick(slow,2);
+        assert.deepEqual(result.plan,JSON.parse(click));
+        assert.partialDeepStrictEqual(result.metrics,{calls:2,localModelCalls:1,localModelFallbacks:1,
+         inputTokens:13,outputTokens:4,usageReported:false});
+        assert.equal(picks.length,count+1);
+        assert.equal(calls.length,sent+1);
+        assert.equal(charged(),prior+2);
+       }finally{clearTimeout(guard);release();beforePick=async()=>{};}
+       await slow({...stopTurn,sequence:2});
+       const next=await pick(slow,3);
+       assert.deepEqual(next.plan,JSON.parse(click));
+       assert.partialDeepStrictEqual(next.metrics,{calls:1,localModelSkipped:1,usageReported:true});
+       assert.equal(picks.length,count+1);
+       assert.equal(calls.length,sent+2);
+       assert.equal(charged(),prior+3);
+      }finally{await slow({action:'stop'});}
      });
     }finally{
      pickerContent='{"id":7}';recognizedSpeech='核实范围';controlReply=undefined;

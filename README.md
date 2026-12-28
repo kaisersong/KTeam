@@ -10,21 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.17.3** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.3](#whats-new-in-0173) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.18.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.18.0](#whats-new-in-0180) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.17.3
+## What's new in 0.18.0
 
-### Ask about group conversations and meetings
+### Explore your collaboration graph
 
-Create a domain in Settings → Knowledge and definitions (知识与口径). Choose Yunzhijia groups, meetings and dates, then start a preview. KTeam links records by topic. Open a topic and select Ask (问小K) to ask a question and check its sources. You can do this before writing a knowledge page. Candidate evidence requires review and publication before it becomes an official definition.
+Open **Settings → 知识本体 (Knowledge graph) → 数据源 (Sources)** and turn on automatic updates for a connected service. KTeam groups the work conversations and meetings you can access by topic and assigns domain labels. Drag to rotate, scroll to zoom and select a node to inspect its sources. With Yunzhijia collaboration records, 我的协作 (My collaborations) shows colleagues you interact with and shared calendar events.
 
-### Manage collaboration requests in your assistant chat
+### Check messages and meetings against a question
 
-Link your account in AIMP Network settings and manage permissions by source. Conversation cards let you review the recipient and outgoing message, then track delivery and execution separately. With one authorization for a joint task, the assistant can delegate to two collaborators and verify both results before summarizing them.
+Open a topic under 知识与口径 (Knowledge and definitions) and select 问小K (Ask). The preview shows up to six records. For each question, KTeam searches across all accessible links to the topic, checks original passages from different periods and sources, and looks up additional evidence when needed. Check the reference numbers against the timeline.
 
-[Full 0.17.3 release notes](release-notes/0.17.3.md)
+[Full 0.18.0 release notes](release-notes/0.18.0.md)
 
 ## Voice control on Mac
 
@@ -285,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.17.3** — [Questions about chats and meetings, citations and collaboration requests](release-notes/0.17.3.md)
 - **0.17.2** — [Notification levels, a persistent peer inbox and incoming message alerts](release-notes/0.17.2.md)
 - **0.17.1** — [Approval cards mark hidden characters, memory writes keep their source, and AIMP delivers messages in real time](release-notes/0.17.1.md)
 - **0.17.0** — [Safer, faster voice control, interrupt, group topics and local agents](release-notes/0.17.0.md)
