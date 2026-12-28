@@ -49,14 +49,14 @@ function harness(){
       }
       if(args[1]==='+chat-list'||args[1]==='+chat-list-all'||args[1]==='groups'){
         const key=state.unknownGroup?'--bad':'group-one';
-        if(wecom)return result({chats:follow?[{chat_id:key,last_msg_time:wecomTime(at)}]:[],...pagination});
-        if(lark)return result({chats:follow?[{chat_mode:'group',chat_id:key}]:[{chat_mode:'p2p',chat_id:'direct'}],...pagination});
-        return result({groups:follow?[{openConversationId:key}]:[{openConversationId:'direct',conversationType:'direct'}],
+        if(wecom)return result({chats:follow?[{chat_id:key,chat_name:'示例群',last_msg_time:wecomTime(at)}]:[],...pagination});
+        if(lark)return result({chats:follow?[{chat_mode:'group',chat_id:key,name:'示例群'}]:[{chat_mode:'p2p',chat_id:'direct'}],...pagination});
+        return result({groups:follow?[{openConversationId:key,name:'示例群'}]:[{openConversationId:'direct',conversationType:'direct'}],
           hasMore:more,nextCursor:more?'page2':''});
       }
       if(state.incomplete)return result({messages:[],hasMore:true});
       const group=state.direct?'other-group':'group-one';
-      const entry=lark?{chat_id:group,message_id:'m-1',create_time:String(at),body:{content:JSON.stringify({text:body})}}:
+      const entry=lark?{chat_id:group,message_id:'m-1',create_time:wecomTime(at).slice(0,16),content:body}:
         wecom?{chat_id:group,send_time:wecomTime(at),userid:'synthetic-user',msg_type:'mixed',mixed:{items:[{text:{content:body}}]}}:
         {openConversationId:group,messageId:'m-1',createAt:at,text:body};
       return result({messages:[entry],...pagination});
@@ -72,6 +72,7 @@ for(const provider of providers){
     const reader=enterpriseReader(connector,provider,account,sig);
     const groups=await reader.groups(from,now);
     assert.deepEqual(groups.map(g=>g.id),['group-one']);
+    assert.equal(groups[0]!.name,'示例群');
     const messages=await reader.messages(groups[0]!,from,now);
     assert.equal(messages.length,1);
     assert.equal(messages[0]!.text,body);
@@ -84,7 +85,7 @@ for(const provider of providers){
     assert.ok(calls[1]!.args.join(' ').includes('page2'));
     assert.ok(calls[3]!.args.join(' ').includes('page2'));
     if(provider==='feishu')assert.ok(calls[0]!.args.includes('group')&&calls[0]!.args.includes('user'));
-    if(provider==='dingtalk')assert.ok(calls[2]!.args.includes('--open-conversation-id'));
+    if(provider==='dingtalk')assert.ok(calls[2]!.args.includes('--open-conversation-id')&&calls[2]!.args.includes('asc'));
     if(provider==='wecom'){
       state.scheduleFailure=true;
       const fallback=await reader.calendar(from,now);
@@ -130,9 +131,11 @@ test('按账号单独授权三种平台，企微群聊限定七日，合并图�
     assert.ok(calls.some(c=>c.provider==='wecom'&&c.args[0]==='meeting'&&JSON.parse(c.args.at(-1)!).begin_time<wecomTime(now-120*day)));
     assert.deepEqual(new Set(graph!.sources.map(source=>source[2])),new Set(['飞书','钉钉','企业微信']));
     assert.equal(graph!.sources.length,6);
+    assert.deepEqual(graph!.groupNames,['示例群','示例群','示例群']);
     assert.equal(graph!.topics.filter(term=>term===meeting).length,1);
     const merged=ontologyGraph({topics:[{term:meeting,tags:['项目与交付']}],limited:false},undefined,undefined,graph);
-    assert.equal(merged.nodes.filter(n=>n.label===meeting).length,1);
+    assert.equal(merged.nodes.filter(n=>n.kind==='topic'&&n.label===meeting).length,1);
+    assert.equal(merged.nodes.filter(n=>n.kind==='meeting'&&n.label===meeting).length,3);
     assert.equal(taggedGraph(merged,'项目与交付').nodes.filter(n=>n.kind==='meeting').length,3);
     assert.doesNotMatch(JSON.stringify({feeds,graph}),/group-one|synthetic-user|workspace|page2/);
     state.expired=true;

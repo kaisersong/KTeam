@@ -66,15 +66,33 @@ export function ontologyGraph(home?:OntologyMap,snapshot?:NebulaSnapshot,labels?
 export function relationGraph(data:RelationSnapshot):NebulaGraph{
   const {topics,sources,links}=data;
   const tags=graphTags(topics,links),counts=topics.map(()=>0);
+  // A connector may return several distinct groups with the same name.
+  // Use the snapshot's anonymous slots to distinguish them within this view.
+  const groups=new Map<string,number[]>(),seen=new Set<number>(),hint=new Map<number,string>();
+  for(const [,,provider,slot]of sources){
+    if(slot===undefined||seen.has(slot)||!data.groupNames?.[slot])continue;
+    seen.add(slot);
+    const key=JSON.stringify([provider,data.groupNames[slot]]);
+    const slots=groups.get(key)??[];
+    slots.push(slot);groups.set(key,slots);
+  }
+  for(const slots of groups.values())if(slots.length>1){
+    slots.forEach((slot,i)=>hint.set(slot,'同名群 '+(i+1)+'/'+slots.length));
+  }
+  const meetingTitles=new Map<number,string|undefined>();
   const edges=links.map(([t,s,relation])=>{
     counts[t]=counts[t]!+1;
+    // Only the meeting heading produces a 'discusses' edge. A mere mention
+    // must never be presented as the title of an event.
+    if(relation==='discusses')meetingTitles.set(s,meetingTitles.has(s)?undefined:topics[t]);
     return {from:'T'+t,to:sources[s]![0],relation};
   });
   const nodes:NebulaGraph['nodes']=topics.map((label,i)=>({id:'T'+i,label,kind:'topic',count:counts[i],tags:tags[i]}));
-  for(const [id,time,origin]of sources){
+  for(const [i,[id,time,origin,group]]of sources.entries()){
     const kind=id.startsWith('G')?'message':id.startsWith('H')?'meeting':'document';
-    const label=origin+' · '+(kind==='message'?'群消息 ':kind==='meeting'?'会议日程 ':'文档 ')+id;
-    nodes.push({id,label,kind,time});
+    const label=kind==='message'&&group!==undefined?data.groupNames?.[group]:kind==='meeting'?meetingTitles.get(i):undefined;
+    const source=group!==undefined&&hint.has(group)?origin+' · '+hint.get(group):origin;
+    nodes.push({id,label:label||origin+' · '+(kind==='message'?'群消息':kind==='meeting'?'会议':'文档'),origin:source,kind,time});
   }
   return {nodes,edges};
 }

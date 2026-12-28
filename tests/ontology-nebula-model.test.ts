@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {relationGraph} from '../desktop/renderer/src/ontology-map.js';
 import {
   describe,focusScene,indexGraph,kinds,neighbors,overview,searchGraph,type NebulaGraph,type Scene,
 } from '../desktop/renderer/src/ontology-nebula-model.js';
@@ -20,6 +21,22 @@ const fixture:NebulaGraph={
     {from:'b',to:'n',relation:'decision_hint'}, {from:'d',to:'n',relation:'commitment_hint'},
   ],
 };
+
+test('群名与会议标题直接显示，同名群消息不合并且兼容编号查找，提及线索不能代替标题',()=>{
+  const {stars}=indexGraph(relationGraph({
+    topics:['验收流程','交付评审会'],groupNames:['交付工作群','交付工作群','交付工作群'],
+    sources:[['G17',100,'云之家',0],['G22',300,'飞书',1],['H3',600,'云之家'],['H4',500,'钉钉'],['G23',500,'企业微信'],['G25',200,'云之家',2]],
+    links:[[0,0,'mentions'],[0,1,'mentions'],[0,2,'mentions'],[1,2,'discusses'],[0,3,'mentions'],[1,4,'mentions'],[0,5,'mentions']],
+  }));
+  assert.deepEqual(searchGraph(stars,'交付工作群').map(s=>s.id),['G22','G25','G17']);
+  assert.equal(searchGraph(stars,'G17')[0]!.origin,'云之家 · 同名群 1/2');
+  assert.equal(searchGraph(stars,'G25')[0]!.origin,'云之家 · 同名群 2/2');
+  assert.equal(searchGraph(stars,'G17')[0]!.label,'交付工作群');
+  assert.equal(searchGraph(stars,'飞书 · 群消息 G22')[0]!.label,'交付工作群');
+  assert.equal(searchGraph(stars,'H3')[0]!.label,'交付评审会');
+  assert.equal(searchGraph(stars,'H4')[0]!.label,'钉钉 · 会议');
+  assert.equal(searchGraph(stars,'G23')[0]!.label,'企业微信 · 群消息');
+});
 function pairs({points,lines}:Scene) {
   return lines.map(([i,j])=>[points[i]!.star.id,points[j]!.star.id].join('-')).sort();
 }

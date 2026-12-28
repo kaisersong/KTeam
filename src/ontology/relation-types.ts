@@ -19,7 +19,8 @@ export type RelationQuery={
 // The only identifiers the view receives are display references, never a vendor locator.
 export type RelationSnapshot={
   topics:string[];
-  sources:[ref:string,occurredAt:number,source:string][];
+  groupNames?:string[];
+  sources:[ref:string,occurredAt:number,source:string,group?:number][];
   links:[topic:number,source:number,relation:Relation][];
 };
 export type RelationResponse={

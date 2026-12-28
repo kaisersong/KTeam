@@ -34,10 +34,10 @@ function continuation(envelope:unknown,data:unknown){
   const next=meta.nextPageToken??meta.next_page_token??meta.nextCursor??meta.next_cursor??meta.page_token??
     row(meta.nextPage).pageToken??row(meta.nextPage).nextPageToken??row(meta.nextPage).cursor;
   const more=meta.has_more??meta.hasMore??meta.more;
-  if(Array.isArray(meta.failures)&&meta.failures.length||meta.truncated===true||
+  if(Array.isArray(meta.failures)&&meta.failures.length||
      typeof meta.failedCount==='number'&&meta.failedCount>0)throw unusable();
   if(more===false||more===0||meta.complete===true){
-    if(meta.complete===false)throw unusable();
+    if(meta.complete===false||meta.truncated===true||meta.partial===true||more&&meta.complete===true)throw unusable();
     return '';
   }
   if(next!==undefined&&next!==null&&next!==''){
@@ -45,7 +45,7 @@ function continuation(envelope:unknown,data:unknown){
     if(cursor.length>8192||/[\p{Cc}\p{Cf}]/u.test(cursor)||cursor.startsWith('-')||typeof next==='object')throw unusable();
     return cursor;
   }
-  if(more||meta.complete===false)throw unusable();
+  if(more||meta.complete===false||meta.partial===true||meta.truncated===true)throw unusable();
   return '';
 }
 
@@ -80,13 +80,16 @@ export function enterpriseReader(connector:Connectors,provider:EnterpriseCliProv
         if(mode&&mode!=='group'&&mode!=='group_chat'||['dissolved','dissolved_save'].includes(string(entry.chat_status)))continue;
         const key=id(entry.chat_id??entry.openConversationId??entry.group_id??entry.conversationId??entry.groupId);
         const last=timestamp(entry.lastMsgCreateAt??entry.last_msg_time);
-        result.set(key,{id:key,scope:groupScope(account,key),last,marker:Number.isFinite(last)?digest([last]):''});
+        const name=string(entry.name??entry.chat_name??entry.group_name??entry.groupName);
+        result.set(key,{id:key,scope:groupScope(account,key),last,name,marker:Number.isFinite(last)?digest([last]):''});
       }
       return [...result.values()];
     },
     async messages(group,from,to){
       const {scope}=group;
-      const range=['--start',iso(from),'--end',iso(to+1),'--order','desc','--no-reactions','--format','json'];
+      // Read forward from the lower bound. A backwards scan of a quiet group
+      // can repeat the same empty page at the start of a time window.
+      const range=['--start',iso(from),'--end',iso(to+1),'--order',ding?'asc':'desc','--no-reactions','--format','json'];
       const entries=await pages(cursor=>lark
         ?['im','+chat-messages-list','--as','user','--chat-id',group.id,'--page-size','20',...range,...flag(cursor)]
         :ding?['chat','+chat-messages','--open-conversation-id',group.id,'--limit','20',...range,...flag(cursor)]

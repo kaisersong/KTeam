@@ -10,12 +10,14 @@ import {sourceNames,type FeedStatus,type PullSource,type RelationResponse,type R
 
 function graphPage(graph:RelationSnapshot,page:number){
   // Keep every transport frame below the semantic client's bounded response size.
-  const {topics,sources,links}=graph;
-  const width=[3500,15000,32000] as const;
-  const pages=Math.max(1,Math.ceil(topics.length/width[0]),Math.ceil(sources.length/width[1]),Math.ceil(links.length/width[2]));
+  const {topics,sources,links,groupNames}=graph;
+  const width=[3500,13000,32000,1800] as const;
+  const pages=Math.max(1,Math.ceil(topics.length/width[0]),Math.ceil(sources.length/width[1]),
+    Math.ceil(links.length/width[2]),Math.ceil((groupNames?.length??0)/width[3]));
   if(page>=pages)throw invalid();
   const slice=<T>(items:T[],size:number)=>items.slice(page*size,(page+1)*size);
-  return {page,more:page+1<pages,graph:{topics:slice(topics,width[0]),sources:slice(sources,width[1]),links:slice(links,width[2])}};
+  return {page,more:page+1<pages,graph:{topics:slice(topics,width[0]),sources:slice(sources,width[1]),
+    links:slice(links,width[2]),...groupNames?{groupNames:slice(groupNames,width[3])}:{}}};
 }
 
 export class RelationService{

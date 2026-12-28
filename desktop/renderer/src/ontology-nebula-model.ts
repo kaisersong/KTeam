@@ -1,5 +1,5 @@
 export type NebulaGraph = {
-  nodes: Array<{id:string; label:string; kind:'topic'|'message'|'meeting'|'tag'|'document'; time?:number; count?:number;tags?:string[];storedTerm?:string}>;
+  nodes: Array<{id:string; label:string; kind:'topic'|'message'|'meeting'|'tag'|'document'; time?:number; count?:number;tags?:string[];storedTerm?:string;origin?:string}>;
   edges: Array<{from:string; to:string; relation:string}>;
 };
 export type Kind = NebulaGraph['nodes'][number]['kind'];
@@ -53,9 +53,10 @@ export function searchGraph(stars:Star[], query:string) {
   if (!key) return stars;
   const exact:Star[]=[], partial:Star[]=[];
   for (const node of stars) {
-    if (node.key===key) exact.push(node);
-    else if (node.key.includes(key)) partial.push(node);
+    if (node.key===key||node.origin&&normalize(node.id)===key) exact.push(node);
+    else if (node.key.includes(key)||node.origin&&normalize(node.origin+' · '+names[node.kind]+node.id).includes(key)) partial.push(node);
   }
+  if(exact.length>1)exact.sort((a,b)=>(b.time??0)-(a.time??0));
   return exact.concat(partial);
 }
 

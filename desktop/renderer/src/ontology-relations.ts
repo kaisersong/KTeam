@@ -34,6 +34,7 @@ export function useRelations(enabled=true){
       if(!next.graph||next.page!==page||next.version!==reply.version)throw Error('ontology_revision_conflict');
       graph.topics.push(...next.graph.topics);
       graph.sources.push(...next.graph.sources);
+      if(next.graph.groupNames)(graph.groupNames??=[]).push(...next.graph.groupNames);
       for(const edge of next.graph.links)graph.links.push(edge);
       more=next.more;
      }

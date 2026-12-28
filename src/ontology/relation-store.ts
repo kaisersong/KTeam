@@ -8,6 +8,8 @@ import {digest} from './evidence.js';
 import {entityKey} from './mentions.js';
 import {sourceNames,type FeedStatus,type FeedType,type PullSource,type RelationSnapshot,type SyncIssue,type Relation} from './relation-types.js';
 import type {IndexedItem} from './relation-extract.js';
+import {cloudReader} from './yunzhijia.js';
+import type {Group} from './relation-source.js';
 
 export const relationFile='ontology-relations.sqlite';
 export const invalid=()=>new KTeamError('ontology_invalid_input',400);
@@ -30,6 +32,9 @@ const schema=`
  CREATE TABLE IF NOT EXISTS streams(
   feed TEXT NOT NULL REFERENCES feeds(id),scope TEXT NOT NULL,calendar INTEGER NOT NULL,through INTEGER NOT NULL,
   checked INTEGER NOT NULL,marker TEXT NOT NULL,hidden INTEGER NOT NULL,PRIMARY KEY(feed,scope));
+ CREATE TABLE IF NOT EXISTS stream_names(
+  feed TEXT NOT NULL,scope TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(feed,scope),
+  FOREIGN KEY(feed,scope) REFERENCES streams(feed,scope) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS origins(
   seq INTEGER PRIMARY KEY,feed TEXT NOT NULL,scope TEXT NOT NULL,source TEXT NOT NULL,kind TEXT NOT NULL,
   occurred INTEGER NOT NULL,version TEXT NOT NULL,sequence INTEGER NOT NULL,removed INTEGER NOT NULL,
@@ -134,7 +139,36 @@ export class RelationStore{
       let n=0;
       const calendar=digest([feed.account,'calendar']);
       for(const scope of scopes)n+=Number(sql.run(feed.id,scope,Number(scope===calendar),feed.start,now).changes);
-      if(n){this.db.prepare('UPDATE feeds SET generation=generation+1 WHERE id=?').run(feed.id);this.log(feed.id,'hidden',now,n);}
+      if(n){
+        this.db.prepare('DELETE FROM stream_names WHERE feed=? AND scope IN (SELECT scope FROM streams WHERE feed=? AND hidden=1)').run(feed.id,feed.id);
+        this.db.prepare('UPDATE feeds SET generation=generation+1 WHERE id=?').run(feed.id);
+        this.log(feed.id,'hidden',now,n);
+      }
+    });
+  }
+  // Keep a display caption only for scopes with visible graph links. Do not
+  // copy the connector directory or expose a stable group identifier.
+  nameGroups(feed:Feed,groups:Group[],at:number){
+    if(!groups.length)return;
+    this.transaction(()=>{
+      this.check(feed);
+      const linked=new Set(this.db.prepare(`SELECT s.scope FROM streams s WHERE feed=? AND hidden=0 AND calendar=0
+        AND EXISTS(SELECT 1 FROM origins o JOIN edges e USING(seq)
+          WHERE o.feed=s.feed AND o.scope=s.scope AND o.removed=0)`).all(feed.id).map(s=>s.scope));
+      const save=this.db.prepare(`INSERT INTO stream_names VALUES(?,?,?)
+        ON CONFLICT(feed,scope) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`);
+      const erase=this.db.prepare('DELETE FROM stream_names WHERE feed=? AND scope=?');
+      let n=0;
+      for(const {scope,id,name}of groups){
+        const label=cloudReader.excerpt(name,128);
+        if(linked.has(scope)&&label&&label!==id&&!/[\p{Cs}<>]/u.test(label)&&label!=='…'){
+          n+=Number(save.run(feed.id,scope,label).changes);
+        }else n+=Number(erase.run(feed.id,scope).changes);
+      }
+      if(n){
+        this.db.prepare('UPDATE feeds SET generation=generation+1 WHERE id=?').run(feed.id);
+        this.log(feed.id,'group_names',at,n);
+      }
     });
   }
   apply(feed:Feed,changes:Update[]){
@@ -201,16 +235,23 @@ export class RelationStore{
   }
   snapshot(feeds:Feed[]){
     const result:RelationSnapshot={topics:[],sources:[],links:[]};
-    const names=new Map<string,number>();
-    const select=this.db.prepare(`SELECT o.seq,o.kind,o.occurred,e.label,e.relation FROM origins o JOIN streams s USING(feed,scope)
-      JOIN edges e USING(seq) WHERE o.feed=? AND s.hidden=0 AND o.removed=0 ORDER BY o.seq,e.label`);
+    const names=new Map<string,number>(),groups=new Map<string,number>();
+    const select=this.db.prepare(`SELECT o.seq,o.kind,o.occurred,e.label,e.relation,g.name,g.scope AS group_scope FROM origins o JOIN streams s USING(feed,scope)
+      JOIN edges e USING(seq) LEFT JOIN stream_names g USING(feed,scope)
+      WHERE o.feed=? AND s.hidden=0 AND o.removed=0 ORDER BY o.seq,e.label`);
     for(const feed of feeds){
       let prior=0;
       for(const row of select.iterate(feed.id)){
         if(row.seq!==prior){
           prior=Number(row.seq);
           const ref=(row.kind==='meeting'?'H':row.kind==='message'?'G':'F')+prior;
-          result.sources.push([ref,Number(row.occurred),feed.provider==='mcp'?'MCP · '+feed.label:feed.label]);
+          const source:RelationSnapshot['sources'][number]=[ref,Number(row.occurred),feed.provider==='mcp'?'MCP · '+feed.label:feed.label];
+          if(row.kind==='message'&&typeof row.name==='string'){
+            const key=feed.id+'/'+String(row.group_scope);
+            if(!groups.has(key))groups.set(key,(result.groupNames??=[]).push(row.name)-1);
+            source.push(groups.get(key)!);
+          }
+          result.sources.push(source);
         }
         const label=String(row.label),key=entityKey(label);
         if(!names.has(key))names.set(key,result.topics.push(label)-1);

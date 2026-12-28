@@ -14,9 +14,13 @@ type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;on
 type Pick=(star?:Star)=>void;
 const count=(n:number)=>n.toLocaleString('zh-CN');
 const when=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',
-  day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function date(star:Star) {
   return star.time!==undefined && Math.abs(star.time)<=8.64e15 ? when.format(star.time) : '';
+}
+function sourceCaption(star:Star){
+  const source=star.origin&&!star.label.startsWith(star.origin+' · ')?star.origin+' · '+names[star.kind]:undefined;
+  return [source,date(star)].filter(Boolean).join(' · ');
 }
 function Dot({kind}:{kind:Kind}) {
   return <span className={'on-dot on-'+kind}/>;
@@ -28,7 +32,7 @@ function Results({items,select,caption}:{
   const [limit,setLimit]=useState(28);
   return <>
     {items.slice(0,limit).map(node=>
-      <button type="button" key={node.id} className="on-item" onClick={()=>select(node)}>
+      <button type="button" key={node.id} className="on-item" title={node.label+' · '+caption(node)} onClick={()=>select(node)}>
         <Dot kind={node.kind}/>
         <span><bdi>{node.label}</bdi><small>{caption(node)}</small></span>
         <ChevronRight size={14}/>
@@ -61,7 +65,7 @@ function Find({stars,select}:{stars:Star[];select:Pick}) {
     }}>
     <div className="on-field">
       <Search size={16}/>
-      <input ref={input} aria-label="搜索全部节点" placeholder="搜索主题或来源" value={query}
+      <input ref={input} aria-label="搜索全部节点" placeholder="搜索主题、群名或来源编号" value={query}
         onChange={e=>{setQuery(e.target.value); setOpen(true);}} onFocus={()=>setOpen(true)}
         onKeyDown={e=>{
           if (e.key==='Enter' && !e.nativeEvent.isComposing) {
@@ -76,7 +80,7 @@ function Find({stars,select}:{stars:Star[];select:Pick}) {
     {open && <div className="on-results on-glass" key={query}>
       <small role="status">{query.trim() ? '全图匹配' : '全部节点'} · {count(results.length)}</small>
       {results.length ? <Results items={results} select={choose} caption={s=>s.kind==='topic'
-        ? names[s.kind]+' · '+count(s.links.size)+' 条关联' : date(s) || names[s.kind]}/>
+        ? names[s.kind]+' · '+count(s.links.size)+' 条关联' : sourceCaption(s) || names[s.kind]}/>
         : <p>没有匹配的节点</p>}
     </div>}
   </div>;
@@ -96,7 +100,7 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
   return <aside className="on-detail on-glass" aria-label="节点详情">
     <div className="on-line">
       {back && <button type="button" aria-label="上一个节点" title="上一个节点" onClick={back}><ArrowLeft size={17}/></button>}
-      <Dot kind={center.kind}/>{names[center.kind]}
+      <Dot kind={center.kind}/>{center.origin&&center.origin+' · '}{names[center.kind]}
       <button type="button" aria-label="返回全图" title="返回全图" onClick={()=>select()}><X size={17}/></button>
     </div>
     <h3><bdi>{center.label}</bdi></h3>
@@ -104,7 +108,7 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
       {center.tags.map(tag=><span key={tag}>{tag}</span>)}
     </div>}
     <p>{topic ? (facts?[groups&&count(groups)+' 条群消息',meetings&&count(meetings)+' 场会议',documents&&count(documents)+' 份文档'].filter(Boolean).join(' · '):'知识本体 · 暂无关联来源')
-      : [date(center) && date(center)+' 北京时间',count(direct.length)+' 个主题'].filter(Boolean).join(' · ')}</p>
+      : [date(center) && date(center)+' 北京时间',count(direct.length)+' 个主题',center.origin&&center.id].filter(Boolean).join(' · ')}</p>
     {onKnowledge && center.storedTerm && <button type="button" className="on-topic-link" onClick={()=>onKnowledge(center.storedTerm!)}>
       在知识本体中查看 <ArrowUpRight size={14}/>
     </button>}
@@ -123,7 +127,7 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
       {rows.length ? <Results items={rows} select={select} caption={node=>{
         const relation=second ? '共有 '+count(shared.get(node)!)+' '+(topic?'个来源或标签':'个主题')
           : describe(center.links.get(node)!);
-        return [relation,date(node)].filter(Boolean).join(' · ');
+        return [relation,sourceCaption(node)].filter(Boolean).join(' · ');
       }}/> : <p>{second ? '没有共同关联的节点' : '暂无关联记录'}</p>}
     </div>
   </aside>;

@@ -27,7 +27,7 @@ export function timestamp(value:unknown,offset=28800){
  if(typeof value==='number'&&Number.isFinite(value))return value<1e11?value*1000:value;
  if(typeof value!=='string')return NaN;
  if(/^\d{10}(?:\d{3})?$/.test(value))return timestamp(Number(value));
- if(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,3})?$/.test(value))
+ if(/^\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?$/.test(value))
   return Date.parse(value.replace(' ','T')+'Z')-offset*1000;
  return /(?:Z|[+-]\d{2}:?\d{2})$/.test(value)?Date.parse(value):NaN;
 }

@@ -52,7 +52,7 @@ test('已核验迁入保持来源序号、截止点和旧关系，拒绝伪造�
 
 function cloud(t:TestContext){
   const root=directory(t);
-  const state={now:noon,account:'user-a',paused:false,missing:false,broken:false,denied:false,listingFailure:false,
+  const state={now:noon,account:'user-a',groupName:'样例交付群',paused:false,missing:false,broken:false,denied:false,listingFailure:false,
     marker:'msg-1',last:noon-1000,reads:0,lists:0,attempts:0,beforeRead:undefined as (()=>Promise<void>)|undefined};
   const connector:Connectors={
     async dailyYzj(args){
@@ -62,7 +62,7 @@ function cloud(t:TestContext){
         if(state.listingFailure)return {list:[]};
         // Even a first page containing only direct conversations must not terminate enumeration.
         if(args[args.indexOf('--page')+1]==='1')return {more:true,list:[{groupId:'dm',groupType:1}]};
-        return {more:false,list:state.missing?[]:[{groupId:'group-a',groupType:2,lastMsgId:state.marker,lastMsgSendTime:state.last}]};
+        return {more:false,list:state.missing?[]:[{groupId:'group-a',groupType:2,groupName:state.groupName,lastMsgId:state.marker,lastMsgSendTime:state.last}]};
       }
       if(args[0]==='calendar'){
         if(args[args.indexOf('--end')+1]!=='2026-11-17')return {more:false,list:[]};
@@ -111,6 +111,7 @@ test('仅在启用后回查工作群和会议，重放不变，失败分区不�
   assert.equal(first.groups,1);
   assert.equal(first.meetings,1);
   assert.equal(first.messages,1);
+  assert.deepEqual(original.graph!.groupNames,[state.groupName]);
   assert.ok(original.graph!.links.length>=2);
   assert.doesNotMatch(JSON.stringify(original),/group-a|sender-private|内部原文内容|user-a|event-1/);
   assert.equal((await service.request({since:original.version})).graph,undefined);
@@ -141,6 +142,7 @@ test('换账号立即隐藏，权限收回不泄漏，不完整目录不冒充�
   const initial=await enable(),feed=initial.feeds[0]!;
   state.account='user-b';
   const hidden=await service.request({});
+  assert.ok(!JSON.stringify(hidden).includes(state.groupName));
   assert.equal(hidden.feeds[0]!.issue,'account');
   assert.equal(hidden.feeds[0]!.messages,0);
   assert.deepEqual(hidden.graph?.links,[]);
@@ -152,6 +154,7 @@ test('换账号立即隐藏，权限收回不泄漏，不完整目录不冒充�
   assert.deepEqual(partial.graph,initial.graph);
   state.listingFailure=false;state.missing=true;
   const missing=await run();
+  assert.ok(!JSON.stringify(missing).includes(state.groupName));
   assert.equal(missing.feeds[0]!.blocked,1);
   assert.equal(missing.graph!.sources.some(([id])=>id.startsWith('G')),false);
   state.missing=false;state.now+=6000;
@@ -162,6 +165,27 @@ test('换账号立即隐藏，权限收回不泄漏，不完整目录不冒充�
   assert.equal(denied.feeds[0]!.blocked,1);
   assert.equal(denied.feeds[0]!.messages,0);
   assert.equal(denied.feeds[0]!.meetings,1);
+  assert.ok(!JSON.stringify(denied).includes(state.groupName));
+});
+
+test('已同步群只改名时不重拉消息，名称随授权更新，敏感名称和内部 ID 不得展示',async t=>{
+  const {state,enable,run}=cloud(t);
+  const graph=await enable();
+  const attempts=state.attempts;
+  state.groupName='更名后的交付小组';
+  const renamed=await run();
+  assert.notEqual(renamed.version,graph.version);
+  assert.deepEqual(renamed.graph!.groupNames,[state.groupName]);
+  assert.deepEqual(renamed.graph!.sources,graph.graph!.sources);
+  assert.deepEqual(renamed.graph!.links,graph.graph!.links);
+  assert.equal(state.attempts,attempts);
+  assert.equal((await run()).version,renamed.version);
+  for(const name of ['验证码收集群','group-a','']){
+    state.groupName=name;
+    const redacted=(await run()).graph!;
+    assert.equal(redacted.groupNames,undefined);
+    assert.equal(redacted.sources.find(([ref])=>ref.startsWith('G'))!.length,3);
+  }
 });
 
 test('运行中暂停阻止晚到的提交，重复刷新不并发，过期版本无法恢复',async t=>{

@@ -112,5 +112,6 @@ export async function pullRelations(store:RelationStore,feed:Feed,connector:Conn
   if(pending.length||blocked.length)await flush();
   await check();
   const at=now();
+  store.nameGroups(feed,groups,at);
   store.finish(feed,at,issue?feed.through:cutoff,issue?'partial':gap?'gap':null,at+(issue?retry:frequency));
 }
