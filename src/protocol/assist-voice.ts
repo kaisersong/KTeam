@@ -2,6 +2,9 @@ import {z} from 'zod';
 
 // More than ten minutes of minimum-length utterances, including the pause between them.
 export const voiceSegmentLimit=1024;
+// The sampled observer cannot accept another frame during this interval.
+// Native streaming and dispatch-time checks are independent.
+export const sampledFrameIntervalMs=900;
 const id=z.string().uuid();
 export const voicePacket=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('start')}),

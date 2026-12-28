@@ -1,3 +1,4 @@
+import { MobileVoice } from "./voice.js";
 import {previewMessageReference} from '../service/message-references.js';
 import { randomUUID, createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -11,7 +12,7 @@ import { Plugins } from "../service/plugins.js";
 import { modelCatalog } from "../runtime/native.js";
 import { BotCapabilities } from "../service/bot-capabilities.js";
 import { mobileApprovalOperationId } from "../protocol/mobile-approval-operation.js";
-import { projectInbox } from "../service/inbox.js";
+import { inboxChangeItems, projectInbox } from "../service/inbox.js";
 import { routineExecutionMode } from "../protocol/routine-execution.js";
 import type { MobileRoomWindow } from "../protocol/mobile-room-window.js";
 import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
@@ -22,6 +23,11 @@ const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.c
 const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove","work.recover","rooms.organize"]);
 
 export class MobileFacade {
+  private voices = new WeakMap<MobilePrincipal, MobileVoice>();
+  disconnect(p: MobilePrincipal) {
+    this.voices.get(p)?.close();
+    this.voices.delete(p);
+  }
   private inboxSequence = 0;
   // A gateway authenticates a fresh principal object for each socket, even on the same device.
   private windows = new WeakMap<MobilePrincipal, MobileRoomWindow>();
@@ -37,6 +43,24 @@ export class MobileFacade {
   async call(p: MobilePrincipal, method: string, value: unknown) {
     this.assert(p, method === "approvals.decide");
     const input = record(value ?? {});
+    if (method === "voice.stream") {
+      let voice = this.voices.get(p);
+      if (!voice) {
+        voice = new MobileVoice();
+        this.voices.set(p, voice);
+      }
+      try {
+        const result = await voice.handle(input, async roomId => {
+          await this.deps.conversations.owner(roomId);
+          this.assert(p);
+        });
+        this.assert(p);
+        return result;
+      } catch (error) {
+        if (error instanceof KTeamError) throw error;
+        throw new KTeamError("voice_transcription_failed", 502);
+      }
+    }
     const write=isMobileWrite(method)||method==="messages.seen";
     if (!write) {
       const result = await this.read(p, method, input);
@@ -210,6 +234,7 @@ export class MobileFacade {
           hostEpoch: d.epoch,
           capabilities: [
             "messages",
+            "voice_stream",
             "attachments",
             "mentions",
             "artifacts",
@@ -717,34 +742,7 @@ export class MobileFacade {
       }
       case "inbox.change": {
         const current = d.inboxSource();
-        return d.inboxState.change(
-          i,
-          Object.entries(current).flatMap(([k, rows]) =>
-            Array.isArray(rows) &&
-            [
-              "questions",
-              "approvals",
-              "proposals",
-              "creations",
-              "jobs",
-            ].includes(k)
-              ? rows.map((item: any) =>
-                  d.inboxState.project(
-                    (
-                      {
-                        questions: "question",
-                        approvals: "approval",
-                        proposals: "proposal",
-                        creations: "creation",
-                        jobs: "job",
-                      } as any
-                    )[k],
-                    item,
-                  ),
-                )
-              : [],
-          ),
-        );
+        return d.inboxState.change(i, inboxChangeItems(d.inboxState, current));
       }
       default:
         throw new KTeamError("mobile_method_forbidden", 403);

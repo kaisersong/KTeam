@@ -235,7 +235,8 @@ export function createPlatformRegistryFactory(options: PlatformRegistryFactoryOp
         })
         : []),
       ...(options.teamTools ?? createTeamTools(options.platform.teamService)),
-      ...(options.memoryStore ? createNotebookTools(options.memoryStore) : []),
+      ...(options.memoryStore ? createNotebookTools(options.memoryStore)
+        .filter(tool => agentId === 'main' || tool.definition.name !== 'notebook_write') : []),
       createLspTool({ getLspClient: () => options.platform.lspClient, cwd }),
       createSubAgentTool({
         onSubAgentEvent: options.onSubAgentEvent,

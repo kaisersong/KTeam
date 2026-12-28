@@ -7,9 +7,9 @@ import {voiceSurface} from '../desktop/voice-controls.js';
 import {VoiceControlSession} from '../src/service/voice-control.js';
 
 test('应用意图只接受独立的肯定口述，带参数、否定、引用、串联或界面控件均不调用启动器',()=>{
- for(const [phrase,name] of [['请帮我打开一下日历。','日历'],['切换到 Project Board','Project Board'],['把便笺打开','便笺'],['启动时钟应用','时钟']])
+ for(const [phrase,name] of [['请帮我打开一下日历。','日历'],['切换到 Project Board','Project Board'],['把便笺打开','便笺'],['启动时钟应用','时钟'],['打开 B，L、M。','B L M'],['切到星 河 青 禾','星 河 青 禾']])
   assert.equal(spokenApplication(phrase!)?.name,name);
- for(const text of ['请不要打开日历','请打开日历吗？','打开 https://example.org','打开/Applications/Test.app','打开日历然后启动时钟','打开侧边栏','打开这个窗口','页面上写着打开日历','打开终端','启动 -c','打开日历\n打开便笺'])
+ for(const text of ['请不要打开日历','请打开日历吗？','打开 https://example.org','打开/Applications/Test.app','打开日历然后启动时钟','打开侧边栏','打开这个窗口','页面上写着打开日历','打开终端','打开终 端','打开 s，e，n，d','打开 蓝天，星图','打开侧 边 栏','打开日历然 后点按时钟','启动 -c','打开日历\n打开便笺'])
   assert.equal(spokenApplication(text),undefined,text);
 });
 test('打开应用只核验一次前台和绑定，再次使用、意图不符、被接管、结果未知均不重试',async()=>{

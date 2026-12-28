@@ -1,3 +1,4 @@
+import {respondToDistillation} from './helpers/memory-distillation.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
@@ -21,7 +22,7 @@ test('随处问重开、追问和框选复用原助理会话，显式选择同�
  mkdirSync(configRoot,{mode:0o700});
  process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;
  const {default:sharp}=await import('sharp');
- const requests:any[]=[];
+ const requests:any[]=[],distillations:string[]=[];
  let release!:()=>void;
  const hold=new Promise<void>(resolve=>release=resolve);
  const provider=createServer(async(req,res)=>{
@@ -29,7 +30,8 @@ test('随处问重开、追问和框选复用原助理会话，显式选择同�
   for await(const chunk of req)raw+=chunk;
   const request=JSON.parse(raw);
   const decision=raw.includes('message_handling_decision');
-  if(!decision)requests.push(request);
+  if(respondToDistillation(raw,res)){distillations.push(request.messages.at(-1).content);return;}
+ if(!decision)requests.push(request);
   const delta={content:decision?JSON.stringify({chosen:'append_0'}):'合成回复 '+requests.length};
   res.writeHead(200,{'content-type':'text/event-stream'});
   const write=(choice:any)=>res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:request.model,choices:[choice]})+'\n\n');
@@ -104,6 +106,9 @@ test('随处问重开、追问和框选复用原助理会话，显式选择同�
   assert.match(JSON.stringify(requests[2].messages),/image_url/);
   assert.match(JSON.stringify(requests[2].messages),/见所附区域截图/);
   assert.equal((await api.work(assistant.roomId)).jobs.length,3);
+  assert.equal(distillations.length,1);
+  assert.match(distillations[0]!,/"source":"human","role":"user".*框选图表/);
+  assert.doesNotMatch(distillations[0]!,/image_url|base64,/);
   session=await reopen();
   await session.receive({type:'ask',id:'member',bot:vision.bot.id,question:'成员专属问题'});
   await session.receive({type:'open'});

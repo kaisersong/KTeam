@@ -1,3 +1,5 @@
+import type {AimpListener} from '../../runtime-core/src/platform/mcp/aimp-message.js';
+import {PeerInbox,PeerInboxWorker} from '../service/peer-inbox.js';
 import type {RoutineSessionScope} from '../protocol/routine-execution.js';
 import {discussionToolAllowed} from './discussion-tools.js';
 import {MailConnectors} from '../service/mail-connectors.js';
@@ -10,12 +12,13 @@ import {KTeamError} from '../errors.js';
 import {canonicalFile,directoryAccessCurrent,insideDirectory,sensitiveFileInvocation,type DirectoryAccess} from '../service/directory-access.js';
 import {isSensitiveFilePath} from '../../runtime-core/src/shared/stream-safety/redact.js';
 
-export interface HarnessSessionScope {root:string;botId:string;roomId:string;bindingRevision:number;fingerprint:string;profileRevision:number;managedWorkspace?:boolean;routine?:RoutineSessionScope}
-export interface HarnessRuntimeOwner {toolApprovalPort?:any;registry:any;session:any;memoryStore:any;promptSnapshot:any;system:string;persist:()=>Promise<void>;close:()=>Promise<void>;onEvent:(event:any)=>void;runOwned:<T>(work:()=>T)=>T;settleChildren:()=>Promise<any[]>;distill:(text:string)=>Promise<void>;spillDir:string}
+export type TurnSource = 'human' | 'routine' | 'peer';
+export interface HarnessSessionScope {root:string;botId:string;roomId:string;bindingRevision:number;fingerprint:string;profileRevision:number;memorySource?:TurnSource;managedWorkspace?:boolean;routine?:RoutineSessionScope}
+export interface HarnessRuntimeOwner {rawMemory?:{sessionId:string;source:TurnSource};toolApprovalPort?:any;registry:any;session:any;memoryStore:any;promptSnapshot:any;system:string;persist:()=>Promise<void>;close:()=>Promise<void>;onEvent:(event:any)=>void;runOwned:<T>(work:()=>T)=>T;settleChildren:()=>Promise<any[]>;distill:(text:string)=>Promise<void>;spillDir:string}
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
 // never a writable Room transcript or an authoritative project/task store.
-export async function openHarnessSession(input:{core:any;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
+export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpListener;peerInbox?:PeerInbox;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
  const {core,scope,cwd}=input;
  const {identity,directory}=harnessLocation(scope,cwd);
  const memoryDirectory=harnessMemoryDirectory(scope,cwd,scope.managedWorkspace);
@@ -23,6 +26,8 @@ export async function openHarnessSession(input:{core:any;attachmentFirst?:boolea
  let releaseMemory:(()=>void)|undefined;
  const releaseStorage=()=>{try{releaseMemory?.();}finally{releaseSession();}};
  let platform:any,factory:any,memory:any,session:any,store:any;const connectedMail=new MailConnectors();
+ let peerInbox:PeerInbox|undefined,peerWorker:PeerInboxWorker|undefined;const ownsPeerInbox=!input.peerInbox;
+ const closePeer=async()=>{await peerWorker?.close();if(ownsPeerInbox)peerInbox?.close();};
  try{
   await input.assertCurrent();
   if(memoryDirectory!==directory)releaseMemory=acquireHarnessStorage(memoryDirectory);
@@ -42,14 +47,26 @@ export async function openHarnessSession(input:{core:any;attachmentFirst?:boolea
   const ownerId=input.toolApprovalPort?.ownerId;
   const kteamCuaSession=process.platform==='darwin'&&integration.cua.enabled&&!input.discussionOnly&&typeof ownerId==='string'&&ownerId
    ?'kt-'+key([directory,scope.profileRevision,ownerId]).slice(0,28):undefined;
-  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
+  const sessionId='kteam_'+identity;
+  // Passive inbox only. Never append to an active turn, change its memory source,
+  // start a turn or grant approval. The durable row is the single L1 inbox item and
+  // the dedup record; capacity pressure defers instead of dropping.
+  peerInbox=input.peerInbox??new PeerInbox(scope.root);
+  peerWorker=new PeerInboxWorker({store:peerInbox,sessionId,
+   writeMemory:async fencedBody=>{await memory.writeRawMessage?.(sessionId,'user',fencedBody,'peer');},
+   onPeerMessage:input.onPeerMessage,
+   assertCurrent:async()=>{await input.assertCurrent();input.processOwner?.signal.throwIfAborted();},
+   onEvent:event=>input.onEvent?.(event),
+  });
+  const onAimpMessage:AimpListener=event=>peerWorker!.accept(event);
+  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
   if(input.toolPolicy?.restricted&&input.toolPolicy.scope.files.mode!=='inherit'){platform.sandboxPolicy=input.toolPolicy.sandbox;platform.sandboxEnforcer=core.createSandboxEnforcer(platform.sandboxPolicy);}
   else if(input.defaultWorkspaceRoot)platform.sandboxPolicy.expandAllowedPaths([input.defaultWorkspaceRoot]);
   await platform.mcpReady;
   await input.assertCurrent();
   await input.catalog.reload();
   store=new core.FileSessionStore(join(directory,'sessions'));
-  const sessionId='kteam_'+identity;
+  const rawMemory:{sessionId:string;source:TurnSource}={sessionId,source:scope.routine?'routine':scope.memorySource??'human'};
   const previous=await store.load(sessionId);
   session=new core.AgentSessionState();
   const restored=previous??{...session.exportSnapshot(),sessionId,cwd,lineage:[sessionId]};
@@ -106,7 +123,14 @@ export async function openHarnessSession(input:{core:any;attachmentFirst?:boolea
      directories.some(access=>insideDirectory(access.directory,target)&&directoryAccessCurrent(access));
    });
   }
-  factory=core.createPlatformRegistryFactory({platform,readSandbox,initialModelTools:attachmentFirst?['read_material','tool_search']:undefined,discloseMcpToolsOnDemand:true,disableHooks:input.discussionOnly||input.toolPolicy?.restricted,source:'chat',sessionId,adapter:()=>input.adapter,promptExecutor:sideCall,skillTool:core.createSkillTool(input.catalog,platform.capabilityRegistry),workflowTools:[...input.tools,...mailTools(integration.mail),...await connectedMail.tools(),{permission:'safe',definition:{name:'read_runtime_output',description:'分段读取当前Bot当前会话的大工具输出。toolCallId照抄输出提示中的值。旧提示取.txt文件名去掉扩展名。不能读取其他会话或任意文件。',inputSchema:{type:'object',additionalProperties:false,required:['toolCallId'],properties:{toolCallId:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,256}$'},offset:{type:'integer',minimum:0},bytes:{type:'integer',minimum:1,maximum:32000}}}},execute:async(args:any)=>{await input.assertCurrent();const page=runtimeOutputPage(join(directory,'spill',sessionId),args.toolCallId,args.offset??0,args.bytes??16000);await input.assertCurrent();return JSON.stringify(page);}}],memoryStore:memoryEnabled?memory:undefined,permissionManager:input.permissions,permissionManagerForCwd:input.permissionManagerForCwd,onPrompt:input.onPrompt,onPromptForCwd:input.onPromptForCwd,assertCurrent:input.assertCurrent,teamTools:[],disableReminders:true,bindTool:input.bindTool,isToolEnabled:(name:string)=>!integration.tools?.disabled?.includes(name)&&(!input.discussionOnly||discussionToolAllowed(name))&&(name!=='search_agent_templates'||(!input.discussionOnly&&(input.toolPolicy?.opaqueAllowed??true))),buildSystemPrompt:async(childCwd:string)=>(await buildPrompt(childCwd)).rendered+'\n'+input.system,onSubAgentEvent:input.onEvent,onMultiAgentEvent:input.onEvent});
+  const notebook={
+   search:memory.search?.bind(memory),listRelevant:memory.listRelevant.bind(memory),
+   save:async(record:unknown)=>{
+    if(rawMemory.source!=='human')throw new KTeamError('memory_preference_forbidden',403);
+    await memory.save(record);
+   },
+  };
+  factory=core.createPlatformRegistryFactory({platform,readSandbox,initialModelTools:attachmentFirst?['read_material','tool_search']:undefined,discloseMcpToolsOnDemand:true,disableHooks:input.discussionOnly||input.toolPolicy?.restricted,source:'chat',sessionId,adapter:()=>input.adapter,promptExecutor:sideCall,skillTool:core.createSkillTool(input.catalog,platform.capabilityRegistry),workflowTools:[...input.tools,...mailTools(integration.mail),...await connectedMail.tools(),{permission:'safe',definition:{name:'read_runtime_output',description:'分段读取当前Bot当前会话的大工具输出。toolCallId照抄输出提示中的值。旧提示取.txt文件名去掉扩展名。不能读取其他会话或任意文件。',inputSchema:{type:'object',additionalProperties:false,required:['toolCallId'],properties:{toolCallId:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,256}$'},offset:{type:'integer',minimum:0},bytes:{type:'integer',minimum:1,maximum:32000}}}},execute:async(args:any)=>{await input.assertCurrent();const page=runtimeOutputPage(join(directory,'spill',sessionId),args.toolCallId,args.offset??0,args.bytes??16000);await input.assertCurrent();return JSON.stringify(page);}}],memoryStore:memoryEnabled?notebook:undefined,permissionManager:input.permissions,permissionManagerForCwd:input.permissionManagerForCwd,onPrompt:input.onPrompt,onPromptForCwd:input.onPromptForCwd,assertCurrent:input.assertCurrent,teamTools:[],disableReminders:true,bindTool:input.bindTool,isToolEnabled:(name:string)=>!integration.tools?.disabled?.includes(name)&&(!input.discussionOnly||discussionToolAllowed(name))&&(name!=='search_agent_templates'||(!input.discussionOnly&&(input.toolPolicy?.opaqueAllowed??true))),buildSystemPrompt:async(childCwd:string)=>(await buildPrompt(childCwd)).rendered+'\n'+input.system,onSubAgentEvent:input.onEvent,onMultiAgentEvent:input.onEvent});
   const registry=factory.createRegistry(cwd);
   let persistence=Promise.resolve();
   const persist=()=>{const write=persistence.catch(()=>{}).then(async()=>{
@@ -118,18 +142,20 @@ export async function openHarnessSession(input:{core:any;attachmentFirst?:boolea
    }
   });persistence=write;return write;};
   await persist();
+  // A previous process may have deferred messages or left a retryable failure.
+  peerWorker.drain();
   const joined=new Set<string>();
   const collect=()=>[...factory.listChildren().filter((a:any)=>a.id!=='main').map((a:any)=>({id:a.id,turn:a.turn,state:a.status,active:a.executionActive||a.status==='pending',result:a.lastResult,error:a.error})),...platform.listBackgroundJobs(sessionId).filter((j:any)=>!backgroundBefore.has(j.jobId)).map((j:any)=>({id:j.jobId,state:j.status,active:['queued','running'].includes(j.status),result:j.summary,error:j.errorMessage}))];
   const settleChildren=async()=>{if(!collect().some((r:any)=>!joined.has(key(r))))return [];for(;;){await input.assertCurrent();const rows=collect();if(!rows.some((r:any)=>r.active)){const pending=rows.filter((r:any)=>!joined.has(key(r)));for(const row of pending)joined.add(key(row));return pending;}await new Promise(r=>setTimeout(r,1000));}};
-  const distill=async(text:string)=>{await input.assertCurrent();input.processOwner?.signal.throwIfAborted();try{await memory.writeRawMessage?.(sessionId,'assistant',text);}catch{input.onEvent?.({type:'memory_write_deferred'});}if(memoryEnabled&&integration.memory.autoCompact&&memory.compact&&(memory.getStats?.().l0??0)>=5){try{await core.withKTeamRequestKind('distill',()=>memory.compact({requestSource:'scheduler'}));}catch{input.processOwner?.signal.throwIfAborted();await input.assertCurrent();input.onEvent?.({type:'memory_distillation_deferred'});}}input.processOwner?.signal.throwIfAborted();await input.assertCurrent();};
+  const distill=async(text:string)=>{await input.assertCurrent();input.processOwner?.signal.throwIfAborted();try{await memory.writeRawMessage?.(sessionId,'assistant',text,rawMemory.source);}catch{input.onEvent?.({type:'memory_write_deferred'});}if(memoryEnabled&&integration.memory.autoCompact&&memory.compact&&(memory.getStats?.().l0??0)>=5){try{await core.withKTeamRequestKind('distill',()=>memory.compact({requestSource:'scheduler'}));}catch{input.processOwner?.signal.throwIfAborted();await input.assertCurrent();input.onEvent?.({type:'memory_distillation_deferred'});}}input.processOwner?.signal.throwIfAborted();await input.assertCurrent();};
   let closing:Promise<void>|undefined;
-  return {toolApprovalPort:input.toolApprovalPort,registry,session,settleChildren,distill,spillDir:join(directory,'spill'),runOwned:<T>(work:()=>T):T=>core.withHarnessProcessOwner(input.processOwner,work),memoryStore:memory,promptSnapshot,system,persist,onEvent:event=>input.onEvent?.(event),close(){return closing??=Promise.resolve().then(async()=>{
+  return {rawMemory,toolApprovalPort:input.toolApprovalPort,registry,session,settleChildren,distill,spillDir:join(directory,'spill'),runOwned:<T>(work:()=>T):T=>core.withHarnessProcessOwner(input.processOwner,work),memoryStore:memory,promptSnapshot,system,persist,onEvent:event=>input.onEvent?.(event),close(){return closing??=Promise.resolve().then(async()=>{
    const resourceErrors:unknown[]=[];
-   for(const run of [()=>factory.dispose(),()=>factory.waitForDisposedResources(),()=>platform.dispose(),()=>memory.close?.(),()=>connectedMail.close()]){try{await run();}catch(error){resourceErrors.push(error);}}
+   for(const run of [()=>factory.dispose(),()=>factory.waitForDisposedResources(),()=>platform.dispose(),()=>closePeer(),()=>memory.close?.(),()=>connectedMail.close()]){try{await run();}catch(error){resourceErrors.push(error);}}
    let checkpointError:unknown;try{session.repairIncompleteToolCalls({preserveToolBatch:!!session.getToolBatch()});await persist();}catch(error){checkpointError=error;}
    // A checkpoint failure does not mean a process is still running. Always release a fully drained scope.
    if(resourceErrors.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}
    releaseStorage();if(checkpointError)throw checkpointError;
   });}};
- }catch(error){const failures:unknown[]=[];for(const cleanup of [()=>factory?.dispose(),()=>factory?.waitForDisposedResources(),()=>platform?.dispose(),()=>memory?.close?.(),()=>connectedMail.close()]){try{await cleanup();}catch(e){failures.push(e);}}if(failures.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}releaseStorage();throw error;}
+ }catch(error){const failures:unknown[]=[];for(const cleanup of [()=>factory?.dispose(),()=>factory?.waitForDisposedResources(),()=>platform?.dispose(),()=>closePeer(),()=>memory?.close?.(),()=>connectedMail.close()]){try{await cleanup();}catch(e){failures.push(e);}}if(failures.length){input.onCloseFailure?.();throw new KTeamError('harness_runtime_close_failed',503);}releaseStorage();throw error;}
 }

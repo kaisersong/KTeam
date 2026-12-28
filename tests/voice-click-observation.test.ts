@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {AssistTreeText,keepPrefetchStream,opensNamedPanel,panelReadStart,verifyOpeningPanel,checkedMotionFrame,dispatchVoiceStep,readAssistTree,receiptPath,receiptReadStart,verifiedClickObservation} from '../desktop/assist-capture.js';
+import {AssistTreeText,keepPrefetchStream,opensNamedPanel,panelReadStart,sectionReadStart,verifyOpeningPanel,checkedMotionFrame,dispatchVoiceStep,readAssistTree,receiptPath,receiptReadStart,verifiedClickObservation} from '../desktop/assist-capture.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import type {PanelStage} from '../desktop/voice-panel.js';
 import {matchesReceiptTarget,navigationReceiptTarget,voiceSurface} from '../desktop/voice-controls.js';
@@ -16,6 +16,43 @@ const click={action:'click',id:1} as const;
 const full={pid:5,window_id:7,window_title:'单窗',snapshot_id:'fresh',elements:[root,hide],total_element_count:2,
  elements_complete:true,window_bounds:{x:0,y:0,width:640,height:480},truncated:false};
 
+test('分节收起在应答和核窗后并行读树，展开等重绘，两者都必须等最终核验',async()=>{
+ for(const expanded of [true,false]){
+  const events:string[]=[];
+  let accept!:()=>void,paint!:()=>void;
+  const ack=new Promise<void>(resolve=>{accept=resolve;});
+  const frame=new Promise<boolean>(resolve=>{paint=()=>resolve(true);});
+  const {start,redraw}=sectionReadStart(expanded,ack,new AbortController().signal,
+   async()=>{events.push('window');return {revision:'next'};},
+   stamp=>{events.push('paint:'+stamp);return frame;});
+  const tree=start.then(()=>events.push('tree'));
+  const proof=Promise.all([tree,redraw]).then(()=>events.push('proof'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(events.length,0);
+  accept();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,expanded?['window','paint:next','tree']:['window','paint:next']);
+  paint();
+  await proof;
+  assert.deepEqual(events,['window','paint:next','tree','proof']);
+ }
+});
+
+test('分节读树不能越过拒绝、取消或窗口变化，重绘异常使并行回读失效',async()=>{
+ for(const mode of ['ack','window','cancel','paint']){
+  const controller=new AbortController();
+  let reads=0;
+  const {start,redraw}=sectionReadStart(true,mode==='ack'?Promise.reject(Error('ack')):Promise.resolve(),
+   controller.signal,async()=>{
+    if(mode==='window')throw Error('window');
+    if(mode==='cancel')controller.abort();
+    return {revision:'next'};
+   },async()=>{throw Error('paint');});
+  await assert.rejects(Promise.all([start.then(()=>++reads),redraw]),new RegExp(mode));
+  assert.equal(reads,Number(mode==='paint'));
+ }
+});
+
 test('补读只等具名面板展开，普通导航、收起和非按钮不额外等待',()=>{
  for(const [label,expected] of [['展开详情',true],['显示更多',true],['显示边栏',false],['收起详情',false],['隐藏工具栏',false],['更多',false]] as const){
   const surface=voiceSurface(ref.app,'单窗',ref,[root,{...show,label}],Buffer.from('sample')).surface;
@@ -29,7 +66,10 @@ test('补读只等具名面板展开，普通导航、收起和非按钮不额�
 test('具名面板首读可与重绘并行，提前重绘不能绕过回执，拒绝取消和失败回执',async()=>{
  const signal=new AbortController().signal;
  const blocked=new Promise<void>(()=>{});
- assert.equal(await panelReadStart(Promise.resolve(),blocked,signal),'primary');
+ // A completed ACK must not need another display tick or timer.
+ const first=await Promise.race([panelReadStart(Promise.resolve(),blocked,signal),
+  new Promise<void>(resolve=>setImmediate(resolve))]);
+ assert.equal(first,'primary');
  let accept!:()=>void;
  const pending=new Promise<void>(resolve=>{accept=resolve;});
  let count=0;
@@ -461,6 +501,57 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
  const menu=item('AXButton','分组',4,563,120,34,34);
  const body=item('AXTextArea','描述',5,400,230,230,32);
  const source=voiceSurface(ref.app,'单窗',ref,[root,page,link,button],Buffer.from('before')).surface;
+ // When content is mounting only preparation can overlap the prior
+ // window check. Neither stage timestamps nor a new AX read can escape.
+ for(const mode of ['complete','window','permission','cancel','final']){
+  now=0;
+  const cancel=new AbortController(),events:string[]=[];
+  let reads=0,release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const miss={source:'old',observed:'first',paint:'p0',timing:{start:0,seen:new Set<PanelStage>()}};
+  const result=verifyOpeningPanel(ref,source,click,cancel.signal,async()=>{
+   const n=++reads,start=now;
+   now+=85;
+   const snapshot='panel'+n;
+   const controls=n===1?[back,menu]:[back,menu,body];
+   const elements=[root,...[page,link,...controls].map(s=>({...s,element_token:snapshot+':'+s.element_index}))];
+   const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
+    returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
+   return {tree,walk:{start,end:now},binding:held.then(()=>{
+    if(n===1&&mode==='window'||n===2&&mode==='final')throw Error('assist_changed');
+    return {revision:'frame'+n};
+   }),prepare:async()=>{
+    events.push('prepare');
+    if(mode==='permission')throw Error('assist_permission');
+   }};
+  },async()=>assert.fail('slow mounting reads do not need an extra frame'),miss,()=>events.push('stage'));
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,['prepare']);
+  assert.equal(reads,1);
+  if(mode==='cancel')cancel.abort();
+  release();
+  if(mode==='complete')assert.equal(await result,true);
+  else await assert.rejects(result,mode==='cancel'?/assist_cancelled/:mode==='permission'?/assist_permission/:/assist_changed/);
+  assert.equal(reads,mode==='complete'||mode==='final'?2:1);
+  assert.equal(events.filter(event=>event==='prepare').length,1);
+  if(reads===1)assert.deepEqual(events,['prepare']);
+ }
+ // AX can publish content after a repeated toolbar-only frame, without
+ // another visual change. Require a new complete snapshot, not two waits.
+ {
+  now=0;
+  let reads=0,waits=0;
+  const miss={source:'old',observed:'first',paint:'p0',timing:{start:0,seen:new Set<PanelStage>()}};
+  const verified=await verifyOpeningPanel(ref,source,click,new AbortController().signal,async()=>{
+   const snapshot='fresh'+(++reads);
+   const controls=reads<3?[back,menu]:[back,menu,body];
+   const elements=[root,...[page,link,...controls].map(s=>({...s,element_token:snapshot+':'+s.element_index}))];
+   const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
+    returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
+   return {tree,revision:'p0'};
+  },async()=>{waits++;return false;},miss);
+  assert.deepEqual({verified,reads,waits},{verified:true,reads:3,waits:2});
+ }
  const run=async(mode:string)=>{
   now=0;
   const cancel=new AbortController(),marks:string[]=[];
@@ -478,9 +569,9 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
    const tree=await readAssistTree(ref,async()=>({...full,elements,tree_format:'elements',element_count:elements.length,
     returned_element_count:elements.length,total_element_count:elements.length,snapshot_id:snapshot}));
    if(reads===2&&mode==='abort'||reads===7&&mode==='tailAbort')cancel.abort();
-   return {tree,revision:'p'+reads,walk:tail?{start,end:now-10}:undefined};
+   return {tree,revision:mode==='tailStatic'?'p0':'p'+reads,walk:tail?{start,end:now-10}:undefined};
   },async revision=>{
-   if(mode==='tailReady')assert.fail('an advancing paint during a slow walk must not block on another frame');
+   if(mode==='tailReady'||mode==='tailStatic')assert.fail('a slow AX walk while mounting must not block on another frame');
    return true;
   },miss,(event,elapsed)=>marks.push(event+'-'+elapsed));
   return {verified,reads,marks};
@@ -492,9 +583,41 @@ test('仅已开始加载的新面板可在耗时首读后再核一次，首现�
  await assert.rejects(run('abort'),/assist_cancelled/);
  const published=['panelLauncherGone-70','panelInverse-420','panelPriorRead-350','panelBodyReadStart-420','panelBodyReadEnd-480','panelBody-490'];
  assert.deepEqual(await run('tailReady'),{verified:true,reads:7,marks:published});
+ assert.deepEqual(await run('tailStatic'),{verified:true,reads:7,marks:published});
  assert.deepEqual(await run('tailSplit'),{verified:false,reads:7,marks:published});
  assert.deepEqual(await run('tailEmpty'),{verified:false,reads:6,marks:published.slice(0,1)});
  assert.deepEqual(await run('tailBudget'),{verified:false,reads:6,marks:['panelLauncherGone-112','panelInverse-630']});
  assert.deepEqual(await run('tailOld'),{verified:false,reads:7,marks:published.slice(0,2)});
  await assert.rejects(run('tailAbort'),/assist_cancelled/);
+});
+
+test('已确认入口消失才等待目标重绘，静帧仍读控件，等待中换窗或取消不采用旧回执',async()=>{
+ const open={...show,label:'展开摘要'};
+ const source=voiceSurface(ref.app,'单窗',ref,[root,open],Buffer.from('sample')).surface;
+ const run=async(mode:'quiet'|'abort'|'changed'|'old'|'uncertain'|'slow')=>{
+  const cancel=new AbortController();
+  const events:string[]=[];
+  const seen=new Set<PanelStage>(mode==='uncertain'?[]:['panelLauncherGone']);
+  const miss={source:'first',observed:'second',paint:'bound',timing:{start:0,priorRead:20,walkMs:mode==='slow'?120:15,seen}};
+  const done=await verifyOpeningPanel(ref,source,click,cancel.signal,async()=>{
+   events.push('read');
+   const id=mode==='old'?'second':'new';
+   const elements=[root,{...open,label:'收起摘要',element_token:id+':1'}];
+   const tree=await readAssistTree(ref,async()=>({...full,tree_format:'elements',element_count:2,
+    returned_element_count:2,snapshot_id:id,elements}));
+   return {tree,revision:'current'};
+  },async stamp=>{
+   events.push(stamp);
+   if(mode==='abort')cancel.abort();
+   if(mode==='changed')throw Error('assist_changed');
+   return false;
+  },miss);
+  return {done,events};
+ };
+ assert.deepEqual(await run('quiet'),{done:true,events:['bound','read']});
+ assert.deepEqual(await run('old'),{done:false,events:['bound','read']});
+ assert.deepEqual(await run('uncertain'),{done:true,events:['read']});
+ assert.deepEqual(await run('slow'),{done:true,events:['read']});
+ await assert.rejects(run('abort'),/assist_cancelled/);
+ await assert.rejects(run('changed'),/assist_changed/);
 });

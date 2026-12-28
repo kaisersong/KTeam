@@ -63,6 +63,8 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   if(scenario==='allow_once'){
    const notification=(name:string,value?:unknown):Promise<any>=>hostRequest(root,'kteam-main','/v1/desktop-notifications/'+name,value);
    await notification('settings',{expectedRevision:0,enabled:true});
+   await notification('pending');
+   await new Promise(resolve=>setTimeout(resolve,2100));
    const pending=await notification('pending');
    const item=pending.items.find((row:any)=>row.key==='approval:'+approval.id);
    assert.ok(item,'a freshly restored waiting approval should be eligible for desktop notification');

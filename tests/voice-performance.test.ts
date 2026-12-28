@@ -46,13 +46,14 @@ test('语音性能仅在已开启期间记录，按序号一次写入，停止�
   assert.ok(row.rssBytes!>0&&Number.isFinite(row.rssDeltaBytes));
  }
  if(process.platform!=='win32')assert.equal(statSync(file).mode&0o777,0o600);
- assert.deepEqual(readdirSync(root),['voice-performance.jsonl']);
+ assert.deepEqual(readdirSync(root).sort(),['voice-latency.json','voice-performance.jsonl']);
 });
 
 test('只记录白名单中的有限数值，拒绝原型字段、访问器、正文、媒体、标识和外部指定的进程指标',t=>{
  const {metrics,read,file}=fixture(t);
  const fields={sequence:2,spokenMs:123,stopToPlanMs:1,stopToDispatchMs:2,stopToEffectMs:3,stopToAnswerMs:4,elapsedMs:5,
   tailHintLeadMs:180,nativeObservations:1,localPlans:3,localReceiptMs:22,firstApprovalMs:4,approvalMs:6,verified:1,interruptions:2,observations:3,observeMs:7,prefetched:1,calls:1,inputTokens:100,outputTokens:8,
+  routeKind:1,preDecisionCaptureMs:18,preDecisionThumbnailMs:4,preDecisionPrefetched:1,
   usageReported:1,corrected:1,modelMs:9,audioBytes:55,screenBytes:66,audioPackets:5,screenFrames:3,fallbacks:1,rtc:1,failed:0};
  metrics.start();
  metrics.record({roomId:44,window:55,session:66,text:77,token:88});
@@ -132,6 +133,23 @@ test('首帧只记录本段各阶段的首次到达，缺失的回执和下一�
  assert.deepEqual([b.videoClipMs,b.videoFirstSampleMs,b.videoFirstTicketMs,b.videoFirstBaseMs],[42,undefined,undefined,undefined]);
 });
 
+test('流式计划仅在末包结算一次，提前停止不得把未知用量记作零消耗',async t=>{
+ const {metrics,read}=fixture(t);
+ const {VoiceTiming}=await import('../desktop/voice-timing.js');
+ const timing=new VoiceTiming(()=>500,metrics);
+ const begin={calls:1,inputTokens:0,outputTokens:0,modelMs:30,corrected:false,usageReported:true,streamPending:true};
+ for(const sequence of [1,2]){
+  timing.start();timing.end(0);
+  const turn=timing.turn(sequence);
+  turn.usage(begin);
+  if(sequence===2)turn.usage({...begin,calls:0,inputTokens:41,outputTokens:9,modelMs:2,streamPending:false});
+  turn.finish(false,sequence===1);
+ }
+ timing.close();
+ assert.deepEqual(read().map(row=>[row.calls,row.inputTokens,row.outputTokens,row.usageReported]),
+  [[1,0,0,0],[1,41,9,1]]);
+});
+
 test('首次派发与生效之间的并行耗时单独累计，下一步和下一段不能覆盖',async t=>{
  const {metrics,read}=fixture(t);
  const {VoiceTiming}=await import('../desktop/voice-timing.js');
@@ -143,7 +161,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  timing.video('tile',100);
  timing.end(50);
  const first=timing.turn(1);
- first.metric('axRead',88);
+ first.metric('axRead',88);first.metric('nativeProbe',97);first.metric('nativeDeclined',1);
  now+=70;
  first.metric('dispatch');
  first.metric('nativePinned',1);
@@ -151,7 +169,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  first.metric('repaintWait',50);first.metric('driverAck',64);first.metric('receiptCheck',54);
  now+=92;
  first.metric('verified');
- first.metric('dispatch');first.metric('driverAck',800);first.metric('nativeProven',1);
+ first.metric('nativeProbe',55);first.metric('dispatch');first.metric('driverAck',800);first.metric('nativeProven',1);
  first.metric('earlyReceipt',1);first.metric('axRead',233);first.metric('receiptCheck',9);
  now+=810;first.metric('verified');first.metric('axRead',13);
  first.finish();
@@ -163,6 +181,7 @@ test('首次派发与生效之间的并行耗时单独累计，下一步和下�
  assert.deepEqual([a.axReadMs,a.repaintWaitMs,a.driverAckMs,a.receiptCheckMs],[41,50,64,54]);
  assert.deepEqual([a.driverAck2Ms,a.axRead2Ms,a.receiptCheck2Ms,a.nativeProven2,b.driverAck2Ms],[800,233,9,1,undefined]);
  assert.deepEqual([a.axReads,a.axFirstMs,a.axLastMs],[2,25,16]);
+ assert.deepEqual([a.nativeProbeMs,a.nativeDeclined,a.nativeProbe2Ms,a.nativeDeclined2,b.nativeProbeMs],[97,1,55,undefined,undefined]);
  assert.deepEqual([a.axReads2,a.axFirst2Ms,a.axLast2Ms,b.axReads],[1,233,233,undefined]);
  assert.deepEqual([a.earlyReceipt,a.earlyReceipt2,b.earlyReceipt2],[undefined,1,undefined]);
  assert.equal(a.nativePinned,1);assert.equal(a.nativeProven,undefined);

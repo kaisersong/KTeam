@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
@@ -74,6 +75,16 @@ test('three scheduled turns retain one thread across restart, same-time one-off 
     await automation.close();automation=start();
    }
   }
+  const memoryPath=readdirSync(join(root,'harness'),{recursive:true,encoding:'utf8'}).find(name=>name.endsWith('memory.sqlite'));
+  assert.ok(memoryPath);
+  const db=new DatabaseSync(join(root,'harness',memoryPath),{readOnly:true});
+  try{
+   const rows=db.prepare('SELECT role,source,content FROM memory_l0_raw').all();
+   assert.equal(rows.length,6);
+   assert.ok(rows.every(row=>row.source==='routine'));
+   assert.equal(rows.filter(row=>row.role==='user'&&row.content===input.prompt).length,3);
+   assert.equal(rows.filter(row=>row.role==='assistant').length,3);
+  }finally{db.close();}
   const once=(await automation.routines.save({...input,requestId:'once',schedule:{kind:'once',at:now+60000},maxRuns:1})).routine;
   for(const requestId of ['one','two']){
    const {jobId}=await automation.routines.trial({roomId,id:once.id,expectedRevision:once.revision,requestId,onActive:'wait'});

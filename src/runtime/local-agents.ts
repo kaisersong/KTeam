@@ -1,12 +1,13 @@
 import{accessSync,constants,existsSync,lstatSync,readFileSync,realpathSync,statSync,createReadStream,readdirSync}from'node:fs';import{join,delimiter,dirname}from'node:path';import{homedir,hostname}from'node:os';import{createHash}from'node:crypto';import{KTeamError}from'../errors.js';import{runLocal,type ProcessResult,nativeFailure}from'./local-process.js';import{findWindowsCommand}from'./platform-process.js';
 import {signedCodex,assertSignedCodexCurrent,type SignedCodex} from './codex-signed-installation.js';
 import{codeBuddyArgs,parseCodeBuddyOutput}from'./codebuddy-cli.js';
+import{kiroArgs,parseKiroOutput}from'./kiro-cli.js';
 // Verbatim KSwarm discovery/probe contracts. KTeam supplies local process/session ownership.
 // @ts-ignore Existing upstream JavaScript is source-pinned in sources.lock.json.
 import{buildHarnessChildEnv,generationProbeArgv}from'../vendor/kswarm/runtime-capabilities.js';
 // @ts-ignore Verbatim KSwarm Kimi argv builder.
 import{buildKimiCliArgs}from'../vendor/kswarm/kimi-cli-harness.js';
-export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']},{id:'muse',label:'Muse CLI',bins:['muse']}] as const;
+export const LOCAL_AGENTS=[{id:'xiaok-cli',label:'xiaok CLI',bins:['xiaok','xiaok-cli']},{id:'codex',label:'Codex',bins:['codex']},{id:'kimi',label:'Kimi',bins:['kimi']},{id:'zcode',label:'ZCode',bins:['zcode']},{id:'antigravity',label:'Antigravity',bins:['agy']},{id:'grok',label:'Grok Build',bins:['grok']},{id:'codebuddy',label:'CodeBuddy',bins:['codebuddy','cbc']},{id:'muse',label:'Muse CLI',bins:['muse']},{id:'kiro',label:'Kiro CLI',bins:['kiro-cli']}] as const;
 export type LocalAgentId=typeof LOCAL_AGENTS[number]['id'];
 export const isLocalAgent=(value:unknown):value is LocalAgentId=>LOCAL_AGENTS.some(a=>a.id===value);
 export const isNativeModel=(id:string)=>id.startsWith('local-agent:');
@@ -18,7 +19,7 @@ function fileIdentity(path:string){
 }
 async function binaryHash(path:string){const stamp=fileIdentity(path);const cached=binaryHashes.get(path);if(cached?.stamp===stamp)return cached.hash;const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);const value=hash.digest('hex');if(stamp!==fileIdentity(path))throw new KTeamError('native_installation_changed',409);binaryHashes.set(path,{stamp,hash:value});return value;}
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
-function directories(){const home=homedir();let nvm:string[]=[];try{const root=join(process.env.NVM_DIR??join(home,'.nvm'),'versions/node');nvm=readdirSync(root).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true})).map(v=>join(root,v,'bin'));}catch{}return [...new Set([...(process.env.PATH??'').split(delimiter),join(home,'.local/bin'),join(home,'.npm-global/bin'),join(home,'.kimi-code/bin'),join(home,'.local/node/bin'),'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin',...nvm,...(process.platform==='win32'&&process.env.APPDATA?[join(process.env.APPDATA,'npm')]:[])].filter(Boolean))];}
+function directories(){const home=homedir();let nvm:string[]=[];try{const root=join(process.env.NVM_DIR??join(home,'.nvm'),'versions/node');nvm=readdirSync(root).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true})).map(v=>join(root,v,'bin'));}catch{}return [...new Set([...(process.env.PATH??'').split(delimiter),join(home,'.local/bin'),join(home,'.npm-global/bin'),join(home,'.kimi-code/bin'),join(home,'.local/node/bin'),'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin',...nvm,...(process.platform==='win32'&&process.env.APPDATA?[join(process.env.APPDATA,'npm')]:[]),...(process.platform==='win32'?[join(process.env.ProgramFiles??'C:\\Program Files','Kiro-Cli'),...(process.env.LOCALAPPDATA?[join(process.env.LOCALAPPDATA,'Kiro-Cli')]:[])]:[])].filter(Boolean))];}
 export function findLocalAgent(id:LocalAgentId){const spec=LOCAL_AGENTS.find(a=>a.id===id)!;if(process.platform==='win32'){/* where.exe order (PATHEXT); npm .cmd shims resolve to their JS entry. */for(const directory of directories())for(const name of spec.bins){const path=findWindowsCommand(directory,name);if(path)try{const target=realpathSync(path);if(statSync(target).isFile())return {path,target};}catch{/* Next known installation. */}}throw new KTeamError('native_not_installed',404);}for(const directory of directories())for(const name of spec.bins){const path=join(directory,name);try{accessSync(path,constants.X_OK);const target=realpathSync(path);if(statSync(target).isFile())return {path,target};}catch{/* Next known installation. */}}throw new KTeamError('native_not_installed',404);}
 /**
  * Windows system variables (paths and machine facts, no credentials). Without them PowerShell/CIM and many CLIs
@@ -26,7 +27,7 @@ export function findLocalAgent(id:LocalAgentId){const spec=LOCAL_AGENTS.find(a=>
  * versus ~2s with these present, which is what timed out the local-agent probes and harness shell tests.
  */
 export const WINDOWS_SYSTEM_ENV=['windir','SystemDrive','ComSpec','PATHEXT','PSModulePath','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432','CommonProgramFiles','CommonProgramFiles(x86)','CommonProgramW6432','ALLUSERSPROFILE','PUBLIC','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','COMPUTERNAME','OS','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS'] as const;
-export function nativeEnvironment(driver?:LocalAgentId){const env:NodeJS.ProcessEnv=buildHarnessChildEnv({parentEnv:process.env});env.PATH=directories().join(delimiter);for(const name of ['USER','LOGNAME','SHELL','TZ','LANGUAGE','TEMP','TMP','SystemRoot','APPDATA','LOCALAPPDATA','USERPROFILE','CODEX_HOME','KIMI_HOME','KIMI_CODE_HOME','ZCODE_HOME','XIAOK_HOME',...(process.platform==='win32'?WINDOWS_SYSTEM_ENV:[])])if(process.env[name])env[name]=process.env[name];if(driver==='grok'){env.GROK_DISABLE_AUTOUPDATER='1';if(process.env.GROK_HOME)env.GROK_HOME=process.env.GROK_HOME;}return env;}
+export function nativeEnvironment(driver?:LocalAgentId){const env:NodeJS.ProcessEnv=buildHarnessChildEnv({parentEnv:process.env});env.PATH=directories().join(delimiter);for(const name of ['USER','LOGNAME','SHELL','TZ','LANGUAGE','TEMP','TMP','SystemRoot','APPDATA','LOCALAPPDATA','USERPROFILE','CODEX_HOME','KIMI_HOME','KIMI_CODE_HOME','ZCODE_HOME','XIAOK_HOME','KIRO_HOME',...(process.platform==='win32'?WINDOWS_SYSTEM_ENV:[])])if(process.env[name])env[name]=process.env[name];if(driver==='grok'){env.GROK_DISABLE_AUTOUPDATER='1';if(process.env.GROK_HOME)env.GROK_HOME=process.env.GROK_HOME;}return env;}
 export function localAgentConfigPaths(id:LocalAgentId,home=homedir()){
  if(id==='codex')return [join(process.env.CODEX_HOME??join(home,'.codex'),'config.toml')];
  if(id==='kimi')return [join(home,'.kimi-code','config.toml'),join(home,'.kimi','config.toml')];
@@ -115,7 +116,7 @@ export function grokRoutineToolset() {
   assertObserved(){if(!observed)throw new KTeamError('routine_native_tools_unverified',409);},
  };
 }
-export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string;publicSearch?:boolean}={}){
+export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:string;readonly?:boolean;probe?:boolean;promptFile?:string;publicSearch?:boolean;model?:string}={}){
  const {sessionId,readonly,probe}=options;
  if(id==='muse'){
   if(!options.promptFile)throw new KTeamError('native_prompt_missing',500);
@@ -123,6 +124,7 @@ export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:stri
    ...(readonly||probe?['--preset','empty','--disable-shell','--disable-write','--disable-web-tools','--disable-reminders','--disable-request-user-input']:[])];
  }
  if(id==='codebuddy')return codeBuddyArgs(options);
+ if(id==='kiro')return kiroArgs(options);
  if(id==='codex'){
   if(!sessionId&&probe)return generationProbeArgv('codex')!.map((a:string,i:number,all:string[])=>i===all.length-1?prompt:a);
   const config=readonly?['-c','sandbox_mode="read-only"']:[];
@@ -147,14 +149,19 @@ export function localArgs(id:LocalAgentId,prompt:string,options:{sessionId?:stri
 }
 export function localStdin(id:LocalAgentId,prompt:string):string|undefined{
  if(id==='antigravity')return JSON.stringify({event:'user',message:{content:prompt}})+'\n';
- if(id==='codebuddy')return prompt;
+ if(id==='codebuddy'||id==='kiro')return prompt;
 }
 const sessionUuid=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const tokenCount=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:0;
 export interface NativeOutput{text:string;sessionId?:string;model?:string;usage:{inputTokens:number;outputTokens:number};toolCalls?:unknown[];usageReported?:boolean}
 export function parseNativeOutput(id:LocalAgentId,result:ProcessResult):NativeOutput{
  if(id==='muse'&&result.code!==0&&/missing meta credentials/i.test(result.stderr))throw new KTeamError('native_login_required',503);
- if(id!=='codebuddy'&&id!=='codex'&&result.code!==0)throw new KTeamError(nativeFailure(result),503);
+ if(id!=='codebuddy'&&id!=='codex'&&id!=='kiro'&&result.code!==0)throw new KTeamError(nativeFailure(result),503);
+ if(id==='kiro'){
+  const output=parseKiroOutput(result.stdout,result.stderr);
+  if(result.code!==0)throw new KTeamError(nativeFailure(result),503);
+  return output;
+ }
  const values:any[]=[];try{values.push(JSON.parse(result.stdout.trim()));}catch{for(const line of result.stdout.split('\n')){try{values.push(JSON.parse(line));}catch{/* Native diagnostics are not assistant messages. */}}}
  if(id==='codex'&&(result.code!==0||values.some(v=>v?.type==='error'||v?.type==='turn.failed'||v?.is_error===true))){
   // Thread IDs can contain 429, and assistant/tool output can quote arbitrary diagnostics.

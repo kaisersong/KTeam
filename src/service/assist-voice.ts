@@ -1,3 +1,4 @@
+import {type VoiceVocabulary} from '../protocol/voice-vocabulary.js';
 import {voiceSegmentLimit,type VoicePacket} from '../protocol/assist-voice.js';
 import {KTeamError} from '../errors.js';
 import type {readIntegrations} from './integration-settings.js';
@@ -26,7 +27,7 @@ export class AssistVoiceAudio{
   if(streaming)this.stream=new VoiceStream();
   signal.addEventListener('abort',()=>this.stream?.close(),{once:true});
  }
- async handle(packet:VoicePacket,prepareFinal=false){
+ async handle(packet:VoicePacket,prepareFinal=false,vocabulary?:VoiceVocabulary){
   this.signal.throwIfAborted();
   if(this.stream){
    if(packet.action==='transcribe')throw new KTeamError('assist_invalid');
@@ -34,7 +35,7 @@ export class AssistVoiceAudio{
     const {quietTail,...audio}=packet;
     return this.stream.handle(audio,{quiet:prepareFinal&&quietTail===true});
    }
-   return this.stream.handle(packet.action==='start'?{...packet,expectedRevision:this.revision}:packet,{prepareFinal});
+   return this.stream.handle(packet.action==='start'?{...packet,expectedRevision:this.revision}:packet,{prepareFinal,vocabulary});
   }
   if(packet.action!=='transcribe'&&packet.action!=='cancel')throw new KTeamError('assist_invalid');
   // A cancellation can arrive before its larger recording. Never dispatch the same clip twice.
@@ -52,7 +53,7 @@ export class AssistVoiceAudio{
   const clip=this.current={id:packet.id,controller:new AbortController()};
   try{
    const result=await transcribeAudio({audioBase64:packet.audioBase64,mimeType:'audio/wav',expectedRevision:this.revision},
-    AbortSignal.any([this.signal,clip.controller.signal,AbortSignal.timeout(45000)]));
+    AbortSignal.any([this.signal,clip.controller.signal,AbortSignal.timeout(45000)]),vocabulary);
    clip.controller.signal.throwIfAborted();
    return result;
   }catch(error){

@@ -200,8 +200,11 @@ enum AssistCapture {
     // private or unavailable window in front never selects the one behind it.
     static func frontWindow(_ rows:[[String:Any]],pid:pid_t,
                             isCursor:(pid_t,CGRect)->Bool = cursorSurface,
-                            isIndicator:(pid_t,CGRect,CGRect)->Bool = sharingIndicator) -> CGWindowID? {
-        var candidate:CGRect?
+                            isIndicator:(pid_t,CGRect,CGRect)->Bool = sharingIndicator,
+                            resample:() -> [[String:Any]]? = { nil },
+                            waitForRemoval:() -> Bool = { false },
+                            activationGuard:(() -> Bool)? = nil) -> CGWindowID? {
+        var candidate:(frame:CGRect,id:CGWindowID)?
         for row in rows {
             guard let layer = row[kCGWindowLayer as String] as? Int else { return nil }
             if layer != 0 { continue }
@@ -210,14 +213,46 @@ enum AssistCapture {
             if owner == pid {
                 guard let data = row[kCGWindowBounds as String] as? NSDictionary,
                       let rect = CGRect(dictionaryRepresentation:data) else { return candidate == nil ? number : nil }
-                if let badge = candidate {
+                if let candidate {
+                    let badge = candidate.frame
                     guard rect.width >= 100, rect.height >= 64, rect.contains(badge),
-                          badge.minX <= rect.minX + 32, badge.minY <= rect.minY + 32,
-                          isIndicator(pid,badge,rect) else { return nil }
-                    return number
+                          badge.minX <= rect.minX + 32, badge.minY <= rect.minY + 32 else { return nil }
+                    if isIndicator(pid,badge,rect) { return number }
+                    // A sharing badge can vanish between the compositor and AX reads.
+                    // Never ignore an unproven badge. Only a new, unobscured snapshot
+                    // of the same window can establish focus, once the badge is gone.
+                    // AX can detach before the compositor removes the badge.
+                    // While it is still present, only the identical pair in
+                    // the identical order can justify waiting, never a grant.
+                    // When switching apps the input guard can outlive a
+                    // disappearing badge. Allow a bounded extra interval
+                    // only with that guard, never assume a badge is harmless.
+                    let limit = activationGuard == nil ? 8 : 16
+                    for attempt in 0...limit {
+                        guard activationGuard?() != false else { return nil }
+                        guard let fresh = resample(), fresh.allSatisfy({
+                            $0[kCGWindowNumber as String] as? CGWindowID != nil
+                        }), let target = fresh.firstIndex(where:{ $0[kCGWindowNumber as String] as? CGWindowID == number }),
+                              let frame = fresh[target][kCGWindowBounds as String] as? NSDictionary,
+                              CGRect(dictionaryRepresentation:frame) == rect else { return nil }
+                        let badges = fresh.indices.filter { fresh[$0][kCGWindowNumber as String] as? CGWindowID == candidate.id }
+                        if badges.isEmpty {
+                            return frontWindow(fresh,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number ? number : nil
+                        }
+                        guard attempt < limit, badges.count == 1, let index = badges.first, index < target,
+                              fresh[index][kCGWindowOwnerPID as String] as? pid_t == pid,
+                              fresh[index][kCGWindowLayer as String] as? Int == 0,
+                              let box = fresh[index][kCGWindowBounds as String] as? NSDictionary,
+                              CGRect(dictionaryRepresentation:box) == badge else { return nil }
+                        var behind = fresh
+                        behind.remove(at:index)
+                        guard frontWindow(behind,pid:pid,isCursor:isCursor,isIndicator:{ _,_,_ in false }) == number,
+                              waitForRemoval() else { return nil }
+                    }
+                    return nil
                 }
                 if rect.width > 0, rect.height > 0, rect.width <= 160, rect.height <= 44 {
-                    candidate = rect
+                    candidate = (rect,number)
                     continue
                 }
                 return number
@@ -229,11 +264,24 @@ enum AssistCapture {
         }
         return nil
     }
-    static func foreground(pid:pid_t,id:CGWindowID) -> Bool {
-        guard let current = NSWorkspace.shared.frontmostApplication, current.processIdentifier == pid,
-              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
-                  kCGNullWindowID) as? [[String:Any]], frontWindow(rows,pid:pid) == id else { return false }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    private static func frontSnapshot(_ pid:pid_t) -> [[String:Any]]? {
+        guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
+            kCGNullWindowID) as? [[String:Any]]
+    }
+    private static func checkedFrontWindow(_ rows:[[String:Any]],pid:pid_t,
+                                           activationGuard:(() -> Bool)? = nil) -> CGWindowID? {
+        let end = ProcessInfo.processInfo.systemUptime + (activationGuard == nil ? 0.24 : 0.44)
+        return frontWindow(rows,pid:pid,resample:{ frontSnapshot(pid) },waitForRemoval:{
+            guard ProcessInfo.processInfo.systemUptime + 0.02 < end,
+                  !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            Thread.sleep(forTimeInterval:0.02)
+            return ProcessInfo.processInfo.systemUptime < end
+        },activationGuard:activationGuard)
+    }
+    static func foreground(pid:pid_t,id:CGWindowID,activationGuard:(() -> Bool)? = nil) -> Bool {
+        guard let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid,activationGuard:activationGuard) == id else { return false }
+        return !IsSecureEventInputEnabled() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
     private static func controlList(frontOnly:Bool = false) -> [String:Any] {
         guard !IsSecureEventInputEnabled() else { return frontOnly ? ["sensitive":true] : ["failed":true] }
@@ -241,7 +289,12 @@ enum AssistCapture {
         if frontOnly && !CGPreflightScreenCaptureAccess() { return ["permission":false] }
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],
             kCGNullWindowID) as? [[String:Any]] ?? []
-        let number = front.flatMap { frontWindow(rows,pid:$0) }
+        // Enumeration can race the same disappearing sharing indicator
+        // as dispatch. Reuse the identity and geometry proof, then verify
+        // the chosen window independently after listing it.
+        let number = front.flatMap { pid in
+            checkedFrontWindow(rows,pid:pid)
+        }
         if frontOnly && number == nil { return ["windows":[]] }
         var choices = windows(target:frontOnly ? number : nil,pid:frontOnly ? front : nil,bind:frontOnly,
                               includeTitle:frontOnly,snapshot:rows)
@@ -385,12 +438,18 @@ enum AssistCapture {
         }
     }
 
-    private static func controlSource() -> [String:Any] {
+    private static func controlSource(_ supplied:NSDictionary? = nil) -> [String:Any] {
         guard !IsSecureEventInputEnabled() else { return ["source":"secureInput"] }
         guard CGPreflightScreenCaptureAccess() else { return ["source":"screenAccess"] }
-        let bytes = FileHandle.standardInput.readDataToEndOfFile()
-        guard bytes.count <= 512*1024, let original = try? JSONSerialization.jsonObject(with:bytes) as? NSDictionary,
-              let pid = original["pid"] as? pid_t, pid > 0,
+        let original:NSDictionary
+        if let supplied { original = supplied }
+        else {
+            let bytes = FileHandle.standardInput.readDataToEndOfFile()
+            guard bytes.count <= 512*1024, let value = try? JSONSerialization.jsonObject(with:bytes) as? NSDictionary
+                else { return ["failed":true] }
+            original = value
+        }
+        guard let pid = original["pid"] as? pid_t, pid > 0,
               let id = original["window"] as? CGWindowID, id > 0 else { return ["failed":true] }
         let proof = switchProof(original,front:{
             foreground(pid:pid,id:id)
@@ -404,19 +463,33 @@ enum AssistCapture {
 
     // Resolve the centre in the front window without pressing anything.
     // Text descendants may cover the editor after the write.
-    private static func entryElement(_ app:AXUIElement,_ role:String,_ frame:CGRect,_ deadline:TimeInterval) -> AXUIElement? {
-        var hit:AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app,Float(frame.midX),Float(frame.midY),&hit) == .success,
-              var node = hit else { return nil }
+    // Resolve one hit at a time. A conversation also needs the hit's window,
+    // bounds and subrole. Request them with the role, before any value read.
+    // Never retain these attributes for the next hit or final editor check.
+    static func entryAncestor(_ start:AXUIElement,role:String,conversation:Bool,
+                              read:(AXUIElement,[String])->[String:Any]?) -> (AXUIElement,[String:Any])? {
+        var keys = [kAXRoleAttribute,kAXParentAttribute]
+        if conversation { keys += [kAXSubroleAttribute,kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute] }
+        var node = start
         for _ in 0...6 {
-            guard let data = fields(node,[kAXRoleAttribute,kAXParentAttribute],deadline),
-                  let kind = data[kAXRoleAttribute] as? String else { return nil }
-            if kind == role { return node }
+            guard let data = read(node,keys), let kind = data[kAXRoleAttribute] as? String else { return nil }
+            if kind == role { return (node,data) }
             guard [kAXGroupRole,kAXStaticTextRole].contains(kind), let parent = data[kAXParentAttribute],
                   CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
             node = parent as! AXUIElement
         }
         return nil
+    }
+
+    private static func entryElement(_ app:AXUIElement,_ role:String,_ frame:CGRect,_ deadline:TimeInterval,
+                                     conversation:Bool = false,failed:()->Void = {}) -> (AXUIElement,[String:Any])? {
+        var hit:AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app,Float(frame.midX),Float(frame.midY),&hit) == .success,
+              let hit else { return nil }
+        return entryAncestor(hit,role:role,conversation:conversation) { element,keys in
+            guard let data = fields(element,keys,deadline) else { failed(); return nil }
+            return data
+        }
     }
 
     // Some web editors report a paragraph terminator for a blank document.
@@ -474,6 +547,74 @@ enum AssistCapture {
         return Data(SHA256.hash(data:Data(text.utf8))).base64EncodedString()
     }
 
+    // In embedded documents the centre hit can be a presentation group.
+    // Resolve only the exact field inside the original focused window.
+    // Never collect labels or values while inspecting the ancestor path.
+    private static func searchElement(_ window:AXUIElement,_ role:String,_ frame:CGRect,
+                                      _ deadline:TimeInterval) -> AXUIElement? {
+        var pending = [(window,0)], remaining = 512
+        var match:AXUIElement?
+        let containers = [kAXWindowRole,kAXGroupRole,kAXScrollAreaRole,"AXWebArea","AXSplitGroup","AXToolbar"]
+        while let (node,depth) = pending.popLast() {
+            remaining -= 1
+            guard remaining >= 0, depth <= 20,
+                  let data = fields(node,[kAXRoleAttribute,kAXSubroleAttribute,kAXPositionAttribute,
+                                          kAXSizeAttribute,"AXHidden"],deadline),
+                  let kind = data[kAXRoleAttribute] as? String else { return nil }
+            if data["AXHidden"] as? Bool == true { continue }
+            guard let bounds = bounds(data), bounds.contains(frame) else { continue }
+            if kind == role, bounds == frame,
+               kind == "AXSearchField" || (kind == kAXTextFieldRole && data[kAXSubroleAttribute] as? String == "AXSearchField") {
+                guard match == nil else { return nil }
+                match = node
+                continue
+            }
+            if !containers.contains(kind) { continue }
+            guard let children = fields(node,[kAXChildrenAttribute],deadline) else { return nil }
+            if children[kAXChildrenAttribute] == nil { continue }
+            guard let list = children[kAXChildrenAttribute] as? [AXUIElement],
+                  list.count + pending.count <= remaining else { return nil }
+            pending.append(contentsOf:list.map { ($0,depth+1) })
+        }
+        return match
+    }
+
+    // Unfocused web fields can fail the whole batch for an unavailable
+    // selection. Only an echoed placeholder needs a caret proof. In that
+    // case re-read all evidence together and reject any intervening edit.
+    static func searchEntryDigest(read:([String])->[String:Any]?) -> String? {
+        let keys = [kAXValueAttribute,kAXNumberOfCharactersAttribute,kAXChildrenAttribute]
+        guard let first = read(keys) else { return nil }
+        guard first[kAXNumberOfCharactersAttribute] as? Int == 0,
+              let text = first[kAXValueAttribute] as? String, !text.isEmpty else { return searchDigest(first) }
+        guard first[kAXChildrenAttribute] == nil || (first[kAXChildrenAttribute] as? [Any])?.isEmpty == true,
+              let echo = read(keys + ["AXPlaceholderValue",kAXSelectedTextRangeAttribute]),
+              echo[kAXNumberOfCharactersAttribute] as? Int == 0,
+              echo[kAXValueAttribute] as? String == text else { return nil }
+        return searchDigest(echo)
+    }
+
+    // Only the search-specific probe may recognize a placeholder echoed
+    // as AXValue. A real query can itself equal the placeholder. Never
+    // infer an empty control from that equality without a zero text count.
+    static func searchDigest(_ data:[String:Any]) -> String? {
+        guard let length = data[kAXNumberOfCharactersAttribute] as? Int, (0...500).contains(length) else { return nil }
+        let text = data[kAXValueAttribute] as? String
+        if length == 0 {
+            guard data[kAXValueAttribute] == nil || text == "" ||
+                    (text != nil && text == data["AXPlaceholderValue"] as? String),
+                  (data[kAXChildrenAttribute] == nil || (data[kAXChildrenAttribute] as? [Any])?.isEmpty == true) else { return nil }
+            if let text, !text.isEmpty {
+                var range = CFRange()
+                guard let value = data[kAXSelectedTextRangeAttribute], CFGetTypeID(value as CFTypeRef) == AXValueGetTypeID(),
+                      AXValueGetValue(value as! AXValue,.cfRange,&range), range.location == 0, range.length == 0 else { return nil }
+            }
+            return Data(SHA256.hash(data:Data())).base64EncodedString()
+        }
+        guard let text, text.utf16.count == length else { return nil }
+        return Data(SHA256.hash(data:Data(text.utf8))).base64EncodedString()
+    }
+
     // A caption is only supporting evidence for the already identified
     // conversation pane. Never search other text or return its contents.
     static func matchesConversationTitle(_ hit:[String:Any],pid:pid_t,owner:pid_t,sameWindow:Bool,
@@ -499,8 +640,11 @@ enum AssistCapture {
         var prior = false
         for attempt in 0..<8 {
             if attempt > 0 {
-                guard now() + 0.025 < deadline else { return false }
-                wait(0.025)
+                // A clean first hit still needs an independent second
+                // check. Keep the longer settling cadence on a mismatch.
+                let delay = attempt == 1 && prior ? 0.012 : 0.025
+                guard now() + delay < deadline else { return false }
+                wait(delay)
             }
             guard now() < deadline, let matched = read(), now() <= deadline else { return false }
             if prior && matched { return true }
@@ -509,17 +653,50 @@ enum AssistCapture {
         return false
     }
 
+    // One compositor sample per conversation check. Reuse its target row
+    // only if that very row was on top. A sharing indicator can cause a
+    // resample during front-window resolution, invalidating the original
+    // rows. In that case resolve the target again, as for a standalone read.
+    private static func conversationSample(pid:pid_t,id:CGWindowID) -> [String:Any]? {
+        targetLock.lock()
+        defer { targetLock.unlock() }
+        guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
+              let rows = frontSnapshot(pid), checkedFrontWindow(rows,pid:pid) == id,
+              !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let first = rows.first(where:{
+                  $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowOwnerPID as String] as? pid_t == pid
+              }) else { return nil }
+        let direct = first[kCGWindowNumber as String] as? CGWindowID == id
+        if direct, first[kCGWindowIsOnscreen as String] as? Bool == false { return nil }
+        // windows still rechecks process start, signature, app policy,
+        // visibility, title, bounds and document for every independent hit.
+        let found = windows(target:id,pid:pid,bind:true,includeTitle:true,snapshot:direct ? rows : nil)
+        guard found.count == 1, !IsSecureEventInputEnabled(), AXIsProcessTrusted(),
+              CGPreflightScreenCaptureAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+              else { return nil }
+        return found.first
+    }
+
     // The driver exposes AXPress on some editors but omits AXFocused.
     // Focus checks never read the value, selected range or clipboard.
     private static func fieldProof(pid:pid_t,id:CGWindowID,role:String?,frame:CGRect,entry:Bool,
-                                   titleDigest:String? = nil, conversation:Bool = false) -> [String:Any] {
+                                   titleDigest:String? = nil, conversation:Bool = false, search:Bool = false) -> [String:Any] {
         guard AXIsProcessTrusted() else { return ["permission":false] }
-        guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id),
+        func sample(initial:Bool) -> [String:Any]? {
+            if conversation || search || titleDigest != nil { return conversationSample(pid:pid,id:id) }
+            if initial {
+                guard let row = streamTarget(pid:pid,id:id), foreground(pid:pid,id:id) else { return nil }
+                return row
+            }
+            guard !IsSecureEventInputEnabled(), foreground(pid:pid,id:id) else { return nil }
+            return streamTarget(pid:pid,id:id)
+        }
+        guard let row = sample(initial:true),
               let x = row["x"] as? CGFloat, let y = row["y"] as? CGFloat,
               let w = row["width"] as? CGFloat, let h = row["height"] as? CGFloat else { return ["windows":[]] }
         let area = CGRect(x:x,y:y,width:w,height:h)
         let app = AXUIElementCreateApplication(pid)
-        let deadline = ProcessInfo.processInfo.systemUptime + (conversation ? 0.32 : 0.12)
+        let deadline = ProcessInfo.processInfo.systemUptime + (conversation || search ? 0.32 : 0.12)
         var owner:pid_t = 0
         guard role == nil || area.contains(frame), let state = fields(app,[kAXFocusedWindowAttribute,kAXFocusedUIElementAttribute],deadline),
               let raw = state[kAXFocusedWindowAttribute], CFGetTypeID(raw as CFTypeRef) == AXUIElementGetTypeID()
@@ -532,8 +709,7 @@ enum AssistCapture {
               info[kAXMinimizedAttribute] as? Bool == false, info[kAXModalAttribute] as? Bool == false, bounds(info) == area
               else { return ["windows":[]] }
         func freshWindow() -> [String:Any]? {
-            guard !IsSecureEventInputEnabled(), foreground(pid:pid,id:id),
-                  var fresh = streamTarget(pid:pid,id:id), (row as NSDictionary).isEqual(to:fresh) else { return nil }
+            guard var fresh = sample(initial:false), (row as NSDictionary).isEqual(to:fresh) else { return nil }
             fresh["frontmost"] = true
             return fresh
         }
@@ -576,12 +752,13 @@ enum AssistCapture {
             var previous:AXUIElement?
             let stable = stableConversationHit(until:deadline) {
                 guard AXIsProcessTrusted(), freshWindow() != nil else { return nil }
-                guard let hit = entryElement(system,kAXTextAreaRole,frame,deadline) else {
+                var failed = false
+                guard let (hit,candidate) = entryElement(system,kAXTextAreaRole,frame,deadline,
+                                                       conversation:true,failed:{ failed = true }) else {
                     previous = nil
-                    return false
+                    return failed ? nil : false
                 }
                 guard AXUIElementGetPid(hit,&owner) == .success, owner == pid,
-                      let candidate = fields(hit,[kAXSubroleAttribute,kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute],deadline),
                       candidate[kAXSubroleAttribute] as? String != kAXSecureTextFieldSubrole,
                       let host = candidate[kAXWindowAttribute], CFEqual(host as CFTypeRef,window), bounds(candidate) == frame,
                       previous.map({ CFEqual($0,hit) }) ?? true else { return nil }
@@ -590,8 +767,11 @@ enum AssistCapture {
             }
             guard stable, let previous else { return ["windows":[]] }
             element = previous
+        } else if search {
+            guard entry, let role, let target = searchElement(window,role,frame,deadline) else { return ["windows":[]] }
+            element = target
         } else if entry {
-            guard let role, let target = entryElement(app,role,frame,deadline) else { return ["windows":[]] }
+            guard let role, let (target,_) = entryElement(app,role,frame,deadline) else { return ["windows":[]] }
             element = target
         } else {
             // Missing focus data cannot prove a press is safe for an existing selection.
@@ -612,7 +792,15 @@ enum AssistCapture {
             return ["windows":[]]
         }
         if entry && !matches { return ["windows":[]] }
-        let digest = entry ? entryDigest(element,deadline) : nil
+        let digest:String?
+        if search {
+            guard entry, field[kAXEnabledAttribute] as? Bool == true,
+                  fieldRole == "AXSearchField" || (fieldRole == kAXTextFieldRole && field[kAXSubroleAttribute] as? String == "AXSearchField"),
+                  let verified = searchEntryDigest(read:{ fields(element,$0,deadline) }) else { return ["windows":[]] }
+            digest = verified
+        } else {
+            digest = entry ? entryDigest(element,deadline) : nil
+        }
         guard var fresh = freshWindow() else { return ["windows":[]] }
         if entry {
             fresh["entryDigest"] = digest
@@ -680,7 +868,132 @@ enum AssistCapture {
         }
     }
 
+    // One host operation owns one pipe. Its original binding can only
+    // veto a response. Every positive proof is read again from macOS.
+    struct ConversationProofs {
+        static let limit = 1024*1024
+        let pid:pid_t
+        let id:CGWindowID
+        private var original:NSDictionary?
+        private var verified = false
+        private var sequence = 1
+
+        init(pid:pid_t,id:CGWindowID) {
+            self.pid = pid
+            self.id = id
+        }
+
+        // Foundation accepts duplicate keys and trailing commas. In the
+        // two allowed shapes only the envelope and binding have members,
+        // and only args is an array. Count separators outside strings.
+        private func exactShape(_ line:Data,keys:Int,args:Int) -> Bool {
+            var quoted = false, escape = false, colons = 0, commas = 0
+            for byte in line {
+                if escape { escape = false }
+                else if quoted && byte == 92 { escape = true }
+                else if byte == 34 { quoted.toggle() }
+                else if !quoted && byte == 58 { colons += 1 }
+                else if !quoted && byte == 44 { commas += 1 }
+            }
+            let objects = args == 1 ? 2 : 1
+            return !quoted && colons == keys && commas == (keys - objects) + (args - 1)
+        }
+
+        private func number(_ value:Any?) -> NSNumber? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+            return n
+        }
+
+        private func binding(_ raw:Any?) -> NSDictionary? {
+            guard let row = raw as? NSDictionary,
+                  row.count == (row["document"] == nil ? 10 : 11),
+                  row["document"] == nil || row["document"] is String,
+                  number(row["pid"])?.stringValue == String(pid),
+                  number(row["window"])?.stringValue == String(id),
+                  ["app","bundle","title","stamp"].allSatisfy({ row[$0] is String }),
+                  ["x","y","width","height"].allSatisfy({ number(row[$0]) != nil }),
+                  let encoded = try? JSONSerialization.data(withJSONObject:row,options:.withoutEscapingSlashes),
+                  encoded.count <= 512*1024 else { return nil }
+            return row
+        }
+
+        mutating func reply(_ line:Data,read:([String],NSDictionary?)->[String:Any]) -> (data:Data,failed:Bool)? {
+            guard !line.isEmpty, line.count <= Self.limit, !line.contains(0), pid > 0, id > 0,
+                  let record = try? JSONSerialization.jsonObject(with:line) as? [String:Any],
+                  number(record["seq"])?.stringValue == String(sequence), sequence < Int.max,
+                  let args = record["args"] as? [String], let command = args.first else { return nil }
+            let source:NSDictionary?
+            if command == "controlSource" {
+                guard args.count == 1, record.count == 3, let bound = binding(record["binding"]),
+                      exactShape(line,keys:record.count + bound.count,args:args.count),
+                      original?.isEqual(bound) ?? true else { return nil }
+                source = bound
+            } else {
+                guard verified, record.count == 2, args.count == 8,
+                      args[1] == String(pid), args[2] == String(id),
+                      command == "conversationTitle" || command == "conversationEntry" && args[3] == kAXTextAreaRole ||
+                        command == "searchEntry" && [kAXTextFieldRole,"AXSearchField"].contains(args[3]),
+                      exactShape(line,keys:record.count,args:args.count) else { return nil }
+                source = nil
+            }
+            let value = read(args,source)
+            if let source {
+                original = source
+                verified = value["source"] as? String == "verified"
+            } else if let windows = value["windows"] as? [[String:Any]], !windows.isEmpty {
+                guard windows.count == 1, var row = windows.first else { return nil }
+                for key in ["frontmost","conversationTitle","entryDigest","focused"] { row.removeValue(forKey:key) }
+                guard original?.isEqual(to:row) == true else { return nil }
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject:["seq":sequence,"value":value]),
+                  data.count <= Self.limit else { return nil }
+            sequence += 1
+            return (data,value["failed"] as? Bool == true)
+        }
+    }
+
+    private static func serveConversationProofs(pid:pid_t,id:CGWindowID) -> Never {
+        let parent = getppid()
+        guard parent > 1 else { exit(1) }
+        var session = ConversationProofs(pid:pid,id:id)
+        var bytes = [UInt8](repeating:0,count:8192), line = Data()
+        while getppid() == parent {
+            let count = bytes.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO,$0.baseAddress,$0.count) }
+            if count < 0 && errno == EINTR { continue }
+            if count == 0 && line.isEmpty { exit(0) }
+            guard count > 0 else { exit(1) }
+            for byte in bytes.prefix(count) {
+                if byte != 10 {
+                    guard line.count < ConversationProofs.limit else { exit(1) }
+                    line.append(byte)
+                    continue
+                }
+                autoreleasepool {
+                    guard getppid() == parent,
+                          var reply = session.reply(line,read:{ args,source in
+                              // NSWorkspace refreshes application state between run-loop turns.
+                              RunLoop.current.run(until:Date(timeIntervalSinceNow:0.001))
+                              if let source { return controlSource(source) }
+                              return run(args)
+                          }), getppid() == parent else { exit(1) }
+                    line.resetBytes(in:line.indices)
+                    line.removeAll(keepingCapacity:true)
+                    reply.data.append(10)
+                    do { try FileHandle.standardOutput.write(contentsOf:reply.data) }
+                    catch { exit(1) }
+                    if reply.failed { exit(1) }
+                }
+            }
+        }
+        exit(1)
+    }
+
     static func run(_ arguments:[String]) -> [String:Any] {
+        if arguments.first == "conversation-proofs" {
+            guard arguments.count == 3, let pid = pid_t(arguments[1]), pid > 0, arguments[1] == String(pid),
+                  let id = CGWindowID(arguments[2]), id > 0, arguments[2] == String(id) else { return ["failed":true] }
+            serveConversationProofs(pid:pid,id:id)
+        }
         if arguments == ["takeover"] { AssistInputGuard.run() }
         if arguments == ["ocr-stream"] { serveOCR() }
         if arguments == ["controlList"] { return controlList() }
@@ -703,13 +1016,14 @@ enum AssistCapture {
                   let id = CGWindowID(arguments[2]), id > 0 else { return ["failed":true] }
             return fieldProof(pid:pid,id:id,role:nil,frame:.null,entry:false)
         }
-        if arguments.first == "fieldFocus" || arguments.first == "fieldEntry" || arguments.first == "conversationEntry" {
+        if arguments.first == "fieldFocus" || arguments.first == "fieldEntry" || arguments.first == "conversationEntry" || arguments.first == "searchEntry" {
             guard arguments.count == 8, let pid = pid_t(arguments[1]), pid > 0, let id = CGWindowID(arguments[2]), id > 0,
                   [kAXTextAreaRole,kAXTextFieldRole,"AXSearchField"].contains(arguments[3]),
                   let x = Double(arguments[4]), let y = Double(arguments[5]), let w = Double(arguments[6]), let h = Double(arguments[7]),
                   [x,y,w,h].allSatisfy({ $0.isFinite }), w >= 4, h >= 4 else { return ["failed":true] }
             return fieldProof(pid:pid,id:id,role:arguments[3],frame:CGRect(x:x,y:y,width:w,height:h),
-                              entry:arguments.first != "fieldFocus",conversation:arguments.first == "conversationEntry")
+                              entry:arguments.first != "fieldFocus",conversation:arguments.first == "conversationEntry",
+                              search:arguments.first == "searchEntry")
         }
         if arguments.first == "controlCheck" {
             guard arguments.count == 3, !IsSecureEventInputEnabled(),
@@ -741,6 +1055,7 @@ struct AssistClickGuard {
     private var deadline:TimeInterval?
     private var pressedAt:TimeInterval?
     init(_ counts:Counts) { baseline = counts }
+    var allowsPointerMove: Bool { state == .waiting || state == .physical }
 
     mutating func accept(_ event:Signal,_ counts:Counts,now:TimeInterval) -> Bool {
         if let deadline, now > deadline { return false }
@@ -779,6 +1094,36 @@ struct AssistClickGuard {
     }
 }
 
+struct AssistMouseMoveGuard {
+    private var anchor:CGPoint?
+    private var lastCounter:UInt32
+    private let threshold:CGFloat
+    init(counter:UInt32,location:CGPoint?,threshold:CGFloat = 16.0) {
+        lastCounter = counter
+        anchor = location
+        self.threshold = threshold
+    }
+    mutating func accept(counter:UInt32,location:CGPoint?,allowMove:Bool) -> Bool {
+        if allowMove {
+            lastCounter = counter
+            if let location { anchor = location }
+            return true
+        }
+        if counter == lastCounter { return true }
+        lastCounter = counter
+        guard let location else { return true }
+        guard let origin = anchor else {
+            anchor = location
+            return true
+        }
+        return hypot(location.x - origin.x, location.y - origin.y) < threshold
+    }
+    mutating func reset(counter:UInt32,location:CGPoint?) {
+        lastCounter = counter
+        if let location { anchor = location }
+    }
+}
+
 // Hardware activity only. No event tap, keystroke, text or cursor history.
 // A voice turn owns this process and ends the watch by closing its pipe.
 private final class AssistInputGuard {
@@ -793,14 +1138,24 @@ private final class AssistInputGuard {
     private static func counts() -> AssistClickGuard.Counts {
         .init(down:counter(.leftMouseDown),up:counter(.leftMouseUp),drag:counter(.leftMouseDragged))
     }
+    private static func pointerLocation() -> CGPoint? {
+        CGEvent(source:nil)?.location
+    }
     private let baseline = otherActivity()
     private var clicks = AssistClickGuard(counts())
+    private var mouseMove = AssistMouseMoveGuard(counter:counter(.mouseMoved),location:pointerLocation())
     private func poll(_ event:AssistClickGuard.Signal = .sample) {
+        let moveCounter = Self.counter(.mouseMoved)
+        let location = Self.pointerLocation()
         guard !IsSecureEventInputEnabled(), baseline == Self.otherActivity(),
-              clicks.accept(event,Self.counts(),now:ProcessInfo.processInfo.systemUptime) else {
+              clicks.accept(event,Self.counts(),now:ProcessInfo.processInfo.systemUptime),
+              mouseMove.accept(counter:moveCounter,location:location,allowMove:clicks.allowsPointerMove) else {
             print("takeover")
             fflush(stdout)
             exit(0)
+        }
+        if event == .check || event == .up {
+            mouseMove.reset(counter:moveCounter,location:location)
         }
     }
     static func run() -> Never {

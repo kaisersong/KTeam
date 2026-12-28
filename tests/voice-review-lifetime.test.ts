@@ -85,7 +85,9 @@ test('视觉单选须绑定候选区域并逐次批准，明确末步才可用�
 });
 
 test('打断只复用已完成复读的空闲连接，在途读撤销并擦除，下一句重新核验，关闭时清理',async()=>{
- for(const mode of ['idle','inflight','revoked'] as const){
+ for(const mode of ['idle','inflight','revoked','planning','reading'] as const){
+  const early=mode==='planning'||mode==='reading';
+  const cancelledRead=mode==='inflight'||mode==='reading';
   let opened=0,closed=0,permissions=0,reviews=0,decisions=0,stops=0;
   const id=randomUUID(),owner={},frames:Buffer[]=[];
   const driver=new AssistDriver(async()=>{
@@ -104,7 +106,7 @@ test('打断只复用已完成复读的空闲连接，在途读撤销并擦除�
     return driver.run(owner,signal,authorize,async(_,active)=>{
      const result=await scene(active,previous);
      frames.push(result.frame.png);
-     if(previous&&++reviews===2&&mode==='inflight'){
+     if((previous&&++reviews===2&&mode==='inflight')||(mode==='reading'&&frames.length===2)){
       computer.interrupt();
       assert.equal(active.aborted,true);
      }
@@ -129,17 +131,20 @@ test('打断只复用已完成复读的空闲连接，在途读撤销并擦除�
      computer.interrupt();
      assert.throws(()=>computer.decide(1,approval.id,true),/assist_stale/);
     },
-    async request(_payload,local){local!(true,true);return click;}}),/assist_cancelled/);
-   assert.equal(decisions,mode==='inflight'?0:1);
-   assert.equal(reviews,2);
+    async request(_payload,local){
+     if(mode==='planning')computer.interrupt();
+     local!(true,true);return click;
+    }}),/assist_cancelled/);
+   assert.equal(decisions,early||cancelledRead?0:1);
+   assert.equal(reviews,early?0:2);
    assert.ok(frames.every(frame=>frame.every(b=>!b)));
    const stop=computer.run({...input,sequence:2,controlId:randomUUID(),question:'停',
     async request(payload){assert.deepEqual(payload.controls,[]);return answer;}});
    if(mode==='revoked')await assert.rejects(stop,/assist_permission/);
    else await stop;
-   assert.equal(permissions,5);
+   assert.equal(permissions,early?3:5);
    assert.equal(stops,1);
-   assert.equal(opened,mode==='inflight'?2:1);
+   assert.equal(opened,cancelledRead?2:1);
   }finally{computer.close();await ended;}
   assert.equal(closed,opened);
  }

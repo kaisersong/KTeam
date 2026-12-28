@@ -1,3 +1,7 @@
+import type {NebulaSnapshot} from '../../../src/ontology/nebula';
+import type {Definition,Candidate,PackItem,ScanSummary,EvidenceTimeline} from '../../../src/ontology/types';
+import type {OntologyChange,OntologyScan,OntologyPreview,OntologyTopic} from '../../semantic-api';
+import type {CollaborationAction,CollaborationView,AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
 import type {FollowupList,FollowupWrite,FollowupResponse} from '../../../src/protocol/business-followup';
 import type {PointAskSettings,PointPermission,PointShortcutChange} from '../../point-shortcut';
 import type {CodexModelView} from '../../../src/service/codex-model-settings';
@@ -16,16 +20,29 @@ export interface Bot {directoryMember?:boolean;isAssistant?:boolean;id:string;na
 export const isCodexMember = (bot: Bot) => bot.binding?.kind==='local-native'&&bot.binding.modelId==='local-agent:codex';
 export interface AgentConnectionSummary {id:string;name:string;driver:string;status:string;receiving?:boolean}
 export interface CodexGrantView {supported:boolean;grant:{path:string|null;revision:number}}
-export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
+export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;topicRootId?:string;topics?:{roomId:string;title:string;createdAt?:string|null}[];roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
 import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState,DailyReplyAction,DailyReplyReceipt,DailyAddressAction,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
 export interface Message {mentions?:string[];introductionSuggestions?:string[];inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;userId?:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/protocol/screen-assist';
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
+ openOntologySnapshot():Promise<NebulaSnapshot|null>;
+ ontologyGroups(input:{domain:string}):Promise<{groups:{id:string;name:string}[]}>;
+ ontologyDomains():Promise<{domains:string[];shared?:boolean}>;
+ ontologyList(input:{domain:string;offset?:number}):Promise<{items:Definition[];candidates:Candidate[];current:PackItem[];truncated:boolean;shared?:boolean;limited?:boolean}>;
+ previewOntology(input:OntologyScan):Promise<{nebula?:NebulaSnapshot;nebulaLimited?:boolean;previewId:string;candidates:Candidate[];partial:boolean;total:number;summary:ScanSummary}>;
+ ontologyTimeline(input:OntologyTopic):Promise<EvidenceTimeline>;
+ askOntology(input:OntologyTopic&{question:string}):Promise<{answer:string;timeline:EvidenceTimeline;invalidRefs:string[]}>;
+ clearOntologyPreview(input:OntologyPreview):Promise<{ok:true}>;
+ changeOntology(input:OntologyChange):Promise<{ok:true}>;
  openVoiceAssist?(roomId?:string):Promise<{ok:boolean;code?:string}>;
  assistVisible?(visible:boolean):void;
- mainMicrophone?(token?:string):Promise<string|undefined>;
+ openAssistantPhone?(roomId:string):Promise<{ok:boolean;code?:string}>;
+ onPhoneCommand?(callback:(command:import('../../voice-phone-contract').PhoneCommand)=>void):()=>void;
+ sendPhoneFrame?(frame:import('../../voice-phone-contract').PhoneFrame):void;
+ setVoiceTheme?(theme:string):void;
+ mainMicrophone?(token?:string,phoneId?:string):Promise<string|undefined>;
  assistPreferences(input?:Omit<AssistPreferences,'ok'|'revision'>&{expectedRevision:number}):Promise<AssistPreferences>;
  screenAssist(input:AssistRequest):Promise<AssistView>;
  assistWrite(input:AssistWriteRequest):Promise<AssistWriteResult>;
@@ -36,9 +53,14 @@ export interface KTeamAPI {
  pointAskSettings():Promise<PointAskSettings>;
  savePointAskSettings(input:PointShortcutChange):Promise<PointAskSettings>;
  openPointAskPermission(input:{permission:PointPermission}):Promise<{ok:true}>;
+ onAimpChanged?:(listener:()=>void)=>()=>void;
  onPointAskSettingsChanged?:(listener:()=>void)=>()=>void;
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  imessageSettings():Promise<IMessageView>;controlIMessage(input:unknown):Promise<IMessageView>;
+ aimpConversation():Promise<AimpConversationView>;
+ aimpCollaboration(input:CollaborationAction):Promise<CollaborationView>;
+ aimpMessage(input:AimpMessageRequest):Promise<AimpProgress&{revision:string}>;
+ aimpNetwork():Promise<NetworkView>;changeAimpNetwork(input:NetworkAction&{revision:string}):Promise<NetworkView>;
  sharedGroupSettings():Promise<any>;changeSharedGroupSettings(input:unknown):Promise<any>;sharedGroupClient(input:unknown):Promise<any>;
  mobileSettings():Promise<any>;changeMobileSettings(input:any):Promise<any>;
  workFacts():Promise<any>;locateWorkFact(input:{id:string;roomId:string;version:string}):Promise<any>;
@@ -65,7 +87,7 @@ export interface KTeamAPI {
  stopWork(input:{roomId:string;jobId:string}):Promise<any>;
  workInputs(roomId:string):Promise<any>;appendWorkInput(input:any):Promise<any>;releaseWorkInput(input:any):Promise<any>;
  botToolScope(input:{botId:string;roomId?:string}):Promise<any>;saveBotToolScope(input:any):Promise<any>;
- testDesktopNotification():Promise<any>;notificationSettings():Promise<any>;saveNotificationSettings(input:any):Promise<any>;notificationDeliveryState():Promise<any>;takeNotificationNavigation():Promise<any>;onNotificationOpen?:(listener:()=>void)=>()=>void;
+ testDesktopNotification():Promise<any>;notificationSettings():Promise<any>;saveNotificationSettings(input:any):Promise<any>;notificationDeliveryState():Promise<any>;takeNotificationNavigation():Promise<any>;reportNotificationPresence(input:{typing?:boolean;foreground?:boolean}):Promise<any>;onNotificationOpen?:(listener:()=>void)=>()=>void;
  dailyWatches():Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
  changeDailyWatch(input:import('../../../src/protocol/assistant-watch').WatchCommand):Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
  dailyWorkPlan():Promise<any>;
@@ -159,6 +181,7 @@ export interface KTeamAPI {
  status():Promise<any>;bots():Promise<{bots:Bot[]}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
  createBot(input:{name:string;modelId:string;requestId:string;expectedFingerprint?:string;setup?:MemberPresetSetup}):Promise<any>;
  createTeam(input:{title:string;goal?:string;memberAgentIds:string[];requestId:string}):Promise<any>;
+ createGroupTopic(input:{roomId:string;requestId:string}):Promise<{ok:boolean;rootId:string;topic:{roomId:string;title:string};room?:Room}>;
  messageReference(input:{roomId:string;sourceRoomId:string;messageId:string}):Promise<{reference:import('../../../src/protocol/message-reference').MessageReference}>;
  send(input:{roomId:string;text:string;id:string;replyToMessageId?:string;mentions?:string[]}):Promise<any>;
  messages(input:{roomId:string;after?:number;before?:number;tail?:boolean;limit?:number}):Promise<{messages:Message[];hasMoreBefore?:boolean;nextSequence?:number;previousSequence?:number}>;
@@ -293,6 +316,22 @@ Object.assign(reasons,{
  daily_plan_changed:'每日工作方案已更新，请重新核对当前方案。',
  daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
  daily_source_unavailable:'这个事项的原始来源暂不可用。',
+ ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
+ ontology_managed_domain:'共享领域的审核和授权由领域管理员管理。',
+ ontology_requires_local_model:'关联了数据库结构，请通过已批准的本地模型链查询。',
+ ontology_postgres_operation_unknown:'共享知识库连接中断，请核对操作结果再继续。',
+ ontology_domain_missing:'找不到这个领域，请刷新领域列表。',
+ ontology_access_denied:'没有权限或来源已失效，请重新读取并核对。',
+ ontology_revision_conflict:'定义或来源已变化，请刷新并核对版本，再重新提交。',
+ ontology_invalid_input:'请核对领域标识、定义和生效区间。新版本的生效日期不能早于上一版。',
+ ontology_metric_incomplete:'请补全指标的公式、粒度、时间口径、过滤条件、单位和负责人。',
+ ontology_scan_busy:'正在处理预览或提问，请稍后再试。',
+ ontology_range_invalid:'请选择不超过 120 天的日期范围，并核对群 ID 和会议选项。',
+ ontology_group_unverified:'无法确认群权限，请重新选择最近会话里的工作群。',
+ ontology_source_changed:'预览已过期，或账号、来源已变化。请重新预览并核对。',
+ ontology_topic_missing:'当前预览中找不到这个主题，请重新预览后选择。',
+ ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
+ ontology_source_unavailable:'暂时无法读取云之家，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
  daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
  daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',

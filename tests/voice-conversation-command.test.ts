@@ -64,7 +64,7 @@ test('按前台会话定向打开，确认标题后才报告成功，未命中�
     await assert.rejects(run,{message:{unknown:'assist_effect_unknown',mismatch:'assist_invalid',revoked:'assist_changed',takeover:'assist_taken_over'}[mode]});
    else assert.match(JSON.stringify(await run),{missing:/没找到/,ambiguous:/同名/,unavailable:/无法确认/,opened:/已打开/,already:/已打开/}[mode]);
    assert.equal(events.filter(v=>v==='lookup').length,Number(mode!=='mismatch'));
-   assert.equal(events.filter(v=>v==='verified').length,Number(mode==='opened'||mode==='already'));
+   assert.equal(events.filter(v=>v==='verified').length,Number(mode==='opened'));
    assert.equal(events.filter(v=>v==='dispatch').length,Number(mode==='opened'||mode==='unknown'));
    assert.equal(computer.ready,false);
   }finally{computer.close();}

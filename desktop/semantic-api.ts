@@ -1,6 +1,14 @@
+import type {Definition,Metric} from '../src/ontology/types.js';
 import {randomBytes} from 'node:crypto';
 import {LINGEE_SESSION_AGENT,sessionAgentWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
+export type OntologyScan={domain:string;from:string;to:string;groupIds:string[];meetings:boolean};
+export type OntologyPreview={domain:string;previewId:string};
+export type OntologyTopic=OntologyPreview&{term:string};
+export type OntologyChange=
+ | {action:'create';domain:string}
+ | {action:'draft';domain:string;term:string;kind:Definition['kind'];definition:string;evidence?:string;metric?:Metric}
+ | {action:'submit'|'reject'|'publish';domain:string;id:string;revision:number;reason?:string;validFrom?:number;validUntil?:number};
 type Call=(route:string,value?:unknown)=>Promise<any>;
 const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32768)throw Error('invalid_input');return value;};
 const room=(value:unknown)=>encodeURIComponent(text(value));
@@ -49,6 +57,11 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  controlMacPersonal:(input:unknown)=>options.nativeActions?.controlMacPersonal?.(input)??Promise.reject(Error('mac_personal_unavailable')),
  imessageSettings:()=>options.nativeActions?.imessageSettings?.()??Promise.reject(Error('imessage_unavailable')),
  controlIMessage:(input:unknown)=>options.nativeActions?.controlIMessage?.(input)??Promise.reject(Error('imessage_unavailable')),
+ aimpConversation:()=>call('/v1/aimp-network/conversation'),
+ aimpCollaboration:(input:unknown)=>call('/v1/aimp-network/collaboration',input),
+ aimpMessage:(input:unknown)=>call('/v1/aimp-network/message',input),
+ aimpNetwork:()=>call('/v1/aimp-network'),
+ changeAimpNetwork:(input:unknown)=>call('/v1/aimp-network',input),
  sharedGroupSettings:()=>call('/v1/shared-groups/settings'),
  changeSharedGroupSettings:(input:unknown)=>call('/v1/shared-groups/settings',input),
  sharedGroupClient:(input:unknown)=>call('/v1/shared-groups/client',input),
@@ -96,7 +109,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  workInputs:(roomId:string)=>call('/v1/work-inputs?roomId='+room(roomId)),appendWorkInput:(input:unknown)=>call('/v1/work-inputs',input),releaseWorkInput:(input:unknown)=>call('/v1/work-inputs/release',input),
  botToolScope:(input:any)=>call('/v1/bot-tool-scope?botId='+room(input.botId)+(input.roomId?'&roomId='+room(input.roomId):'')),saveBotToolScope:(input:unknown)=>call('/v1/bot-tool-scope',input),
  skillLearning:(input:any)=>call('/v1/skill-learning?botId='+room(input.botId)+(input.roomId?'&roomId='+room(input.roomId):'')),saveLearnedSkill:(input:unknown)=>call('/v1/skill-learning/save',input),undoLearnedSkill:(input:unknown)=>call('/v1/skill-learning/undo',input),dismissLearnedSkill:(input:unknown)=>call('/v1/skill-learning/dismiss',input),
- testDesktopNotification:()=>options.nativeActions?.testDesktopNotification?.()??Promise.reject(Error('notification_desktop_unavailable')),notificationSettings:()=>call('/v1/desktop-notifications/settings'),saveNotificationSettings:(input:unknown)=>call('/v1/desktop-notifications/settings',input),notificationDeliveryState:()=>options.nativeActions?.notificationDeliveryState?.()??Promise.resolve({ok:true,available:false,supported:false}),takeNotificationNavigation:()=>options.nativeActions?.takeNotificationNavigation?.()??Promise.resolve({ok:true,navigation:null}),
+ testDesktopNotification:()=>options.nativeActions?.testDesktopNotification?.()??Promise.reject(Error('notification_desktop_unavailable')),notificationSettings:()=>call('/v1/desktop-notifications/settings'),saveNotificationSettings:(input:unknown)=>call('/v1/desktop-notifications/settings',input),notificationDeliveryState:()=>options.nativeActions?.notificationDeliveryState?.()??Promise.resolve({ok:true,available:false,supported:false}),takeNotificationNavigation:()=>options.nativeActions?.takeNotificationNavigation?.()??Promise.resolve({ok:true,navigation:null}),reportNotificationPresence:(input:unknown)=>call('/v1/desktop-notifications/presence',input),
  dailyWatches:()=>call('/v1/assistant/daily/watches'),
  changeDailyWatch:(input:unknown)=>call('/v1/assistant/daily/watch',input),
  dailyWorkPlan:()=>call('/v1/assistant/daily/plan'),
@@ -121,6 +134,28 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  githubConnector:()=>options.nativeActions?.githubConnector?.()??Promise.reject(Error('desktop_action_unavailable')),
  controlGitHubConnector:(input:unknown)=>options.nativeActions?.controlGitHubConnector?.(input)??Promise.reject(Error('desktop_action_unavailable')),
  mailConnectors:()=>call('/v1/app/mail-connectors'),controlMailConnector:(input:unknown)=>call('/v1/app/mail-connectors',input),
+ openOntologySnapshot:()=>options.nativeActions?.openOntologySnapshot?.()??Promise.reject(Error('desktop_action_unavailable')),
+ ontologyGroups:async(input:{domain:string})=>(await call('/v1/ontology',{action:'groups',domain:text(input.domain)})).result,
+ ontologyDomains:async()=>(await call('/v1/ontology',{action:'domains'})).result,
+ ontologyList:async({domain,offset}: {domain:string;offset?:number})=>(await call('/v1/ontology',{action:'list',domain:text(domain),offset})).result,
+ previewOntology:async({domain,from,to,groupIds,meetings}:OntologyScan)=>
+  (await call('/v1/ontology',{action:'scan',domain,from,to,groupIds,meetings,includeNebula:true})).result,
+ ontologyTimeline:async({domain,previewId,term}:OntologyTopic)=>
+  (await call('/v1/ontology',{action:'timeline',domain:text(domain),previewId:text(previewId),term:text(term)})).result,
+ askOntology:async({domain,previewId,term,question}:OntologyTopic&{question:string})=>{
+  const prompt=text(question).trim();
+  if(!prompt||prompt.length>1000)throw Error('invalid_question');
+  return (await call('/v1/ontology',{action:'ask',domain:text(domain),previewId:text(previewId),term:text(term),question:prompt})).result;
+ },
+ clearOntologyPreview:async({domain,previewId}:OntologyPreview)=>{
+  await call('/v1/ontology',{action:'clear',domain:text(domain),previewId:text(previewId)});
+  return {ok:true};
+ },
+ changeOntology:async(input:OntologyChange)=>{
+  if(!['create','draft','submit','reject','publish'].includes(input?.action))throw Error('desktop_method_forbidden');
+  await call('/v1/ontology',input);
+  return {ok:true};
+ },
  enterpriseConnectors:()=>call('/v1/app/enterprise-connectors'),controlEnterpriseConnector:(input:unknown)=>call('/v1/app/enterprise-connectors',input),
  toolLifecycle:(input:unknown)=>call('/v1/app/tool-lifecycle',input),
  toolPermissions:()=>call('/v1/app/tool-permissions'),revokeToolPermission:(input:unknown)=>call('/v1/app/tool-permissions/revoke',input),
@@ -159,6 +194,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  pinConversation:(input:any)=>call(`/v1/teams/${room(input.roomId)}/sidebar`,{pinned:input.pinned}),
  peerExchanges:(input:any)=>call(`/v1/teams/${room(input.roomId)}/peer-exchanges`,{originIds:input.originIds}),peerExchangeMessages:(input:any)=>call(`/v1/teams/${room(input.roomId)}/peer-exchanges/${room(input.exchangeId)}`),status:()=>call('/v1/status'),bots:()=>call('/v1/bots'),teams:()=>call('/v1/teams'),models:()=>call('/v1/models'),runtimes:()=>call('/v1/runtimes'),
  createBot:(input:unknown)=>call('/v1/bot-create',input),createTeam:(input:unknown)=>call('/v1/teams',input),
+ createGroupTopic:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/topics`,value);},
  messageReference:(input:unknown)=>call('/v1/message-reference',input),
  send:(input:any)=>call('/v1/messages',messageEnvelope(input)),
  codexModelSettings:(botId:string)=>call('/v1/codex/model-settings?botId='+room(botId)),

@@ -9,6 +9,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {PrivateConversations} from '../src/service/private-conversations.js';
 import {PeerExchanges} from '../src/service/peer-exchanges.js';
+import {AimpNetwork} from '../src/service/aimp-network.js';
 import {TeamAssistant} from '../src/service/assistant.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {CollaborationService,LOCAL_HUMAN,agentAddress} from '../src/service/collaboration.js';
@@ -366,4 +367,26 @@ test('opposite live consultations cannot close a cross-branch wait cycle and the
  }finally{
   cancels.abort();await first?.catch(()=>{});await automation?.close();chats.close();await f.close();
  }
+});
+
+test('AIMP questions reach the master turn but unrelated turns and other rooms cannot load the network',async()=>{
+ const f=await setup(),network=new AimpNetwork(f.root);
+ let checked=false;
+ const automation=new TeamAutomation(f.upstream,f.store,1,async input=>{
+  await input.onRequest?.();
+  assert.equal(JSON.parse(input.prompt).aimpNetwork.status,'disconnected');
+  checked=true;
+  return {text:'请先连接账号',model:'fixture-model',fingerprint:'frozen',usage:{inputTokens:1,outputTokens:1}};
+ },f.coordinator,undefined,undefined,undefined,undefined,undefined,Date.now,network);
+ try{
+  const master=automation.assistant;
+  await assert.rejects(master.networkContext(f.master.botId,f.roomId,'AIMP',[]),/assistant_scope_required/);
+  assert.equal(await master.networkContext(f.master.botId,f.master.roomId,'今天天气',[]),undefined);
+  assert.equal(await master.networkContext(f.master.botId,f.master.roomId,'查一下 test@example.com 的来信',[]),undefined);
+  assert.equal((await master.networkContext(f.master.botId,f.master.roomId,'对方回复了吗',[{sender:{kind:'user'},text:'AIMP @alice'}]))?.status,'disconnected');
+  const message=await f.upstream.sendMessage(f.master.roomId,{text:'我通过 AIMP 连接了 @alice，如何协作',kind:'text',threadId:'master',responsePolicy:'none',contextScope:{kind:'room_only'},idempotencyKey:id()});
+  f.store.enqueue('master-network',f.master.roomId,message.message.messageId);
+  await automation.tick();
+  assert.equal(checked,true);
+ }finally{await automation.close();await f.close();}
 });

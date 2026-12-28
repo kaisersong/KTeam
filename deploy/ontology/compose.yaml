@@ -1,0 +1,166 @@
+# Standalone, single-domain deployment. Never merge this file with a stack that has live database connections.
+# Run kteam ontology compiler schema > schema.json under a private umask first. One fresh stack per snapshot.
+name: kteam-ontology-compiler
+x-source-revision: d1ca25881a31547e65b5d5828053acd36cd3b2ce
+x-runtime: &runtime
+  image: auto-ontology@sha256:da47149d13ece9826cf6abb361651f0b0f396d9143e6188bf55d2b4ed103f1e9
+  pull_policy: never
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp]
+  logging: {driver: none}
+  restart: "no"
+
+x-catalog: &catalog
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: catalog
+  POSTGRES_DATABASE: catalog
+  POSTGRES_PASSWORD: ${CATALOG_PASSWORD:?use a distinct local catalog password}
+  APP_VERSION: "1.5.0"
+  EMBED_DIMENSIONS: "512"
+
+x-settings: &settings
+  <<: *catalog
+  # Only the empty projection is visible to the compiler, including its profiling and discovery code.
+  CONNECTION_STRINGS: postgresql://snapshot_reader:${SNAPSHOT_PASSWORD:?use a URL-safe reader password}@projection:5432/snapshot
+  DEFAULT_MODELS_ENDPOINT: http://inference:8123/v1
+  DEFAULT_MODELS_MODEL: DeepSeek-V4.1-Flash-1214
+  DEFAULT_MODELS_API_KEY: local
+  REASONING_ENDPOINT: http://inference:8123/v1
+  REASONING_MODEL: DeepSeek-V4.1-Flash-1214
+  REASONING_API_KEY: local
+  NON_REASONING_ENDPOINT: http://inference:8123/v1
+  NON_REASONING_MODEL: DeepSeek-V4.1-Flash-1214
+  NON_REASONING_API_KEY: local
+  EMBED_ENDPOINT: http://vectors:8015/v1
+  EMBED_MODEL: bge-small-zh-v1.5
+  EMBED_API_KEY: local
+  RERANK_ENDPOINT: http://vectors:8015/v1/rerank
+  RERANK_MODEL: bge-small-zh-v1.5-cosine
+  RERANK_API_KEY: local
+  PII_DETECTION_ENABLED: "true"
+  PYTHONDONTWRITEBYTECODE: "1"
+  LOG_LEVEL: ERROR
+
+x-storage: &storage
+  image: pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+  pull_policy: never
+  restart: "no"
+  logging: {driver: none}
+  tmpfs: [/var/lib/postgresql/data]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+
+services:
+  postgres:
+    <<: *storage
+    environment:
+      POSTGRES_USER: catalog
+      POSTGRES_DB: catalog
+      POSTGRES_PASSWORD: ${CATALOG_PASSWORD:?required}
+  projection:
+    <<: *storage
+    environment:
+      POSTGRES_USER: snapshot_owner
+      POSTGRES_DB: snapshot
+      POSTGRES_PASSWORD: ${PROJECTION_PASSWORD:?use a distinct local projection password}
+  vectors:
+    <<: *runtime
+    image: auto-ontology-bge-shim@sha256:0c057c85552d2137c1fdcba66d33351c6718bcd99ae04c497bf220425c6a9b02
+    volumes:
+      - ${BGE_DIR:?path to local model}:/model:ro
+      - ./verify-model.py:/verify-model.py:ro
+    entrypoint: ["python","/verify-model.py"]
+    ports: ["127.0.0.1:8015:8015"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8015/health',timeout=2)"]
+      interval: 4s
+      timeout: 3s
+      retries: 25
+  inference:
+    <<: *runtime
+    networks: [default, model]
+    healthcheck:
+      test: ["CMD","python","-c","import socket; socket.create_connection(('127.0.0.1',8123),2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes: ["./inference.py:/inference.py:ro"]
+    entrypoint: ["python","/inference.py"]
+    environment:
+      DGX_IP: ${DGX_IP:?private IP of approved local inference server}
+      DGX_PORT: ${DGX_PORT:?local inference port}
+      DGX_API_KEY: ${DGX_API_KEY:-}
+      DGX_NO_LOGS_OR_PROMPT_CACHE: ${DGX_NO_LOGS_OR_PROMPT_CACHE:?confirm the local server policy}
+  verify:
+    <<: *runtime
+    user: "${SNAPSHOT_UID:-1000}"
+    logging: {driver: local, options: {max-size: 256k, max-file: "2"}}
+    depends_on:
+      postgres: {condition: service_healthy}
+      projection: {condition: service_healthy}
+      vectors: {condition: service_healthy}
+      inference: {condition: service_healthy}
+    volumes:
+      - ./verify.py:/verify.py:ro
+      - ${SCHEMA_JSON:?path to the schema export}:/schema.json:ro
+    entrypoint: ["python","/verify.py","snapshot"]
+    environment:
+      <<: *settings
+      PROJECTION_PASSWORD: ${PROJECTION_PASSWORD:?required}
+      SNAPSHOT_PASSWORD: ${SNAPSHOT_PASSWORD:?required}
+  migrate:
+    <<: *runtime
+    command: [migrate]
+    environment: *settings
+    depends_on:
+      verify: {condition: service_completed_successfully}
+  migrate-ui:
+    <<: *runtime
+    image: auto-ontology-frontend@sha256:da0b01f2615ba33a1fcbd3c8a5ef25ac37e8d900ac492b134f52c658a87e1e01
+    working_dir: /app/migrate
+    command: ["sh","prisma/migrate.sh"]
+    environment: *catalog
+    depends_on:
+      verify: {condition: service_completed_successfully}
+  verify-storage:
+    <<: *runtime
+    logging: {driver: local, options: {max-size: 256k, max-file: "2"}}
+    environment: *catalog
+    volumes: ["./verify.py:/verify.py:ro"]
+    entrypoint: ["python","/verify.py","prepare-storage"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      migrate-ui: {condition: service_completed_successfully}
+  ingestion-service:
+    <<: *runtime
+    volumes: ["./verify.py:/verify.py:ro"]
+    entrypoint: ["/usr/bin/tini","--","python","/verify.py","ingestion_service"]
+    environment: *settings
+    depends_on:
+      verify-storage: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:3002/health/live',timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  compiler:
+    <<: *runtime
+    volumes: ["./verify.py:/verify.py:ro"]
+    entrypoint: ["/usr/bin/tini","--","python","/verify.py","server"]
+    ports: ["127.0.0.1:3001:3001"]
+    environment:
+      <<: *settings
+      INGESTION_SERVICE_URL: http://ingestion-service:3002
+    depends_on:
+      verify-storage: {condition: service_completed_successfully}
+      ingestion-service: {condition: service_healthy}
+
+networks:
+  default: {internal: true}
+  model: {}

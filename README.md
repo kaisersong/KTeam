@@ -10,29 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.16.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.16.2](#whats-new-in-0162) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.17.3** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.17.3](#whats-new-in-0173) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.16.2
+## What's new in 0.17.3
 
-### Voice control follows the front window
+### Ask about group conversations and meetings
 
-Opening voice control starts listening immediately. Each utterance follows the current front window, and the voice bar shows that window’s icon. You do not pick a window first. Switching to draft-only shows a pen icon; switching back continues with the front window and keeps the transcript already on the panel. Drafting stays off until you turn it on.
+Create a domain in Settings → Knowledge and definitions (知识与口径). Choose Yunzhijia groups, meetings and dates, then start a preview. KTeam links records by topic. Open a topic and select Ask (问小K) to ask a question and check its sources. You can do this before writing a knowledge page. Candidate evidence requires review and publication before it becomes an official definition.
 
-A short pause keeps each spoken segment. If a sentence is clearly unfinished, KTeam waits 2.2 seconds before cutting it. Asking to focus a text field focuses only the one field that can be checked. A short phrase you clearly spoke can be written into the only empty field the system has verified, then read back. Text already in the field stays. Sending and deleting stay manual.
+### Manage collaboration requests in your assistant chat
 
-Say “open” followed by an app name to launch it or switch to its window. If the name was misheard, you can correct the spelling in the next turn. In a chat app, ask to open a message from someone whose conversation is visible and uniquely identified. If two contacts have the same name, select the conversation first, then dictate a message for that conversation. Review the text and click Send yourself.
+Link your account in AIMP Network settings and manage permissions by source. Conversation cards let you review the recipient and outgoing message, then track delivery and execution separately. With one authorization for a joint task, the assistant can delegate to two collaborators and verify both results before summarizing them.
 
-The system screen-sharing indicator is not treated as a window switch. The voice bar no longer closes just because a minute passed without speech, or because ten minutes elapsed. Revoking access, disconnecting or locking the screen still stops it.
-
-### The default model, and a safer runtime
-
-- **Settings → 模型设置** (Models) shows the current default model at the top: its provider, display name and model ID. If none is set, or the saved default is no longer in the list, the page says **未设置默认模型** (No default model).
-- Voice drafting, screen reading, selection and rollback that you start yourself are counted separately. They do not use the team’s daily limit or a task’s call limit.
-- The desktop app runs on Electron 45.8.2, including the fix for a V8 `JSON.parse` memory-corruption issue (CVE-2026-143945). The bundled Node runtime is 24.24.0. Running from source requires Node 22.24.0 or newer.
-
-[Full 0.16.2 release notes](release-notes/0.16.2.md)
+[Full 0.17.3 release notes](release-notes/0.17.3.md)
 
 ## Voice control on Mac
 
@@ -193,7 +185,7 @@ Boundaries in three buckets: **shipped / limited / explicitly out**. Undelivered
 | Category | Contents |
 |---|---|
 | Collaboration | Multi-bot group chat / DMs, AIMP discussion and approval cards, dispatch and delivery, desktop drafts, private follow-ups, project reviews, cross-device text checks, Team Command Room (collaboration map, handoff timeline and manual refresh), routines, phone pairing for shared session/approval flows |
-| Local agents | Built-in, xiaok CLI, Codex, Kimi, ZCode, Antigravity, Grok Build, CodeBuddy, Lingee CLI (discover → bind only after login and a real call succeed) |
+| Local agents | Built-in, xiaok CLI, Codex, Kimi, ZCode, Antigravity, Grok Build, CodeBuddy, Muse CLI, Kiro CLI, Lingee CLI (discover → bind only after login and a real call succeed) |
 | Connectors | Mail (Gmail, Outlook, QQ, NetEase 163, other IMAP/SMTP), enterprise connectors (Lingee, Yunzhijia, WeCom, DingTalk, Feishu), Telegram Bot, Obsidian vault, local iMessage (Mac only), Mac calendar / reminders / places (Apple silicon) |
 | Tools | Web search and read, skills, plugins, MCP |
 | CUA (computer use) | After the computer-use driver is installed, operate the local UI inside authorized windows; tools page shows driver version and updates; task-scoped grants or long-lived member grants after signature checks (revocable) |
@@ -293,6 +285,10 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.17.2** — [Notification levels, a persistent peer inbox and incoming message alerts](release-notes/0.17.2.md)
+- **0.17.1** — [Approval cards mark hidden characters, memory writes keep their source, and AIMP delivers messages in real time](release-notes/0.17.1.md)
+- **0.17.0** — [Safer, faster voice control, interrupt, group topics and local agents](release-notes/0.17.0.md)
+- **0.16.2** — [Voice control that follows the front window, and a safer runtime](release-notes/0.16.2.md)
 - **0.16.1** — [Saved chats on a cold start, manual Continue and the first live-screen frame](release-notes/0.16.1.md)
 - **0.16.0** — [Local models for Mac voice control and step-by-step checks](release-notes/0.16.0.md)
 - **0.15.0** — [Project review, cross-device text checks and voice control on Mac](release-notes/0.15.0.md)

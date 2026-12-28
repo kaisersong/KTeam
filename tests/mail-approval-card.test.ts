@@ -222,3 +222,65 @@ test('mobile approval cards list both send paths and expand a long body the same
   }finally{rmSync(loaded.directory,{recursive:true,force:true});}
  });
 });
+
+test('desktop badges identify only actual controls and warn once above all approval content',async()=>{
+ await withClickDom(async dom=>{
+  const loaded=await load("export {MailApprovalFront} from './desktop/renderer/src/mail-approval-front';export {ToolApprovalCard} from './desktop/renderer/src/harness-status';");
+  try{
+   const {MailApprovalFront,ToolApprovalCard}=loaded.mod;
+   const warning='含隐藏或方向控制字符，请核对后再批准';
+   const literal='\\u{202E} U+202E';
+   const render=(approval:object)=>renderToStaticMarkup(createElement(ToolApprovalCard,{approval,onDecide:assert.fail}));
+   const ordinary={toolName:'bash',display:JSON.stringify({command:literal}),terminalTrigger:literal,input:{command:'private\u202e'}};
+   const clean=render(ordinary);
+   assert.ok(clean.includes('<code>'+literal+'</code>'));
+   assert.doesNotMatch(clean,/<mark|含隐藏|private/);
+   const command='cat 目录/\u200bfile\u202e '+literal;
+   const row={...ordinary,display:JSON.stringify({command:command+'\u0007'}),terminalTrigger:command,
+    directories:['/tmp/\ufeff报告'],operationFacts:[{kind:'overwrite',target:'out\u{e0061}.txt'}],hash:'approved'};
+   const before=JSON.stringify(row);
+   const html=render(row);
+   assert.equal(html.split(warning).length,2);
+   assert.ok(html.indexOf(warning)<html.indexOf('<h3>'));
+   assert.match(html,/目录\/<mark class="approval-control" title="[^"]*U\+200B" aria-label="[^"]*U\+200B">U\+200B<\/mark>file/);
+   assert.ok(html.includes('U+202E</mark> '+literal));
+   assert.match(html,/out<mark[^>]*>U\+E0061<\/mark>\.txt/);
+   assert.match(html,/U\+FEFF<\/mark>报告/);
+   assert.match(html,/U\+0007<\/mark>/);
+   assert.doesNotMatch(html,/[\u200b\u202e\ufeff\u{e0061}]/u);
+   assert.equal(JSON.stringify(row),before);
+   for(const extra of [{cwd:'\u200b'},{reason:'\u2060'},{fileMutation:{path:'a\u200c',operation:'delete'}},{display:'bad\u009f'}]){
+    const marked=render({...ordinary,...extra});
+    assert.ok(marked.includes(warning)&&marked.includes('<mark'));
+   }
+   const message=render({toolName:'send_imessage',display:JSON.stringify({recipient:'李\u2066A\u2069',text:'Hello\u2067世界\u2068'})});
+   const front=message.split('<details')[0]!;
+   assert.ok(front.includes(warning));
+   for(const label of ['2066','2067','2068','2069'])assert.ok(front.includes('>U+'+label+'</mark>'));
+   const mail={toolName:'send_connected_mail',display:JSON.stringify({to:['收件\u200b@example.test'],subject:'Re: 报告\u202e'+literal,text:'内容\ufeff'})};
+   for(const markup of [render(mail).split('<details')[0]!,renderToStaticMarkup(createElement(MailApprovalFront,mail))]){
+    assert.equal(markup.split(warning).length,2);
+    assert.match(markup,/收件<mark[^>]*>U\+200B<\/mark>@example.test/);
+    assert.ok(markup.includes('U+202E</mark>'+literal));
+    assert.match(markup,/内容<mark[^>]*>U\+FEFF<\/mark>/);
+   }
+   await dom.mount(createElement(MailApprovalFront,{toolName:'send_mail',display:JSON.stringify({to:'a@example.test',subject:literal,body:body+'\u202e'})}));
+   assert.ok(dom.markup().includes(warning));
+   assert.doesNotMatch(dom.markup(),/<mark/);
+   await dom.click(mailApprovalCopy.expand);
+   assert.match(dom.markup(),/<mark[^>]*>U\+202E<\/mark>/);
+  }finally{rmSync(loaded.directory,{recursive:true,force:true});}
+ });
+});
+
+test('mobile mail front marks addresses, subjects and text while leaving literal escapes alone',async()=>{
+ const loaded=await load("export {MailApprovalFront} from './mobile/src/mail-approval-front';",{'react-native':join(process.cwd(),'tests/stubs/react-native.tsx')});
+ try{
+  const render=(subject:string,to:string,text:string)=>renderToStaticMarkup(createElement(loaded.mod.MailApprovalFront,{
+   toolName:'send_connected_mail',display:JSON.stringify({to:[to],subject,text}),colors:{text:'#111',muted:'#666'},
+  }));
+  assert.doesNotMatch(render('\\u{202E}','user@example.test','普通正文'),/含隐藏|⟪/);
+  const html=render('Hello\u202e\\u{202E}','李\u200b@example.test','正文\u{e007f}');
+  assert.match(html,/含隐藏或方向控制字符，请核对后再批准.*李⟪U\+200B⟫@example.test.*Hello⟪U\+202E⟫\\u\{202E\}.*正文⟪U\+E007F⟫/);
+ }finally{rmSync(loaded.directory,{recursive:true,force:true});}
+});

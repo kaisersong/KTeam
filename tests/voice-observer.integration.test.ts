@@ -138,6 +138,10 @@ test('实时观察通过成员视觉模型独立看图，按实际请求计费�
   assert.deepEqual(rows()[0],{atMs:rows()[0]!.atMs,visionStartMs:start,visionPrepareMs,visionElapsedMs,visionCalls:1,visionReceived:1,
    visionInputTokens:107,visionOutputTokens:9,visionUsageReported:1,visionFailed:0,visionTile:0});
   await until(()=>observer.ready);
+  assert.ok(await observer.enqueue({...key,bytes:Buffer.from(key.bytes)}));
+  assert.ok(observer.ready);
+  assert.equal(requests.length,1);
+  assert.equal(attempts.length,1);
   mode='noUsage';
   assert.ok(await observer.enqueue(patch));
   await until(()=>rows().length===2);
@@ -151,6 +155,21 @@ test('实时观察通过成员视觉模型独立看图，按实际请求计费�
   assert.equal(rows()[1]!.visionUsageReported,0);
   assert.equal(rows()[1]!.visionInputTokens,0);assert.equal(rows()[1]!.visionOutputTokens,0);
   assert.equal(rows()[1]!.visionReceived,1);
+  await until(()=>observer.ready);
+  assert.ok(await observer.enqueue({...patch,bytes:Buffer.from(patch.bytes)}));
+  assert.ok(observer.ready);
+  assert.equal(attempts.length,2);
+  // Identical pixels at another position and a return to the initial view
+  // after an intervening change both require a new observation.
+  assert.ok(await observer.enqueue({...patch,position:'局部_POSITION_03'}));
+  await until(()=>rows().length===3);
+  assert.match(JSON.stringify(requests[2]),/局部_POSITION_03/);
+  await until(()=>observer.ready);
+  assert.ok(await observer.enqueue(key));
+  await until(()=>rows().length===4);
+  assert.equal(requests.length,4);
+  assert.equal(attempts.length,4);
+  assert.equal(observer.ready,false);
   observer.finish();
   assert.equal(observer.backpressured,false);
   assert.equal(await observer.enqueue(key),false);

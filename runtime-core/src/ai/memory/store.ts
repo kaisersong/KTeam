@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getConfigDir } from '../../utils/config.js';
 
+export type MemorySource = 'human' | 'routine' | 'peer';
 export type MemoryType = 'user' | 'feedback' | 'project' | 'reference';
 
 export interface MemoryProvenance extends Record<string, unknown> {
@@ -41,7 +42,7 @@ export interface MemoryStore {
   getById?(id: string): MemoryRecord | undefined;
   listRelevant(input: { cwd: string; query: string; typeFilter?: MemoryType }): Promise<MemoryRecord[]>;
   search?(query: string, limit?: number): Promise<MemoryRecord[]>;
-  writeRawMessage?(sessionId: string, role: string, content: string): Promise<void>;
+  writeRawMessage?(sessionId: string, role: string, content: string, source?: MemorySource): Promise<void>;
   /** May return a promise when pending writes must land first; exit paths should await it. */
   close?(): void | Promise<void>;
   compact?(request: MemoryCompactionRequest): Promise<MemoryCompactionResult>;

@@ -1,6 +1,6 @@
 import{spawn}from'node:child_process';
 import{resolve}from'node:path';
-import{writeFileSync,readFileSync}from'node:fs';const args=process.argv.slice(2),stream=args.includes('--input-format'),promptFile=args.indexOf('--prompt-file'),prompt=(promptFile>=0?readFileSync(args[promptFile+1],'utf8'):stream?JSON.parse(readFileSync(0,'utf8')).message.content:args.includes('--print')?readFileSync(0,'utf8'):undefined)??args.find(a=>a.includes('KTEAM_READY_'))??args.at(-1)??'',nonce=/KTEAM_READY_[a-f0-9]+/.exec(prompt)?.[0],mode=process.env.KTEAM_FIXTURE_MODE??'normal',driver=process.env.KTEAM_FIXTURE_DRIVER??'codex',session='native_fixture_session_123';
+import{writeFileSync,readFileSync}from'node:fs';const args=process.argv.slice(2),stream=args.includes('--input-format'),promptFile=args.indexOf('--prompt-file'),kiro=args.includes('--no-interactive')||args.includes('--v3'),prompt=(promptFile>=0?readFileSync(args[promptFile+1],'utf8'):stream?JSON.parse(readFileSync(0,'utf8')).message.content:args.includes('--print')||kiro?readFileSync(0,'utf8'):undefined)??args.find(a=>a.includes('KTEAM_READY_'))??args.at(-1)??'',nonce=/KTEAM_READY_[a-f0-9]+/.exec(prompt)?.[0],mode=process.env.KTEAM_FIXTURE_MODE??'normal',driver=process.env.KTEAM_FIXTURE_DRIVER??(kiro?'kiro':'codex'),session='native_fixture_session_123';
 if(driver==='codex'&&mode==='model-refused'){
  console.log(JSON.stringify({type:'error',message:"The 'unavailable' model is not supported when using Codex with a ChatGPT account."}));
  process.exit(1);
@@ -35,6 +35,28 @@ if(mode==='descendant'||mode==='success-descendant'){const descendant=spawn(proc
  console.log(JSON.stringify({type:'text',data:text.slice(0,5)}));
  console.log(JSON.stringify({type:'text',data:text.slice(5)}));
  console.log(JSON.stringify({type:'end',stopReason:'end_turn',sessionId,usage:{input_tokens:10,output_tokens:2}}));
+ }
+}else if(driver==='kiro'){
+ const resume=args.indexOf('--resume-id');
+ const sessionId=mode==='wrong-native-session'?'sess_fixture_kiro_other01':(resume>=0?args[resume+1]:'sess_fixture_kiro_0001');
+ const emit=(type,data)=>console.log(JSON.stringify({type,data}));
+ emit('runStarted',{payloadSchema:'acp',acpProtocolVersion:1,engine:'v3',workspaceTrust:{trust:'trusted',source:'default',workspaceConfig:[]}});
+ if(mode==='login-required'){
+  console.error('Please run kiro-cli login. Authentication required.');
+  process.exit(1);
+ }
+ if(mode==='run-error'){
+  emit('runError',{sessionId,stage:'model',message:'synthetic kiro failure',errorType:'FixtureError'});
+  process.exit(1);
+ }
+ const reply=mode==='denied'?'[denied] tool permission approval is not supported in non-interactive mode. Use --trust-all-tools to auto-approve.':text;
+ emit('sessionUpdate',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:reply.slice(0,Math.max(1,Math.ceil(reply.length/2)))}}});
+ emit('sessionUpdate',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:reply.slice(Math.max(1,Math.ceil(reply.length/2)))}}});
+ emit('metadata',{sessionId,meteringUsage:[],turnDurationMs:12,contextUsagePercentage:0.1});
+ if(mode==='truncated-final'){
+  emit('runFinished',{sessionId,status:'success',stopReason:'end_turn',finalText:reply.slice(0,4),finalTextTruncated:true});
+ }else{
+  emit('runFinished',{sessionId,status:'success',stopReason:'end_turn',finalText:reply,finalTextTruncated:false});
  }
 }else if(driver==='codebuddy'){
  const session_id=mode==='wrong-native-session'?'bc58d476-ef9a-4d49-bedd-5130251c004e':'bc58d476-ef9a-4d49-bedd-5130251c004d';

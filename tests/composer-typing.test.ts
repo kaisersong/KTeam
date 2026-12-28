@@ -1,0 +1,31 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createComposerTyping} from '../src/service/composer-typing.js';
+
+test('idle focus does not report typing, while input and IME composition do until inactivity expires',()=>{
+ const reports:boolean[]=[];
+ let now=1_000;
+ const typing=createComposerTyping(value=>reports.push(value),()=>now,1500);
+ typing.handle({type:'focus'});
+ assert.equal(typing.active(),false);
+ assert.deepEqual(reports,[]);
+ typing.handle({type:'keydown',key:'a'});
+ assert.equal(typing.active(),true);
+ assert.equal(reports.at(-1),true);
+ now+=1499;
+ assert.equal(typing.active(),true);
+ now+=2;
+ typing.handle({type:'idle'});
+ assert.equal(typing.active(),false);
+ assert.equal(reports.at(-1),false);
+ typing.handle({type:'compositionstart'});
+ assert.equal(typing.active(),true);
+ typing.handle({type:'compositionupdate'});
+ assert.equal(typing.active(),true);
+ typing.handle({type:'compositionend'});
+ typing.handle({type:'input'});
+ assert.equal(typing.active(),true);
+ typing.handle({type:'blur'});
+ assert.equal(typing.active(),false);
+ typing.close();
+});

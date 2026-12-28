@@ -20,7 +20,7 @@ The full Apache-2.0 license is included in LICENSE.
   (desktop/electron/room-workspace-protocol.ts,
   desktop/shared/room-external-discussion.ts).
 - The builtin Skills in desktop/skills (except KTeam's own collaboration
-  Skill) derive from xiaok-cli's data/skills; some were edited for KTeam.
+  and AIMP Skills) derive from xiaok-cli's data/skills; some were edited for KTeam.
 
 KSwarm and intent-broker are reused through semantic service adapters.
 Their local source packages are development-only integration dependencies.
@@ -38,7 +38,7 @@ Their Python interpreter and dependency licenses ship inside build/plugins.
 KTeam's Windows installation-absence diagnostic in runtime-core/native derives
 from xiaok-cli f8728a34 (Apache-2.0). It is maintained as KTeam code and probes
 only KTeam's installation namespace; source is compiled with the current build.
-The original xiaok builtin Skills shipped in desktop/skills (except KTeam's own collaboration Skill) are unchanged Apache-2.0 source assets; their originating paths and digests are recorded in sources.lock.json.
+The original xiaok builtin Skills shipped in desktop/skills (except KTeam's own collaboration and AIMP Skills) are unchanged Apache-2.0 source assets; their originating paths and digests are recorded in sources.lock.json.
 - Enterprise CLI installation/authentication services and desktop/yzj-cli/runner.cjs
   derive from xiaok-cli e385c26508fb942670b8816a92d0044c7bf4ebfc.
   KTeam owns and adapts this code for its connector lifecycle, private runtime

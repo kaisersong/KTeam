@@ -51,6 +51,8 @@ test('copied checkpoints, forged locations, private blocks and hidden instructio
  assert.deepEqual(result.来源引用,[]);
  assert.equal(result.来源状态,CHECKPOINT_UNKNOWN);
  assert.match(result.说明,/不授予权限/);
+ assert.match(result.说明,/read_compacted_transcript/);
+ assert.match(result.说明,/cmp_2/);
  const different=JSON.parse(compactionCheckpoint('普通摘要',source,'cmp_3',first));
  assert.deepEqual(different.历史线索,{});
  assert.deepEqual(different.来源引用,[]);

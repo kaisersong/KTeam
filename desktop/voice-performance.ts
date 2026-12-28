@@ -1,4 +1,5 @@
-import {appendVoiceMetrics} from '../src/service/voice-diagnostics.js';
+import {appendVoiceMetrics,writeVoiceSummary} from '../src/service/voice-diagnostics.js';
+import {summarizeVoiceLatency} from './voice-latency.js';
 
 const fields=[
  'failureKind','sourceCheck',
@@ -6,13 +7,13 @@ const fields=[
  'webInverse1','webInverse2','webInverse3','webInverse4','webInverse5','webInverse6','webInverse7',
  'driverAckMs','repaintWaitMs','axReadMs','receiptCheckMs','nativePinned','nativeProven','earlyReceipt','nativeDispatch',
  ...[2,3,4,5,6,7].flatMap(i=>['driverAck'+i+'Ms','repaintWait'+i+'Ms','axRead'+i+'Ms','receiptCheck'+i+'Ms','nativePinned'+i,'nativeProven'+i,'earlyReceipt'+i,'nativeDispatch'+i]),
- ...['',2,3,4,5,6,7].flatMap(i=>['axReads'+i,'axFirst'+i+'Ms','axLast'+i+'Ms']),
+ ...['',2,3,4,5,6,7].flatMap(i=>['nativeProbe'+i+'Ms','nativeDeclined'+i,'axReads'+i,'axFirst'+i+'Ms','axLast'+i+'Ms']),
  'videoReason1','videoReason2','videoReason3','videoReason4',
  'videoClipMs','videoFirstSampleMs','videoFirstTicketMs','videoFirstBaseMs',
  'videoReused','videoDeferred','videoInitial','videoWindow','videoGeometry','videoDepth','videoSpread','videoAx','videoOversize','videoDelta','videoMulti','videoRegions',
  'visionStartMs','videoKeyFrames','videoMoving','videoTiles','videoDuplicates','videoSimilar','videoSkipped','videoKeyBytes','videoTileBytes',
- 'stopToTurnMs','tailHintLeadMs','quietMs','boundaryKind','nativeObservations','localPlans','localReceiptMs','panelPriorReadMs','panelBodyReadStartMs','panelBodyReadEndMs','panelLauncherGoneMs','panelInverseMs','panelToolbarMs','panelBodyMs','sequence','spokenMs','stopToPlanMs','stopToDispatchMs','stopToEffectMs','stopToAnswerMs','elapsedMs','approvalMs','firstApprovalMs',
- 'stopToTargetMs','stopToAcceptedMs','stopToVerifiedMs',
+ 'stopToTurnMs','tailHintLeadMs','quietMs','boundaryKind','routeKind','nativeObservations','localPlans','localReceiptMs','panelPriorReadMs','panelBodyReadStartMs','panelBodyReadEndMs','panelLauncherGoneMs','panelInverseMs','panelToolbarMs','panelBodyMs','sequence','spokenMs','stopToPlanMs','stopToDispatchMs','stopToEffectMs','stopToAnswerMs','elapsedMs','approvalMs','firstApprovalMs',
+ 'stopToTargetMs','stopToAcceptedMs','stopToVerifiedMs','preDecisionCaptureMs','preDecisionThumbnailMs','preDecisionPrefetched',
  'verified','interruptions','observations','observeMs','prefetched','calls','inputTokens','outputTokens','usageReported',
  'localModelCalls','localReadCalls','localModelMs','localModelFallbacks','localModelSkipped','localInputTokens','localOutputTokens',
  'corrected','modelMs','audioBytes','screenBytes','audioPackets','screenFrames','fallbacks','rtc','failed',
@@ -36,12 +37,19 @@ function snapshot(){
 export class VoicePerformance{
  private previous?:ReturnType<typeof snapshot>;
  private lastSequence=-1;
+ private samples:Record<string,number>[]=[];
  constructor(private root:string){}
  start(){
   this.stop();
   try{this.previous=snapshot();}catch{/* Metrics must never block a voice session. */}
  }
- stop(){this.previous=undefined;this.lastSequence=-1;}
+ stop(){
+  if(this.samples.length){
+   try{writeVoiceSummary(this.root,summarizeVoiceLatency(this.samples));}
+   catch{/* A failed summary write must not change or replay an action. */}
+  }
+  this.previous=undefined;this.lastSequence=-1;this.samples=[];
+ }
  record(data:Record<string,number>){
   const old=this.previous;
   if(!old)return;
@@ -65,6 +73,7 @@ export class VoicePerformance{
    if(valid(next.wakeups))row.idleWakeupsPerSecond=round(next.wakeups);
    this.previous=next;
    if(id!==undefined)this.lastSequence=id;
+   this.samples.push({...row});
    appendVoiceMetrics(this.root,'voice-performance.jsonl',row);
   }catch{/* A failed diagnostics write must not change or replay an action. */}
  }

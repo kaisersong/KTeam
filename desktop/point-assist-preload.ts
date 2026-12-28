@@ -10,7 +10,18 @@ contextBridge.exposeInMainWorld('kteam',Object.freeze({
  integrationSettings:()=>invoke('voice'),
  openComputerPermissionSettings:(input:unknown)=>invoke('permission',input),
 }));
+function receive(channel:string){
+ return (callback:(value:unknown)=>void)=>{
+  const handle=(_event:unknown,value:unknown)=>callback(value);
+  ipcRenderer.on(channel,handle);
+  return ()=>ipcRenderer.removeListener(channel,handle);
+ };
+}
 contextBridge.exposeInMainWorld('pointAssist',Object.freeze({
+ phone:(action:string,id:string)=>invoke('phone',{action,id}),
+ onPhoneFrame:receive('kteam:phone-frame'),
+ onEntry:receive('kteam:voice-entry'),
+ onTheme:receive('kteam:voice-theme'),
  target:()=>invoke('target'),
  voiceBar:(input:unknown)=>invoke('voiceBar',input),
  copyVoiceResult:(result:string)=>invoke('copyVoiceResult',result),
@@ -26,6 +37,7 @@ contextBridge.exposeInMainWorld('pointAssist',Object.freeze({
   return ()=>{ipcRenderer.removeListener('kteam:voice-toggle',trigger);};
  },
  choose:(roomId:string)=>invoke('choose',roomId),
- fit:(height:number)=>invoke('fit',height),
+ fit:(height:number,compact=false,phoneId?:string)=>invoke('fit',{height,compact,phoneId}),
+ move:(action:'start'|'drag'|'end')=>invoke('move',action),
  finish:(settings:unknown)=>invoke('finish',settings),
 }));

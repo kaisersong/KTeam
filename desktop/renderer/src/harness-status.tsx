@@ -1,3 +1,5 @@
+import {approvalParameterText,hasApprovalControl} from '../../../src/protocol/approval-invisible-chars';
+import {approvalText,ApprovalControlWarning} from './approval-text';
 import {modelToolOutputNotice,unexecutedModelToolOutput} from '../../../src/protocol/model-tool-output';
 import {showGeneratedFile} from './artifact-viewer';
 import {messageHtmlArtifacts} from '../../../src/protocol/message-html';
@@ -31,7 +33,8 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  const directoryLabel=directories.length>1?'长期允许所列目录':'长期允许此目录';
  const groupScope=directories.length?approval.directoryGroupScope:undefined;
  const description=toolApprovalSummary(approval.toolName,approval.display);
- const imessage=imessageApprovalFront(approval.toolName,approval.display);
+ const message=imessageApprovalFront(approval.toolName,approval.display);
+ const imessage=message&&{recipient:approvalText(message.recipient),text:approvalText(message.text)};
  const target=imessage?undefined:fileApproval?.path??(windowApproval?approval.windowAppName:description.target);
  const change=approvalChangeText(approval.change);
  const facts=approval.operationFacts??[];
@@ -57,15 +60,25 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  }
 
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window',applicationGrant:settled==='allow_application',fileGrant:settled==='allow_file'?fileApproval?.operation:undefined}} bot={bot}/>;
+ const member=bot?.name.replace(/ · KTeam .+$/,'')??'成员';
+ const parameters=approvalParameterText(approval.display??'');
+ const warn=[member,target,parameters,message?.recipient,message?.text,approval.toolName,approval.cwd,approval.jobId,error,
+  !fileApproval&&change,!fileApproval&&!mixedInspection&&approval.reason,
+  approval.toolName==='bash'&&approval.terminalTrigger,
+  windowApproval&&approval.windowAppScope&&approval.windowAppName,
+ ].some(hasApprovalControl)||directories.some(hasApprovalControl)||approval.riskTags?.some(hasApprovalControl)||
+  facts.some((fact:any)=>hasApprovalControl(fact.target)||hasApprovalControl(fact.reason))||
+  grants?.some(grant=>hasApprovalControl(grant.kind==='application'?grant.appName??grant.bundleId:grant.directory??grant.cwd));
  return <section className="tool-approval approval-card" data-notification-target={approval.id} tabIndex={-1} aria-label="工具调用确认">
-  <h3><ShieldCheck size={18}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'}请求{removalCount?'批量删除 '+removalCount+' 个目标':fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
-  {target&&<p><code>{target}</code></p>}
-  {!fileApproval&&change&&<p>{change}</p>}
-  {!fileApproval&&<MailApprovalFront toolName={String(approval.toolName??'')} display={approval.display}/>}
+  {warn&&<ApprovalControlWarning/>}
+  <h3><ShieldCheck size={18}/>{approvalText(member)}请求{removalCount?'批量删除 '+removalCount+' 个目标':fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
+  {target&&<p><code>{approvalText(target)}</code></p>}
+  {!fileApproval&&change&&<p>{approvalText(change)}</p>}
+  {!fileApproval&&<MailApprovalFront toolName={String(approval.toolName??'')} display={approval.display} embedded/>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
-   !fileApproval&&approval.reason&&<p className="approval-reason">{approval.reason}</p>}
-  {approval.toolName==='bash'&&approval.terminalTrigger&&<p className="approval-trigger"><span>触发确认的命令段</span><code>{approval.terminalTrigger}</code></p>}
-  {!fileApproval&&relevant.length>0&&<ul className="approval-targets" aria-label="修改目标">{relevant.map((fact:any)=><li key={fact.kind+':'+fact.target}><span>{fact.kind==='delete'?'删除或清空':fact.kind==='overwrite'?(createFile?'新建':'写入或覆盖'):'目标待核对'}</span><code>{fact.target}</code></li>)}</ul>}
+   !fileApproval&&approval.reason&&<p className="approval-reason">{approvalText(approval.reason)}</p>}
+  {approval.toolName==='bash'&&approval.terminalTrigger&&<p className="approval-trigger"><span>触发确认的命令段</span><code>{approvalText(approval.terminalTrigger)}</code></p>}
+  {!fileApproval&&relevant.length>0&&<ul className="approval-targets" aria-label="修改目标">{relevant.map((fact:any)=><li key={fact.kind+':'+fact.target}><span>{fact.kind==='delete'?'删除或清空':fact.kind==='overwrite'?(createFile?'新建':'写入或覆盖'):'目标待核对'}</span><code>{approvalText(fact.target)}</code></li>)}</ul>}
   {imessage&&<section className="imessage-approval-front" aria-label="iMessage 发送确认">
     <p>收件人</p>
     <pre>{imessage.recipient}</pre>
@@ -75,25 +88,25 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   <details className="operation-details approval-details">
    <summary>技术详情</summary>
    <div className="approval-details-body">
-    <pre tabIndex={0} aria-label="完整工具参数">{approval.display}</pre>
+    <pre tabIndex={0} aria-label="完整工具参数">{approvalText(parameters)}</pre>
     <button type="button" className="text-button" onClick={()=>void navigator.clipboard.writeText(approval.display).catch(e=>setError(explain(e)))}>{approval.toolName==='kteam_computer_use'?'复制操作参数':'复制完整命令'}</button>
     {windowApproval&&<button type="button" className="text-button" disabled={!!busy} onClick={()=>void decide('allow_once')}>仅允许这一步</button>}
     <dl>
-     <dt>工具</dt><dd>{approval.toolName}</dd>
-     {approval.cwd&&<><dt>工作目录</dt><dd>{approval.cwd}</dd></>}
-     {approval.riskTags?.length>0&&<><dt>策略分类</dt><dd>{approval.riskTags.join('、')}</dd></>}
-     <dt>来源工作</dt><dd>{approval.jobId}</dd>
+     <dt>工具</dt><dd>{approvalText(approval.toolName)}</dd>
+     {approval.cwd&&<><dt>工作目录</dt><dd>{approvalText(approval.cwd)}</dd></>}
+     {approval.riskTags?.length>0&&<><dt>策略分类</dt><dd>{approvalText(approval.riskTags.join('、'))}</dd></>}
+     <dt>来源工作</dt><dd>{approvalText(approval.jobId)}</dd>
      <dt>截止时间</dt><dd>{new Date(approval.expiresAt).toLocaleString('zh-CN')}</dd>
     </dl>
-    {facts.length>0&&<ul className="approval-facts" aria-label="实际操作目标">{facts.map((fact:any,index:number)=><li key={index}>{fact.reason} <code>{fact.target}</code></li>)}</ul>}
+    {facts.length>0&&<ul className="approval-facts" aria-label="实际操作目标">{facts.map((fact:any,index:number)=><li key={index}>{approvalText(fact.reason)} <code>{approvalText(fact.target)}</code></li>)}</ul>}
    </div>
   </details>
-  {error&&<p className="flow-error" role="alert">{error}</p>}
+  {error&&<p className="flow-error" role="alert">{approvalText(error)}</p>}
   <footer className="approval-footer">
    <div className="approval-actions">
     <button className="secondary" disabled={!!busy} onClick={()=>void decide('deny')}><X size={14}/>{busy==='deny'?'正在拒绝…':'拒绝'}</button>
     {directories.length>0&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_once')}>{busy==='allow_once'?'正在确认…':'仅本次允许'}</button>}
-    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':removalCount?'删除全部 '+removalCount+' 项':windowApproval?(approval.windowAppScope?applicationApprovalLabel(approval.windowAppName):'允许本次工作操作此窗口'):directories.length?directoryLabel:'仅本次允许'}</button>
+    <button className="primary" disabled={!!busy} onClick={()=>void decide(primaryDecision)}><Check size={14}/>{busy===primaryDecision?'正在确认…':removalCount?'删除全部 '+removalCount+' 项':windowApproval?(approval.windowAppScope?approvalText(applicationApprovalLabel(approval.windowAppName)):'允许本次工作操作此窗口'):directories.length?directoryLabel:'仅本次允许'}</button>
     {approval.canAlwaysApplication===true&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_application')}>{busy==='allow_application'?'正在授权…':'长期允许此应用'}</button>}
     {fileApproval&&<button className="secondary" disabled={!!busy} onClick={()=>void decide('allow_file')}>{busy==='allow_file'?'正在授权…':fileApproval.operation==='delete'?'长期允许删除此文件':'长期允许覆盖此文件'}</button>}
    </div>
@@ -103,7 +116,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <summary>成员授权</summary>
    <div className="approval-details-body">
   {directories.length>0&&<div className="approval-scope">
-   <ul aria-label="授权目录">{directories.map(path=><li key={path}><code>{path}</code></li>)}</ul>
+   <ul aria-label="授权目录">{directories.map(path=><li key={path}><code>{approvalText(path)}</code></li>)}</ul>
    {groupScope&&<label className="approval-group"><input type="checkbox" checked={applyToGroup} disabled={!!busy} onChange={e=>setApplyToGroup(e.target.checked)}/>给当前群所有 Bot 授权（{groupScope.members.length} 位）</label>}
    <small>{approval.directoryOperations==='routine'?'覆盖所列目录及子目录的常规读写、Git 和本地命令。删除、推送及敏感操作需单独确认。':'长期允许所列目录及子目录的普通文件读写。'}{groupScope&&' 新成员需另行授权。'}</small>
    {approval.pendingOperationCount>1&&<small>还有 {approval.pendingOperationCount-1} 项待处理操作。</small>}
@@ -115,7 +128,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
    <button type="button" className="text-button approval-manage" aria-expanded={!!grants} onClick={()=>void toggleGrants()}>{grants?'收起已保存授权':'查看已保存授权'}</button>
   {grants&&<div className="approval-grants" aria-label="成员授权">
    {!grants.length&&<p>当前没有长期授权</p>}
-   {grants.map(grant=><p key={grant.id}><span>{grant.kind==='application'?'电脑操作 · '+(grant.appName??grant.bundleId):`${grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · ${grant.directory??grant.cwd}`}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
+   {grants.map(grant=><p key={grant.id}><span>{approvalText(grant.kind==='application'?'电脑操作 · '+(grant.appName??grant.bundleId):`${grant.kind==='command'?'指定完整命令':grant.kind==='directory'?'目录常规操作':'同类工具操作'} · ${grant.directory??grant.cwd}`)}</span><button type="button" className="text-button" disabled={!!busy} onClick={()=>void revokeGrant(grant.id)}>撤销</button></p>)}
   </div>}
    </div>
   </details>}

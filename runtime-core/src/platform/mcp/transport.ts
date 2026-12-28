@@ -5,6 +5,8 @@
  * 使用 @modelcontextprotocol/client v2 提供的 transport classes
  */
 
+import { z } from 'zod';
+import { createAimpReceiver, type AimpListener } from './aimp-message.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
@@ -42,6 +44,7 @@ const STDERR_TAIL_LIMIT = 4096;
 export class InPlaceStdioClientTransport extends StdioClientTransport {}
 
 export interface McpClientConnectionOptions {
+  onAimpMessage?: AimpListener;
   cwd?: string;
   clientName?: string;
   /**
@@ -246,6 +249,13 @@ export async function createMcpClientConnection(
     config.protocol,
     options.clientName,
   );
+  let disposed = false;
+  if (options.onAimpMessage) {
+    const receive = createAimpReceiver(serverName, options.onAimpMessage);
+    client.setNotificationHandler('notifications/aimp/message', { params: z.unknown() }, params => {
+      if (!disposed && client.getProtocolEra()) return receive(params);
+    });
+  }
   let negotiatedVersion: string | undefined;
   const setVersion = createdTransport.transport.setProtocolVersion?.bind(createdTransport.transport);
   createdTransport.transport.setProtocolVersion = version => { negotiatedVersion = version; setVersion?.(version); };
@@ -283,7 +293,6 @@ export async function createMcpClientConnection(
   }
 
   const childPid = createdTransport.getChildPid();
-  let disposed = false;
   let closing: Promise<void> | null = null;
   const taskCoordinator = new McpTaskRequestCoordinator(createdTransport.transport);
   const endpointId = await createTaskSessionEndpointId('kteam-mcp', { serverName, config });
@@ -381,9 +390,10 @@ export function getMcpConnectionStderrTail(error: unknown): string {
 export async function tryConnect(
   serverName: string,
   config: McpServerConfig,
+  options?: McpClientConnectionOptions,
 ): Promise<McpConnectionResult> {
   try {
-    const connection = await createMcpClientConnection(serverName, config);
+    const connection = await createMcpClientConnection(serverName, config, options);
     return { status: 'connected', connection };
   } catch (error) {
     return {

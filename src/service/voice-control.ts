@@ -1,6 +1,7 @@
-import {cornerName,hypotheticalRead,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
+import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
+import {cornerName,hypotheticalRead,pausedPurposeFocus,resolveSelection,needsVisualContext,readFocus} from './voice-focus.js';
+import {choiceSequence} from './voice-plan-stream.js';
 import type {VoiceFocus} from '../protocol/voice-focus.js';
-import {asksToSend,manualSendHint} from '../protocol/manual-send.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {KTeamError} from '../errors.js';
 import {parseJson} from '../protocol/json.js';
@@ -10,7 +11,7 @@ import {spokenEntry,spokenFieldFocus,spokenComposition,sensitiveEntry,type Entry
 import {spokenApplication} from './spoken-application.js';
 import {isApplicationSpelling,repairApplication} from './spoken-application-repair.js';
 import {spokenConversation} from './spoken-conversation.js';
-import {spokenMessage} from './spoken-message.js';
+import {messageRoute,spokenMessage} from './spoken-message.js';
 import {verifiedControlResult,clickLabel,entryLabel,focusLabel,controlPlan,controlStepLimit,type ControlPlan,type VoiceControl} from '../protocol/voice-control.js';
 
 export const voiceControlSystem=[
@@ -160,10 +161,10 @@ export function parseControlPlan(raw:string,controls:VoiceControl[],readOnly:boo
  return badPlan();
 }
 
-type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown};
+type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown;streamChoices?:true};
 type PendingName={name:string;sequence:number;expires:number};
-type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;manualSend?:boolean;corrected?:boolean;
- spelling?:{prior?:PendingName};
+type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;messageHint?:string;corrected?:boolean;
+ spelling?:{prior?:PendingName};flow?:ReturnType<typeof choiceSequence>;
  compose?:{id:number};focus?:VoiceFocus;awaitingFrame?:string;budget:{id:string;calls:number}};
 export function safeComposedLine(value:string){
  return value.length<=80&&/^[\p{L}\p{N}][\p{L}\p{N} ，、。！？,.!?]*$/u.test(value)&&
@@ -189,7 +190,7 @@ export function silentControlTranscript(text:string,tentative:boolean){
 // observation and one new execution receipt. An unknown step is never retried.
 export class VoiceControlSession{
  private pendingName?:PendingName;
- constructor(private readonly now=()=>performance.now()){}
+ constructor(private readonly now=()=>performance.now(),private readonly root?:string){}
  private app?:string;
  private capture?:{id?:string;sequence:number;tentative:boolean};
  private answered?:number;
@@ -216,9 +217,9 @@ export class VoiceControlSession{
    if(tentative){
     if(this.capture||sequence-1!==(this.latest?.sequence??this.answered)||
        packet.action==='transcribe'&&packet.id===this.latest?.clip)throw stale();
-   }else{this.latest=undefined;this.answered=undefined;}
+   }else{this.latest?.flow?.close();this.latest=undefined;this.answered=undefined;}
    this.capture={sequence,id:packet.action==='transcribe'?packet.id:undefined,tentative};
-  }else if(cancel){this.latest=undefined;this.capture=undefined;this.pendingName=undefined;}
+  }else if(cancel){this.latest?.flow?.close();this.latest=undefined;this.capture=undefined;this.pendingName=undefined;}
   else if(packet.action==='cancel'&&this.capture?.id===packet.id)this.capture=undefined;
   const capture=this.capture;
   return {revoke:start&&!tentative||cancel,tentative:!!capture?.tentative,abandon:(inactive=false)=>{
@@ -256,6 +257,7 @@ export class VoiceControlSession{
    }
    const prior=pending&&pending.sequence+1===capture.sequence&&pending.expires>this.now()?pending:undefined;
    this.answered=undefined;
+   previous?.flow?.close();
    this.latest={id,clip:packet.id,sequence:capture.sequence,question,next:1,results:[],budget:{id:'assist:'+randomUUID(),calls:0},
     ...(spelling?{spelling:{prior}}:{})};
    return id;
@@ -269,7 +271,7 @@ export class VoiceControlSession{
   if(this.pendingName?.sequence===sequence)this.pendingName=undefined;
   if(this.capture?.sequence===sequence||this.capture?.tentative&&this.capture.sequence===sequence+1)this.capture=undefined;
   if(this.answered===sequence)this.answered=undefined;
-  if(this.latest?.sequence===sequence)this.latest=undefined;
+  if(this.latest?.sequence===sequence){this.latest.flow?.close();this.latest=undefined;}
  }
  // A missing image is a request to try a named target, never permission
  // to run an image-less model. Only an unclaimed first step can ask for pixels.
@@ -287,6 +289,11 @@ export class VoiceControlSession{
   if(value===undefined)throw stale();
   this.latest=undefined;this.answered=sequence;
   return value;
+ }
+ // A follow-up consumes a fresh final just like any other local action.
+ // No client-provided name, text, control or carry-over approval is accepted.
+ claimReply(controlId:string,sequence:number,committed:number){
+  return this.claimFinal(controlId,sequence,committed,speech=>speech);
  }
  claimMessage(controlId:string,sequence:number,committed:number){
   return this.claimFinal(controlId,sequence,committed,speech=>{
@@ -317,7 +324,8 @@ export class VoiceControlSession{
  claimNavigation(input:Step,sequence:number){
   const item=this.check(input,sequence);
   if(item.awaitingFrame)throw stale();
-  if(!item.spelling&&!item.navigation&&!item.manualSend&&!item.entry&&!item.compose){
+  if(item.flow&&input.step>1)return this.reserve(input,item);
+  if(!item.spelling&&!item.navigation&&!item.messageHint&&!item.entry&&!item.compose){
    if(input.step!==1)throw stale();
    item.awaitingFrame=scene(input);
    return;
@@ -327,6 +335,7 @@ export class VoiceControlSession{
  claim(input:Step,sequence:number){
   const item=this.check(input,sequence);
   const bound=item.awaitingFrame!==undefined;
+  if(item.flow&&(!bound||input.step!==1))throw stale();
   if(bound&&item.awaitingFrame!==scene(input))throw stale();
   item.awaitingFrame=undefined;
   return this.reserve(input,item,bound);
@@ -340,10 +349,26 @@ export class VoiceControlSession{
   if(item.spelling)return item;
   if(input.step===1){
    if(!item.awaitingFrame){
-    item.manualSend=asksToSend(item.question)||!!spokenMessage(item.question);
-    if(!item.manualSend){
+    item.messageHint=messageRoute(item.question)?.hint;
+    if(!item.messageHint){
      item.entry=spokenFieldFocus(item.question,input.controls);
      if(!item.entry)item.navigation=spokenNavigation(item.question,input.controls);
+     if(input.streamChoices&&!item.entry&&!item.navigation?.targets.length){
+      item.flow=choiceSequence(item.question,input.controls,this.root);
+      if(item.flow){
+       item.navigation=undefined;
+       item.focus={ids:item.flow.ids};
+       return item;
+      }
+     }
+     if(!item.entry&&!item.navigation?.targets.length){
+      const paused=pausedPurposeFocus(item.question,input.controls);
+      if(paused!==undefined){
+       if(paused){item.navigation=undefined;item.focus=paused;}
+       else item.navigation??={targets:[],notice:'无法确定要切换的选项。请单独说出一个选项名称。'};
+       return item;
+      }
+     }
      if(!item.navigation&&!item.entry)item.entry=spokenEntry(item.question,input.controls);
      if(!item.entry&&!item.navigation){
       const compose=spokenComposition(item.question,input.controls);
@@ -361,6 +386,8 @@ export class VoiceControlSession{
      }else if(!item.navigation&&!item.entry&&!visualOperationRequested(item.question))item.focus=readFocus(item.question);
     }
    }
+  }else if(item.flow){
+   if(!item.flow.previous||input.results.at(-1)!==item.flow.previous)throw stale();
   }else if(item.entry){
    if(typeof item.entry==='string'||input.step!==2)throw stale();
    const {field,plan}=item.entry;
@@ -377,7 +404,7 @@ export class VoiceControlSession{
   const readOnly=input.step===controlStepLimit||typeof item.entry==='string'||(!item.navigation&&!item.entry&&!visualOperationRequested(item.question));
   const local:ControlPlan|undefined=item.spelling?{action:'answer',text:'听到了字词说明。要打开应用，请说「打开」加应用全名。'}:
    item.entry?entryStep(item.entry,input.step):
-   item.manualSend?{action:'answer',text:manualSendHint}:item.navigation&&navigationStep(item.navigation,input.step,input.controls);
+   item.messageHint?{action:'answer',text:item.messageHint}:item.navigation&&navigationStep(item.navigation,input.step,input.controls);
   const compose=item.compose;
   const focus=item.focus;
   const cornerRead=readOnly&&!!focus&&'corner' in focus;
@@ -396,20 +423,22 @@ export class VoiceControlSession{
    offered.every(c=>c.actions.length===1&&c.actions[0]==='click'&&!c.panelLauncher&&
     (c.value===undefined||c.value==='未选中'));
   // Reuse the same bound candidates. Spatial and visual references require the image.
+  const root=this.root;
+  const question=outboundTranscript(item.question,root);
   const textChoice=boundChoice&&!needsVisualContext(item.question)&&
    offered.every(c=>c.label.length<=64&&!/[\r\n]/u.test(c.label))?
-   {question:item.question,controls:offered.map(({id,label})=>({id,label}))}:undefined;
+   {question,controls:outboundSnapshot(offered.map(({id,label})=>({id,label})),root)}:undefined;
   const textRead=bound&&readOnly&&!local&&!focus&&input.step===1&&!input.results.length?
-   hypotheticalRead(item.question,offered):undefined;
+   hypotheticalRead(question,offered):undefined;
   // Only a functional description can bind several choices. Share the
   // common state once, without renaming, sorting or inventing control IDs.
   const byPurpose=!!textChoice&&offered.length>1&&offered.every(c=>c.role==='AXRadioButton'&&c.value==='未选中');
   const selection=boundChoice&&input.previous===undefined?
-   {voiceVision:'selection' as const,system:selectionSystem(byPurpose),prompt:JSON.stringify({
-    question:item.question,app:input.app,...(byPurpose?
+   {voiceVision:'selection' as const,system:selectionSystem(byPurpose),prompt:JSON.stringify(outboundSnapshot({
+    question,app:input.app,...(byPurpose?
      {role:'AXRadioButton',value:'未选中',controls:textChoice.controls}:
      {controls:offered.map(({id,role,label,value})=>({id,role,label,value}))})
-   })}:undefined;
+   },root))}:undefined;
   let started=false;
   const current=()=>{if(this.latest!==item||item.next!==0)throw stale();};
   const begin=()=>{
@@ -419,6 +448,7 @@ export class VoiceControlSession{
   };
   const complete=(raw?:string,limit?:RepairLimit)=>{
    current();
+   if(item.flow)throw stale();
    let plan:ControlPlan;
    if(compose){
     // The model supplies a short line, never a target, tool or action.
@@ -453,7 +483,20 @@ export class VoiceControlSession{
    }
    return plan;
   };
-  return {budget:item.budget,local:!!local,compose:compose?item.question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
+  const flow=item.flow;
+  const stream=flow&&{flow,next:async()=>{
+   begin();
+   const result=await flow.next(input.step,input.controls);
+   current();
+   if(result.plan.action==='answer'){
+    flow.close();
+    this.latest=undefined;this.answered=item.sequence;
+   }else{
+    item.next=input.step+1;item.results=[...input.results];
+   }
+   return result;
+  }};
+  return {budget:item.budget,stream,local:!!local,compose:compose?question:undefined,readOnly,cornerRead,selection,textChoice,textRead,
    get prompt(){
     // A read-only answer needs visible context, never a dispatch handle.
     // Keep duplicate labels in order. Editable values stay out of both forms.
@@ -462,15 +505,16 @@ export class VoiceControlSession{
      if(readOnly)return {role:c.role,label:c.label,value:editable?undefined:c.value};
      return editable?{...c,value:undefined,requiresConfirmation:true}:c;
     });
-    return JSON.stringify({question:item.question,app:input.app,controls,buttonNames,results:input.results,previous:focus?undefined:input.previous,readOnly,
+    return JSON.stringify(outboundSnapshot({question,app:input.app,controls,buttonNames,results:input.results,previous:focus?undefined:input.previous,readOnly,
      view:focus&&('corner' in focus?'当前窗口的'+focus.corner+'角，可能只显示局部'+
       (buttonNames?'。buttonNames 是该角落可见按钮的辅助功能名称。图标无文字时结合画面核对，名称照录，证据不足时说明。':''):
-      (byPurpose?purposeHint:'候选区域。')+'只可提议唯一明确符合口述的一次点击，不确定时说明原因。')});
+      (byPurpose?purposeHint:'候选区域。')+'只可提议唯一明确符合口述的一次点击，不确定时说明原因。')},root));
    },
    finalAction:!!compose||local?.action==='setText'||local?.action==='focus'||local?.action==='click'&&item.navigation?.targets.length===input.step,
    finish:(raw?:string)=>{begin();return complete(raw);},
    generate:async(request:(hint?:string)=>Promise<string>)=>{
     begin();
+    if(flow)throw stale();
     if(local)return complete();
     try{return complete(await request());}
     catch(error){

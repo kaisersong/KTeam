@@ -1,7 +1,11 @@
+import {VoiceFollowup,pickNoun,pickOffer,ordinal,resumeRequest} from './voice-followup.js';
+import {correctDraft,correctionRequested,explicitSend} from './voice-delivery.js';
+import {VoiceDialogue,describeOffer,type Dialogue} from './voice-dialogue.js';
+import type {ConversationOffer} from './voice-conversation.js';
 import type {PanelStage,PanelReadStage} from './voice-panel.js';
 import {cornerButtonIds,planningImage} from './voice-focus.js';
 import type {VoiceFocus} from '../src/protocol/voice-focus.js';
-import {canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion} from './voice-region.js';
+import {backgroundToolbarButton,canWaitForRepaint,choiceForConfirmation,disclosureSample,sameControlRegion,settleQuickInverse} from './voice-region.js';
 import {actionGuide,answerGuide,type Guide} from './voice-guidance.js';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -11,10 +15,11 @@ import {safeComposedLine} from '../src/service/voice-control.js';
 import {spokenApplication} from '../src/service/spoken-application.js';
 import {isApplicationSpelling,repairApplication} from '../src/service/spoken-application-repair.js';
 import {spokenConversation} from '../src/service/spoken-conversation.js';
-import {spokenMessage} from '../src/service/spoken-message.js';
+import {messageRoute,type spokenMessage} from '../src/service/spoken-message.js';
+import {voiceHints} from './voice-lexicon.js';
 import {applicationSession,type voiceApplication} from './voice-application.js';
-import {bottomEditor} from './voice-controls.js';
-import {pureNavigationStop} from '../src/service/spoken-navigation.js';
+import {bottomEditor,numberedClick} from './voice-controls.js';
+import {pureNavigationStop,navigationStep} from '../src/service/spoken-navigation.js';
 import {controlPlan,controlStepLimit,verifiedControlResult,type PartialControlResult} from '../src/protocol/voice-control.js';
 import type {AssistText} from '../src/protocol/screen-assist.js';
 import {createAssistCapture,VoiceSelectionChanged,type VideoSink} from './assist-capture.js';
@@ -24,10 +29,10 @@ import {canVerifyEntry,canVerifyLocally,describeAction,directEntrySite,disclosur
 type Capture=Pick<ReturnType<typeof createAssistCapture>,'controlList'|'observe'|'perform'|'close'>&
  Partial<Pick<ReturnType<typeof createAssistCapture>,'frontControl'|'releaseControl'|'checkControl'|'startControl'|'localReceipt'|'guide'|'watchInput'|'setVideoSink'|'reviewAfter'|'fieldFocused'|'focusedEditor'|'applicationSource'|'openConversation'|'writeConversation'>>;
 type Observation=Awaited<ReturnType<Capture['observe']>>;
-type Selection={windowId:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
-type Warm={selected:Selection;reading:boolean;capturedAt?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
- video?:symbol;queued?:symbol;probing?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
-export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'webInverse'|PanelStage|PanelReadStage;
+type Selection={windowId:string;windowKey?:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
+type Warm={selected:Selection;reading:boolean;capturedAt?:number;readMs?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
+ video?:symbol;queued?:symbol;afterRefresh?:()=>void;recheck?:NodeJS.Timeout;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
+export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'nativeProbe'|'nativeDeclined'|'webInverse'|PanelStage|PanelReadStage;
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
 type Turn={generation:number;held?:Promise<void>;controller:AbortController;progress:Progress;decide?:(allow:boolean)=>void};
 type Input={
@@ -41,6 +46,7 @@ type Input={
  spellingPrior?:string;
  claimSpelling?:()=>Promise<string|undefined>;
  claimConversation?:()=>Promise<string>;
+ claimReply?:()=>Promise<string>;
  claimMessage?:()=>Promise<NonNullable<ReturnType<typeof spokenMessage>>>;
  noWindow?:()=>Promise<void>;
  panelBounds?:PanelBounds;
@@ -48,6 +54,9 @@ type Input={
  guard:()=>void;revalidate:()=>Promise<void>;
  request:(value:Record<string,unknown>,signalLocal?:(finalAction:boolean,visual?:boolean)=>void,claimImage?:(focus?:VoiceFocus)=>Promise<string>)=>Promise<unknown>;
 };
+const quietRefreshMs=420;
+const warmLifetimeMs=1350;
+const youngFrameMs=800;
 const failure=(code:string)=>new KTeamError(code,409);
 // IDs and image bytes change as the UI redraws. A spoken turn may act on a
 // verified semantic target only once, even after navigation renumbers it.
@@ -59,6 +68,8 @@ const answer=(suggestion:string):AssistText=>({suggestion,tradeoff:'',draft:''})
 // A single use owner for the window picker, local tokens and pending decision.
 // The renderer never receives a driver token, a process ID or an executable plan.
 export class VoiceComputer{
+ private readonly followup=new VoiceFollowup();
+ private readonly dialogue=new VoiceDialogue();
  private choices?:Awaited<ReturnType<Capture['controlList']>>;
  private selected?:Selection;
  private front?:AbortController;
@@ -72,6 +83,7 @@ export class VoiceComputer{
   this.guideWindow=undefined;
  }
  acceptGuide(sequence:number){
+  this.dialogue.accept(sequence);this.followup.accept(sequence);
   const hint=this.answerHint;
   this.answerHint=undefined;
   const id=this.selected?.windowId??this.guideWindow;
@@ -82,14 +94,15 @@ export class VoiceComputer{
  private refresh?:Warm;
  private videoSink?:VideoSink;
  private videoClip?:symbol;
+ private checkedPause?:symbol;
  private lastWarm=-Infinity;
  // A pause can overlap recognition with a local read. It never authorizes a
  // plan. Use a single slot, no history, and discard on cancellation or expiry.
- prefetch(stage?:(png:Buffer)=>void,quiet=false,videoSample=false){
+ prefetch(stage?:(png:Buffer)=>void,quiet=false,videoSample:boolean|'probe'=false){
   if(!this.ready||!this.selected||this.applicationOnly||this.turn||!this.capture.checkControl)return;
   const video=this.videoSink?.ready?.()===false?undefined:this.videoClip;
   if(videoSample&&!video)return;
-  if(this.refresh||this.warm?.probing)return;
+  if(this.refresh||this.warm?.probing||this.warm?.probeFailed)return;
   if(this.warm?.reading){
    // A local warm read may predate the live clip. Coalesce its first
    // ready tick and re-enter the normal age and rate gates after the read.
@@ -114,17 +127,26 @@ export class VoiceComputer{
   // The onset read of a short utterance can be stale by the time the
   // final transcript arrives. Refresh during the first pause, keeping
   // the same age and window-revision checks when a frame is claimed.
-  if(performance.now()-this.lastWarm<(videoSample?150:quiet?420:950))return;
+  if(performance.now()-this.lastWarm<(videoSample?150:quiet?quietRefreshMs:950))return;
   this.lastWarm=performance.now();
   // On a short phrase an already checked, native sample can still have
   // enough lifetime for the entire navigation pause. Verify its revision
   // now instead of unconditionally queuing another capture and OCR pass.
   // The planning read checks it again, including its original timestamp.
   const previous=this.warm;
-  if(quiet&&!videoSample&&!stage&&previous?.capturedAt!==undefined&&!previous.probe){
+  // After a sampled observer has acknowledged a navigation clip, a full
+  // duplicate video read can occupy the driver queue well past speech end.
+  // Keep checking the same revision while fresh. A miss starts a new read.
+  // No image is re-sent or re-dated, and the plan still needs its own check.
+  const sameClip=videoSample==='probe'&&video!==undefined&&previous?.video===video;
+  if((quiet&&!videoSample||sameClip)&&!stage&&previous?.capturedAt!==undefined){
    const age=this.lastWarm-previous.capturedAt;
-   if(age>=0&&age<800){
-    this.prepareTurn(()=>this.warm===previous);
+   // Only a completed, successful check for this live segment can be
+   // repeated. A pending/failed probe is never replaced or assumed valid.
+   const recheck=sameClip&&previous.probe&&this.quietChecks.has(previous);
+   if(age>=0&&age<youngFrameMs&&(!previous.probe||recheck)){
+    this.prepareTurn(()=>this.warm===previous&&(!sameClip||this.videoClip===video),false,
+     recheck?'recheck':sameClip?'sample':'quiet');
     return;
    }
   }
@@ -137,7 +159,10 @@ export class VoiceComputer{
   else this.warm=warm;
   void read.then(observation=>{
    warm.reading=false;
-   if(observation?.native&&observation.revision!==undefined)warm.capturedAt=observation.capturedAt;
+   if(observation?.native&&observation.revision!==undefined){
+    warm.capturedAt=observation.capturedAt;
+    if(warm.capturedAt!==undefined)warm.readMs=Math.max(0,performance.now()-warm.capturedAt);
+   }
    if(prior){
     // Never evict a checked frame for an incomplete video sample or
     // overwrite an observation already claimed by a planning turn.
@@ -147,8 +172,17 @@ export class VoiceComputer{
      this.releaseWarm(warm);
      return;
     }
+    // A moving video frame may be suitable for read-only observation but
+    // lack a stable native revision. It cannot supersede a bound frame of
+    // this clip. The original timestamp and mandatory claim check remain.
+    if(video&&prior.video===video&&prior.capturedAt!==undefined&&!prior.invalid&&warm.capturedAt===undefined){
+     this.releaseWarm(warm);
+     warm.afterRefresh?.();
+     return;
+    }
     this.releaseWarm(prior);
     this.warm=warm;
+    warm.afterRefresh?.();
    }
    if(observation&&this.warm===warm&&this.selected===selected&&selected.identity===observation.surface.identity)stage?.(observation.frame.png);
   }).catch(()=>{});
@@ -158,31 +192,61 @@ export class VoiceComputer{
  // The full tree may have taken longer than a redraw. Check for a
  // superseded screenshot while final speech recognition is still running.
  // Nothing here can authorize a plan or deliver a frame to a model.
- prepareTurn(active:()=>boolean,final=false){
-  const {warm,selected}=this;
-  if(!selected||this.refresh||!this.capture.checkControl||!active())return;
+ prepareTurn(active:()=>boolean,final=false,phase:'quiet'|'sample'|'recheck'='quiet'){
+  const {warm,selected,refresh,videoClip}=this;
+  if(!selected||!this.capture.checkControl||!active())return;
+  if(refresh){
+   // Coalesce a quiet hint behind an already queued video read. A later
+   // clip, planning claim or failed read must never inherit this callback.
+   if(phase==='quiet'&&refresh.video&&refresh.video===videoClip&&(final||!refresh.afterRefresh)){
+    refresh.afterRefresh=()=>{
+     if(!this.turn&&this.selected===selected&&this.videoClip===videoClip&&this.ready)
+      this.prepareTurn(active,final);
+    };
+   }
+   return;
+  }
   if(!warm){this.prefetch();return;}
+  // A long pause can outlast a checked revision before ASR finishes.
+  // Probe once at the next quiet sampling interval, only for the same
+  // live clip. A new frame is requested only on a confirmed miss.
+  if(!final&&phase==='quiet'&&videoClip&&warm.video===videoClip&&warm.capturedAt!==undefined&&
+     !warm.probeFailed&&this.checkedPause!==videoClip){
+   this.checkedPause=videoClip;
+   warm.recheck=setTimeout(()=>{
+    if(this.warm===warm&&this.videoClip===videoClip&&this.selected===selected&&!this.turn&&
+       !warm.controller.signal.aborted&&this.quietChecks.has(warm))
+     this.prepareTurn(()=>this.videoClip===videoClip&&active(),false,'recheck');
+   },quietRefreshMs).unref();
+  }
+  // At speech end, leave room for recognition and a separate live
+  // revision check. Use this window's read cost, capped so a slow sample
+  // cannot continually displace a fresh frame. This only schedules a
+  // local read; it never advances the capture time or stages an image.
+  const reserve=()=>final?Math.min(warmLifetimeMs-youngFrameMs,Math.max(quietRefreshMs,warm.readMs??0)):0;
   if(warm.probe){
-   // A quiet hint can precede the final boundary by several redraws.
-   // Recheck at most once after a successful hint. Never displace a
-   // pending probe or mask its failure. A recent result needs no repeat.
+   // Never displace a pending probe or mask its failure. The final
+   // boundary still rechecks the result independently of planning.
    const checked=this.quietChecks.get(warm);
-   if(!final||checked===undefined)return;
-   this.quietChecks.delete(warm);
+   if(!final&&phase!=='recheck'||checked===undefined)return;
    const now=performance.now();
-   if(now-checked<150&&now-(warm.capturedAt??-Infinity)<1350)return;
+   if(now-checked<150&&now-(warm.capturedAt??-Infinity)<warmLifetimeMs-reserve())return;
+   this.quietChecks.delete(warm);
   }
   const live=()=>this.ready&&!this.turn&&!this.refresh&&this.selected===selected&&
    this.warm===warm&&!warm.controller.signal.aborted&&active();
   warm.probe=warm.read.then(async observation=>{
    if(!live()||!observation?.native||!observation.revision||observation.surface.identity!==selected.identity)return;
    const age=performance.now()-(observation.capturedAt??-Infinity);
-   if(age>=0&&age<1350){
+   if(age>=0&&age<warmLifetimeMs){
     warm.probing=true;
     try{
      if(await this.capture.checkControl!(selected.windowId,warm.controller.signal,observation.revision)===true){
       const now=performance.now();
-      if(now-(observation.capturedAt??-Infinity)<1350){
+      const remaining=warmLifetimeMs-(now-(observation.capturedAt??-Infinity));
+      // If planning already claimed it, keep its normal independent
+      // age and permission checks instead of starting another read.
+      if(remaining>0&&(remaining>reserve()||!live())){
        if(!final)this.quietChecks.set(warm,now);
        return;
       }
@@ -193,11 +257,15 @@ export class VoiceComputer{
    // discard a superseded frame, without launching a competing read.
    warm.invalid=true;
    if(!live())return;
-   // Only a known miss supersedes the quiet read. Keep the replacement
+   // A miss or imminent expiry supersedes the read. Keep the replacement
    // single use, under the same timeout and final validation as any read.
    this.lastWarm=-Infinity;
    this.prefetch();
-  }).then(()=>undefined,error=>({error}));
+  }).then(()=>undefined,error=>{
+   // A later timer tick must not replace a failed authorization probe.
+   warm.probeFailed=true;
+   return {error};
+  });
  }
  private expireWarm(warm:Warm){
   clearTimeout(warm.expires);
@@ -209,6 +277,7 @@ export class VoiceComputer{
   },2400).unref();
  }
  private releaseWarm(warm:Warm){
+  clearTimeout(warm.recheck);
   clearTimeout(warm.expires);
   if(warm.reading||warm.probing)warm.controller.abort();
   void warm.read.then(result=>result?.frame.png.fill(0));
@@ -244,14 +313,14 @@ export class VoiceComputer{
    // Only an ordinary read started for this turn may finish after
    // the age bound. A speculative video refresh never gets this exemption.
    const afterClaim=claimedAt!==undefined&&observation.capturedAt!==undefined&&observation.capturedAt>=claimedAt;
-   if(bound&&current===true&&age>=0&&(afterClaim||age<1350))return observation;
+   if(bound&&current===true&&age>=0&&(afterClaim||age<warmLifetimeMs))return observation;
   }catch(error){observation.frame.png.fill(0);throw error;}
   observation.frame.png.fill(0);
  }
  private async firstObservation(windowId:string,signal:AbortSignal,metric:Input['metric']){
   const {warm,refresh}=this;
   if(warm){
-   this.warm=undefined;clearTimeout(warm.expires);
+   this.warm=undefined;clearTimeout(warm.expires);clearTimeout(warm.recheck);
    // A revision probe queues behind an in-flight video sample. A miss
    // can use that completed sample instead of starting a third AX walk.
    // Never wait for video or accept a stale, unbound or unchecked result.
@@ -278,8 +347,33 @@ export class VoiceComputer{
  }
  private lifetime=new AbortController();
  constructor(private capture:Capture=createAssistCapture(),private applications:Pick<typeof voiceApplication,'check'|'perform'>&
-  Partial<Pick<typeof voiceApplication,'source'>>&{prepare?:()=>void;close?:()=>void}=applicationSession()){}
+  Partial<Pick<typeof voiceApplication,'source'|'words'>>&{prepare?:()=>void;close?:()=>void}=applicationSession()){}
  prepareApplications(){this.applications.prepare?.();}
+ private words?:{at:number;apps:string[];loaded:Promise<void>};
+ prepareVocabulary(){
+  const signal=this.lifetime.signal;
+  if(signal.aborted||!this.applications.words||this.words&&performance.now()-this.words.at<30000)return;
+  const apps:string[]=[];
+  const loaded=this.applications.words(signal).then(names=>{if(!signal.aborted)apps.push(...names);}).catch(()=>{});
+  this.words={at:performance.now(),apps,loaded};
+ }
+ async vocabulary(windowKey:string){
+  const {selected,front,warm}=this;
+  if(!front||front.signal.aborted||this.turn||selected?.windowKey!==windowKey||selected.switchOnly)return;
+  this.prepareVocabulary();
+  const words=this.words;
+  // Share the onset read. No new capture or wait for a late hint when
+  // the speech channel is ready. A new window invalidates both sources.
+  let surface:VoiceSurface|undefined,timer:NodeJS.Timeout|undefined;
+  const read=warm?.read.then(row=>{if(row)surface=row.surface;}).catch(()=>{});
+  try{
+   await Promise.race([Promise.all([words?.loaded,read]),new Promise<void>(resolve=>{timer=setTimeout(resolve,45);})]);
+  }finally{clearTimeout(timer);}
+  if(this.selected!==selected||this.front!==front||front.signal.aborted||this.turn||this.lifetime.signal.aborted)return;
+  const current=warm&&this.warm===warm&&warm.selected===selected&&!warm.invalid&&!warm.controller.signal.aborted&&
+   surface?.identity===selected.identity&&performance.now()-this.lastWarm<2000;
+  return voiceHints(words?.apps??[],current?surface:undefined);
+ }
  get applicationOnly(){return !!this.selected?.switchOnly;}
  setVideoSink(sink?:VideoSink,unavailable?:()=>void){
   if(this.lifetime.signal.aborted)return;
@@ -309,16 +403,18 @@ export class VoiceComputer{
     return {switchOnly:source};
    });
    if(this.front!==owner||owner.signal.aborted||this.lifetime.signal.aborted)throw failure('assist_cancelled');
+   this.followup.bind('switchOnly' in row?undefined:row.windowKey);
+   this.dialogue.bind('switchOnly' in row?undefined:row.windowKey);
    if('switchOnly' in row){
     const identity=randomUUID(),app='仅可切换应用';
     this.selected={windowId:randomUUID(),identity,app,switchOnly:row.switchOnly};
     return {label:app,identity};
    }
-   this.selected={windowId:row.id,identity:row.identity,app:row.app};
+   this.selected={windowId:row.id,windowKey:row.windowKey,identity:row.identity,app:row.app};
    this.capture.startControl(row.id);
    return {label:row.label,identity:row.windowKey};
   }catch(error){
-   if(this.front===owner)this.releaseFront();
+   if(this.front===owner){this.cancelReply();this.releaseFront();}
    throw error;
   }
  }
@@ -347,6 +443,8 @@ export class VoiceComputer{
   this.lastWarm=-Infinity;
   this.prefetch();
  }
+ cancelReply(){this.dialogue.invalidate();this.followup.reset();}
+ get awaitingReply(){return this.dialogue.waiting||this.followup.waiting;}
  get progress(){return this.turn?.held?undefined:this.turn?.progress;}
  hold(sequence:number){
   this.clearGuide();
@@ -368,6 +466,7 @@ export class VoiceComputer{
   return release;
  }
  interrupt(){
+  this.dialogue.clear();this.followup.pause();
   this.clearGuide();
   this.lastWarm=-Infinity;
   this.discardWarm();
@@ -377,7 +476,7 @@ export class VoiceComputer{
   this.releaseFront();
  }
  close(){
-  this.setVideoSink();this.interrupt();this.lifetime.abort();this.applications.close?.();this.capture.close();
+  this.setVideoSink();this.interrupt();this.followup.reset();this.lifetime.abort();this.words=undefined;this.applications.close?.();this.capture.close();
   this.choices=undefined;this.selected=undefined;
  }
  async preview(requested?:string){
@@ -428,8 +527,9 @@ export class VoiceComputer{
  async run(input:Input):Promise<AssistText|{partial:PartialControlResult}>{
   if(!this.selected||this.turn||!this.ready)throw failure('assist_stale');
   this.clearGuide();
-  const selected=this.selected;
-  const {windowId,identity}=selected;
+  let selected=this.selected;
+  let {windowId}=selected;
+  const {identity}=selected;
   const {sequence,controlId,previous}=input;
   const turn:Turn={generation:0,controller:new AbortController(),progress:{sequence,step:1,message:'正在查看窗口'}};
   this.turn=turn;
@@ -458,29 +558,37 @@ export class VoiceComputer{
   let navigating=false,completed=false;
   let ahead:Promise<Observation|{error:unknown}|undefined>|undefined;
   let reusable:Observation|undefined;
-  // A read-only review owns cancellation only while it is in flight. At
-  // an approval prompt, an interruption must revoke the action, not kill
-  // the idle connection of an already finished read. The next turn still
-  // needs its own window, permission and takeover checks.
-  const review=async (previous:VoiceSurface,beforeRead?:()=>Promise<void>,approval=false)=>{
+  // Scope cancellation to the lifetime of each actual read, including
+  // the initial plan and the first sample after dispatch. Interrupting
+  // a pending decision must revoke the action without closing an idle
+  // reader. The next turn still rechecks permission, window and takeover.
+  const observe=async (readFrame:(active:AbortSignal)=>Promise<Observation>)=>{
    guard();
    const active=new AbortController();
    const abort=()=>active.abort();
    signal.addEventListener('abort',abort,{once:true});
    try{
-    const fresh=beforeRead&&this.capture.reviewAfter?
-     await this.capture.reviewAfter(windowId,active.signal,previous,beforeRead):
-     await this.capture.observe(windowId,active.signal,false,false,previous,undefined,undefined,approval);
+    const fresh=await readFrame(active.signal);
     if(signal.aborted){fresh.frame.png.fill(0);throw failure('assist_cancelled');}
     return fresh;
    }finally{signal.removeEventListener('abort',abort);}
   };
-  const read=async(settleDisclosure=false)=>{
+  const review=(previous:VoiceSurface,beforeRead?:()=>Promise<void>,approval=false)=>
+   observe(active=>beforeRead&&this.capture.reviewAfter?
+    this.capture.reviewAfter(windowId,active,previous,beforeRead,approval):
+    this.capture.observe(windowId,active,false,false,previous,undefined,undefined,approval));
+  // An inverse can become the next manual approval. Sample the complete
+  // pair through the still channel, including read-ahead and deferred checks.
+  const approvalPair=(before:VoiceSurface,action:VoiceAction)=>
+   input.quickNavigation!==true&&quickNavigationTarget(before,action);
+  const follow=(settle:boolean,approval:boolean)=>
+   observe(active=>this.capture.observe(windowId,active,settle,false,undefined,undefined,undefined,approval));
+  const read=async(settleDisclosure:boolean,approval:boolean)=>{
    const next=ahead;
    ahead=undefined;
    const result=await next;
    if(result&&'error' in result)throw result.error;
-   return result??this.capture.observe(windowId,signal,settleDisclosure);
+   return result??follow(settleDisclosure,approval);
   };
   try{
    watch=this.capture.watchInput?.(input.panelBounds,()=>{
@@ -491,19 +599,109 @@ export class VoiceComputer{
     input.onTakeover?.();
    });
    signal.addEventListener('abort',()=>watch?.close(),{once:true});
-   const message=input.question&&spokenMessage(input.question);
-   if(message&&(message.text||message.name)&&!selected.switchOnly&&this.front&&input.localNavigation){
+   const route=input.question?messageRoute(input.question):undefined;
+   const reply=this.dialogue.take(input.question??'',selected.windowKey,sequence);
+   const local=this.front&&input.localNavigation;
+   const speech=input.question??'';
+   const prior=this.followup.take(selected.windowKey,sequence);
+   const send=explicitSend(speech);
+   const edit=prior?.kind==='draft'&&correctionRequested(speech);
+   const followDraft=(send||edit)&&prior?.kind==='draft'?prior.draft:undefined;
+   const revised=edit&&followDraft?correctDraft(followDraft.text,speech):undefined;
+   const resume=resumeRequest(speech);
+   const progress=resume&&local?this.followup.resume(selected.windowKey):undefined;
+   if(!progress)this.followup.reset();
+   const pick=prior?.kind==='pick'?prior:undefined;
+   const number=pick?ordinal(speech):undefined;
+   // A bare ordinal has no meaning after the choice has expired or
+   // the foreground window has changed. Never let a model reassign it.
+   const staleNumber=!!input.claimReply&&!pick&&!reply&&ordinal(speech)!==undefined;
+   const selectedNumber=number!==undefined&&!!pick;
+   const localContinuation=selectedNumber||!!progress;
+   let certify:(()=>void)|undefined;
+   const claim=async()=>{
     this.discardWarm();
-    if(!input.claimMessage)throw failure('assist_control_blocked');
     while(turn.held)await turn.held;
     guard();
-    const claimed=await input.claimMessage();
+    if(!input.claimReply||await input.claimReply()!==input.question)throw failure('assist_invalid');
     guard();
-    if(claimed.app!==message.app||claimed.name!==message.name||claimed.text!==message.text)throw failure('assist_invalid');
-    if(message.app&&message.app!==selected.app)return answer('请先切到「'+message.app+'」再说，未写入或发送。');
+   };
+   if(local&&(reply||send||edit||resume||selectedNumber||staleNumber)){
+    await claim();
+    if(staleNumber)return answer('没有可用的编号，请重新说出目标。');
+    if(send&&!followDraft)return answer('没有可核对的待发内容，未发送。');
+    if(edit&&!revised)return answer('没听清要改哪一处，保留了原文，未发送。');
+    if(resume&&!progress)return answer('没有可安全接续的步骤，请重新说出目标。');
+    if(reply&&'hint' in reply)return answer(reply.hint);
+   }
+   const verifyConversationAction=()=>{
+    guard();
+    if(!unverified||turn.held||turn.generation)throw failure('assist_effect_unknown');
+    unverified=false;
+    input.metric?.('verified');
+   };
+   const searchHint=(outcome:unknown)=>outcome==='searchOccupied'?'搜索框里已有其他内容，已保留。请先清空搜索框。':
+    outcome==='searchUnverified'?'无法核对搜索结果，请先手动打开会话。':undefined;
+   const goal=reply&&'goal' in reply?reply.goal:undefined;
+   const message=followDraft?{name:followDraft.name,text:send?followDraft.text:revised,app:undefined}:goal&&!goal.readOnly?{name:goal.name,text:goal.text,app:undefined}:route?.draft;
+   const offer=(task:Dialogue,options:ConversationOffer)=>{
+    if(!selected.windowKey||unverified)throw failure('assist_changed');
+    this.dialogue.stage({...task,offer:options},selected.windowKey,sequence);
+    this.answerHint={sequence,guide:{kind:'numbers',text:'',boxes:options.options.map(o=>o.box)}};
+    return answer(describeOffer(options));
+   };
+   if(message&&(message.text||message.name)&&local){
+    this.discardWarm();
+    while(turn.held)await turn.held;
+    guard();
+    if(!goal&&!followDraft){
+     if(!input.claimMessage)throw failure('assist_control_blocked');
+     const claimed=await input.claimMessage();
+     guard();
+     if(claimed.app!==message.app||claimed.name!==message.name||claimed.text!==message.text)throw failure('assist_invalid');
+    }
     if(!input.directEntry||!watch||!this.capture.writeConversation)return answer('请切到要发消息的聊天窗口，开启窗口操作后再说。');
-    const {name,text}=message;
-    if(!text)return answer('要给「'+name+'」发什么？请说「给'+name+'发消息说」并接上正文。');
+    const {name,text,app}=message;
+    if(app&&app===selected.app){
+     const current=await this.applications.check(app,signal);
+     guard();
+     if(current.status!=='already'||current.fullName&&current.fullName!==app)
+      return answer('无法核对当前应用身份，未写入或发送。');
+    }
+    if(app&&app!==selected.app){
+     // Only an explicit app AND named recipient can move a dictation.
+     // Never target whichever editor happens to appear after launching.
+     const manual=()=>answer('请先切到「'+app+'」并核对会话，未写入或发送。');
+     if(!name||!this.capture.frontControl||!this.capture.startControl||!this.capture.releaseControl||
+        !selected.switchOnly&&!this.capture.applicationSource)return manual();
+     const match=await this.applications.check(app,signal);
+     guard();
+     if(!('binding' in match)||match.fullName&&match.fullName!==app)return manual();
+     const source=selected.switchOnly??await this.capture.applicationSource!(windowId,signal);
+     await input.revalidate();await watch.check();guard();
+     if(turn.generation||turn.held)throw failure('assist_taken_over');
+     turn.progress.message=match.status==='installed'?'正在启动应用':'正在切换应用';
+     input.notify?.({...turn.progress});
+     input.metric?.('dispatch');unverified=true;
+     const status=await this.applications.perform(app,source,match.binding,signal).catch(()=>'unknown' as const);
+     guard();
+     if(status==='takenOver'||status==='changed')throw failure(status==='takenOver'?'assist_taken_over':'assist_changed');
+     if(!['activated','launched','already'].includes(status))throw failure('assist_effect_unknown');
+     unverified=false;input.metric?.('verified');
+     if(turn.generation||turn.held)throw failure('assist_taken_over');
+     this.setVideoSink();
+     if(!selected.switchOnly)this.capture.releaseControl(windowId);
+     const row=await this.capture.frontControl(signal);
+     guard();
+     this.selected=selected={windowId:row.id,windowKey:row.windowKey,identity:row.identity,app:row.app};
+     windowId=row.id;
+     if(row.app!==app)return manual();
+     const active=await this.applications.check(app,signal);
+     if(active.status!=='already'||active.fullName&&active.fullName!==app)return manual();
+     await watch.check();guard();
+     this.capture.startControl(windowId);
+    }
+    if(selected.switchOnly)return answer('请先打开聊天窗口，未写入或发送。');
     const revalidate=async()=>{guard();await input.revalidate();guard();};
     const beforeDispatch=()=>{
      guard();
@@ -519,16 +717,43 @@ export class VoiceComputer{
     input.notify?.({...turn.progress});
     try{
      const report=(code:number)=>input.metric?.('sourceCheck',code);
-     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report);
-     let draft=await write();
+     if(!text){
+      if(!name||!selected.windowKey)return answer('请完整说出收件人和正文。');
+      if(!goal?.choice&&input.claimReply&&this.capture.openConversation){
+       const result=await this.capture.openConversation(windowId,name,signal,watch,revalidate,
+        beforeDispatch,report,undefined,true,verifyConversationAction,input.metric);
+       settled();
+       if(unverified)throw failure('assist_effect_unknown');
+       if(searchHint(result))return answer(searchHint(result)!);
+       if(typeof result==='object'){
+        if(result.status==='choose')return offer({name},result);
+        this.dialogue.stage({name,choice:result.choice},selected.windowKey,sequence);
+        return answer('要给「'+name+'」发什么？直接说正文即可。');
+       }
+       if(result==='ambiguous')return answer('有同名会话，暂时无法区分。请先选中目标会话。');
+       return answer('无法锁定会话。请说「给'+name+'发消息说」并接上正文。');
+      }
+      this.dialogue.stage({name,choice:goal?.choice},selected.windowKey,sequence,reply&&'until' in reply?reply.until:undefined);
+      return answer('要给「'+name+'」发什么？直接说正文即可。');
+     }
+     let choice=followDraft?.choice??goal?.choice;
+     const write=()=>this.capture.writeConversation!(windowId,name,text,signal,watch!,revalidate,beforeDispatch,report,choice,followDraft,send,input.metric);
+     const pinned=choice?.key.startsWith('active:');
+     let draft=!followDraft&&choice&&!pinned?undefined:await write();
      settled();
      // Only a proven absence before any write permits navigation.
-     if(!draft&&name&&!unverified&&this.capture.openConversation){
-      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report);
+     if(!followDraft&&!pinned&&!draft&&name&&!unverified&&this.capture.openConversation){
+      const outcome=await this.capture.openConversation(windowId,name,signal,watch,revalidate,beforeDispatch,report,choice,false,verifyConversationAction,input.metric);
       settled();
-      if(outcome==='opened'){
-       unverified=false;
-       input.metric?.('verified');
+      if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
+      if(typeof outcome==='object'){
+       if(outcome.status==='choose')return offer({name,text},outcome);
+       if(outcome.status!=='located')return answer('请重新核对会话。');
+       choice=outcome.choice;
+      }
+      if(outcome==='opened'||outcome==='already'&&choice||typeof outcome==='object'){
+       if(outcome!=='already')verifyConversationAction();
+       else if(unverified)throw failure('assist_effect_unknown');
        draft=await write();
        settled();
       }else if(!unverified&&outcome==='ambiguous')return answer('有多个同名会话。请打开要联系的会话，未写入或发送。');
@@ -537,9 +762,17 @@ export class VoiceComputer{
       if(unverified)throw failure('assist_effect_unknown');
       return answer('未能核对'+(name?'「'+name+'」的':'当前')+'聊天输入框。请打开对应会话后再说。');
      }
-     if(!unverified||name&&draft.name!==name)throw failure('assist_effect_unknown');
+     if(!unverified||name&&draft.name!==name||send&&!draft.delivered)throw failure('assist_effect_unknown');
      unverified=false;
      input.metric?.('verified');
+     if(send){
+      return answer('已核对「'+draft.name+'」会话新增一条相同消息，输入框已清空。');
+     }
+     if(draft.stamp&&selected.windowKey&&input.claimReply&&draft.send){
+      this.followup.stage({kind:'draft',draft:{name:draft.name,text,stamp:draft.stamp,choice}},selected.windowKey,sequence);
+      this.answerHint={sequence,guide:{kind:'point',text:'',...draft.send}};
+      return answer('已写入「'+draft.name+'」的输入框，尚未发送。核对后可说「发送」，也可以继续修改。');
+     }
      if(draft.send)this.answerHint={sequence,guide:{kind:'point',text:'',...draft.send}};
      return answer('已写入「'+draft.name+'」的输入框，尚未发送。请核对后点发送。');
     }catch(error){
@@ -548,13 +781,13 @@ export class VoiceComputer{
      throw error;
     }
    }
-   const sender=this.front&&input.question&&input.localNavigation&&spokenConversation(input.question);
+   const sender=local&&input.question&&(goal?.readOnly?goal.name:spokenConversation(input.question));
    if(sender&&!selected.switchOnly){
-    if(!watch||!input.claimConversation||!this.capture.openConversation)throw failure('assist_control_blocked');
+    if(!watch||!input.claimConversation&&!goal||!this.capture.openConversation)throw failure('assist_control_blocked');
     this.discardWarm();
     while(turn.held)await turn.held;
     guard();
-    if(await input.claimConversation()!==sender)throw failure('assist_invalid');
+    if(!goal&&await input.claimConversation!()!==sender)throw failure('assist_invalid');
     guard();
     input.metric?.('localPlan');input.metric?.('plan');
     turn.progress.message='正在核对会话';
@@ -565,12 +798,14 @@ export class VoiceComputer{
      guard();
      if(turn.held||turn.generation)throw failure('assist_taken_over');
      input.metric?.('dispatch');unverified=true;
-    },code=>input.metric?.('sourceCheck',code));
+    },code=>input.metric?.('sourceCheck',code),goal?.choice,false,verifyConversationAction,input.metric);
     guard();
     if(turn.held||turn.generation)throw failure(unverified?'assist_effect_unknown':'assist_taken_over');
-    if(outcome==='opened'||outcome==='already'){
-     unverified=false;
-     input.metric?.('verified');
+    if(!unverified&&searchHint(outcome))return answer(searchHint(outcome)!);
+    if(typeof outcome==='object'&&outcome.status!=='located')return outcome.status==='choose'?offer({name:sender,readOnly:true},outcome):answer('请重新核对会话。');
+    if(outcome==='opened'||outcome==='already'||typeof outcome==='object'){
+     if(outcome!=='already')verifyConversationAction();
+     else if(unverified)throw failure('assist_effect_unknown');
      return answer('已打开「'+sender+'」的会话。');
     }
     if(unverified)throw failure('assist_effect_unknown');
@@ -642,9 +877,10 @@ export class VoiceComputer{
     guard();
     return answer('当前窗口无法查看。可以说「打开」加应用名称，切换到其他应用。');
    }
-   // A pure stop has no target. Recheck the selected window and let the
-   // host consume its own final transcript. Offer no image or action.
-   if(input.localNavigation&&input.question&&this.capture.checkControl&&pureNavigationStop(input.question)){
+   // Neither a stop nor a request for missing message details needs
+   // screen content. The host still consumes its own final transcript.
+   if(!localContinuation&&input.localNavigation&&input.question&&this.capture.checkControl&&
+      (pureNavigationStop(input.question)||route?.clarify)){
     guard();
     this.discardWarm();
     // Binding and permission failures throw. The boolean compares a pixel
@@ -685,7 +921,7 @@ export class VoiceComputer{
      guard();
      if(pending.directEntry&&generation!==turn.generation)throw failure('assist_effect_unknown');
      if(verified&&generation===turn.generation){
-      pending.verifiedByReceipt=true;
+      pending.verifiedByReceipt=true;certify?.();certify=undefined;
       input.metric?.('localReceipt',local?.elapsed??performance.now()-observed);
       input.metric?.('verified');
       if(pending.last){
@@ -693,6 +929,7 @@ export class VoiceComputer{
        results.push(verifiedControlResult(pending.label));
        const app=pending.app;
        pending=undefined;
+       if(localContinuation)return answer('已核对操作结果。');
        const result=await request({sequence,step,controlId,app,controls:[],results:[...results],previous});
        while(turn.held)await turn.held;
        guard();
@@ -716,10 +953,16 @@ export class VoiceComputer{
     const dispatched=pending;
     const settle=dispatched&&!dispatched.last&&navigating&&canVerifyLocally(dispatched.before,dispatched.action)&&
      dispatched.before.controls.some(c=>c.id===dispatched.action.id&&c.role==='AXButton');
-    let observation=step===1?await this.firstObservation(windowId,signal,input.metric):await read(!!settle);
+    // After a verified background press, mixing streamed and still
+    // rasterizers can make a stationary toolbar look like an animation.
+    // Sample the reversal through one source, including the final recheck.
+    const stillReverse=!!settle&&input.quickNavigation===true&&dispatched.verifiedByReceipt===true&&
+     dispatched.dispatchGeneration===turn.generation&&backgroundToolbarButton(dispatched.before,dispatched.action);
+    const stillPair=stillReverse||!!settle&&approvalPair(dispatched.before,dispatched.action);
+    let observation=step===1?await observe(active=>this.firstObservation(windowId,active,input.metric)):await read(!!settle,stillPair);
     input.metric?.('observe',performance.now()-observed);
     let settledInverse:number|undefined;
-    let previousEffect:VoiceSurface|undefined;
+    let previousEffect:VoiceSurface|undefined,previousAt:number|undefined;
     let extraReads=false;
     let sample:Awaited<ReturnType<typeof disclosureSample>>;
     try{
@@ -771,6 +1014,7 @@ export class VoiceComputer{
        throw failure(confirmed&&settle?'assist_capture':'assist_effect_unknown');
       }
       previousEffect=changed?current:undefined;
+      previousAt=quickReverse&&observation.native&&observation.revision!==undefined?observation.capturedAt:undefined;
       observation.frame.png.fill(0);
       guard();
       // Require the same interval between independent pictures. For a
@@ -798,13 +1042,13 @@ export class VoiceComputer{
       const overlap=confirmed&&settle&&wait>0&&!turn.held&&this.capture.reviewAfter;
       if(!overlap)await ready();
       const retry=performance.now();
-      observation=settle?await review(current,overlap?ready:undefined):await this.capture.observe(windowId,signal);
+      observation=settle?await review(current,overlap?ready:undefined,stillPair):await follow(false,false);
       input.metric?.('observe',performance.now()-retry);
      }
     }finally{sample?.clear();}
     const {surface,frame,app}=observation;
     if(observation.native)input.metric?.('native');
-    let response:unknown,last=false,localStep=false;
+    let response:unknown,last=false,localStep=false,numbered:VoiceAction|undefined;
     let controls=receiptOnly?[]:surface.controls.filter(c=>!used.has(controlKey(c)));
     try{
      guard();
@@ -813,6 +1057,8 @@ export class VoiceComputer{
       if(!effect(surface))throw failure('assist_effect_unknown');
       unverified=false;
       if(!pending.verifiedByReceipt)input.metric?.('verified');
+      certify?.();certify=undefined;
+      if(localContinuation&&pending.last){pending=undefined;return answer('已核对操作结果。');}
       results.push(verifiedControlResult(pending.label));
       pending=undefined;
      }
@@ -827,6 +1073,17 @@ export class VoiceComputer{
        if(id!==undefined)controls=controls.filter(c=>c.id===id||!['AXTextField','AXTextArea','AXSearchField'].includes(c.role));
       }
      }
+     if(local&&input.claimReply&&selected.windowKey&&step===1&&!localContinuation){
+      const noun=pickNoun(speech);
+      const options=noun&&pickOffer(surface,noun);
+      if(options){
+       await claim();
+       this.followup.stage({kind:'pick',key:options.key,noun},selected.windowKey,sequence);
+       this.answerHint={sequence,guide:{kind:'numbers',text:'',boxes:options.rows.map(r=>r.box)}};
+       return answer('找到 '+options.rows.length+' 个相似控件，请说编号。');
+      }
+      this.followup.begin(selected.windowKey,speech,surface);
+     }
      const cornerIds=input.localNavigation&&step===1&&input.question?cornerButtonIds(surface,input.question):undefined;
      // Keep the original checked frame local. Only an unclaimed first step
      // can request its bytes, exactly once, within this live request.
@@ -838,15 +1095,32 @@ export class VoiceComputer{
       guard();
       if(!available||navigating)throw failure('assist_invalid');
       available=false;
+      const prepared=performance.now();
       const image=await planningImage(frame.png,surface,focus);
+      input.metric?.('thumbnail',performance.now()-prepared);
       while(turn.held)await turn.held;
       guard();
       return image;
      };
+     const encoded=performance.now();
      const png=!navigating&&!available?frame.png.toString('base64'):undefined;
+     if(png)input.metric?.('thumbnail',performance.now()-encoded);
      if(!available&&!receiptOnly)frame.png.fill(0);
      try{
-      response=await request({sequence,step,controlId,app,...(png?{png}:{}),controls,...(cornerIds?{cornerIds}:{}),results:[...results],previous},(final,visual)=>{
+      if(localContinuation){
+       if(progress){
+        response=navigationStep(progress.plan,step+progress.done,controls);
+        last=step+progress.done===progress.plan.targets.length;
+       }else{
+        const options=pick&&pickOffer(surface,pick.noun);
+        const row=number&&options?options.rows[number-1]:undefined;
+        if(!options||options.key!==pick?.key||!row)return answer('编号已失效或位置有变化，请重新说目标。');
+        numbered=numberedClick(surface,row.id);
+        last=true;
+       }
+       input.metric?.('localPlan');
+       localStep=navigating=true;
+      }else response=await request({sequence,step,controlId,app,...(png?{png}:{}),controls,...(cornerIds?{cornerIds}:{}),results:[...results],previous},(final,visual)=>{
        if(input.localNavigation){
         if(!visual)input.metric?.('localPlan');
         localStep=!visual;
@@ -867,7 +1141,7 @@ export class VoiceComputer{
     }finally{if(reusable!==observation)frame.png.fill(0);}
     while(turn.held)await turn.held;
     guard();
-    const action=controlPlan.parse(response);
+    const action=numbered??controlPlan.parse(response);
     input.metric?.('plan');
     if(action.action==='answer'){
      completed=!!receiptOnly;
@@ -910,28 +1184,51 @@ export class VoiceComputer{
      performance.now()-observation.capturedAt>=250&&section;
     const settleApproval=confirm&&!quick&&!justSettled&&
      (visualClick||staleDisclosure||quickNavigationTarget(surface,action)||webPanelTarget(surface,action));
+    // A confirmed inverse can be discovered before a background toolbar
+    // finishes painting. Bind the direct plan before dispatch, while there
+    // is no outstanding human approval or input token for this step.
+    const reverse=quick&&justSettled&&dispatched?.verifiedByReceipt===true&&
+     dispatched.dispatchGeneration===turn.generation;
+    const version=turn.generation;
     let compared=surface;
-    const basis=settleApproval?await choiceForConfirmation(surface,action,async()=>{
+    const refresh=async()=>{
      while(turn.held)await turn.held;
      guard();
+     if(reverse&&version!==turn.generation)throw failure('assist_changed');
      const start=performance.now();
-     const latest=await review(compared,undefined,section);
+     // Confirmation and dispatch must sample a reversible button
+     // through the same capture path, even with live video enabled.
+     const latest=await review(compared,undefined,section||reverse&&stillReverse||!quick&&
+      (quickNavigationTarget(surface,action)||webPanelTarget(surface,action)));
      try{
+      if(reverse)await watch?.check();
       guard();
+      if(reverse&&(turn.held||version!==turn.generation))throw failure('assist_changed');
       input.metric?.('observe',performance.now()-start);
       compared=latest.surface;
       return compared;
      }finally{latest.frame.png.fill(0);}
-    },signal,visualClick||staleDisclosure):surface;
+    };
+    // Only the two immediately adjacent native observations of this
+    // verified inverse can count towards stability. Never transfer a grant
+    // across a hold, consume an old image, or reuse its action token.
+    const now=performance.now();
+    const inversePrior=reverse&&previousAt!==undefined&&now-previousAt<1350&&observation.native&&
+     observation.revision!==undefined&&observation.capturedAt!==undefined&&observation.capturedAt<=now&&
+     observation.capturedAt>previousAt?previousEffect:undefined;
+    const basis=reverse?await settleQuickInverse(surface,action,refresh,signal,inversePrior):
+     settleApproval?await choiceForConfirmation(surface,action,refresh,signal,visualClick||staleDisclosure):surface;
     while(turn.held)await turn.held;
     guard();
+    if(reverse&&(version!==turn.generation||verifiedLocalTarget(dispatched.before,dispatched.action,basis)!==action.id||
+       !quickNavigationTarget(basis,action)||describeAction(basis,action).label!==label))throw failure('assist_changed');
     if(!direct)this.capture.guide?.(windowId,actionGuide(basis,action));
     if((confirm||visualClick)&&!quick&&!direct){
      turn.progress.message='等待确认';
      const allowed=await this.confirm(turn,label,input);
      while(turn.held)await turn.held;
      guard();
-     if(!allowed)return answer('未执行这一步，后续操作已取消。');
+     if(!allowed){this.followup.reset();return answer('未执行这一步，后续操作已取消。');}
     }
     turn.progress.message=label;
     let approved=basis;
@@ -941,6 +1238,7 @@ export class VoiceComputer{
      while(turn.held)await turn.held;
      guard();
      const generation=turn.generation;
+     if(reverse&&version!==generation)throw failure('assist_changed');
      await input.revalidate();guard();
      if(generation!==turn.generation)continue;
      const held=new Error('assist_held');
@@ -960,6 +1258,7 @@ export class VoiceComputer{
        if(generation!==turn.generation)throw held;
        passedDispatchCheck=true;
        current.dispatchGeneration=generation;
+       if(action.action==='click')certify=this.followup.dispatch(approved,action.id);
        unverified=true;
        input.metric?.('dispatch');
        // The production capture serializes reads behind the running action.
@@ -968,14 +1267,14 @@ export class VoiceComputer{
         ahead=Promise.resolve().then(()=>{
          guard();
          if(turn.held||generation!==turn.generation)return;
-         return this.capture.observe(windowId,signal,!last&&target.role==='AXButton');
+         return follow(!last&&target.role==='AXButton',!last&&approvalPair(approved,action));
         }).catch((error:unknown)=>({error}));
        }
       },approved===basis?undefined:basis.image,watch,
       checkReceipt?elapsed=>{
        if(passedDispatchCheck&&pending===current&&generation===turn.generation&&!signal.aborted)
         current.receipt={generation,elapsed};
-      }:undefined,input.metric,quick&&approved===basis,direct);
+      }:undefined,input.metric,quick&&approved===basis,direct,reverse&&approved===basis);
       guard();
       this.capture.guide?.(windowId);
       break;
@@ -995,7 +1294,7 @@ export class VoiceComputer{
        const renewed=await this.confirm(turn,'画面已变化，请重新确认 · '+label,input);
        while(turn.held)await turn.held;
        guard();
-       if(!renewed)return answer('未执行这一步，后续操作已取消。');
+       if(!renewed){this.followup.reset();return answer('未执行这一步，后续操作已取消。');}
        approved=fresh;
        continue;
       }

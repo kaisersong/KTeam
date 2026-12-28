@@ -1,6 +1,9 @@
 import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {useEffect,useState} from 'react';
+import {LoaderCircle} from 'lucide-react';
 import {api,explain,type Bot,type Message,type Room} from './api';
+import {Avatar} from './avatar';
+import {Markdown} from './Markdown';
 import {activeWorkLabels,conversationWork,workAttentionLabel} from '../../../src/protocol/conversation-work';
 import type {MessageReference} from '../../../src/protocol/message-reference';
 import {WorkControlSymbol,workControlSymbols} from './work-control-symbol';
@@ -63,6 +66,30 @@ export function ConversationWorkControls({roomId,jobs,attention,routingStatus,bo
    </li>;
   })}</ul>
  </details>}
+ </div>;
+}
+
+export function ConversationRunProgress({job,bots,roomKind,privateWaitCount,routingJobId,routingLabel,routingWait,activity}:{
+ job:any;bots:Bot[];roomKind?:string;privateWaitCount:number;
+ routingJobId?:string;routingLabel?:string;routingWait?:boolean;activity?:string;
+}){
+ const bot=job.activeBotId?bots.find(candidate=>candidate.id===job.activeBotId):undefined;
+ const [now,setNow]=useState(()=>Date.now()),[reasoningOpen,setReasoningOpen]=useState(true);
+ useEffect(()=>{setNow(Date.now());setReasoningOpen(true);const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[job.id]);
+ const start=Date.parse(String(job.claimedAt??job.createdAt??''));
+ const elapsed=Number.isFinite(start)?Math.max(0,Math.floor((now-start)/1000)):undefined;
+ const status=privateWaitCount?'等待你在私聊中确认…':job.state==='routing'?(routingJobId===job.id?(routingLabel??'正在分派成员')+(routingWait?' · 已等待一会儿，尚未派发':'…'):'正在选择相关成员…'):job.state==='stopping'?'正在停止…':`${roomKind==='assistant'?'小K':bot?.name??'成员'} 正在回复…`;
+ return <div className="run-progress">
+  {job.activeBotId&&<Avatar {...(bot??{})} name={bot?.name??'成员'} id={job.activeBotId} working/>}
+  <LoaderCircle size={14} className="spinner"/>
+  {status}
+  {elapsed!==undefined&&<span className="run-elapsed"> · 工作了 {elapsed}s</span>}
+  {!privateWaitCount&&activity&&<p className="tool-running">{activity}</p>}
+  {job.partialThinking&&<details className="run-reasoning" open={reasoningOpen} onToggle={event=>setReasoningOpen(event.currentTarget.open)}>
+   <summary>推理</summary>
+   <div className="run-reasoning-text"><Markdown text={job.partialThinking}/></div>
+  </details>}
+  {!job.stagedDelivery&&!job.stagedDraftPrivate&&job.partialText&&<div className="run-answer"><Markdown text={job.partialText}/></div>}
  </div>;
 }
 

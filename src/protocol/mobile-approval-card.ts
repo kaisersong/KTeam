@@ -1,5 +1,9 @@
+import { annotateApprovalText, approvalInvisibleWarning, approvalParameterText, hasApprovalControl } from "./approval-invisible-chars.js";
+import { approvalChangeText } from "./tool-approval-summary.js";
+
 /** Presentation of a host approval record. The hash is the host's expectedHash and is not recomputed here. */
 export type MobileApprovalView = {
+  warning?: string;
   toolName: string;
   reason?: string;
   risk?: string;
@@ -16,6 +20,9 @@ const targetLabel = (kind: unknown) =>
   kind === "delete" ? "删除或清空" : kind === "overwrite" ? "写入或覆盖" : "目标待核对";
 
 export function mobileApprovalCard(approval: {
+  change?: unknown;
+  fileMutation?: {path?: unknown};
+  windowAppName?: unknown;
   toolName?: unknown;
   reason?: unknown;
   highRisk?: unknown;
@@ -38,7 +45,7 @@ export function mobileApprovalCard(approval: {
   const tags = Array.isArray(approval.riskTags)
     ? approval.riskTags.filter((value): value is string => typeof value === "string")
     : [];
-  return {
+  const card: MobileApprovalView = {
     toolName: typeof approval.toolName === "string" && approval.toolName ? approval.toolName : "操作",
     reason: typeof approval.reason === "string" ? approval.reason : undefined,
     risk: approval.canAllowWindow === true ? undefined : approval.highRisk === true ? "高风险，需要单独确认" : tags.length ? tags.join("、") : undefined,
@@ -49,7 +56,7 @@ export function mobileApprovalCard(approval: {
       if (typeof target !== "string" || !target) return [];
       return [{ label: targetLabel((fact as { kind?: unknown }).kind), target }];
     }),
-    parameters: typeof approval.display === "string" ? approval.display : "",
+    parameters: typeof approval.display === "string" ? approvalParameterText(approval.display) : "",
     directories,
     expiresAt: typeof approval.expiresAt === "number" && Number.isFinite(approval.expiresAt)
       ? approval.expiresAt
@@ -57,4 +64,16 @@ export function mobileApprovalCard(approval: {
     decisions: ["deny", approval.canAllowWindow === true ? "allow_window" : "allow_once"],
     hash: typeof approval.hash === "string" ? approval.hash : "",
   };
+  const target = approval.fileMutation?.path ?? (approval.canAllowWindow === true ? approval.windowAppName : undefined);
+  if ([card.toolName, card.reason, card.risk, card.parameters, target, approvalChangeText(approval.change)].some(hasApprovalControl)
+      || directories.some(hasApprovalControl) || card.targets.some(item => hasApprovalControl(item.target))) {
+    card.warning = approvalInvisibleWarning;
+    card.toolName = annotateApprovalText(card.toolName);
+    if (card.reason) card.reason = annotateApprovalText(card.reason);
+    if (card.risk) card.risk = annotateApprovalText(card.risk);
+    card.parameters = annotateApprovalText(card.parameters);
+    card.directories = directories.map(annotateApprovalText);
+    for (const item of card.targets) item.target = annotateApprovalText(item.target);
+  }
+  return card;
 }

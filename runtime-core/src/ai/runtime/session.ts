@@ -12,6 +12,17 @@ import {
 } from './usage.js';
 import { AgentSessionGraph, type CompactionRecord, type SessionGraphSnapshot, type SessionGraphPersistenceFacts } from './session-graph.js';
 import { compactionCheckpoint, hasSummaryHead } from './compaction-checkpoint.js';
+import {
+  bindSessionTranscriptArchive,
+  defaultSessionTranscriptDir,
+  getBoundTranscriptArchive,
+} from './transcript-archive.js';
+import {
+  hasUnpairedToolUse,
+  SoftCompactionScheduler,
+  type SoftCompactionCommitResult,
+  type SoftCompactionSummarize,
+} from './soft-compaction-scheduler.js';
 
 export type { CompactionRecord } from './session-graph.js';
 export type { CompactionPlan } from './usage.js';
@@ -26,9 +37,23 @@ export type CompactionApplyOutcome =
 
 let nextCompactionId = 0;
 
+export interface SoftCompactionTurnOptions {
+  contextWindow: number;
+  threshold?: number;
+  pendingApproval?: boolean;
+  summarize: SoftCompactionSummarize;
+  keepRecent?: number;
+}
+
 export class AgentSessionState {
   private observationRestoreGeneration = 0;
   private publishedHistoryBasis: string | undefined;
+  private transcriptDir = defaultSessionTranscriptDir();
+  private readonly softCompaction = new SoftCompactionScheduler();
+
+  constructor() {
+    this.bindTranscriptArchive();
+  }
 
   getPublishedHistoryBasis(): string {
     return this.publishedHistoryBasis ??= computeSessionHistoryDigest(this.graph.exportSnapshot());
@@ -87,6 +112,23 @@ export class AgentSessionState {
 
   getCompactions(): CompactionRecord[] {
     return this.graph.getCompactions();
+  }
+
+  getRevision(): number {
+    return this.graph.getRevision();
+  }
+
+  getSessionId(): string {
+    return this.graph.exportSnapshot().sessionId;
+  }
+
+  bindTranscriptDirectory(sessionDir: string): void {
+    this.transcriptDir = sessionDir;
+    this.bindTranscriptArchive();
+  }
+
+  getTranscriptDirectory(): string {
+    return this.transcriptDir;
   }
 
   updateUsage(next: UsageStats): UsageStats {
@@ -213,6 +255,85 @@ export class AgentSessionState {
     }
 
     const id = `cmp_${Date.now().toString(36)}_${nextCompactionId += 1}`;
+    this.archiveCompactedPrefix(id, plan.messagesToSummarize);
+    return this.installCompaction(plan, summaryText, id);
+  }
+
+  scheduleSoftCompactionAfterTurn(options: SoftCompactionTurnOptions): boolean {
+    const usage = this.graph.getUsage();
+    const messages = this.graph.getMessages();
+    return this.softCompaction.maybeSchedule({
+      messages,
+      revision: this.graph.getRevision(),
+      inputTokens: usage.inputTokens,
+      contextWindow: options.contextWindow,
+      threshold: options.threshold,
+      pendingApproval: options.pendingApproval === true || this.graph.getToolBatch()?.state === 'waiting_approval',
+      unpairedToolUse: hasUnpairedToolUse(messages),
+      summarize: options.summarize,
+      keepRecent: options.keepRecent,
+    });
+  }
+
+  /** Safe pre-turn CAS. A still-running background job never blocks the caller. */
+  tryCommitSoftCompactionAtTurnBoundary(): SoftCompactionCommitResult {
+    const taken = this.softCompaction.takeReadyCandidate(this.graph.getMessages());
+    if (!('plan' in taken)) return taken;
+
+    const live = this.graph.getMessages();
+    const tail = live.slice(taken.messages.length);
+    const outcome = this.applySoftCompaction(taken.plan, taken.summaryText, taken.messages, tail);
+    if (outcome.status !== 'compacted') {
+      this.softCompaction.noteCommitFailure();
+      return { status: 'discarded', reason: outcome.status === 'no_gain' ? 'no_gain' : 'conflict' };
+    }
+    return { status: 'committed' };
+  }
+
+  abortSoftCompaction(): void {
+    this.softCompaction.abort();
+  }
+
+  softCompactionInFlight(): boolean {
+    return this.softCompaction.inFlight;
+  }
+
+  async waitForSoftCompaction(): Promise<void> {
+    await this.softCompaction.waitForIdle();
+  }
+
+  private applySoftCompaction(
+    plan: CompactionPlan,
+    summaryText: string,
+    snapshot: Message[],
+    tail: Message[],
+  ): CompactionApplyOutcome {
+    if (plan.invalidReason) return { status: 'invalid_plan', record: null };
+    const live = this.graph.getMessages();
+    if (live.length !== snapshot.length + tail.length) return { status: 'stale_plan', record: null };
+
+    const id = `cmp_${Date.now().toString(36)}_${nextCompactionId += 1}`;
+    this.archiveCompactedPrefix(id, plan.messagesToSummarize);
+    return this.installCompaction(plan, summaryText, id, {
+      skipRevisionCheck: true,
+      sourceMessages: snapshot,
+      tail,
+    });
+  }
+
+  private installCompaction(
+    plan: CompactionPlan,
+    summaryText: string | undefined,
+    id: string,
+    options: { skipRevisionCheck?: boolean; sourceMessages?: Message[]; tail?: Message[] } = {},
+  ): CompactionApplyOutcome {
+    if (!options.skipRevisionCheck && (
+      this.graph.getRevision() !== plan.sourceRevision ||
+      this.graph.getMessages().length !== plan.sourceMessageCount
+    )) {
+      return { status: 'stale_plan', record: null };
+    }
+
     const previous = this.graph.getCompactions().at(-1);
     const prefix = plan.messagesToSummarize;
     // A failed summarizer leaves untrusted excerpts. Do not interpret their
@@ -224,14 +345,20 @@ export class AgentSessionState {
       ).text,
     };
     const checkpoint = compactionCheckpoint(summary, prefix, id, previous);
-    const compacted = applyCompactionPlan(plan, checkpoint);
+    const compacted = applyCompactionPlan(
+      options.sourceMessages
+        ? { ...plan, messagesToSummarize: plan.messagesToSummarize, messagesToRetain: plan.messagesToRetain }
+        : plan,
+      checkpoint,
+    );
     // A deterministic substitute would discard the verified references. Keep
     // the complete prefix when adding the checkpoint gives no meaningful gain.
     if (compacted.status !== 'compacted' || compacted.summary.text !== checkpoint) {
       return { status: 'no_gain', record: null };
     }
 
-    this.graph.replaceMessages(compacted.messages);
+    const tail = options.tail?.length ? structuredClone(options.tail) : [];
+    this.graph.replaceMessages([...compacted.messages, ...tail]);
 
     // Compact 后更新 usage.inputTokens 为估算值
     const estimatedInput = estimateTokens(this.graph.getMessages());
@@ -288,5 +415,23 @@ export class AgentSessionState {
     }
     this.graph.restoreSnapshot(snapshot);
     this.publishedHistoryBasis = computeSessionHistoryDigest(snapshot);
+    this.softCompaction.abort();
+    this.bindTranscriptArchive();
+  }
+
+  private bindTranscriptArchive(): void {
+    bindSessionTranscriptArchive(this.getSessionId(), this.transcriptDir);
+  }
+
+  private archiveCompactedPrefix(compactionId: string, messages: Message[]): void {
+    try {
+      getBoundTranscriptArchive(this.getSessionId()).appendSegment({
+        sessionId: this.getSessionId(),
+        compactionId,
+        messages,
+      });
+    } catch {
+      // Archive failures must not mutate or block the live session graph.
+    }
   }
 }

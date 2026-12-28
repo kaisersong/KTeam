@@ -152,3 +152,23 @@ test('a saved Reply-To note is shown on the approval front and a model-supplied 
   assert.equal(await again,false);
  }finally{f.close();}
 });
+
+test('control annotations never enter the stored send, approval hash or execution check',async()=>{
+ const f=await fixture();
+ try{
+  const payload={accountId,requestId:'00000000-0000-4000-8000-000000000018',to:['user@example.test'],subject:'周报\u200b',text:'Hello\u202e世界'};
+  const pending=f.approvals.ask({roomId:'room',botId:'bot',jobId:'controls',cwd:f.root},'send_connected_mail',payload,f.controller.signal,async()=>{});
+  const row=await listed(f.approvals,'controls');
+  const before=JSON.stringify(f.store.operation(row.id));
+  const card=mobileApprovalCard(row);
+  assert.ok(card.warning);
+  assert.match(card.parameters,/周报⟪U\+200B⟫/);
+  assert.equal(JSON.stringify(f.store.operation(row.id)),before);
+  assert.equal(card.hash,row.hash);
+  await f.approvals.decide({id:row.id,expectedHash:card.hash,decision:'allow_once'});
+  assert.equal(await pending,true);
+  await f.approvals.assertMailExecution('controls',payload);
+  await assert.rejects(f.approvals.assertMailExecution('controls',JSON.parse(card.parameters)),/tool_approval_changed/);
+  assert.deepEqual(f.store.operation(row.id).input,payload);
+ }finally{f.close();}
+});
