@@ -88,3 +88,20 @@ test('desktop release signing stays on hosted macos-15 and still calls the share
  assert.equal(release.jobs['release-checks'].uses,'./.github/workflows/check.yml');
  assert.doesNotMatch(read('.github/workflows/release.yml'),/self-hosted|kmm-push/);
 });
+
+test('checks and both desktop builds fetch the same pinned public plugins without private credentials',()=>{
+ const checks=yaml.load(read('.github/workflows/check.yml'));
+ const release=yaml.load(read('.github/workflows/release.yml'));
+ assert.equal(release.jobs['release-checks'].secrets,undefined);
+ for(const job of [checks.jobs.core,release.jobs['build-mac'],release.jobs['build-windows']]){
+  const plugins=job.steps.filter((step:{with?:{path?:string}})=>step.with?.path==='creator-plugins');
+  assert.equal(plugins.length,1);
+  assert.match(plugins[0].uses,/^actions\/checkout@/);
+  assert.deepEqual(plugins[0].with,{
+   repository:'kaisersong/kai-xiaok-plugins',
+   ref:'${{ steps.pins.outputs.creator_plugins }}',
+   path:'creator-plugins',
+   'persist-credentials':false,
+  });
+ }
+});
