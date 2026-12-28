@@ -197,7 +197,10 @@ export async function buildTimeline(index:TopicIndex,term:string|undefined,quest
     if(source==='meeting'&&text.includes('\n')){
       // A mention in minutes may describe a different, future meeting.
       const title=safeSourceText(text.split('\n',1)[0]!);
-      entry.calendarOrigin=mentionSpan(title,topic.term,strictVersion)?'mixed':'detail';
+      if(!mentionSpan(title,topic.term,strictVersion))entry.calendarOrigin='detail';
+      // A source may have a body even when the bounded evidence contains
+      // exactly its title. Only a mixed excerpt needs the more cautious mode.
+      else if(entityKey(title)!==entityKey(event.excerpt))entry.calendarOrigin='mixed';
     }
     const size = Buffer.byteLength(JSON.stringify(entry))+1;
     if (bytes+size>16000) continue;

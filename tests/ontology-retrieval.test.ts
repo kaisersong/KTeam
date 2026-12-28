@@ -271,3 +271,14 @@ test('无独立会议名时，唯一同时出现于群聊与会议标题的术�
   await assert.rejects(scanWith('温室周会\n育种周期有变').ask(question),/topic_missing/);
   await assert.rejects(scanWith('巡查资料和育种周期研讨').ask(question),/topic_missing/);
 });
+
+test('附有说明的日程只返回完整标题时，分类仍然只使用已核验的标题',async()=>{
+  const records=[row('g','《物流场站》'),row('h','物流场站巡检\n备注：加固站台护栏。',1,'meeting'),
+    row('n','后勤例会\n物流场站巡检预计下月开始。',2,'meeting')];
+  const {ask}=scan(records);
+  const answer=await ask('物流场站有几次巡检会议？');
+  const title=answer.entries.find(e=>e.ref==='H1')!;
+  assert.equal(title.excerpt,'物流场站巡检');
+  assert.equal(title.calendarOrigin,undefined);
+  assert.equal(answer.entries.find(e=>e.ref==='H2')?.calendarOrigin,'detail');
+});
