@@ -14,9 +14,13 @@ import {frequency,retry} from '../src/ontology/relation-pull.js';
 import type {NebulaSnapshot} from '../src/ontology/nebula.js';
 
 const noon=Date.parse('2026-11-17T12:00:00+08:00');
-function directory(t:TestContext){
+function directory(t:TestContext,close?:()=>void){
   const root=privateTempDir(join(tmpdir(),'kt-ontology-relations-'));
-  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  // Windows cannot remove a database still held by the active service.
+  t.after(()=>{
+    try{close?.();}
+    finally{rmSync(root,{force:true,recursive:true});}
+  });
   return root;
 }
 
@@ -51,7 +55,7 @@ test('已核验迁入保持来源序号、截止点和旧关系，拒绝伪造�
 });
 
 function cloud(t:TestContext){
-  const root=directory(t);
+  const root=directory(t,()=>service.close());
   const state={now:noon,account:'user-a',groupName:'样例交付群',paused:false,missing:false,broken:false,denied:false,listingFailure:false,
     marker:'msg-1',last:noon-1000,reads:0,lists:0,attempts:0,beforeRead:undefined as (()=>Promise<void>)|undefined};
   const connector:Connectors={
@@ -80,7 +84,6 @@ function cloud(t:TestContext){
   };
   const make=()=>new RelationService(root,connector,()=>state.paused,()=>state.now);
   let service=make();
-  t.after(()=>service.close());
   const run=async()=>{
     const f=(await service.request({operation:'status'})).feeds[0]!;
     await service.request({operation:'refresh',id:f.id,revision:f.revision});
