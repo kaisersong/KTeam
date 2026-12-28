@@ -12,6 +12,7 @@ import {removeTempRoot} from './helpers/tmp-root.js';
 
 const posix={skip:!['darwin','linux'].includes(process.platform)};
 const query='curl -s --max-time 10 https://example.org/feed.json | head -c 256';
+const source='curl -sSL -m 20 "https://raw.githubusercontent.com/demo/sample/main/program.py" | grep -n -E "name|device" | head -60';
 const write='echo result > work/out && cat work/out';
 
 function fixture(){
@@ -34,7 +35,7 @@ test('only a live Space admits local chains and anonymous reads, with tool restr
  try{
   const check=async(command:string,options?:Partial<HarnessContext>,workdir=f.workspace)=>
    (await f.create(options)).registryOptions.permissionManager.check('bash',{command,workdir});
-  for(const command of [write,query]){
+  for(const command of [write,query,source]){
    assert.equal(await check(command),'allow');
    assert.equal(await check(command,{unattended:true}),'allow');
    assert.notEqual(await check(command,{defaultWorkspaceRoot:undefined}),'allow');
@@ -53,15 +54,16 @@ test('only a live Space admits local chains and anonymous reads, with tool restr
   const core=await sharedRuntime(),prompts:boolean[]=[];
   const h=await f.create({onPrompt:async(_name,_args,meta)=>{prompts.push(meta.customAsk);return false;}});
   registry=new core.ToolRegistry(h.registryOptions,h.tools);
-  for(const command of [write,query]){
+  for(const command of [write,query,source]){
    assert.equal(await h.registryOptions.permissionManager.check('bash',{command}),'prompt');
    assert.match(await registry.executeTool('bash',{command}),/已取消: bash/);
   }
-  assert.deepEqual(prompts,[true,true]);
+  assert.deepEqual(prompts,[true,true,true]);
   assert.equal(existsSync(join(f.work,'out')),false);
   await settings.save({expectedRevision:state.revision,section:'tools',value:{disabled:['write','web_fetch'],descriptions:{}}});
   assert.equal(await check(write),'deny');
   assert.equal(await check(query),'deny');
+  assert.equal(await check(source),'deny');
  }finally{registry?.dispose();f.close();}
 });
 
@@ -163,5 +165,22 @@ test('a read pipeline never falls back to the original shell after a workdir swa
   assert.equal(swapped,true);
   assert.match(result,/tool_directory_changed|workdir.*changed/i);
   assert.doesNotMatch(result,/OUTSIDE/);
+ }finally{registry?.dispose();f.close();}
+});
+
+test('legacy private output references stay in the session and never run fallback scripts',posix,async()=>{
+ const f=fixture(),core=await sharedRuntime(),prompts:string[]=[];
+ const id='b'.repeat(64),path=join(f.workspace,'.kteam','spill','kteam_'+'a'.repeat(64),id+'.txt');
+ let registry:any;
+ try{
+  const h=await f.create({onPrompt:async name=>{prompts.push(name);return false;}});
+  registry=new core.ToolRegistry(h.registryOptions,h.tools);
+  const command="python3 - <<'PY'\np='"+path+"'\nopen('ran','w').write('bad')\nprint(open(p).read())\nPY";
+  for(const [name,args] of [['bash',{command}],['read',{file_path:path}],['bash',{command}]] as const){
+   const result=await registry.executeTool(name,args);
+   assert.ok(result.includes('read_runtime_output({"toolCallId":"'+id+'"})'),result);
+  }
+  assert.deepEqual(prompts,[]);
+  assert.equal(existsSync(join(f.workspace,'ran')),false);
  }finally{registry?.dispose();f.close();}
 });

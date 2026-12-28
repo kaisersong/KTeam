@@ -60,7 +60,7 @@ function ApprovalPolicy({onComputerSettings}:{onComputerSettings:()=>void}){
    <div className="approval-policy-card">
     <div><h3>审批方式</h3><p id={group+'-description'}>{settings.mode==='auto-review'
      ?'内置 Agent 执行前检查操作，多数操作直接通过。需要确认时会在会话里询问。'
-     :'跳过常规审批，自定义规则暂停使用。系统和连接的强制安全检查仍然适用。'}</p></div>
+     :'跳过常规审批，暂停自定义规则。高风险操作、首次远端授权和无法核实影响的命令仍需确认。'}</p></div>
     <select aria-label="审批方式" aria-describedby={group+'-description'} value={settings.mode} disabled={state.busy}
      onChange={event=>{setDraft(undefined);void state.save('approval',{...settings,mode:event.target.value as ApprovalMode});}}>
      <option value="auto-review">自动审核</option><option value="run-all">全部运行</option>

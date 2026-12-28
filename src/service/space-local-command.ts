@@ -13,7 +13,7 @@ const unsupported=():never=>{throw Error('unsupported_space_command');};
 const directoryOperand=(value:string)=>value.endsWith('/')||value.endsWith('/.');
 
 /** Rebuild literal POSIX operations. The caller must authorize every path against the current Space. */
-export function spaceLocalCommand(command:string,cwd:string):{command:string;reads:string[];writes:string[]}|undefined{
+export function spaceLocalCommand(command:string,cwd:string,allowSequence=false):{command:string;reads:string[];writes:string[]}|undefined{
  // Keep literal document data separate from the shell syntax and validate
  // its directory and redirect through the normal Space operand checks.
  let documentBody:string|undefined;
@@ -30,6 +30,7 @@ export function spaceLocalCommand(command:string,cwd:string):{command:string;rea
  try{
   const reads=new Set([cwd]),writes=new Set<string>(),steps:string[]=[];
   // Later operands can name regular files and directories created by earlier successful steps.
+  const separators=new Map<number,string>();
   const planned=new Map<string,'file'|'directory'>();
   const kind=(path:string)=>{
    if(canonicalFile(path)!==path)unsupported();
@@ -144,14 +145,17 @@ export function spaceLocalCommand(command:string,cwd:string):{command:string;rea
     const last=words.at(-1);
     if(!last||/^\d+$/.test(last.raw)&&command[last.start+last.raw.length]==='>')unsupported();
     redirect=true;
-   }else if(token.value==='&&'&&(!redirect||output)){
+   }else if((token.value==='&&'||allowSequence&&token.value===';')&&(!redirect||output)){
     run(words,output);words=[];redirect=false;output=undefined;
+    // Every rewritten operand is absolute. A failed cd must never redirect a later step.
+    if(token.value===';'&&steps.some(step=>step.startsWith('cd ')))unsupported();
+    separators.set(steps.length,token.value);
     if(steps.length>=32)unsupported();
    }else unsupported();
   }
   if(redirect&&!output)return;
   run(words,output);
-  const rebuilt=steps.join(' && ');
+  const rebuilt=steps.map((step,i)=>i?' '+(separators.get(i)??'&&')+' '+step:step).join('');
   if(steps.length>32||rebuilt.length>32768)return;
   return {command:rebuilt,reads:[...reads],writes:[...writes]};
  }catch{return;}

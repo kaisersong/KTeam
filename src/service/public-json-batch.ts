@@ -25,7 +25,7 @@ export function publicJsonUrl(raw:string){
  if(url.hostname==='api.fxtwitter.com'){
   if(/^\/2\/profile\/[A-Za-z0-9_]{1,15}\/statuses$/.test(path)&&
      (!params.length||params.length===1&&params[0]![0]==='count'&&/^(?:[1-9]\d?|100)$/.test(params[0]![1])))return url.href;
-  if(/^\/2\/status\/[1-9]\d{0,19}$/.test(path)&&!params.length)return url.href;
+  if(/^\/(?:2\/)?status\/[1-9]\d{0,19}$/.test(path)&&!params.length)return url.href;
   if(path!=='/2/trends'&&path!=='/2/search')return;
   if(new Set(params.map(([key])=>key)).size!==params.length)return;
   for(const [key,value] of params){
@@ -35,7 +35,7 @@ export function publicJsonUrl(raw:string){
   }
   if(path==='/2/trends'||url.searchParams.has('q'))return url.href;
  }
- if(url.hostname==='publish.x.com'&&path==='/oembed'&&params.length<=2&&url.searchParams.getAll('url').length===1&&
+ if((url.hostname==='publish.x.com'||url.hostname==='publish.twitter.com')&&path==='/oembed'&&params.length<=2&&url.searchParams.getAll('url').length===1&&
     params.every(([key,value])=>key==='url'?/^https:\/\/x\.com\/[\w]{1,15}\/status\/[1-9]\d{0,19}$/.test(value):key==='omit_script'&&value==='1'))return url.href;
 }
 

@@ -469,7 +469,7 @@ export function truncateToolResult(
     const safeSessionId = safeId(options.sessionId) || 'unknown';
     const safeToolCallId = options.runId ? createHash('sha256').update(JSON.stringify([options.runId,options.toolCallId])).digest('hex') : safeId(options.toolCallId) || 'unknown';
     const spillPath = join(options.spillDir, safeSessionId, `${safeToolCallId}.txt`);
-    const relativeHint = `.kteam/spill/${safeSessionId}/${safeToolCallId}.txt`;
+    const hint = `read_runtime_output({"toolCallId":"${safeToolCallId}"})`;
 
     try {
       mkdirSync(dirname(spillPath), { recursive: true });
@@ -477,9 +477,9 @@ export function truncateToolResult(
       const kept = content.slice(0, limit).replace(/[\uD800-\uDBFF]$/,'');
       const omitted = content.length - kept.length;
       return {
-        content: `${kept}\n...[truncated ${omitted} chars, 完整输出见 file://${relativeHint}]`,
+        content: `${kept}\n...[truncated ${omitted} chars, 完整输出用 ${hint} 分段读取]`,
         spillPath,
-        hint: relativeHint,
+        hint,
       };
     } catch {
       // Fall back to pure truncation if spill fails
