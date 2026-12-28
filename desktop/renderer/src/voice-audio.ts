@@ -1,4 +1,4 @@
-import {SpokenInterruption} from './voice-interruption.js';
+import {pitchPeriod,SpokenInterruption} from './voice-interruption.js';
 
 /** PCM16 WAV is accepted by both Chinese ASR services regardless of MediaRecorder's container. */
 export function encodeMonoWav(samples:Float32Array,sampleRate=16000):ArrayBuffer {
@@ -25,6 +25,78 @@ export async function prepareVoiceAudio(blob:Blob,provider:string){
 
 export type SpeechBoundary='open'|'sentence'|'navigation'|'disclosure'|'sequence'|'halt'|'continuation';
 export type SpeechEndpoint=Exclude<SpeechBoundary,'halt'|'disclosure'|'continuation'>|'default';
+
+// Speaker playback uses fixed microphone gain with echo suppression off.
+// Measure pauses separately so amplified room noise cannot hold a turn
+// open. The detector never gates or truncates the audio sent to ASR.
+export class PlaybackMeter {
+ private bass=0;
+ private levels:number[]=[];
+ private noise=0;
+ private unvoiced=0;
+ private rise?:{prior:number;left:number;period:number};
+ measure(pcm:Int16Array,speaking:boolean){
+  const band=new Int16Array(pcm.length);
+  let energy=0;
+  for(let i=0;i<pcm.length;i++){
+   const x=pcm[i]!;
+   this.bass+=.09*(x-this.bass); // roughly 240 Hz at 16 kHz
+   const high=Math.min(32767,Math.max(-32768,x-this.bass));
+   band[i]=high;
+   energy+=high*high;
+  }
+  const rms=Math.sqrt(energy/pcm.length);
+  // Startup padding and quantization noise below the detector's initial
+  // floor are not a sample of room audio.
+  if(rms<80){
+   this.rise=undefined;
+   this.unvoiced=0;
+   return band;
+  }
+  // A microphone can ramp up after opening. Adapt before five loud
+  // frames falsely start a turn. During speech require a longer stretch
+  // of steady, unpitched energy so a vowel does not become the noise floor.
+  const period=rms>180?pitchPeriod(band,0):0;
+  this.unvoiced=rms>180&&!period?this.unvoiced+1:0;
+  // A leading fricative can resemble a jump in background hiss. A
+  // following vowel must independently show two adjacent, compatible
+  // periods above that new floor. Restore only the previous estimate,
+  // never an onset or a transcript. Let the normal onset detector decide.
+  const rise=this.rise;
+  if(rise){
+   if(speaking||--rise.left<=0||rms<this.noise*.7)this.rise=undefined;
+   else{
+    const voiced=period&&rms>this.noise*1.2&&playbackVowel(band,period)?period:0;
+    if(voiced&&rise.period&&Math.abs(voiced-rise.period)<=rise.period*.2){
+     this.noise=rise.prior;
+     this.levels=[this.noise];
+     this.rise=undefined;
+    }else rise.period=voiced;
+   }
+  }
+  this.levels.push(rms);
+  if(this.levels.length>50)this.levels.shift();
+  const span=speaking?15:4;
+  if(this.unvoiced>=span){
+   const recent=this.levels.slice(-span);
+   const low=Math.min(...recent);
+   // Never learn a sustained loud foreground sound as room noise,
+   // even if it sits above the pitch detector's range.
+   if(low<1024&&Math.max(...recent)<low*1.7&&low>this.noise*1.25){
+    if(!speaking&&!this.rise&&this.noise>=80&&low>2*this.noise)
+     this.rise={prior:this.noise,left:12,period:0};
+    this.noise=low;
+    this.levels=recent;
+   }
+  }
+  const sorted=this.levels.slice().sort((a,b)=>a-b);
+  const floor=sorted[Math.floor(sorted.length/5)]!;
+  this.noise=Math.min(floor,speaking?this.noise:Math.max(480,this.noise));
+  const scale=1-Math.min(1,(this.noise-80)*1.65/rms);
+  for(let i=0;i<band.length;i++)band[i]=band[i]!*scale;
+  return band;
+ }
+}
 
 // A single knock or an initial pause must not complete an utterance.
 export class PauseDetector {
@@ -118,5 +190,105 @@ export class PauseDetector {
    else endpoint=Math.max(endpoint,boundary==='sentence'?800:1300);
   }
   if(this.started&&this.quiet>=endpoint)return kind;
+ }
+}
+
+// The onset detector deliberately tolerates uncertain pitch. A single
+// chance match in a quiet 20 ms frame must not open the ASR gain. Check
+// the full-rate signal at the candidate period without changing onset.
+function playbackVowel(frame:Int16Array,period=pitchPeriod(frame,0)){
+ if(!period)return false;
+ let error=0,power=0;
+ for(let i=period;i<frame.length;i++){
+  const x=frame[i]!,y=frame[i-period]!;
+  error+=(x-y)**2;
+  power+=x*x+y*y;
+ }
+ return power>0&&error<.22*power;
+}
+
+// Applied only to the ASR copy of an opted-in speaker recording, after
+// endpoint detection. One 140 Hz second-order Butterworth high-pass at
+// 16 kHz. Keep the two delays across packets, never across utterances.
+export class PlaybackSpeechFilter {
+ private static readonly k=Math.tan(Math.PI*140/16000);
+ private static readonly b=1/(1+Math.SQRT2*this.k+this.k*this.k);
+ private static readonly a1=2*(this.k*this.k-1)*this.b;
+ private static readonly a2=(1-Math.SQRT2*this.k+this.k*this.k)*this.b;
+ private first=0;
+ private second=0;
+ private readonly noise:number;
+ private readonly detailNoise:number;
+ private envelope=1;
+ constructor(lead:readonly Int16Array[]=[]){
+  // A steady, unpitched floor at the start of the retained pre-roll is
+  // evidence of the room. Leave short starts, tones and speech untouched.
+  // Never learn from a pause in the middle of dictation.
+  this.noise=this.detailNoise=0;
+  if(lead.length<20)return;
+  const levels:number[]=[],details:number[]=[],copy=new Int16Array(320);
+  const {b,a1,a2}=PlaybackSpeechFilter;
+  let first=0,second=0;
+  try{
+   for(const frame of lead.slice(0,12)){
+    if(frame.length!==320)return;
+    let energy=0,detail=0;
+    for(let i=0;i<320;i++){
+     const x=b*frame[i]!,y=x+first;
+     first=second-2*x-a1*y;second=x-a2*y;
+     copy[i]=Math.min(32767,Math.max(-32768,Math.round(y)));
+     energy+=y*y;
+     if(i)detail+=(copy[i]!-copy[i-1]!)**2;
+    }
+    if(!playbackVowel(copy)){
+     levels.push(Math.sqrt(energy/320));
+     details.push(Math.sqrt(detail/319));
+    }
+   }
+  }finally{copy.fill(0);}
+  levels.sort((a,b)=>a-b);
+  if(levels.length<6)return;
+  details.sort((a,b)=>a-b);
+  const middle=Math.floor(levels.length/2),floor=levels[middle]!;
+  if(floor>=80&&floor<=540&&levels.at(-2)!<levels[1]!*1.7){
+   this.noise=floor;
+   this.detailNoise=Math.max(30,details[middle]!);
+   this.envelope=.2;
+  }
+ }
+ private gain=2.8;
+ apply(samples:Int16Array){
+  const {b,a1,a2}=PlaybackSpeechFilter;
+  for(let start=0;start<samples.length;start+=320){
+   const end=Math.min(samples.length,start+320);
+   let peak=0,energy=0;
+   for(let i=start;i<end;i++){
+    const x=b*samples[i]!,y=x+this.first;
+    this.first=this.second-2*x-a1*y;
+    this.second=x-a2*y;
+    peak=Math.max(peak,Math.abs(y));energy+=y*y;
+    samples[i]=Math.min(32767,Math.max(-32768,Math.round(y)));
+   }
+   // Bound distant speech gain. Reduce it before the loud frame itself,
+   // then recover slowly so syllable boundaries do not pump the signal.
+   this.gain=Math.min(2.8,this.gain*1.04,28500/Math.max(1,peak));
+   // Soft expansion only on the ASR copy. Never gate a sample, change
+   // endpoint timing, or suppress a voiced syllable at the ambient level.
+   let target=1;
+   if(this.noise&&end-start===320){
+    // Quiet fricatives can have the same RMS as low-frequency room
+    // noise. Compare first-difference energy against the same pre-roll
+    // before attenuating, so the consonants distinguishing names survive.
+    let detail=0;
+    for(let i=start+1;i<end;i++)detail+=(samples[i]!-samples[i-1]!)**2;
+    const rise=Math.sqrt(detail/319)/this.detailNoise-1;
+    const ratio=Math.max(Math.sqrt(energy/320)/this.noise,1+2.5*rise);
+    if(ratio<2.5&&!playbackVowel(samples.subarray(start,end)))target=Math.max(.2,(ratio-1)/1.5);
+   }
+   for(let i=start;i<end;i++){
+    this.envelope+=(target-this.envelope)*(target>this.envelope?1/16:1/290);
+    samples[i]=Math.round(samples[i]!*this.gain*this.envelope);
+   }
+  }
  }
 }

@@ -361,6 +361,10 @@ function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boole
  let now=0,identity='window-A',block=false,waiting:Promise<void>|undefined;
  const computer={
   ready:false,
+  async vocabulary(windowKey:string){
+   assert.equal(windowKey,identity);
+   return {apps:['星河画板'],controls:[identity==='window-A'?'展开侧边栏':'收藏夹']};
+  },
   async followFront(){
    await waiting;
    computer.ready=true;
@@ -377,7 +381,7 @@ function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boole
    asr:'https://audio.example',streaming};
   if(body.action==='voiceAudio')return body.packet.action==='start'?{ok:true,id:randomUUID()}:
    {ok:true,text:'本轮',controlId:randomUUID()};
-  if(body.action==='beginVoice'&&plan)return {ok:true,localNavigation:true};
+  if(body.action==='beginVoice')return {ok:true,localNavigation:true,asrVocabulary:!plan};
   if(body.action==='controlStep'&&plan)return {ok:true,...plan(body.step,!!body.navigationOnly)};
   if(body.action==='changeVoiceWindow'&&block)throw Error('assist_busy');
   return {ok:true};
@@ -453,6 +457,9 @@ for(const streaming of [true,false]){
    assert.equal(actions.at(-1).quickNavigation,true);
    assert.deepEqual(actions.at(-1).previous,sequence===2?{...answer,question:'本轮'}:undefined);
   }
+  const hints=requests.filter(r=>r.vocabulary);
+  assert.deepEqual(hints.map(r=>r.vocabulary.controls[0]),['展开侧边栏','展开侧边栏','收藏夹']);
+  assert.ok(hints.every(r=>r.action==='voiceAudio'&&r.packet.action===(streaming?'start':'transcribe')));
   const changes=requests.filter(r=>r.action==='changeVoiceWindow');
   assert.equal(changes.length,1);
   assert.deepEqual(changes[0],{action:'changeVoiceWindow',sequence:2,assistId:id,key:requests[1].key});

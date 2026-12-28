@@ -37,6 +37,14 @@ async function invoke(helper:string,args:string[],signal:AbortSignal):Promise<un
 // Only the trusted desktop host calls this module. The native helper resolves
 // the installation twice and binds the action to the original source window.
 export const voiceApplication={
+ async words(signal:AbortSignal):Promise<string[]>{
+  const helper=program();
+  if(!helper||signal.aborted)return [];
+  try{
+   const {stdout}=await run(helper,['--assist-application-words'],{signal,encoding:'utf8',shell:false,timeout:3500,killSignal:'SIGKILL',maxBuffer:4096});
+   return z.strictObject({words:z.array(z.string().max(48)).max(20)}).parse(JSON.parse(stdout)).words;
+  }catch{return [];}
+ },
  async source(signal:AbortSignal):Promise<z.infer<typeof switchSource>|undefined>{
   const helper=program();
   if(!helper||signal.aborted)return;

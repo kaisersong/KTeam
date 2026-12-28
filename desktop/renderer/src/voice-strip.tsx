@@ -138,7 +138,7 @@ function Confirm({to,select,start}:{to:Destination;select:(id:string)=>void;star
     <p>仅调整该成员的窗口排序和回答风格，不记住操作授权。取消勾选并开始后清除。</p></>}
    </details>
   </>}
-  <div><p>{operate?(c?'只操作这个窗口。':'切到目标窗口，说「输入明天上午开会」就能填写空白输入框。')+'按需向模型发送截图和控件。每轮最多 6 步。发送、删除请手动操作。':
+  <div><p>{operate?(c?'只操作这个窗口。':'切到目标窗口，说「输入明天上午开会」就能填写空白输入框。')+'按需向模型发送截图和控件。每轮最多 6 步。'+(c?'发送、删除请手动操作。':'仅在核对本轮写入的消息后，可另说「确认发送」。其他发送和删除需手动完成。'):
     '文字只留在语音条里，不查看或操作窗口。'}</p>
    <IconButton className="strip-mic" hint={c?'确认并开始看屏操作':'应用并继续聆听'} disabled={!allowed} onClick={()=>{if(allowed)start(operate?{...(quick?{quickNavigation:true}:{}),...(brief?{brief:true}:{}),
      ...(realtime?{realtime:true}:{}),...(c&&(remember||to.remember)?{remember}:{})}:{},hearComputer);}}><Check size={18}/></IconButton></div>
@@ -304,7 +304,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
      void panel.voiceBar({action,id,...(quiet===undefined?{}:{quiet,kind})}).catch(error=>{if(destination.followFront&&action==='speechStart')fail(error);});
    };
    const turns=voiceBarTurns({signal,onSpeechStart:()=>mark('speechStart'),onSpeechQuiet:()=>mark('speechQuiet'),
-    onSpeechEnd:(ms,kind)=>mark('speechEnd',ms,kind),streaming:destination.streaming,control:!!control,fail,
+    onSpeechEnd:(ms,kind)=>mark('speechEnd',ms,kind),streaming:destination.streaming,control:!!control,hearComputer,fail,
     awaitingConfirmation:()=>!!job.progress?.approval,
     onTranscript:(part,text,final)=>{
      if(signal.aborted)return;
@@ -368,7 +368,7 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,autoS
  const responseName=!answer?'转写':state?.control?'结果':'草稿';
  const action=active?'停止语音':stage==='checking'||stage==='confirm'?'取消开启':stage==='stopping'?'正在停止':'开启语音协作';
  const executing=live&&!draftOnly&&(!!progress||pending||state?.phase==='acting'||state?.phase==='checking');
- const status=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?'已完成 · 已核对':labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
+ const status=live&&state?(progress?progressLabel(progress):state.phase==='ready'&&state.control?(state.awaitingReply?'等你回答':state.localReply?'继续说':'已完成 · 已核对'):labels[state.phase]):stage==='opening'?'正在接通':stage==='stopping'?'正在停止':stage==='checking'?'正在检查':stage==='idle'?halt:'';
  const title=draftOnly?'仅起草，不操作窗口':windowName??target.name;
  return <section className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
   <div className="strip-head">

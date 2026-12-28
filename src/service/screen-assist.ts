@@ -1,7 +1,7 @@
 import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {LiveVoiceSession,liveRoute} from './voice-live.js';
 import {appDigest,recallWindow,rememberWindow} from './voice-preferences.js';
-import {VoicePreparation,VoiceReadiness} from './voice-preparation.js';
+import {VoiceLocalPace,VoicePreparation,VoiceReadiness} from './voice-preparation.js';
 import {voiceSystemOneChoice} from './voice-system-one.js';
 import {VoiceObserver} from './voice-observer.js';
 import {VoiceFrames,voiceFrameFields} from './voice-frames.js';
@@ -22,8 +22,9 @@ import type {TeamCoordinator} from './coordination.js';
 import {integrationRevision,readIntegrations} from './integration-settings.js';
 import {transcribeAudio} from './voice.js';
 import {voicePacket} from '../protocol/assist-voice.js';
+import {voiceVocabulary,vocabularyAllowed} from '../protocol/voice-vocabulary.js';
 import {voiceControl,controlStepLimit,dangerousVoiceControl} from '../protocol/voice-control.js';
-import {maxCornerNames} from './voice-focus.js';
+import {literalVoiceChoice,maxCornerNames} from './voice-focus.js';
 import {compactVoiceReadPrompt,controlFailureCode,voiceProviderError,VoiceControlSession,voiceControlSystem,voiceReadSystem,silentControlTranscript} from './voice-control.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,voiceStitchGapMs} from '../protocol/voice-utterance.js';
 import {AssistVoiceAudio,voiceRoute} from './assist-voice.js';
@@ -53,18 +54,20 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('voiceApplicationHint'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceSpelling'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceConversation'),...authorize,sequence:seq,controlId:z.string().uuid()}),
+ z.strictObject({action:z.literal('voiceReply'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceMessage'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceVideo'),...authorize,...voiceFrameFields,choiceReady:z.literal(true).optional(),frame:z.string().max(112)}),
  z.strictObject({action:z.literal('controlStep'),...authorize,sequence:seq,step:seq.max(controlStepLimit),controlId:z.string().uuid(),
   app:z.string().trim().min(1).max(128),png:z.string().min(1).max(5592408).optional(),navigationOnly:z.literal(true).optional(),
+  streamChoices:z.literal(true).optional(),
   cornerIds:z.array(seq).min(1).max(maxCornerNames).refine(ids=>new Set(ids).size===ids.length).optional(),
   controls:z.array(voiceControl).max(100).refine(items=>new Set(items.map(c=>c.id)).size===items.length&&
    items.every(c=>!dangerousVoiceControl.test(c.label.normalize('NFKC')))),
   results:z.array(z.string().trim().min(1).max(240)).max(controlStepLimit-1),previous:previous.extend({question}).optional()})
-  .refine(v=>v.navigationOnly?v.png===undefined:v.png!==undefined),
+  .refine(v=>(!v.streamChoices||v.step===1&&v.navigationOnly)&&(v.navigationOnly?v.png===undefined:v.png!==undefined)),
  z.strictObject({action:z.literal('voiceMedia'),...authorize,offer:mediaSignal}),
  z.strictObject({action:z.literal('changeVoiceWindow'),...authorize,sequence:z.number().int().nonnegative()}),
- z.strictObject({action:z.literal('voiceAudio'),...authorize,packet:voicePacket,sequence:seq.optional(),tentative:z.literal(true).optional()}),
+ z.strictObject({action:z.literal('voiceAudio'),...authorize,packet:voicePacket,sequence:seq.optional(),tentative:z.literal(true).optional(),vocabulary:voiceVocabulary.optional()}),
  z.strictObject({action:z.literal('voiceDraft'),...authorize,sequence:seq,question,previous:previous.extend({question}).optional()}),
  z.strictObject({action:z.literal('checkTarget'),...target,stamp:id}),
  z.strictObject({action:z.literal('begin'),...target,...authorize,stamp:id,continuous:z.boolean()}),
@@ -97,6 +100,7 @@ const local=(url?:string)=>{
 type Target={roomId:string;botId:string};
 type Lease=Target&{assistId:string;key:string;stamp:string;continuous:boolean;liveStarted:boolean;controller:AbortController;
  followFront?:true;
+ localPace?:{read:VoiceLocalPace;choice:VoiceLocalPace};
  realtime?:LiveVoiceSession;sampled?:boolean;observer?:VoiceObserver;liveClip?:string;visionSequence?:number;frames?:VoiceFrames;brief?:boolean;
  voice?:AssistVoiceAudio;media?:VoiceMedia;control?:VoiceControlSession;turn?:{kind:z.infer<typeof turnKind>;controller:AbortController};
  windowStart?:number;audioPending?:number;fragment?:{text:string;at:number;join:boolean};
@@ -266,7 +270,7 @@ export class ScreenAssistHost{
   else if(!local(asr.baseUrl))liveReasons.push('asr_remote');
   if(!vision)liveReasons.push('vision_missing');
   if(!localModel)liveReasons.push('model_remote');
-  return {stamp,settings,binding,revision,model,vision,localTarget,localVision:!!localTarget&&prefs.localModel?.vision===true,audioRoute,realtime,sampled,live:liveReasons.length===0,
+  return {stamp,settings,binding,revision,model,vision,asrVocabulary:!!asr&&vocabularyAllowed(asr),localTarget,localVision:!!localTarget&&prefs.localModel?.vision===true,audioRoute,realtime,sampled,live:liveReasons.length===0,
    display:{notes:prefs.notes,provider:model.origin,model:model.model,local:localModel,vision,liveReasons}};
  }
  private async revalidate(l:Lease){
@@ -340,7 +344,8 @@ export class ScreenAssistHost{
     screen:voice?undefined:{hard:now+600000,idle:now+60000},
     sequence:0,busy:false,sent:false,binding:s.binding.revision,roomRevision:s.settings.revision};
    this.timer=setInterval(()=>this.active(input.assistId,input.roomId),250).unref();
-   return {ok:true,...(control?{media:'rtc-v1',localNavigation:true}:{}),...(realtime||sampled?{realtime:true}:{})};
+   return {ok:true,...(control?{media:'rtc-v1',localNavigation:true,streamChoices:true}:{}),
+    ...(control&&options?.followFront&&s.asrVocabulary?{asrVocabulary:true}:{}),...(realtime||sampled?{realtime:true}:{})};
   }
   const l=this.current;
   if(!l||l.assistId!==input.assistId||l.key!==input.key){
@@ -356,14 +361,15 @@ export class ScreenAssistHost{
    return {ok:true,...(l.realtime?{liveState:l.realtime.ready?'ready':l.realtime.failed?'fallback':'opening'}:l.sampled?{liveState:l.observer?.unavailable?'fallback':'ready'}:{})};
   }
   if(input.action==='voiceApplication'||input.action==='voiceApplicationHint'||input.action==='voiceSpelling'||
-     input.action==='voiceConversation'||input.action==='voiceMessage'){
+     input.action==='voiceConversation'||input.action==='voiceReply'||input.action==='voiceMessage'){
    const {voice,control}=l;
    if(!voice||!control||!l.followFront)throw invalid();
    await this.revalidate(l);
    this.verify(l);
    if(l.control!==control||l.busy||l.audioPending||voice.occupied||l.liveClip)throw new KTeamError('assist_busy',409);
    const args=[input.controlId,input.sequence,l.sequence] as const;
-   const result=input.action==='voiceMessage'?{message:control.claimMessage(...args)}:
+   const result=input.action==='voiceReply'?{reply:control.claimReply(...args)}:
+    input.action==='voiceMessage'?{message:control.claimMessage(...args)}:
     input.action==='voiceSpelling'?control.claimSpelling(...args):
     input.action==='voiceConversation'?{name:control.claimConversation(...args)}:
     {name:control.claimApplication(...args,input.action==='voiceApplicationHint')};
@@ -390,6 +396,8 @@ export class ScreenAssistHost{
    l.observer?.close();l.observer=undefined;
    l.frames?.close();l.frames=undefined;l.visionSequence=undefined;
    l.realtime?.close();l.media?.clearWindow();
+   control.interrupt(l.sequence);
+   l.fragment=undefined;
    l.control=new VoiceControlSession(this.now,this.store.root);l.windowStart=l.sequence;
    return {ok:true};
   }
@@ -453,6 +461,7 @@ export class ScreenAssistHost{
    }
    const start=input.packet.action==='start'||input.packet.action==='transcribe';
    if((!!l.control&&start)!==(input.sequence!==undefined)||input.tentative&&(!start||!l.control))throw invalid();
+   if(input.vocabulary&&(!l.control||!l.followFront||!start||input.tentative))throw invalid();
    const recording=l.control?.audio(input.packet,l.sequence,input.sequence,input.tentative);
    if(start){
     if(l.fragment&&this.now()-l.fragment.at<=voiceStitchGapMs)l.fragment={...l.fragment,join:true};
@@ -480,7 +489,7 @@ export class ScreenAssistHost{
      if(packet.action==='cancel'){l.realtime?.endSpeech(false);l.observer?.close();}
      else{finishing=true;l.observer?.finish();}
     }
-    let result=await l.voice.handle(input.packet,!!l.control&&!l.realtime&&!recording?.tentative);
+    let result=await l.voice.handle(input.packet,!!l.control&&!l.realtime&&!recording?.tentative,current?.asrVocabulary?input.vocabulary:undefined);
     if(input.packet.action==='start'&&'id' in result)opened=result.id;
     this.verify(l);
     if(l.realtime&&'pcm' in input.packet&&input.packet.id===clip&&
@@ -623,7 +632,7 @@ export class ScreenAssistHost{
   try{
    const s=await this.revalidate(l);
    signal.throwIfAborted();
-   if(input.action==='controlStep'&&input.navigationOnly&&!step?.compose){
+   if(input.action==='controlStep'&&input.navigationOnly&&!step?.compose&&!step?.stream){
     // The host matched this final utterance and checked all prior receipts.
     // Finish synchronously after authorization, with no model or image access.
     if(!step?.local)throw invalid();
@@ -642,7 +651,8 @@ export class ScreenAssistHost{
     if(input.action==='transcribe')return {ok:true,transcript};
    }
    const ocr=input.action==='ask'?input.ocr:undefined;
-   const textOnly=input.action==='followup'||input.action==='voiceDraft'||!!step?.compose;
+   const textOnly=input.action==='followup'||input.action==='voiceDraft'||!!step?.compose||
+    !!step?.stream&&input.action==='controlStep'&&input.navigationOnly;
    const png=textOnly?undefined:input.png;
    if(!textOnly&&!!png===!!ocr)throw invalid();
    let images:Parameters<typeof nativeTurn>[0]['images'];
@@ -654,10 +664,53 @@ export class ScreenAssistHost{
     images=[image.image];
    }
    signal.throwIfAborted();
+   if(step?.stream&&input.action==='controlStep'){
+    const {flow}=step.stream,started=this.now();
+    if(input.step===1){
+     if(images?.length!==1||input.navigationOnly)throw invalid();
+     const budget=step.budget;
+     flow.start(signal,async(live,onPlanDelta)=>{
+      const result=await nativeTurn({modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal:live,
+       system:flow.system,prompt:flow.prompt,images,voiceVision:'sequence',onPlanDelta,
+       tools:[],disallowToolCalls:true,maxIterations:1,requestKind:'routing',onRequest:async witness=>{
+        const fresh=await this.revalidate(l);live.throwIfAborted();
+        if(budget.calls||metrics.calls)throw new KTeamError('assist_control_provider',502);
+        this.store.reserveVoiceCall(budget,fresh.settings,witness);metrics.calls++;
+       }});
+      live.throwIfAborted();
+      return {text:result.text,usage:result.usageReported?result.usage:undefined};
+     });
+    }
+    const result=await step.stream.next();
+    if(!flow.local&&input.step<=flow.count)metrics.modelMs=Math.round(this.now()-started);
+    await this.revalidate(l);signal.throwIfAborted();
+    Object.assign(metrics,{streamPending:!flow.local&&result.plan.action==='click'&&!result.terminal});
+    if(result.terminal&&!flow.local){
+     if(result.usage&&Number.isSafeInteger(result.usage.inputTokens)&&result.usage.inputTokens>0&&
+        Number.isSafeInteger(result.usage.outputTokens)&&result.usage.outputTokens>=0){
+      metrics.inputTokens=result.usage.inputTokens;
+      metrics.outputTokens=result.usage.outputTokens;
+     }
+     else metrics.usageReported=false;
+    }
+    if(result.plan.action==='answer')return {ok:true,localNavigation:true,finalAction:false,plan:result.plan,metrics};
+    flow.check();
+    return {ok:true,visualSequence:true,finalAction:!!result.terminal,plan:result.plan,metrics};
+   }
    if(step?.local){
     await this.revalidate(l);
     signal.throwIfAborted();
     return {ok:true,plan:step.finish(),metrics};
+   }
+   if(input.action==='controlStep'&&step?.textChoice){
+    const id=literalVoiceChoice(step.textChoice,input.controls);
+    if(id!==undefined){
+     // Do not mark as localNavigation. Preserve the visual click's
+     // independent approval check and the original bound candidate set.
+     await this.revalidate(l);
+     signal.throwIfAborted();
+     return {ok:true,plan:step.finish(JSON.stringify({action:'click',id})),metrics};
+    }
    }
    // Earlier visual context is untrusted, read-only and never an
    // execution receipt. Use the current planning frame, optionally scoped to the request.
@@ -691,14 +744,19 @@ export class ScreenAssistHost{
      }):undefined;
      if(decision?.reserved)recordUsage(decision.usage?.inputTokens,decision.usage?.outputTokens);
      if(decision?.id)return JSON.stringify({action:'click',id:decision.id});
+     let pace:VoiceLocalPace|undefined;
      if(!decision&&!hint&&(step?.textChoice||step?.textRead)&&s.localTarget&&images?.length===1){
       const key=JSON.stringify(s.localTarget);
+      const routes=l.localPace??={read:new VoiceLocalPace(),choice:new VoiceLocalPace()};
+      pace=step.textRead?routes.read:routes.choice;
+      const observer=l.visionSequence===input.sequence?l.observer:undefined;
+      const timeout=pace.timeout(this.now(),observer?.recentLocalMs);
       // Native video and missed samples may not have provided a preparation
       // hint. Only a bound choice can start the same rate-limited probe here.
-      const start=l.visionSequence===input.sequence?l.observer?.start:undefined;
-      if(step.textChoice)this.prepare(l,s.localTarget,start??0,()=>l.turn===turn&&!signal.aborted);
+      const start=observer?.start;
+      if(timeout&&step.textChoice)this.prepare(l,s.localTarget,start??0,()=>l.turn===turn&&!signal.aborted);
       const prepared=this.prepared?.stamp===l.stamp?this.prepared.work:undefined;
-      if(!l.observer?.localPending&&prepared?.ready(signal)&&(this.unavailable?.key!==key||this.unavailable.until<=this.now())){
+      if(timeout&&!l.observer?.localPending&&prepared?.ready(signal)&&(this.unavailable?.key!==key||this.unavailable.until<=this.now())){
        signal.throwIfAborted();
        const {textRead,textChoice}=step;
        const expired=new Error('voice_preparation_expired');
@@ -708,8 +766,9 @@ export class ScreenAssistHost{
         this.store.reserveVoiceCall(budget,fresh.settings,witness);
         metrics.calls++;
        };
-       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve,undefined,this.store.root):
-        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve,undefined,this.store.root)).catch(error=>{
+       const localStart=this.now();
+       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve,timeout,this.store.root):
+        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve,timeout,this.store.root)).catch(error=>{
         // Only an unbilled expiry may fall through. A denial or
         // revocation must propagate and stop the turn.
         if(error!==expired)throw error;
@@ -723,7 +782,9 @@ export class ScreenAssistHost{
         if(plan)await this.revalidate(l);
         signal.throwIfAborted();
         recordUsage(result.usage?.prompt_tokens,result.usage?.completion_tokens);
-        Object.assign(metrics,{localModelCalls:1,localModelMs:Math.round(this.now()-started),
+        const elapsed=this.now()-localStart;
+        pace.local(this.now(),elapsed,!!plan);
+        Object.assign(metrics,{localModelCalls:1,localModelMs:Math.round(elapsed),
          localModelFallbacks:plan?0:1,...(textRead?{localReadCalls:1}:{}),
          localInputTokens:metrics.inputTokens,localOutputTokens:metrics.outputTokens});
         prepared.selected(!result.error);
@@ -754,6 +815,7 @@ export class ScreenAssistHost{
      const selection=images?.length===1?step?.selection:undefined;
      const system=selection?.system??instructions;
      const reading=step?.readOnly&&images?.length===1;
+     const memberStart=this.now();
      const result=await nativeTurn({modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal,
       system:hint?system+'\n'+hint:system,
       prompt:selection?.prompt??(reading?compactVoiceReadPrompt(prompt):prompt),images,
@@ -770,6 +832,7 @@ export class ScreenAssistHost{
      else metrics.usageReported=false;
      await this.revalidate(l);
      signal.throwIfAborted();
+     pace?.member(this.now()-memberStart);
      return result.text;
     }catch(error){
      metrics.usageReported=false;
@@ -782,6 +845,7 @@ export class ScreenAssistHost{
    return {ok:true,transcript,answer:parseAssistAnswer(await generate(),!!images)};
   }catch(error){
    // Consume the failed turn, without touching speech that superseded it.
+   if(step?.stream)metrics.usageReported=false;
    if(step)l.control!.interrupt(input.sequence);
    if(error instanceof KTeamError&&(error.code==='assist_changed'||error.code==='decision_config_changed'))throw error;
    if(signal.aborted)throw new KTeamError(l.controller.signal.aborted||turn?.controller.signal.aborted?'assist_cancelled':'assist_timeout',409);

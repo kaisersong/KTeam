@@ -678,8 +678,9 @@ test('连续展开再隐藏须等反向按钮连续两次稳定，审批使用�
   let sent=0,reads=0,verified=0,stableImage='';
   const computer=new VoiceComputer({
    async controlList(){return [{id,label:'应用',app:'试验',frontmost:true}];},
-   async observe(windowId,signal){
+   async observe(windowId,signal,_settle,_prefetch,_previous,_identity,_beforeRead,approval){
     assert.equal(windowId,id);
+    if(sent===1)assert.equal(approval,true,mode);
     const x=sent===1?positions[reads++]:0;
     assert.notEqual(x,undefined);
     const nodes=x?[{...hide,frame:{...frame,x}}]:[show];

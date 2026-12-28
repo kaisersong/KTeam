@@ -1,3 +1,4 @@
+import {vocabularyRoute} from '../protocol/voice-vocabulary.js';
 import {installCuaDriver} from './cua-installer.js';
 import {findCuaDriver,inspectCuaDriver,readCuaDriverVersions,type CuaControlAction} from './cua-driver.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -155,7 +156,7 @@ export class IntegrationSettings{
    if(section==='voice'){
     fields(v,['voice','rate','asrEnabled','audioDucking','baseUrl','model','language','personalWords','apiKey','profiles','defaultProfileId']);
     config.voice={...config.voice,voice:str(v.voice,120),rate:number(v.rate,80,400),asrEnabled:bool(v.asrEnabled),...(v.audioDucking!==undefined?{audioDucking:bool(v.audioDucking)}:{audioDucking:config.voice?.audioDucking??true}),baseUrl:v.baseUrl?url(v.baseUrl):'',model:str(v.model,160),language:str(v.language,16),...(v.personalWords!==undefined?{personalWords:parsePersonalWords(v.personalWords)}:{}),...(v.apiKey!==undefined?{apiKey:str(v.apiKey,16384)}:{})};
-    if(v.profiles!==undefined){const profiles=record(v.profiles);if(Object.keys(profiles).length>16)fail();const next:Record<string,any>={};for(const [id,raw]of Object.entries(profiles)){if(!/^[\w.-]{1,80}$/.test(id)||['__proto__','constructor','prototype'].includes(id))fail();const row=record(raw);fields(row,['name','provider','baseUrl','model','apiKey','appKey','accessKey','authMode','resourceId']);
+    if(v.profiles!==undefined){const profiles=record(v.profiles);if(Object.keys(profiles).length>16)fail();const next:Record<string,any>={};for(const [id,raw]of Object.entries(profiles)){if(!/^[\w.-]{1,80}$/.test(id)||['__proto__','constructor','prototype'].includes(id))fail();const row=record(raw);fields(row,['name','provider','baseUrl','model','apiKey','appKey','accessKey','authMode','resourceId','shareVocabulary']);
      const prior=config.voice.profiles?.[id],provider=row.provider??'whisper';if(!['whisper','qwen','volcengine'].includes(String(provider))||prior&&(prior.provider??'whisper')!==provider)fail();
      const profile:any={name:required(row.name,80),provider,baseUrl:url(row.baseUrl,provider==='volcengine'),model:required(row.model,160)};
      const secret=(key:string)=>{if(row[key]!==undefined&&row[key]!=='')profile[key]=required(row[key],16384).trim();};
@@ -163,6 +164,12 @@ export class IntegrationSettings{
      else secret('apiKey');
      const keys=provider==='volcengine'&&profile.authMode==='app-access-key'?['appKey','accessKey']:['apiKey'];
      if(provider!=='whisper'&&keys.some(key=>!profile[key]&&!snap.credentialPaths.some((p:string[])=>JSON.stringify(p)===JSON.stringify(['voice','profiles',id,key]))))throw new KTeamError('voice_credentials_required');
+     if(row.shareVocabulary!==undefined&&bool(row.shareVocabulary)){
+      if(vocabularyRoute(profile)!=='remote')fail();
+      // Do not carry permission over when editing the destination.
+      if(!prior||prior.baseUrl===profile.baseUrl&&prior.model===profile.model&&prior.resourceId===profile.resourceId)
+       profile.shareVocabulary=true;
+     }
      next[id]=profile;}config.voice.profiles=next;}
     if(v.defaultProfileId!==undefined)config.voice.defaultProfileId=str(v.defaultProfileId,80);
     if(config.voice.defaultProfileId&&!Object.hasOwn(config.voice.profiles,config.voice.defaultProfileId))fail();

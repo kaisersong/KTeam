@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spokenMessage} from '../src/service/spoken-message.js';
+import {messageRoute,spokenMessage} from '../src/service/spoken-message.js';
 
 test('消息起草只提取明确的姓名和原文，保留姓名中的动词、全角字母、空格及标点',()=>{
  for(const [speech,name,text] of [
@@ -15,10 +15,32 @@ test('消息起草只提取明确的姓名和原文，保留姓名中的动词�
 });
 
 test('将应用限定与收件人分开，不把应用名当作姓名，也不猜多个目标',()=>{
- for(const speech of ['在星海里给青禾发消息说下午好','给星海里的青禾发个消息，告诉她下午好','在星海给青禾发消息：下午好']){
+ for(const speech of ['在星海里给青禾发消息说下午好','给星海里的青禾发个消息，告诉她下午好','在星海给青禾发消息：下午好',
+  '在星海发消息给青禾说下午好','用星海给青禾发送消息，说下午好']){
   assert.deepEqual(spokenMessage(speech),{app:'星海',name:'青禾',text:'下午好'});
  }
  assert.equal(spokenMessage('在云朵给星海里的青禾发消息说下午好'),undefined);
+});
+
+test('前台会话指令与正文分开判断，不把正文中的过去动作和问句当作控制请求',()=>{
+ const body='你说昨天提交了两份报告，怎么找不到？';
+ for(const join of ['','，','。','说','内容是']){
+  assert.deepEqual(spokenMessage('在星海给青禾发消息'+join+body),{app:'星海',name:'青禾',text:body});
+ }
+ for(const prefix of ['在星海','请在星海里面','用星海','在星海里，帮我']){
+  for(const text of ['你说昨天提交了两份报告，怎么找不到？','是否发送过会议通知？']){
+   assert.deepEqual(spokenMessage(prefix+'发消息说'+text),{app:'星海',text});
+  }
+ }
+ for(const speech of ['在星海发消息说点一下提交','在星海发消息说已提交了，接着发送','在星海发消息说已提交了密码',
+  '在星海发消息说早安，然后回车','在星海里给她发消息说早安','在星海发消息，跟青禾说早安',
+  '给青禾发消息说早安，不发送了','发消息说早安，再发送过去','在星海发消息，收件人是青禾，内容是早安']){
+  assert.equal(spokenMessage(speech),undefined,speech);
+  assert.match(messageRoute(speech)!.hint,/未写入或发送/,speech);
+ }
+ for(const speech of ['在星海发消息，怎么操作？','在星海发消息了吗？','刚才给青禾发消息说早安','在星海发消息，能撤回吗？']){
+  assert.equal(messageRoute(speech),undefined,speech);
+ }
 });
 
 test('只追加明确口述的字面后缀，去掉指令分隔符，保留原文句末标点',()=>{

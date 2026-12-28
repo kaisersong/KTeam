@@ -513,3 +513,22 @@ test('仅对本次具名连接关闭重复光标，能力缺失时保留短动�
   assert.deepEqual(s.calls.at(-1),{name:'end_session',args:{session}});
  }
 });
+
+test('收件人查询只按前台输入工具声明的等待能力加速，工具替换或撤权后停止',async()=>{
+ for(const mode of ['supported','wait','background','invalid','revoked']){
+  const s=session();
+  const wait={type:'string',enum:mode==='wait'?['default']:['default','none']};
+  const text={type:mode==='invalid'?'number':'string'};
+  const delivery={type:'string',enum:mode==='background'?['background']:['foreground']};
+  s.tools.push({name:'type_text',inputSchema:{type:'object',properties:{
+   text,element_token:{type:'string'},delivery_mode:delivery,post_action_wait:wait
+  }}});
+  const call=await s.guard();
+  assert.equal(call.fastClick,true);
+  assert.equal(call.fastEntry,false);
+  assert.equal(call.fastSearch,mode==='supported'||mode==='revoked');
+  if(mode==='revoked')s.permissions.accessibility=false;
+  else wait.enum.push('changed');
+  await assert.rejects(call('get_recording_state',{}),mode==='revoked'?/assist_permission/:/assist_changed/);
+ }
+});

@@ -1,16 +1,20 @@
 import {remoteClockTicked,remoteTextMoved} from './voice-passive-text.js';
 import {isDeepStrictEqual} from 'node:util';
 import {createHash} from 'node:crypto';
+import {setTimeout as pause} from 'node:timers/promises';
 import {canVerifyLocally,describeAction,disclosureControl,focusSite,localGuideTarget,quickNavigationTarget,remoteCounterChanged,sameFocusSite,samePanelLauncher,webPanelTarget,type VoiceAction,type VoiceSurface} from './voice-controls.js';
 
 // Geometry and digests are never serialized to the planner.
 type Frame={width:number;height:number;png:Buffer};
-type Region={digest:string;geometry:string;crop:{left:number;top:number;width:number;height:number}};
+type Region={digest:string;geometry:string;band?:string;crop:{left:number;top:number;width:number;height:number}};
 const fingerprints=new WeakMap<VoiceSurface,Map<number,Region>>();
 // A background toolbar can stop for several display ticks midway through
 // repainting. Track only the reversible direct children, never AX tokens.
 const backgroundBars=new WeakMap<VoiceSurface,ReadonlySet<number>>();
-export function recordBackgroundToolbar(surface:VoiceSurface,ids?:ReadonlySet<number>){
+const backgroundDocuments=new WeakMap<VoiceSurface,ReadonlyMap<number,string>>();
+export function recordBackgroundToolbar(surface:VoiceSurface,ids?:ReadonlySet<number>,documents?:ReadonlyMap<number,string>){
+ if(documents?.size)backgroundDocuments.set(surface,documents);
+ else backgroundDocuments.delete(surface);
  if(ids?.size)backgroundBars.set(surface,ids);
  else backgroundBars.delete(surface);
 }
@@ -37,7 +41,8 @@ export async function recordControlRegions(surface:VoiceSurface,frame:Frame,
   const bottom=Math.min(height,Math.ceil((box.y+box.h+padY)*height));
   if(box.w*width<4||box.h*height<4||left>=right||top>=bottom)return [];
   const geometry=JSON.stringify([width,height,box,left,top,right,bottom]);
-  return [{id,geometry,left,top,right,bottom}];
+  const toolbar=role==='AXButton'&&quickNavigationTarget(surface,{action:'click',id});
+  return [{id,geometry,left,top,right,bottom,toolbar}];
  });
  if(!regions.length)return;
  // The new tree still supplies visibility and unique tokens. Reuse only
@@ -53,10 +58,17 @@ export async function recordControlRegions(surface:VoiceSurface,frame:Frame,
  try{
   if(signal.aborted||info.width!==width||info.height!==height||info.channels!==3)return;
   const parts=new Map<number,Region>();
-  for(const {id,geometry,left,top,right,bottom} of regions){
+  for(const {id,geometry,left,top,right,bottom,toolbar} of regions){
    const digest=createHash('sha256').update(geometry);
    for(let y=top;y<bottom;y++)digest.update(data.subarray((y*width+left)*3,(y*width+right)*3));
-   parts.set(id,{digest:digest.digest('hex'),geometry,crop:{left,top,width:right-left,height:bottom-top}});
+   // A reversible toolbar row may stay completely unchanged while a
+   // remote part of the document animates. Include the whole width and
+   // one adjacent row on either side. This is never an approval token.
+   const span=bottom-top;
+   const band=toolbar?createHash('sha256').update(geometry)
+    .update(data.subarray(Math.max(0,top-span)*width*3,Math.min(height,bottom+span)*width*3))
+    .digest('hex'):undefined;
+   parts.set(id,{digest:digest.digest('hex'),geometry,band,crop:{left,top,width:right-left,height:bottom-top}});
   }
   fingerprints.set(surface,parts);
  }finally{data.fill(0);}
@@ -87,6 +99,84 @@ export function canWaitForRepaint(before:VoiceSurface,action:VoiceAction,current
 export function canAwaitApprovedRevision(before:VoiceSurface,action:VoiceAction,current:VoiceSurface,renewed:boolean){
  return canWaitForRepaint(before,action,current)||
   !renewed&&sameBinding(before,action,current)&&disclosureControl(before,action)&&disclosureControl(current,action);
+}
+
+// This is a capture-source hint, not evidence that the next target
+// belongs to this toolbar. Every new tree must establish that again.
+export function backgroundToolbarButton(surface:VoiceSurface,action:VoiceAction){
+ return action.action==='click'&&backgroundBars.get(surface)?.has(action.id)===true&&quickNavigationTarget(surface,action);
+}
+
+export function sameBackgroundToolbar(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ return action.action==='click'&&!!backgroundBars.get(before)?.has(action.id)&&!!backgroundBars.get(current)?.has(action.id)&&
+  sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
+  isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
+}
+
+// A full-window document can repaint its collapsed button after a
+// verified first action. No other web controls share this binding.
+// This predicate permits gathering four new reads, never a press.
+export function sameBackgroundInverse(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(sameBackgroundToolbar(before,action,current))return true;
+ if(action.action!=='click')return false;
+ const key=backgroundDocuments.get(before)?.get(action.id);
+ return !!key&&backgroundDocuments.get(current)?.get(action.id)===key&&
+  sameBinding(before,action,current)&&isDeepStrictEqual(before.controls,current.controls)&&
+  isDeepStrictEqual(before.fields,current.fields)&&quickNavigationTarget(before,action)&&quickNavigationTarget(current,action);
+}
+
+// A repaint elsewhere in the document does not reset a stable native
+// toolbar. Match all accessibility state, the exact control crop, and
+// the full-width strip including the adjacent rows. Web buttons do not
+// have this structural boundary and still require the entire image.
+export function sameInversePaint(previous:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(action.action!=='click'||!sameBackgroundInverse(previous,action,current)||
+    !sameControlRegion(previous,action,current))return false;
+ if(previous.revision===current.revision)return true;
+ if(!backgroundBars.get(previous)?.has(action.id)||!backgroundBars.get(current)?.has(action.id))return false;
+ const band=fingerprints.get(previous)?.get(action.id)?.band;
+ return !!band&&band===fingerprints.get(current)?.get(action.id)?.band;
+}
+
+// Called only for the inverse of an independently verified quick step.
+// A background toolbar can finish painting after its AX state is settled.
+// Collect a new planning basis here, never transfer a manual approval or
+// an input token. The normal pre-dispatch checks still run on a fresh read.
+export async function settleQuickInverse(before:VoiceSurface,action:VoiceAction,
+ read:()=>Promise<VoiceSurface>,signal:AbortSignal,prior?:VoiceSurface):Promise<VoiceSurface>{
+ signal.throwIfAborted();
+ if(action.action!=='click'||!backgroundBars.get(before)?.has(action.id)||!quickNavigationTarget(before,action))return before;
+ // Two successive receipt observations may already cover the first
+ // two checks. Require a separate post-plan read even if both matched.
+ const seen=new Set([before]);
+ if(prior)seen.add(prior);
+ const paired=prior&&prior!==before&&sameInversePaint(prior,action,before);
+ // If the paint changed between adjacent, fresh native reads, only the
+ // newer frame starts the streak. Still require two new samples after the
+ // plan. A missing, aged or differently bound pair cannot seed a streak.
+ const fresh=prior&&prior!==before&&sameBackgroundToolbar(prior,action,before);
+ let previous=fresh?before:undefined,stable=paired?2:fresh?1:0;
+ // Space the starts of independent samples. A complete read can
+ // already span several display frames. Allow one last check only
+ // when two samples agreed at the boundary, never on ongoing motion.
+ const deadline=performance.now()+2400;
+ let started=performance.now();
+ for(let i=paired?1:0;i<5||i===5&&stable===2;i++){
+  const wait=60-(performance.now()-started);
+  if(i&&wait>0)await pause(Math.ceil(wait),undefined,{signal});
+  signal.throwIfAborted();
+  started=performance.now();
+  if(started>=deadline)throw Error('assist_changed');
+  const current=await read();
+  signal.throwIfAborted();
+  if(performance.now()>=deadline)throw Error('assist_changed');
+  if(seen.has(current)||!sameBackgroundToolbar(before,action,current))throw Error('assist_changed');
+  seen.add(current);
+  stable=previous&&sameInversePaint(previous,action,current)?stable+1:1;
+  if(stable===3)return current;
+  previous=current;
+ }
+ throw Error('assist_changed');
 }
 
 // The first frame of a visual choice or reversible disclosure may be transient. Bind
@@ -132,7 +222,10 @@ export async function choiceForConfirmation(plan:VoiceSurface,action:VoiceAction
   }
   // A visual plan can be older than the animation. Compare two post-plan
   // reads. A changed target must settle on two identical complete frames.
-  if((!visual||i>0)&&(current.revision===previous.revision||
+  // A floating launcher's appearance can still be transitioning when
+  // the speech ends. Never count the live planning sample as a settled
+  // still. Require the two prompt samples to agree on the target.
+  if((!visual&&!panel||i>0)&&(current.revision===previous.revision||
     sameControlRegion(plan,action,current)&&sameControlRegion(previous,action,current)))return current;
   previous=current;
  }
@@ -150,6 +243,16 @@ export function canResampleNavigation(before:VoiceSurface,action:VoiceAction,cur
  if(action.action==='focus')return sameFocusSite(before,action,current);
  return quickNavigationTarget(before,action)&&quickNavigationTarget(current,action)||
   webPanelTarget(before,action)&&webPanelTarget(current,action);
+}
+
+// Read-only eligibility for an unconfirmed, reversible local navigation.
+// The whole strip, unique target, control list and every field must agree.
+// A new stable full sample is still required before issuing a single click.
+export function sameNavigationStrip(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){
+ if(action.action!=='click'||!canResampleNavigation(before,action,current)||
+    !quickNavigationTarget(before,action)||!quickNavigationTarget(current,action))return false;
+ const band=fingerprints.get(before)?.get(action.id)?.band;
+ return !!band&&band===fingerprints.get(current)?.get(action.id)?.band;
 }
 
 export function sameControlRegion(before:VoiceSurface,action:VoiceAction,current:VoiceSurface){

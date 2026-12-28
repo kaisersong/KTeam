@@ -409,3 +409,27 @@ test('口述序数不按位置猜控件，歧义、敏感动作和无状态按�
   ['不要点击第2视图',[tab('第二视图',1)]]
  ] as [string,VoiceControl[]][])assert.equal(spokenNavigation(speech,rows)?.targets.length??0,0,speech);
 });
+
+test('转写在引导词和可逆动词后断句时只按完整同名目标逐步核验',()=>{
+ for(const [first,second,noun] of [['显示','隐藏','摘要栏'],['收起','展开','项目详情']] as const){
+  const start=first+noun,finish=second+noun;
+  for(const text of ['请先。'+first+'。'+noun+'，然后'+finish+'。',
+   '请'+first+'！'+noun+'，然后'+finish+'。','请先!'+start+'！然后！'+second+'！'+noun+'。']){
+   const visible=[button(start,9)];
+   const {step}=command(text,visible);
+   const one=step();
+   assert.equal(JSON.parse(one.prompt).question,text);
+   assert.equal(one.local,true);
+   assert.deepEqual(one.finish(),click(9));
+   assert.deepEqual(step([button(finish,51)],[receipt(start)]).finish(),click(51));
+   for(const bad of [[...visible,button(start,2)],[...visible,button(first,5)],[...visible,button(noun,6)],
+    [...visible,button(finish,7)],[],[tab(start,3)]]){
+    assert.ok(!spokenNavigation(text,bad)?.targets.length);
+   }
+   for(const phrase of [text.slice(0,-noun.length-1)+'另一个。',text.replace(noun,noun[0]+'。'+noun.slice(1)),
+     '不要'+text,text+'停止',text+'吗？',text+'然后发送',text.replace('然后','不要')]){
+    assert.ok(!spokenNavigation(phrase,visible)?.targets.length,phrase);
+   }
+  }
+ }
+});

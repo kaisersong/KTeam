@@ -4,6 +4,35 @@ import Darwin
 import ScreenCaptureKit
 
 do {
+    // One metadata read per ancestor, no text read. A second hit must
+    // obtain its own window binding even at the same screen position.
+    let leaf = AXUIElementCreateSystemWide(), editor = AXUIElementCreateApplication(getpid())
+    var reads = 0
+    for role in [kAXStaticTextRole,kAXGroupRole] {
+        let result = AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { node,keys in
+            reads += 1
+            precondition(Set(keys) == Set([kAXRoleAttribute,kAXParentAttribute,kAXSubroleAttribute,
+                                           kAXWindowAttribute,kAXPositionAttribute,kAXSizeAttribute]))
+            if CFEqual(node,leaf) { return [kAXRoleAttribute:role,kAXParentAttribute:editor] }
+            return [kAXRoleAttribute:kAXTextAreaRole,kAXWindowAttribute:reads]
+        }
+        precondition(result != nil && CFEqual(result!.0,editor))
+        precondition(result!.1[kAXWindowAttribute] as? Int == reads)
+    }
+    precondition(reads == 4)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { _,_ in nil } == nil)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:true) { _,_ in
+        [kAXRoleAttribute:kAXButtonRole,kAXParentAttribute:editor]
+    } == nil)
+    precondition(AssistCapture.entryAncestor(leaf,role:kAXTextAreaRole,conversation:false) { _,keys in
+        precondition(keys == [kAXRoleAttribute,kAXParentAttribute])
+        reads += 1
+        return [kAXRoleAttribute:kAXGroupRole,kAXParentAttribute:leaf]
+    } == nil)
+    precondition(reads == 11)
+}
+
+do {
     let frame = CGRect(x:-75,y:121.5,width:60,height:20)
     var point = frame.origin, size = frame.size
     let data:[String:Any] = [kAXRoleAttribute:kAXStaticTextRole,
@@ -35,7 +64,7 @@ do {
     func stable(_ values:[Bool?],count:Int,cost:TimeInterval=0) -> Bool {
         var clock:TimeInterval = 0, index = 0
         let verified = AssistCapture.stableConversationHit(until:0.21,now:{ clock },wait:{ interval in
-            precondition(interval == 0.025)
+            precondition(interval == (index == 1 && values.first == true ? 0.012 : 0.025))
             clock += interval
         }) {
             defer { index += 1 }
@@ -63,10 +92,142 @@ do {
     precondition(AssistCapture.run(request+["extra"])["failed"] as? Bool == true)
 }
 do {
+    typealias Proofs = AssistCapture.ConversationProofs
+    let binding:[String:Any] = ["pid":42,"window":12,"stamp":"1.2-example","app":"Example","bundle":"org.example.test",
+        "x":-52.5,"y":0,"width":900,"height":600,"title":"示例: \"a,b\" \\ 标题"]
+    let title = ["conversationTitle","42","12","60","30","80","20",String(repeating:"a",count:64)]
+    let entry = ["conversationEntry","42","12","AXTextArea","60","460","720","90"]
+    let search = ["searchEntry","42","12","AXTextField","30","23","100","22"]
+    func json(_ record:[String:Any]) -> Data {
+        try! JSONSerialization.data(withJSONObject:record)
+    }
+    func source(_ seq:Any,_ fields:[String:Any] = binding) -> Data {
+        json(["seq":seq,"args":["controlSource"],"binding":fields])
+    }
+    func request(_ seq:Int,_ args:[String]) -> Data { json(["seq":seq,"args":args]) }
+    var session = Proofs(pid:42,id:12)
+    func reject(_ line:Data) {
+        var copy = session
+        precondition(copy.reply(line) { _,_ in fatalError("unexpected proof read") } == nil)
+    }
+    reject(request(1,title))
+    reject(source(true))
+    reject(source("1"))
+    reject(source(2))
+    reject(Data(repeating:32,count:Proofs.limit+1))
+    reject(Data())
+    reject(Data(#"{"seq":1,"args":["controlSource"]}"#.utf8))
+    for (key,value) in [("pid",43),("window",13),("document",NSNull()),("x",false),("pid",true),("title",42),
+                        ("stamp",NSNull()),("unknown","extra")] as [(String,Any)] {
+        var bad = binding
+        bad[key] = value
+        reject(source(1,bad))
+    }
+    for key in binding.keys {
+        var bad = binding
+        bad.removeValue(forKey:key)
+        reject(source(1,bad))
+    }
+    var reads = 0
+    func accept(_ line:Data,_ seq:Int,_ value:[String:Any],_ expected:[String]) {
+        let result = session.reply(line) { args,original in
+            reads += 1
+            precondition(expected == args)
+            if args == ["controlSource"] { precondition(original?.isEqual(to:binding) == true) }
+            else { precondition(original == nil) }
+            return value
+        }!
+        let row = try! JSONSerialization.jsonObject(with:result.data) as! NSDictionary
+        precondition(!result.failed && row.count == 2 && row["seq"] as? Int == seq && reads == seq)
+        precondition((row["value"] as? NSDictionary)?.isEqual(to:value) == true)
+    }
+    accept(source(1),1,["source":"verified"],["controlSource"])
+    reject(source(1))
+    reject(source(3))
+    var other = binding
+    other["title"] = "rewritten"
+    reject(source(2,other))
+    for args in [title+["extra"],["ocr-stream"],["takeover"],["conversation-proofs","42","12"],
+                 ["fieldEntry"]+entry.dropFirst(),["fieldFocus"]+entry.dropFirst(),["controlSource","extra"]] {
+        reject(request(2,args))
+    }
+    for (i,v) in [(1,"43"),(2,"13"),(1,"042"),(3,"AXTextField")] {
+        var wrong = entry
+        wrong[i] = v
+        reject(request(2,wrong))
+    }
+    let tail = String(decoding:request(2,title).dropFirst(),as:UTF8.self)
+    reject(Data(("{\"seq\":2,"+tail).utf8))
+    reject(Data(("{\"other\":true,"+tail).utf8))
+    reject(Data((String(decoding:request(2,title).dropLast(),as:UTF8.self)+",}").utf8))
+    var stale = session
+    precondition(stale.reply(request(2,title)) { _,_ in ["windows":[other]] } == nil)
+    var live = binding
+    live["frontmost"] = true
+    live["conversationTitle"] = true
+    accept(request(2,title),2,["windows":[live]],title)
+    accept(request(3,entry),3,["windows":[]],entry)
+    accept(request(4,search),4,["permission":false],search)
+    accept(source(5),5,["source":"secureInput"],["controlSource"])
+    reject(request(6,title))
+    accept(source(6),6,["source":"verified"],["controlSource"])
+    precondition(session.reply(request(7,entry)) { _,_ in ["failed":true] }?.failed == true)
+    var withDocument = binding
+    withDocument["document"] = "proof"
+    var fileSession = Proofs(pid:42,id:12)
+    precondition(fileSession.reply(source(1,withDocument)) { _,_ in ["source":"verified"] } != nil)
+    precondition(fileSession.reply(request(2,title)) { _,_ in ["windows":[live]] } == nil)
+}
+do {
     func range(_ location:Int,_ length:Int) -> AXValue {
         var value = CFRange(location:location,length:length)
         return AXValueCreate(.cfRange,&value)!
     }
+    let blank = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+    var search:[String:Any] = [kAXValueAttribute:"",kAXNumberOfCharactersAttribute:0,
+        kAXChildrenAttribute:[],"AXPlaceholderValue":"示例"]
+    // The native field fails the entire AX batch if a caret is requested
+    // before focus. An echo still needs a single complete caret proof.
+    func probe(_ count:Int,second:[String:Any]? = nil) -> String? {
+        var requests = 0
+        let digest = AssistCapture.searchEntryDigest { keys in
+            requests += 1
+            precondition(keys.contains(kAXValueAttribute) && keys.contains(kAXNumberOfCharactersAttribute) &&
+                         keys.contains(kAXChildrenAttribute))
+            let caret = keys.contains(kAXSelectedTextRangeAttribute)
+            precondition(caret == (requests == 2))
+            if caret && search[kAXSelectedTextRangeAttribute] == nil { return nil }
+            return ((caret ? second : nil) ?? search).filter { keys.contains($0.key) }
+        }
+        precondition(requests == count)
+        return digest
+    }
+    precondition(probe(1) == blank)
+    search[kAXValueAttribute] = "示例"
+    precondition(probe(2) == nil)
+    search[kAXSelectedTextRangeAttribute] = range(1,0)
+    precondition(probe(2) == nil)
+    search[kAXSelectedTextRangeAttribute] = range(0,0)
+    precondition(probe(2) == blank)
+    var changed = search
+    changed[kAXValueAttribute] = ""
+    precondition(probe(2,second:changed) == nil)
+    changed = search
+    changed[kAXNumberOfCharactersAttribute] = 2
+    precondition(probe(2,second:changed) == nil)
+    search[kAXChildrenAttribute] = [1]
+    precondition(probe(1) == nil)
+    search[kAXChildrenAttribute] = []
+    search[kAXNumberOfCharactersAttribute] = 2
+    let actualQuery = probe(1)
+    precondition(actualQuery != nil && actualQuery != blank)
+    for count in [-1,0,1,501] {
+        search[kAXNumberOfCharactersAttribute] = count
+        search[kAXValueAttribute] = "样本"
+        precondition(AssistCapture.searchDigest(search) == nil)
+    }
+    search[kAXNumberOfCharactersAttribute] = nil
+    precondition(AssistCapture.searchDigest(search) == nil)
     let editor:[String:Any] = [kAXRoleAttribute:kAXTextAreaRole,kAXValueAttribute:"\n",
         kAXNumberOfCharactersAttribute:1,kAXChildrenAttribute:[1],"AXDOMClassList":["example"],
         kAXSelectedTextRangeAttribute:range(0,0),kAXVisibleCharacterRangeAttribute:range(0,1)]
@@ -181,6 +342,47 @@ do {
     precondition(resolve([external,actual],{ _,_,_ in true }) != 21)
     precondition(resolve([indicator,external,actual],{ _,_,_ in true }) != 21)
     precondition(resolve([indicator,placed(13,26,area)],{ _,_,_ in true }) != 26)
+    func disappearing(_ fresh:[[String:Any]]) -> CGWindowID? {
+        AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+            isIndicator:{ _,_,_ in false },resample:{ fresh })
+    }
+    precondition(disappearing([strip,actual,otherWindow]) == 21)
+    precondition(disappearing([placed(13,21,area)]) == nil)
+    precondition(AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+        isIndicator:{ _,_,_ in false },resample:{ nil }) == nil)
+    precondition(AssistCapture.frontWindow([otherWindow,actual],pid:12,isCursor:{ _,_ in false },
+        isIndicator:{ _,_,_ in false },resample:{ fatalError() }) == 25)
+    for blocked in [[indicator,actual],[duplicate,actual],[actual,indicator],[otherWindow,actual],
+                    [external,actual],[placed(12,21,area.offsetBy(dx:1,dy:0))],[front],[]] {
+        precondition(disappearing(blocked) == nil)
+    }
+    // A disappearing overlay may outlive its AX node for a few ticks.
+    // Never wait across an intervening window, movement or takeover.
+    func delayRemoval(_ samples:[[[String:Any]]],allow:Bool = true,guarded:(() -> Bool)? = nil) -> (CGWindowID?,Int) {
+        var count = 0
+        let id = AssistCapture.frontWindow([indicator,actual],pid:12,isCursor:{ _,_ in false },
+            isIndicator:{ _,_,_ in false },resample:{
+                guard count < samples.count else { return nil }
+                defer { count += 1 }
+                return samples[count]
+            },waitForRemoval:{ allow },activationGuard:guarded)
+        return (id,count)
+    }
+    let pending = [indicator,actual]
+    precondition(delayRemoval([pending,pending,[actual]]) == (21,3))
+    precondition(delayRemoval([pending,[actual]],allow:false) == (nil,1))
+    precondition(delayRemoval(Array(repeating:pending,count:10)) == (nil,9))
+    let delayed = Array(repeating:pending,count:10)
+    precondition(delayRemoval(delayed+[[actual]],guarded:{ true }) == (21,11))
+    precondition(delayRemoval(delayed+delayed,guarded:{ true }) == (nil,17))
+    precondition(delayRemoval(delayed+[[otherWindow,actual],[actual]],guarded:{ true }) == (nil,11))
+    var remaining = 9
+    precondition(delayRemoval(delayed+[[actual]],guarded:{ remaining -= 1; return remaining >= 0 }) == (nil,9))
+    for blocked in [[indicator,external,actual],[actual,indicator],[indicator,otherWindow,actual],
+                    [duplicate,actual],[placed(12,22,badge.offsetBy(dx:1,dy:0)),actual],
+                    [indicator,placed(12,21,area.offsetBy(dx:1,dy:0))],[indicator,placed(13,21,area)]] {
+        precondition(delayRemoval([blocked,[actual]]) == (nil,1))
+    }
     // A short AX failure can recover. Losing focus during the read,
     // changed metadata or a mismatched binding never permits activation.
     let verified:[String:Any] = ["pid":pid_t(12),"window":CGWindowID(21),"title":"A","stamp":"old","width":CGFloat(960)]
@@ -227,6 +429,16 @@ do {
     }
     let valid = HostDisclosure.decode(payload())!
     precondition(valid.matches(row))
+    // A slow lookup or restarted inspection spends the original budget.
+    // The write scan cannot borrow that extra time or revive an expired guard.
+    let deadline = HostDisclosure.Guard.operationDeadline(start:0,submit:true)
+    let preflightDeadline = HostDisclosure.Guard.operationDeadline(start:0,submit:false)
+    precondition(deadline == 0.175 && preflightDeadline == 0.235)
+    for start in [0.0,0.035,0.130,0.175,0.190,0.235,0.250] {
+        precondition(HostDisclosure.Guard.scanDeadline(start:start,deadline:preflightDeadline,submit:false) == preflightDeadline)
+        let press = HostDisclosure.Guard.scanDeadline(start:start,deadline:deadline,submit:true)
+        precondition(press == (start < 0.060 ? start + 0.115 : deadline))
+    }
     // An incomplete, non-conflicting app record can be read again. A
     // replacement owner or document must not survive the second lookup.
     var partial = row
@@ -275,6 +487,17 @@ do {
     for reason in [AXError.invalidUIElement,.apiDisabled,.illegalArgument,.failure,.attributeUnsupported] {
         precondition(!preflight(reason,reads:1))
     }
+    // An interrupted indicator proof can only invalidate the first read.
+    // Neither an unproved element nor a second window permits a restart.
+    let detached = HostDisclosure.indicatorFailure(.invalidUIElement,proved:true,soleOwner:{ true })
+    precondition(preflight(detached,reads:2))
+    precondition(!preflight(detached,active:false,reads:1))
+    precondition(!preflight(detached,second:false,reads:2))
+    precondition(!preflight(HostDisclosure.indicatorFailure(.invalidUIElement,proved:true,soleOwner:{ false }),reads:1))
+    func unexpected() -> Bool { preconditionFailure("unrelated failure prompted a new window read") }
+    precondition(!preflight(HostDisclosure.indicatorFailure(.invalidUIElement,proved:false,soleOwner:unexpected),reads:1))
+    precondition(!preflight(HostDisclosure.indicatorFailure(.apiDisabled,proved:true,soleOwner:unexpected),reads:1))
+    precondition(preflight(HostDisclosure.indicatorFailure(.cannotComplete,proved:false,soleOwner:unexpected),reads:2))
     let frame = CGRect(x:-99.5,y:16,width:25,height:23)
     precondition(valid.matchesButton(["显示侧边栏",""],frame:frame))
     precondition(!valid.matchesButton(["隐藏侧边栏"],frame:frame))
@@ -509,8 +732,29 @@ if #available(macOS 14.2,*) {
     precondition(AssistStream.headingWindow("document","translated title",focused:false) == nil)
     precondition(AssistStream.headingWindow("","translated title",focused:true) == nil)
     precondition(AssistStream.headingWindow("document","",focused:true) == nil)
+    do {
+        func group(_ active:Int,_ drift:CGFloat=0,_ stale:Bool=false) -> [AssistStream.SelectionSite] {
+            (0...2).map { i in
+                let chosen = i == active
+                let box = CGRect(x:CGFloat(i)*80+drift,y:chosen ? 10 : 14,width:76,height:chosen ? 34 : 30)
+                return AssistStream.SelectionSite(frame:box,selected:chosen || stale && i == 0)
+            }
+        }
+        let before = group(0)
+        precondition(AssistStream.SelectionSite.exchanged(before,group(1,0.5),from:0,to:1))
+        for invalid in [before,group(2),group(1,1),group(1,0,true),Array(group(1).dropLast())] {
+            precondition(!AssistStream.SelectionSite.exchanged(before,invalid,from:0,to:1))
+        }
+    }
     let sectionBudget = AssistStream.buttonBudget(section:true)
     precondition(sectionBudget > 0.065 && sectionBudget <= 0.125)
+    let walkEnd = AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:nil)!
+    precondition(walkEnd > sectionBudget && walkEnd < sectionBudget * 2)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:false,expires:nil) == sectionBudget)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:sectionBudget,heading:true,expires:nil) == nil)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:0.02) == nil)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:0.10) == 0.10)
+    precondition(AssistStream.scanDeadline(sectionBudget,now:0.02,heading:true,expires:1) == walkEnd)
     func center(_ responses:[HeadingRead.Hit<Int>],_ expectedHits:Int,_ expectedBindings:Int,
                 remaining:TimeInterval = 0.125) -> Int? {
         var hits = 0, bindings = 0, waits = 0
@@ -558,8 +802,25 @@ if #available(macOS 14.2,*) {
         precondition(HeadingRead.node([kAXGroupRole,subrole,noNodes]) == nil)
     }
     precondition(HeadingRead.node([kAXGroupRole,"",absentAttribute(.cannotComplete)]) == nil)
+    #if KTEAM_HOST_DISCLOSURE
+    let timeout = absentAttribute(.cannotComplete)
+    precondition(HostDisclosure.interruptedLayout([timeout,"",noNodes]))
+    precondition(HostDisclosure.interruptedLayout([kAXGroupRole,timeout,noNodes]))
+    precondition(HostDisclosure.interruptedLayout([kAXGroupRole,"",timeout]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,"",absentAttribute(.noValue)]))
+    precondition(!HostDisclosure.interruptedLayout(["AXDialog","",timeout]))
+    precondition(!HostDisclosure.interruptedLayout([timeout,"AXSecureTextField",noNodes]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,timeout,absentAttribute(.apiDisabled)]))
+    precondition(!HostDisclosure.interruptedLayout([kAXGroupRole,timeout,42]))
+    precondition(!HostDisclosure.interruptedLayout([timeout,""]))
+    #endif
     precondition(HeadingRead.node([kAXGroupRole,""]) == nil)
     precondition(HeadingRead.node([NSNull(),"",noNodes]) == nil)
+    precondition(HeadingRead.fits(64,queued:511,remaining:1000))
+    precondition(HeadingRead.fits(1,queued:999,remaining:1000))
+    precondition(!HeadingRead.fits(2,queued:999,remaining:1000))
+    precondition(!HeadingRead.fits(1,queued:Int.max,remaining:1))
+    precondition(!HeadingRead.fits(0,queued:0,remaining:2001))
     var walk = HeadingRead()
     precondition(!walk.retry(.invalidUIElement,remaining:sectionBudget))
     precondition(!walk.retry(.apiDisabled,remaining:sectionBudget))
@@ -674,6 +935,8 @@ if #available(macOS 14.2,*) {
         precondition(local.sectionWake(heading.offsetBy(dx:-30,dy:0),window:window) == nil)
         precondition(local.sectionWake(heading.offsetBy(dx:0,dy:90),window:window) == nil)
         let hint = local.sectionWake(heading,window:window)!
+        let collapse = local.sectionWake(heading,window:window,collapsing:true)!
+        precondition(collapse.changed(first) == false && collapse.changed(nil) == nil)
         precondition(hint.changed(first) == false)
         precondition(hint.changed(nil) == nil && hint.changed(first,now:.infinity) == nil)
         let baseline = local.revision
@@ -698,11 +961,20 @@ if #available(macOS 14.2,*) {
         precondition(panel.filter { $0.changed(next) == true }.count == 1)
         precondition(hint.changed(next) == true)
         local.offer(.complete,at:2,image:next)
+        precondition(collapse.changed(next) == true)
+        var freshPanel = panel
+        let afterPress = local.panelRevision(&freshPanel)
+        precondition(afterPress == local.revision && freshPanel.count == panel.count)
+        precondition(freshPanel.allSatisfy { $0.changed(next) == false })
+        precondition(freshPanel.filter { $0.changed(first) == true }.count == 1)
+        try local.waitForChange(since:baseline,section:collapse)
         try local.waitForChange(since:baseline,section:hint)
         flip(0)
         flip(nextStride+4)
         flip(nextStride)
         local.invalidate(.target)
+        _ = local.panelRevision(&freshPanel)
+        precondition(freshPanel.isEmpty)
         do { try local.waitForChange(since:baseline,section:hint); fatalError("stale section") }
         catch AssistStream.Change.target {}
     }

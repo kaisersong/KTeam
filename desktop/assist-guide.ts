@@ -23,7 +23,7 @@ export class AssistGuide{
    child.stdin.on('error',stop);
    const bind={kind:'bind',stamp,bundle,x,y,width,height,frontTitle:this.ref.frontTitle};
    child.stdin.write(JSON.stringify(bind)+'\n'+JSON.stringify(value)+'\n');
-   this.timer=setTimeout(stop,value.kind==='answer'?11000:value.text?5500:4000).unref();
+   this.timer=setTimeout(stop,value.kind==='numbers'?20000:value.kind==='answer'?11000:value.text?5500:4000).unref();
   }catch{this.close();}
  }
  close(){
