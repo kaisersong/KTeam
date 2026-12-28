@@ -24,3 +24,5 @@
 .jc-review button:disabled{opacity:.55;cursor:default}
 .jc-confirm{margin-top:8px}
 .jc-confirm .primary{font-size:12px;min-height:29px;padding:4px 10px}
+.jc-sharing{display:grid;gap:4px;margin-top:8px;padding-top:7px;border-top:1px solid var(--line);line-height:1.5;overflow-wrap:anywhere}
+.jc-review{max-height:min(54vh,456px);overflow:auto}

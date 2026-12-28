@@ -48,3 +48,12 @@
 .ac-envelope summary{font-size:12px;margin-top:6px;user-select:none}
 .ac-envelope .ac-text{font-size:12px;max-height:250px;overflow:auto}
 @media(max-width:560px){.ac-stages{grid-template-columns:repeat(3,minmax(0,1fr))}.modal.aimp-collaboration{padding:16px}.ac-end .primary{width:100%}}
+.ac-files{margin:12px 0;user-select:text}
+.ac-file-counts{margin:8px 0 4px;color:var(--green);font-variant-numeric:tabular-nums}
+.aimp-collaboration .ac-partial{color:var(--gold,#915415)}
+.ac-files details{border-bottom:1px solid var(--line);padding:6px 0}
+.ac-files summary{cursor:pointer;font-weight:550;padding:2px 0}
+.ac-files code{font-size:11px;display:block;overflow-wrap:anywhere}
+.ac-file{margin:5px 0;padding:8px 12px;background:color-mix(in srgb,var(--green) 4%,transparent);border-radius:8px}
+.ac-file .ac-link{padding:0}
+.ac-file .ac-text{margin-top:4px}

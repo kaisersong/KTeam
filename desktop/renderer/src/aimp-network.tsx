@@ -150,6 +150,20 @@ export function AimpNetworkSettings(){
     <button className="secondary" onClick={()=>void open('/contacts')}>管理共享 <ExternalLink size={13}/></button>
     <button disabled={busy} onClick={()=>{if(window.confirm('断开将删除本机连接密钥。账号和联系人会保留，如需撤销设备，请在 AIMP 中管理。'))void run({action:'forget'});}}>断开</button>
    </div>
+   <div className="aimp-card aimp-row">
+    <div className="aimp-grow"><strong>附件中转</strong>
+     <div className="aimp-address">{view.attachmentStorage?'R2 配置已在本机加密保存。仅直连不可用或按目标验证中转时使用。':'优先直连。导入 R2 配置后，直连不可用时可以加密中转。'}</div>
+    </div>
+    {!view.attachmentStorage&&<button className="secondary" disabled={busy} onClick={async()=>{
+     if(lock.current)return;
+     lock.current=true;setBusy(true);setError('');
+     try{
+      const result=await api.configureAimpStorage();
+      if(result?.configured)setView(await loadAimpDirectory());
+     }catch{setError('导入失败，请核对文件权限、当前设备和 R2 配置。');}
+     finally{lock.current=false;setBusy(false);}
+    }}>导入 R2 配置</button>}
+   </div>
    {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
    {unavailable.map(address=><article className="aimp-person" key={address}>
     <div className="aimp-address"><Bot size={16}/>{address}</div>
