@@ -425,13 +425,19 @@ export class AimpNetwork{
     if(!messages.length)return reconfirm.length?{scope,address:s.address,items:[],reconfirm}:undefined;
     const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle,s.address);
     const owners=new Set(friends.contacts.map(c=>c.handle));
+    const attachmentJobs=new Set<string>();
     const items=messages.flatMap(row=>{
       // The attachment receiver verifies these envelopes and commits its own
       // durable copy before ACK. Never show control ciphertext as a user turn.
       const tid=row?.envelope?.payload?.thread_id;
-      if(typeof tid==='string'&&row?.envelope?.payload?.act==='deliver'&&(
-        /^attach_[0-9a-f]{32}_[kab]_[kab]_[a-z]+$/.test(tid)&&row.envelope.payload.body?.startsWith?.('AIMP-ATTACH/1\n')||
-        /^file_[0-9a-f]{32}_[0-9a-f]{64}$/.test(tid)&&typeof row.envelope.payload.payload?.aimp_file_v1==='string'))return [];
+      if(typeof tid==='string'&&row?.envelope?.payload?.act==='deliver'){
+        const job=tid.match(/^attach_([0-9a-f]{32})_[kab]_[kab]_[a-z]+$/)?.[1];
+        if(job&&row.envelope.payload.body?.startsWith?.('AIMP-ATTACH/1\n')){
+          attachmentJobs.add(job);
+          return [];
+        }
+        if(/^file_[0-9a-f]{32}_[0-9a-f]{64}$/.test(tid)&&typeof row.envelope.payload.payload?.aimp_file_v1==='string')return [];
+      }
       const from=row?.envelope?.from;
       if(typeof from!=='string')return [];
       const [agent,owner]=from.split('@');
@@ -449,7 +455,7 @@ export class AimpNetwork{
         return {...mail,from,complete,automatic,...(collaboration?{collaboration}: {})};
       });
     });
-    return {scope,address:s.address,items,reconfirm};
+    return {scope,address:s.address,items,reconfirm,...(attachmentJobs.size?{attachmentJobs:[...attachmentJobs]}:{})};
   }
   async awareness(query:string){
     const s=this.session();

@@ -2,7 +2,7 @@ import {existsSync,lstatSync,readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
 import type {AttachmentSharing,CollaborationJob,CollaborationView} from '../protocol/aimp-network.js';
-import {check,digest,hash,hex32,kinds,maxBytes,routes,safeText,type Grid,type Kind,type Route} from '../vendor/aimp-attachments/contract.js';
+import {check,digest,hash,hex32,kinds,maxBytes,routes,safeText,validateGrid,type Grid,type Kind,type Route} from '../vendor/aimp-attachments/contract.js';
 import {Exchange,newGrid,readView,terminal,type Host,type Snapshot} from '../vendor/aimp-attachments/session.js';
 import {load} from '../vendor/aimp-attachments/wire.js';
 import {extract} from '../vendor/aimp-attachments/materials.js';
@@ -178,6 +178,24 @@ export class AimpAttachments{
   const session=this.session(scope,g,grant);
   const exchange=Exchange.resume(session.host,pending.id);
   return this.active={...session,exchange};
+ }
+ // A peer may have already queued a control when the coordinator closes.
+ // Keep the original exchange and ephemeral key closed. Only its durable,
+ // signature-checked control inbox remains eligible until the original expiry.
+ async receiveLate(scope:string,jobs:string[]){
+  for(const id of new Set(jobs)){
+   if(this.closed||!this.available()||scope!==this.network.noticeScope())return;
+   if(!hex32(id)||this.active?.exchange.id===id&&!this.active.exchange.finished)continue;
+   const file=join(this.directory(scope),'jobs',id,'exchange.json');
+   if(!existsSync(file))continue;
+   try{
+    const {g,grant,phase,me}=load<{g:Grid;grant:string;phase:Snapshot['phase'];me:string}>(file);
+    if(g.id!==id||me!=='k'||!terminal(phase)||grant!==this.grant(scope,g))continue;
+    validateGrid(g,g.peers);
+    const session=this.session(scope,g,grant);
+    if(await session.host.authorize(g,'k',grant))await session.poll();
+   }catch{/* Stale, expired, offline or revoked. Never clear unverifiable mail. */}
+  }
  }
  private async advance(){
   const scope=this.network.noticeScope();

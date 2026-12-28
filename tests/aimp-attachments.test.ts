@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash,generateKeyPairSync} from 'node:crypto';
-import {chmodSync,existsSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {selfIdentity} from 'aimp-bridge';
@@ -9,9 +9,12 @@ import {configureTailscaleCli} from '../src/runtime/connector-clis.js';
 import {AimpFileStorage} from '../src/service/aimp-file-storage.js';
 import {AimpAttachments,attachmentFailure,selectedFiles,sharing} from '../src/service/aimp-attachments.js';
 import {fileTransport,localPeer} from '../src/service/aimp-file-transport.js';
-import {digest,type Config} from '../src/vendor/aimp-attachments/contract.js';
+import {canonical,digest,prefix,type Config} from '../src/vendor/aimp-attachments/contract.js';
 import {author} from '../src/vendor/aimp-attachments/materials.js';
 import {newGrid} from '../src/vendor/aimp-attachments/session.js';
+import {AimpNetwork,collaborationBinding} from '../src/service/aimp-network.js';
+import {AimpNotices} from '../src/service/aimp-notices.js';
+import {PeerInbox} from '../src/service/peer-inbox.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 test('A detached Mac host selects Tailscale CLI mode without inventing a terminal',()=>{
@@ -148,4 +151,69 @@ test('Attachment failures identify a single responsible participant, including o
  assert.match(attachmentFailure('peer_a_sample_write_failed'),/协作者 A.*保存/);
  assert.match(attachmentFailure('no_shared_route'),/no_shared_route/);
  assert.match(attachmentFailure('constructor'),/仅已核验/);
+});
+
+test('Late signed controls reach the sealed inbox on the ordinary scan without restarting an ended exchange',async t=>{
+ const root=privateTempDir(join(tmpdir(),'aimp-late-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const identity=(name:string)=>({...account(name),relay:'http://127.0.0.1:10359',address:'desk@'+name+'.aimp.space'});
+ const [k,a,b]=[identity('one'),identity('two'),identity('three')] as const;
+ const autoReply=[a,b].map((p,i)=>({id:'rule'+i,address:p.address,ownerId:'owner'+i,since:Date.now()-1000}));
+ writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...k,autoReply}),{mode:0o600});
+ const network=new AimpNetwork(root,k.relay),scope=network.noticeScope()!;
+ const peers={k:localPeer(k),a:localPeer(a),b:localPeer(b)};
+ const g=newGrid(peers,['lan'],'all',[],'auto');
+ const local=join(root,'aimp-attachments',digest(scope)),dir=join(local,'jobs',g.id);
+ mkdirSync(dir,{recursive:true});
+ const grant=digest({scope,g,ids:autoReply.map(r=>[r.id,r.ownerId,r.address])});
+ const record=JSON.stringify({g,me:'k',grant,phase:'failed',failure:'peer_a_invalid_peak'});
+ writeFileSync(join(dir,'exchange.json'),record);
+ const grants=[a,b].map((p,i)=>collaborationBinding(autoReply[i]!,{
+  address:p.address,devices:[{device_id:p.device,key_fingerprint:p.fingerprint,public_key_b64:localPeer(p).publicKeyB64}]
+ })!);
+ let revoked=true,forged=false,activity=0,delivered=0;
+ t.mock.method(network,'collaborationAuthority',async()=>({scope,grants:revoked?[]:grants}));
+ const inbox=join(local,'controls',g.id,'inbox.json');
+ const id='msg_1234567890_abc';
+ let envelope:Record<string,unknown>={};
+ t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit={})=>{
+  const path=new URL(url).pathname;
+  if(path==='/aimp/v1/friends')return Response.json({friends:[]});
+  if(path==='/aimp/v1/messages'){
+   envelope={...JSON.parse(String(init.body)),id};
+   return Response.json({id,status:'waiting',effective_tier:'L3'});
+  }
+  if(path==='/aimp/v1/messages/pending')return Response.json({messages:[
+   {id,status:'waiting',envelope:forged?{...envelope,sig:'x'.repeat(88)}:envelope},
+  ]});
+  if(path==='/aimp/v1/messages/pending/ack'){
+   assert.deepEqual(JSON.parse(String(init.body)).ids,[id]);
+   assert.equal(JSON.parse(readFileSync(inbox,'utf8')).length,1);
+   delivered++;return Response.json({acked:1});
+  }
+  throw Error('unexpected path');
+ });
+ const sender=fileTransport(join(root,'sender'),{...g,peers:{...peers,a:peers.k,k:peers.a}},()=>a,async()=>true);
+ await sender.post(peers.k,prefix+canonical({job:g.id,from:'a',to:'k',stage:'cards',data:'sealed'}),
+  'attach_'+g.id+'_a_k_cards','c'.repeat(32),g.until,okay);
+ const unexpected=()=>{activity++;throw Error('unexpected action');};
+ const ctl=new AimpAttachments(root,network,{action:unexpected},unexpected,okay,unexpected,{content:unexpected},unexpected);
+ const peer=new PeerInbox(root);
+ const notices=new AimpNotices(network,peer,unexpected,undefined,undefined,ctl);
+ try{
+  await notices.scan();
+  assert.equal(delivered,0);assert.ok(!existsSync(inbox));
+  revoked=false;forged=true;
+  await notices.scan();
+  assert.equal(delivered,0);assert.ok(!existsSync(inbox));
+  forged=false;
+  await notices.scan();
+  assert.equal(delivered,1);
+  await notices.scan();
+  assert.equal(delivered,2);
+  assert.equal(JSON.parse(readFileSync(inbox,'utf8')).length,1);
+  assert.equal(readFileSync(join(dir,'exchange.json'),'utf8'),record);
+  assert.ok(!existsSync(join(dir,'private.pem')));
+  assert.equal(activity,0);
+ }finally{await notices.close();peer.close();}
 });

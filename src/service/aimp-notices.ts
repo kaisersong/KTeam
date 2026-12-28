@@ -11,7 +11,7 @@ export class AimpNotices{
  private checking?:Promise<void>;
  private closed=false;
  constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration,
-    private attachments?:{tick():Promise<void>;close():Promise<void>}){}
+    private attachments?:{tick():Promise<void>;receiveLate?(scope:string,jobs:string[]):Promise<void>;close():Promise<void>}){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
@@ -69,6 +69,10 @@ export class AimpNotices{
    }
   }
   if(!this.closed)await this.network.acknowledgeNotices(batch.scope,ids);
+  // IDs are untrusted hints. Only the matching job's signed inbox can ACK a
+  // late control. Never treat it as a user message or a new request.
+  if(!this.closed&&batch.attachmentJobs?.length)
+   await this.attachments?.receiveLate?.(batch.scope,batch.attachmentJobs).catch(()=>{});
   // Historical ACKs stay separate from the live page. Do not claim mail,
   // signal attention, or enqueue work for already-consumed messages.
   if(this.closed||!batch.reconfirm.length||batch.scope!==this.network.noticeScope())return;
