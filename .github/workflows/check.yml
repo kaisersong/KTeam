@@ -12,9 +12,6 @@ on:
       revision:
         type: string
         required: true
-    secrets:
-      SIBLING_READ_TOKEN:
-        required: true
 jobs:
   core:
     strategy:
@@ -95,7 +92,7 @@ jobs:
           repository: kaisersong/kai-xiaok-plugins
           ref: ${{ steps.pins.outputs.creator_plugins }}
           path: creator-plugins
-          token: ${{ secrets.SIBLING_READ_TOKEN }}
+          persist-credentials: false
       - uses: ./kteam/.github/actions/windows-arm-helper
         if: runner.os == 'Windows' && matrix.arch == 'arm64'
         with:
