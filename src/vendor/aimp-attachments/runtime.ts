@@ -1,3 +1,4 @@
+import {setTimeout as sleep} from "node:timers/promises";
 import type {Server} from "node:https";
 import {createServer} from "node:net";
 import {existsSync,readFileSync,lstatSync,mkdirSync,writeFileSync,renameSync} from "node:fs";
@@ -11,7 +12,10 @@ import {extract} from "./materials.js";
 export type Artifact = {name:string;size:number;sha256:string};
 export type Material = Partial<Record<Kind,Artifact>>;
 type Ctx = {store:unknown;dir:string;policy:Policy;only:Route;cloud?:Config;lease?:Lease;active:()=>boolean;accept?:(i:Intent,action?:"probe"|"status"|"put")=>boolean};
-type Status = {id?:string;noticeAck?:boolean;status:string;route?:string;reason?:string;path?:string|null;messageId?:string;sha256?:string;bytes?:number};
+const probeBackoff=[650,1800];
+const retryable=new Set(["timeout","handshake_timeout","refused","unreachable","unavailable","tailscale_unavailable","peer_not_found"]);
+const probeCodes=new Set([...retryable,"lan_not_found","tailscale_stopped"]);
+type Status = {attempts?:{route:string;stage:string;code:string}[];id?:string;noticeAck?:boolean;status:string;route?:string;reason?:string;path?:string|null;messageId?:string;sha256?:string;bytes?:number};
 export type Engine={
   createFileCard(store:unknown,peer:Peer,cert:string,port:number,policy:Policy,only?:Route):Promise<Card>;
   serveFiles(ctx:Ctx,card:Card,key:string,route:string):Promise<Server[]>;
@@ -21,6 +25,7 @@ export type Engine={
 };
 export type EngineHost={permitted?:Route[];store:unknown;engine:Engine;cloud?:()=>Config};
 export type FileState={
+  probes?:Record<string,string[]>;
   cards:Record<string,Card>;unavailable?:Record<string,boolean>;materials:Partial<Record<Slot,Material>>;
   admitted:Record<string,string>;claims:Record<string,string>;sent:Record<string,Packet>;stored:Record<string,Proof>;
   receipts:Record<string,Proof>;leases:Record<string,Lease>;
@@ -122,22 +127,40 @@ export class Files{
     }
     return data;
   }
-  async reachable(e:Edge){
+  async reachable(e:Edge,authorize:()=>Promise<void>){
     check(e.from===this.me&&this.live(),"blocked");
-    const card=this.f.cards[idOf(e)];
+    const key=idOf(e),card=this.f.cards[key];
     if(!card)return false;
     // A grant is minted only after all three parties agree to use the relay.
-    if(e.route==="r2")return true;
+    if(e.route==="r2"){await authorize();return true}
     const kind=formats(this.g,this.me)[0]!;
     const sha256=this.f.materials[this.me]![kind]!.sha256;
-    const result=await this.host.engine.sendFiles(this.context(e),[card],this.source({...e,kind}),true,
-      {sha256,claim:async()=>{throw new Rejected("unsafe_probe")}});
-    const r=result.results[0];
-    check(result.cloudUploads===0&&result.results.length===1&&r,"unsafe_probe");
-    if(r.status==="unreachable"&&r.reason==="paths_exhausted")return false;
-    check(r.status==="ready"&&r.route===e.route,
-      r.reason&&/^[a-z_]{1,40}$/.test(r.reason)?r.reason:"probe_rejected");
-    return true;
+    // Only the connectivity probe may retry. No ticket, data or signed
+    // control message has been sent yet. Revalidate consent on every attempt.
+    const attempts=(this.f.probes??={})[key]??=[];
+    for(;;){
+      await authorize();
+      check(this.live(),"blocked");
+      const result=await this.host.engine.sendFiles(this.context(e),[card],this.source({...e,kind}),true,
+        {sha256,claim:async()=>{throw new Rejected("unsafe_probe")}});
+      const r=result.results[0];
+      check(result.cloudUploads===0&&result.results.length===1&&r,"unsafe_probe");
+      const last=r.attempts?.at(-1);
+      const exhausted=r.status==="unreachable"&&r.reason==="paths_exhausted";
+      if(!exhausted)check(r.status==="ready"&&r.route===e.route,
+        r.reason&&/^[a-z_]{1,40}$/.test(r.reason)?r.reason:"probe_rejected");
+      // Retain only a bounded local history of adapter codes, never addresses,
+      // CLI output, untrusted details or the probe's temporary intent.
+      const code=!exhausted?"ready":last?.route===e.route&&last.stage==="probe"&&
+        probeCodes.has(last.code)?last.code:"paths_exhausted";
+      attempts.push(code);
+      if(attempts.length>3)attempts.shift();
+      this.persist();
+      if(!exhausted)return true;
+      const wait=probeBackoff[attempts.length-1];
+      if(this.g.mode!=="verify"||!wait||!retryable.has(code)||!this.live()||Date.now()+wait>=this.g.until)return false;
+      await sleep(wait);
+    }
   }
   private outbound(t:Ticket){
     const id=this.f.claims[keyOf(t)]!;

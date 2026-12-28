@@ -24,13 +24,15 @@ function MemberResults({member}:{member:CollaborationMember}){
  </section>;
 }
 
-const label=(job:CollaborationJob)=>job.attachments?fileStages[job.attachments.phase]:stages[job.phase];
+const partial=(job:CollaborationJob)=>job.attachments?.phase==='completed'&&!!job.attachments.uncovered?.length;
+const label=(job:CollaborationJob)=>partial(job)?'附件已签收，部分方向未覆盖':
+ job.attachments?fileStages[job.attachments.phase]:stages[job.phase];
 export function CollaborationProgress({job,busy,cancel}:{job:CollaborationJob;busy:boolean;cancel:()=>void}){
  const [confirm,setConfirm]=useState(false);
  const active=isActive(job);
  return <div className="ac-progress">
   <div className="ac-row">
-   <span role="status" className={'ac-status ac-'+job.phase}>{label(job)}</span>
+   <span role="status" className={'ac-status ac-'+(partial(job)?'partial':job.phase)}>{label(job)}</span>
    <span className="ac-hint">{date(job.created)} 发起{active?' · '+date(job.until)+' 截止':''}</span>
   </div>
   <div className="ac-text ac-goal" dir="auto">{job.goal}</div>

@@ -20,6 +20,9 @@ export function AttachmentResults({job}:{job:CollaborationJob}){
    <strong>{files.expected?'回执 '+received+' / '+files.expected:pending}</strong><strong>分析 {files.analyses.length} / {expectedAnalyses}</strong>
    {files.routes.includes('r2')&&<strong>云端核验 {files.cloudChecks} / {files.counts.r2}</strong>}
   </div>
+  {!!files.uncovered?.length&&<p className="ac-hint ac-partial" role="status">
+   未覆盖 {files.uncovered.map(e=>routes[e.route]+' '+names[e.from]+' → '+names[e.to]).join('、')}。回执仅统计已协商的传输。
+  </p>}
   {files.routes.map(r=>{
    const list=files.rows.filter(row=>row.route===r);
    const n=files.counts[r];

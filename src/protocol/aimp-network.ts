@@ -68,7 +68,7 @@ export type AttachmentSharing={
  mode?:'auto'|'verify';routes:('lan'|'tailscale'|'r2')[];lan:'peers'|'all';uploads?:{roomId:string;ids:string[]};
 };
 export type AttachmentProgress=Pick<import('../vendor/aimp-attachments/session.js').Snapshot,
- 'phase'|'expected'|'counts'|'expectedAnalyses'|'rows'|'analyses'|'verified'|'cloudChecks'|'acknowledged'|'routes'|'lan'|'source'>;
+ 'phase'|'expected'|'counts'|'expectedAnalyses'|'rows'|'analyses'|'verified'|'cloudChecks'|'acknowledged'|'routes'|'lan'|'source'|'uncovered'>;
 export type CollaborationAction =
  | {action:'list'}
  | {action:'start';revision:string;goal:string;peers:[string,string];attachments?:AttachmentSharing}

@@ -56,7 +56,8 @@ function project(s:Snapshot):CollaborationJob{
  return {id,created,until,goal,summary,phase:phases[phase],
   error:error&&phase==='failed'?attachmentFailure(error):undefined,
   members:peers.slice(1).map(address=>({address})),
-  attachments:{phase,expected,counts,expectedAnalyses,rows,analyses,verified,cloudChecks,acknowledged,routes,lan,source}};
+  attachments:{phase,expected,counts,expectedAnalyses,rows,analyses,verified,cloudChecks,acknowledged,routes,lan,source,
+   ...(s.uncovered?.length?{uncovered:s.uncovered}:{})}};
 }
 
 export function sharing(raw:unknown):AttachmentSharing{

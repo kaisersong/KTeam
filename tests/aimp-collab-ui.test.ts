@@ -531,6 +531,22 @@ test('unattended attachment details follow newly confirmed receipts without pres
  });
 });
 
+test('the receipt total never hides a missing return route in the results or task list',async t=>{
+ const {api,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),phase:'complete',attachments:{
+  phase:'completed',routes:['tailscale','r2'],lan:'all',expected:22,counts:{tailscale:10,r2:12},
+  source:'generated',expectedAnalyses:6,rows:[],analyses:[],acknowledged:18,cloudChecks:12,
+  verified:'a'.repeat(64),uncovered:[{route:'tailscale',from:'b',to:'k'}]}};
+ api.aimpCollaboration=async()=>({jobs:[structuredClone(job)]});
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/附件已签收，部分方向未覆盖/);
+  assert.doesNotMatch(dom.markup(),/附件协作完成/);
+  assert.match(dom.markup(),/未覆盖 Tailscale B → 小K。回执仅统计已协商的传输/);
+ });
+});
+
 test('An attachment that fails before agreement stops polling and leaves no in-progress route label',async t=>{
  const {api,timers,AimpCollaboration}=await renderer(t);
  const job:CollaborationJob={...activeJob(),attachments:{phase:'preparing',routes:[],lan:'all',

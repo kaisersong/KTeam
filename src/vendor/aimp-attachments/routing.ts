@@ -19,6 +19,17 @@ export async function selectPaths(g:Grid,me:Slot,probe:(edge:Edge)=>Promise<bool
   return selected;
 }
 
+// Verification covers each sender/recipient on the requested overlay and
+// relay. A LAN may span only a subset of the participants. If one direction
+// works there, report a missing return path without assuming a shared LAN
+// between every pair. User-supplied originals never require reverse copies.
+export function uncoveredPaths(g:Grid,paths?:Edge[]){
+  if(g.mode!=="verify"||!paths)return [];
+  const selected=new Set(paths.map(idOf));
+  return edges(g).filter(e=>!selected.has(idOf(e))&&(e.route!=="lan"||
+    selected.has(idOf({from:e.to,to:e.from,route:e.route}))));
+}
+
 export function agreePaths(g:Grid,decisions:Partial<Record<Slot,Edge[]>>,me:Slot,permitted:Route[],hasCard:(edge:Edge)=>boolean){
   const all=edges(g),selected=new Set<string>();
   for(const s of slots){

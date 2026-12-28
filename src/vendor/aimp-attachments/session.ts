@@ -7,7 +7,7 @@ import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thre
   type WireEnvelope,type Stage} from "./wire.js";
 import {analysisInstruction,authorInstruction,composeSample,extract,SampleError,sampleHint,sampleReadout,summaryInstruction,type SampleRetry} from "./materials.js";
 import {assignmentFor,sampleFindings} from "./assignment.js";
-import {agreePaths,selectPaths} from "./routing.js";
+import {agreePaths,selectPaths,uncoveredPaths} from "./routing.js";
 import {Files,initialFiles,type EngineHost,type FileState,type Material,artifactName} from "./runtime.js";
 import {independentAdvice,reviewExcerpt,roleLabels as labels,report,reviewed,rows,validateReports,validateReview,type Completion,type Evidence} from "./evidence.js";
 import {allocate,inspectObjects,lease,type Pair} from "./storage.js";
@@ -41,9 +41,11 @@ const schedule=(s:Job)=>s.paths?{...s.g,paths:s.paths}:s.g;
 export function view(s:Job){
   const g=schedule(s),pending=!!g.mode&&!s.paths;
   const planned=pending?[]:tickets(g);
+  const uncovered=uncoveredPaths(s.g,s.paths);
   const routes=g.routes.filter(route=>planned.some(t=>t.route===route));
   return {id:s.g.id,created:s.g.start,until:s.g.until,updated:s.updated,phase:s.phase,source:s.source,
     goal:s.goal??"",peers:slots.map(slot=>s.g.peers[slot].address),routes,lan:s.g.lan,
+    ...(uncovered.length?{uncovered}:{}),
     summary:s.summary,error:s.failure,verified:s.verified,expected:planned.length,
     counts:Object.fromEntries(routes.map(r=>[r,planned.filter(t=>t.route===r).length])),
     expectedAnalyses:new Set(edges(s.g).map(e=>e.from+"-"+e.to)).size,
@@ -275,8 +277,7 @@ export class Exchange{
       if(!s.proposal){
         s.proposal=await selectPaths(g,me,async e=>{
           if(!this.permitted(e))return false;
-          await this.allowed();
-          return this.files.reachable(e);
+          return this.files.reachable(e,()=>this.allowed());
         });
         this.persist();
       }
@@ -368,7 +369,7 @@ export class Exchange{
         const objectiveFindings=values&&"assignment" in scope?sampleFindings(scope.assignment,values):undefined;
         const received={count:expected.length,routes:[...new Set(expected.map(t=>t.route))]};
         const text=await this.model("analyze",{instruction:analysisInstruction,...scope,
-          from,recipient:me,received,objectiveFindings,untrustedAttachments:materials});
+          from,received,objectiveFindings,untrustedAttachments:materials});
         s.answers[from]={from,by:me,analysis:text,ids:expected.map(t=>s.files.stored[keyOf(t)]!.intent.id),
           digests:Object.fromEntries(formats(g,from).map(k=>[k,a[k]!.sha256]))};
         this.persist();
@@ -456,7 +457,9 @@ export class Exchange{
         const problem=row?.objectiveFindings.length?" 示例偏差："+row.objectiveFindings.join("，")+"。":"";
         return labels[from]+" 的资料由 "+reviewers+" 核对。"+fact+problem;
       });
+      const gaps=uncoveredPaths(s.g,s.paths).map(e=>routeLabels[e.route]+" "+labels[e.from]+" → "+labels[e.to]);
       s.summary=["实测签收 "+work.length+" 份（"+counts.join("，")+"），收到 "+reports.length+" 份分析。",
+        ...(gaps.length?["未覆盖的传输方向包括 "+gaps.join("、")+"。签收总数仅统计已协商的线路。"]:[]),
         ...sources,"","小K 研判",independentAdvice(advice),"","按资料来源核对各方意见",
         ...slots.flatMap(from=>reports.filter(r=>r.from===from).map(reviewExcerpt))].join("\n");
       this.persist();
