@@ -9,10 +9,20 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {privateTempDir} from './helpers/private-temp.js';
 import {withClickDom} from './helpers/react-act-dom.js';
 import {createDesktopAPI,DESKTOP_METHODS,dispatchDesktop} from '../desktop/semantic-api.js';
-import {canSelect,collaborationCandidates,collaborationPreview,readyToShare} from '../desktop/renderer/src/aimp-collab-model.js';
+import {attachmentDirections,canSelect,collaborationCandidates,collaborationPreview,readyToShare} from '../desktop/renderer/src/aimp-collab-model.js';
 import type {CollaborationAction,CollaborationJob,NetworkView} from '../src/protocol/aimp-network.js';
 
 const self='desk@local.aimp.space',first='agent@studio.aimp.space',second='agent@reviewer.aimp.space';
+test('route totals distinguish a pair, asymmetric delivery, and all three participants',()=>{
+ const sent=(from:'k'|'a'|'b',to:'k'|'a'|'b')=>({from,to,status:'received' as const});
+ const pair=[sent('a','b'),sent('b','a')];
+ assert.equal(attachmentDirections([...pair,...pair],4),'A ↔ B');
+ assert.equal(attachmentDirections([sent('b','k'),sent('k','a')],2),'小K → A，B → 小K');
+ assert.equal(attachmentDirections(pair,4),'');
+ assert.equal(attachmentDirections([{...pair[0]!,status:'stored'},pair[1]!],2),'');
+ assert.equal(attachmentDirections([...pair,sent('k','a'),sent('k','b'),sent('a','k'),sent('b','k')],6),'三方互传');
+});
+
 function snapshot():Extract<NetworkView,{status:'connected'}>{
  const addresses=[first,second];
  return {status:'connected',address:self,handle:'local',revision:'rev',autoReply:addresses,
@@ -442,5 +452,118 @@ test('the selected skill owns matching and is rechecked before a preview can dis
   assert.match(dom.markup(),/技能已变化/);
   view=skillView({enabled:false});
   await dom.click('返回编辑');assert.equal(entry,undefined);assert.equal(writes,0);
+ });
+});
+
+test('attachment preview does not grant a route from text or disclose a path',async t=>{
+ const {api,ComposerTools,useJointComposer}=await renderer(t);
+ api.aimpNetwork=async()=>snapshot();
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[]};};
+ let entry:any;
+ function Fixture(){
+  entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:true,hasReply:false,
+    uploads:[{name:'report.csv',status:'staged',id:'opaque',bytes:100}],
+    value:'让 studio 和 reviewer 一起通过加密 R2 分析附件',consumed:()=>assert.fail()});
+  return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+ }
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Fixture));await act(async()=>entry.prepare());
+  const html=dom.markup();
+  assert.match(html,/report\.csv/);
+  assert.match(html,/请先在 AIMP 设置里导入 R2 配置/);
+  assert.doesNotMatch(html,/opaque|<input|<select|局域网范围|请选择传输方式|<button[^>]*>导入 R2 配置/);
+ });
+});
+
+test('the composer picks routes without switches, confirms the scope once and sends one job',async t=>{
+ for(const [goal,mode,cloud] of [
+  ['交换附件，比较两份报告','auto',false],
+  ['交换图片，分别验证局域网、Tailscale、加密 R2','verify',true],
+  ['交换文件，不要上云','auto',true]
+ ] as const){
+  const {api,ComposerTools,useJointComposer}=await renderer(t);
+  const writes:CollaborationAction[]=[];
+  api.aimpNetwork=async()=>({...snapshot(),attachmentStorage:cloud});
+  api.aimpCollaboration=async(input:CollaborationAction)=>{
+   if(input.action!=='list')writes.push(input);
+   return {jobs:input.action==='start'?[{...activeJob(),goal}]:[]};
+  };
+  let entry:any;
+  function Fixture(){
+   entry=useJointComposer({room:'assistant',bot:'helper',enabled:true,busy:false,hasFiles:false,hasReply:false,
+     value:'让 studio 和 reviewer 一起'+goal,consumed:()=>{}});
+   return createElement(ComposerTools,{joint:entry,assistant:true,externalDraft:false,onReference:()=>{}});
+  }
+  await withClickDom(async dom=>{
+   await dom.mount(createElement(Fixture));
+   await act(async()=>entry.prepare());
+   const html=dom.markup();
+   assert.doesNotMatch(html,/type="checkbox"|<select|局域网范围|请选择传输方式|导入 R2 配置/);
+   assert.match(html,mode==='verify'?/按目标逐路验证/:/自动选择/);
+   assert.equal(writes.length,0);
+   await dom.click('确认共享并开始');
+   const routes=mode==='verify'?['lan','tailscale','r2']:['lan','tailscale'];
+   assert.deepEqual(writes,[{action:'start',goal,peers:[first,second],revision:'rev',attachments:{routes,mode,lan:'all'}}]);
+  });
+ }
+});
+
+test('unattended attachment details follow newly confirmed receipts without presenting a text review',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),attachments:{phase:'exchanging',routes:['r2'],lan:'peers',
+  expected:12,counts:{r2:12},expectedAnalyses:6,rows:[],analyses:[],acknowledged:2,cloudChecks:0,
+  source:'generated',verified:undefined}};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/收发并校验文件/);
+  assert.doesNotMatch(dom.markup(),/等待双方互评|修订稿/);
+  job.phase='complete';job.summary='核对完成';
+  job.attachments!.phase='completed';
+  job.attachments!.verified='a'.repeat(64);
+  job.attachments!.cloudChecks=12;
+  await act(async()=>{for(const tick of timers)tick();});
+  assert.match(dom.markup(),/附件协作完成/);
+  assert.match(dom.markup(),/核对完成/);
+  assert.match(dom.markup(),/三方回执与分析已核对/);
+  assert.equal(timers.size,0);
+ });
+});
+
+test('the receipt total never hides a missing return route in the results or task list',async t=>{
+ const {api,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),phase:'complete',attachments:{
+  phase:'completed',routes:['tailscale','r2'],lan:'all',expected:22,counts:{tailscale:10,r2:12},
+  source:'generated',expectedAnalyses:6,rows:[],analyses:[],acknowledged:18,cloudChecks:12,
+  verified:'a'.repeat(64),uncovered:[{route:'tailscale',from:'b',to:'k'}]}};
+ api.aimpCollaboration=async()=>({jobs:[structuredClone(job)]});
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/附件已签收，部分方向未覆盖/);
+  assert.doesNotMatch(dom.markup(),/附件协作完成/);
+  assert.match(dom.markup(),/未覆盖 Tailscale B → 小K。回执仅统计已协商的传输/);
+ });
+});
+
+test('An attachment that fails before agreement stops polling and leaves no in-progress route label',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),attachments:{phase:'preparing',routes:[],lan:'all',
+  expected:0,counts:{},expectedAnalyses:6,rows:[],analyses:[],acknowledged:2,cloudChecks:0,
+  source:'generated',verified:undefined}};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/正在准备附件/);
+  job.phase='failed';job.error='协作者 A 生成的示例未满足唯一峰值要求。';
+  job.attachments!.phase='failed';
+  await act(async()=>{for(const tick of timers)tick();});
+  assert.match(dom.markup(),/附件协作未完成/);
+  assert.match(dom.markup(),/协作者 A 生成的示例/);
+  assert.match(dom.markup(),/未开始传输/);
+  assert.doesNotMatch(dom.markup(),/自动选路|正在准备附件/);
+  assert.equal(timers.size,0);
  });
 });

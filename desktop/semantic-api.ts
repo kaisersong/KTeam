@@ -60,6 +60,8 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  imessageSettings:()=>options.nativeActions?.imessageSettings?.()??Promise.reject(Error('imessage_unavailable')),
  controlIMessage:(input:unknown)=>options.nativeActions?.controlIMessage?.(input)??Promise.reject(Error('imessage_unavailable')),
  aimpConversation:()=>call('/v1/aimp-network/conversation'),
+ saveAimpAttachment:(input:unknown)=>options.nativeActions?.saveAimpAttachment?.(input)??Promise.reject(Error('aimp_unavailable')),
+ configureAimpStorage:()=>options.nativeActions?.configureAimpStorage?.()??Promise.reject(Error('aimp_storage_unavailable')),
  aimpCollaboration:(input:unknown)=>call('/v1/aimp-network/collaboration',input),
  aimpMessage:(input:unknown)=>call('/v1/aimp-network/message',input),
  aimpNetwork:()=>call('/v1/aimp-network'),

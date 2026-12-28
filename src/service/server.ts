@@ -4,6 +4,7 @@ import {AimpCollaboration} from './aimp-collaboration.js';
 import {AimpAutoReply} from './aimp-auto-reply.js';
 import {createAimpAssistantTurn,isAssistantAvailable} from './aimp-assistant-turn.js';
 import {AimpNotices} from './aimp-notices.js';
+import {AimpAttachments} from './aimp-attachments.js';
 import {AimpNetwork} from './aimp-network.js';
 import {blockCodes} from '../protocol/block-codes.js';
 import {toolLifecycle} from './tool-lifecycle.js';
@@ -170,13 +171,15 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
   const aimpCollaboration=new AimpCollaboration(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
-  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite,autoReply,aimpCollaboration);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const businessAdvice=new BusinessAdvice(businessFollowups,teamStore,automation.assistant);
   const dailyWork=new AssistantDaily(teamStore,new AssistantDailySources(mailConnectors,enterpriseConnectors),()=>automation.assistant.identity()?.roomId,Date.now,()=>automation.assistant.verifyDailyScope(),dailyBriefPublisher(upstream,teamStore,coordinator,()=>automation.assistant.identity(),owner.epoch),createEvidenceLinker(teamStore,()=>automation.assistant.identity(),systemOneChoice));
   automation.dailyWork=dailyWork;
   const composerAttachments=new ComposerAttachments(options.root,upstream,teamStore,conversations,roomId=>automation.reconcileSubmissions(roomId),(roomId,id,messageId)=>automation.automatic!.accept(roomId,id,messageId));
+  const aimpFiles=new AimpAttachments(options.root,aimpNetwork,aimpCollaboration,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
+    ()=>isAssistantAvailable(teamStore),changes.upstreamWrite,composerAttachments,()=>automation.assistant.identity()?.roomId);
+  const aimpNotices=new AimpNotices(aimpNetwork,peerInbox,changes.upstreamWrite,autoReply,aimpCollaboration,aimpFiles);
   const workRecovery = new WorkRecovery(upstream,teamStore,coordinator);
   let ensuringServices: Promise<void> | undefined;
   const notifications=new WorkNotifications(upstream,teamStore,coordinator,()=>automation.privateChats?.questions()??[],()=>approvals.list(),async job=>{await automation.routines.guard(job);await automation.handoffs?.guard(job);await automation.privateChats?.validatePeer(job);},Date.now,()=>approvals.recent(undefined,200));
@@ -359,7 +362,15 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname==='/v1/aimp-network/collaboration'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
-        return send(res,200,await aimpCollaboration.action(await body(req)));
+        return send(res,200,await aimpFiles.action(await body(req)));
+      }
+      if(url.pathname==='/v1/aimp-network/attachment-copy'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        return send(res,200,aimpFiles.exportCopy(await body(req)));
+      }
+      if(url.pathname==='/v1/aimp-network/attachment-storage'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        return send(res,200,await aimpFiles.configure(await body(req)));
       }
       if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
@@ -367,14 +378,17 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname==='/v1/aimp-network'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
-        if(req.method==='GET')return send(res,200,await aimpNetwork.run());
+        if(req.method==='GET'){
+          const state=await aimpNetwork.run();
+          return send(res,200,state.status==='connected'&&aimpFiles.hasStorage()?{...state,attachmentStorage:true}:state);
+        }
         if(req.method==='POST'){
           const before=aimpNetwork.noticeScope(),value=await aimpNetwork.run(await body(req));
           if(before!==aimpNetwork.noticeScope()){
             changes.upstreamWrite();
             void aimpNotices.scan().catch(()=>{});
           }
-          return send(res,200,value);
+          return send(res,200,value.status==='connected'&&aimpFiles.hasStorage()?{...value,attachmentStorage:true}:value);
         }
       }
       if(url.pathname==='/v1/shared-groups/settings'||url.pathname==='/v1/shared-groups/client'){

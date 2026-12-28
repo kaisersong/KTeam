@@ -23,7 +23,7 @@ import {artifactSaveName,saveArtifact} from './artifact-download.js';
 /** File locations and canonical speech content stay in main; renderer supplies only Room IDs. */
 export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined){
  let speech:ChildProcess|undefined,speakingId:string|undefined;
- let savingArtifact=false,pickingSnapshot=false;
+ let savingArtifact=false,pickingSnapshot=false,pickingStorage=false;
  const fail=(code:string):never=>{throw Object.assign(Error(code),{code});};
  const field=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=256?value:fail('invalid_input');
  const scope=(input:any)=>'/v1/teams/'+encodeURIComponent(field(input?.roomId));
@@ -44,6 +44,37 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
     if(choice.canceled||!choice.filePath||win.isDestroyed()||getWindow()!==win)return {created:false};
     return await writeSourceConfig(root,choice.filePath,label.trim(),process.execPath,process.resourcesPath);
    }finally{pickingSnapshot=false;}
+  },
+  saveAimpAttachment:async(input:unknown)=>{
+   const args=record(input),win=getWindow();
+   fields(args,['job','id']);
+   if(!win||win.isDestroyed()||savingArtifact)return {saved:false};
+   savingArtifact=true;
+   try{
+    const result=await hostRequest(root,'kteam-main','/v1/aimp-network/attachment-copy',args);
+    if(typeof result.name!=='string'||!/^资料-[KAB]\.(csv|png|txt|md|json)$/.test(result.name)||
+       typeof result.data!=='string'||result.data.length>1400000||win.isDestroyed()||getWindow()!==win)return fail('aimp_invalid_attachments');
+    const choice=await dialog.showSaveDialog(win,{title:'保存已验证的附件',defaultPath:result.name});
+    if(choice.canceled||!choice.filePath||win.isDestroyed()||getWindow()!==win)return {saved:false};
+    const extension=result.name.slice(result.name.lastIndexOf('.'));
+    if(!choice.filePath.toLowerCase().endsWith(extension))return fail('aimp_invalid_attachments');
+    await writeFile(choice.filePath,Buffer.from(result.data,'base64'),{flag:'wx',mode:0o600});
+    return {saved:true};
+   }finally{savingArtifact=false;}
+  },
+  configureAimpStorage:async()=>{
+   const win=getWindow();
+   if(!win||win.isDestroyed()||pickingStorage)return null;
+   pickingStorage=true;
+   try{
+    const {revision}=await hostRequest(root,'kteam-main','/v1/aimp-network');
+    const choice=await dialog.showOpenDialog(win,{title:'导入 R2 配置，仅在本机加密保存',properties:['openFile'],
+      filters:[{name:'R2 配置',extensions:['json']}],buttonLabel:'加密导入'});
+    if(choice.canceled||choice.filePaths.length!==1||win.isDestroyed()||getWindow()!==win)return null;
+    const result=await hostRequest(root,'kteam-main','/v1/aimp-network/attachment-storage',{path:choice.filePaths[0],revision});
+    return {configured:result.configured===true};
+   }catch{return fail('aimp_storage_locked');}
+   finally{pickingStorage=false;}
   },
   openOntologySnapshot:async()=>{
    const win=getWindow();

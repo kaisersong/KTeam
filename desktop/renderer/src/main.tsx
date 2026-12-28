@@ -502,7 +502,8 @@ function App(){
   room:roomId,value:draft,enabled:room?.kind==='assistant'&&!aimp.composing&&
    !!roomId&&sendIdentity.current.get(roomId)?.text!==draft,
   busy:busy||sending,hasReply:!!reply,hasFiles:attachments.rows.length>0||attachments.claimed,
-  consumed:()=>{if(roomId)setDrafts(values=>values[roomId]===draft?{...values,[roomId]:''}:values);},
+  uploads:attachments.claimed?undefined:attachments.rows,
+  consumed:()=>{for(const row of attachments.rows)void attachments.cancel(row);if(roomId)setDrafts(values=>values[roomId]===draft?{...values,[roomId]:''}:values);},
  });
  const followup=(()=>{
   if(!room)return;

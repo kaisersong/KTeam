@@ -1,5 +1,21 @@
-import type {CollaborationJob,NetworkView} from '../../../src/protocol/aimp-network.js';
+import type {AttachmentProgress,CollaborationJob,NetworkView} from '../../../src/protocol/aimp-network.js';
 import {collaborationFailure} from '../../../src/protocol/aimp-collab-failure.js';
+
+type Delivery=Pick<AttachmentProgress['rows'][number],'from'|'to'|'status'>;
+
+// Counts alone do not show which devices actually exchanged files.
+export function attachmentDirections(rows:Delivery[],expected:number){
+ if(!expected||rows.length!==expected||rows.some(r=>r.status!=='received'))return '';
+ const names={k:'小K',a:'A',b:'B'};
+ const pairs=[['k','a'],['k','b'],['a','b']] as const;
+ const links=new Set(rows.map(r=>r.from+r.to));
+ if(links.size===6)return '三方互传';
+ return pairs.flatMap(([a,b])=>{
+  const forward=links.has(a+b),back=links.has(b+a);
+  if(!forward&&!back)return [];
+  return [forward?names[a]+(back?' ↔ ':' → ')+names[b]:names[b]+' → '+names[a]];
+ }).join('，');
+}
 
 export type Collaborator={address:string;handle:string;link:string};
 
