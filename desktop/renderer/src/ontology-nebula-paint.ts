@@ -182,9 +182,12 @@ export function painter(canvas:HTMLCanvasElement) {
       ctx.quadraticCurveTo((from.x+to.x)/2+(to.y-from.y)*bend,
         (from.y+to.y)/2-(to.x-from.x)*bend,to.x,to.y);
     }
-    for (const kind of ['message','meeting'] as const) {
+    for (const kind of kinds) {
+      if(kind==='topic')continue;
+      // A classification is a browsing aid, not a source or a decision.
+      if(kind==='tag')ctx.setLineDash([4,4]);
       ctx.strokeStyle=colors[kind];
-      ctx.lineWidth=center ? 1 : .86;
+      ctx.lineWidth=kind==='tag'?1.35:center ? 1 : .86;
       ctx.globalAlpha=(active ? .16 : center ? .48 : .43)*progress;
       ctx.beginPath();
       for (const [i,j] of lines) {
@@ -192,6 +195,7 @@ export function painter(canvas:HTMLCanvasElement) {
         curve(i,j);
       }
       ctx.stroke();
+      if(kind==='tag')ctx.setLineDash([]);
     }
     if (active) {
       ctx.globalAlpha=.78;
@@ -235,7 +239,7 @@ export function painter(canvas:HTMLCanvasElement) {
     const drawLabel=(i:number,priority=false)=>{
       const p=spots[i]!,{star}=points[i]!;
       if (!priority && !active && points[i]!.level>detail*.86) return;
-      if (!priority && !active && !center && star.kind!=='topic' && hasTopics && points.length>24) return;
+      if (!priority && !active && !center && star.kind!=='topic' && star.kind!=='tag' && hasTopics && points.length>24) return;
       if (!priority && (star===active || active && !active.links.has(star))) return;
       const letters=Array.from(star.label);
       const limit=mobile?9:15;

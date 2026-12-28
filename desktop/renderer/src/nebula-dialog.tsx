@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {FolderOpen,Orbit,ScanLine,X} from 'lucide-react';
-import {expandNebula} from '../../../src/ontology/nebula';
+import {ontologyGraph} from './ontology-map';
+import type {OntologyMap} from '../../../src/ontology/home';
 import {api,explain} from './api';
 import {lostSource,Timeline} from './ontology-topic';
 import {OntologyNebula} from './ontology-nebula';
@@ -9,14 +10,28 @@ import './nebula-dialog.css';
 
 type Preview=Awaited<ReturnType<typeof api.previewOntology>>&{domain:string};
 type Proof=Awaited<ReturnType<typeof api.ontologyTimeline>>;
-type Props={preview?:Preview;onScan:()=>void;onClose:()=>void;onExpired?:(e:unknown)=>void};
+type Props={preview?:Preview;labels?:Map<string,string[]>;initialTag?:string;onScan:()=>void;onKnowledge:(term:string)=>void;onClose:()=>void;onExpired?:(e:unknown)=>void};
 
-export function NebulaDialog({preview,onScan,onClose,onExpired}:Props){
+export function NebulaDialog({preview,labels,initialTag,onScan,onKnowledge,onClose,onExpired}:Props){
  const dialog=useRef<HTMLDialogElement>(null);
+ const [home,setHome]=useState<OntologyMap>(),[failed,setFailed]=useState(false),[attempt,retry]=useState(0);
  const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof api.openOntologySnapshot>>>(null);
  const [proof,setProof]=useState<Proof>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const active=preview?.nebula?.links.length?preview.nebula:snapshot;
- const graph=useMemo(()=>active&&expandNebula(active),[active]);
+ const graph=useMemo(()=>{
+  if(snapshot)return ontologyGraph(undefined,snapshot);
+  if(!home?.topics.length&&!preview?.nebula?.links.length)return;
+  return ontologyGraph(home,preview?.nebula,labels);
+ },[home,preview?.nebula,snapshot,labels]);
+ useEffect(()=>{
+  let valid=true;
+  setFailed(false);
+  void api.ontologyMap().then(data=>{if(valid)setHome(data);},e=>{
+   if(!valid)return;
+   if(preview&&lostSource(e))onExpired?.(e);
+   else setFailed(true);
+  });
+  return ()=>{valid=false;};
+ },[attempt]);
  useEffect(()=>{
   const element=dialog.current!;
   element.showModal();
@@ -24,7 +39,7 @@ export function NebulaDialog({preview,onScan,onClose,onExpired}:Props){
  },[]);
  async function open(){
   setError('');setBusy(true);
-  try{setSnapshot(await api.openOntologySnapshot());}
+  try{const selected=await api.openOntologySnapshot();if(selected)setSnapshot(selected);}
   catch{setError('无法打开快照，请选择有效的本体星云 JSON 文件。');}
   finally{setBusy(false);}
  }
@@ -43,16 +58,24 @@ export function NebulaDialog({preview,onScan,onClose,onExpired}:Props){
  return createPortal(<dialog ref={dialog} className={'nebula-dialog'+(graph?' has-chart':'')} aria-label="探索本体星云"
   onCancel={e=>{e.preventDefault();onClose();}}
   onKeyDown={e=>{e.stopPropagation();if(e.key==='Escape'&&proof){e.preventDefault();setProof(undefined);}}}>
-  {graph?<OntologyNebula graph={graph} onClose={onClose} onTopic={snapshot?undefined:inspect}/>:<div className="nebula-start">
+  {graph?<OntologyNebula graph={graph} key={snapshot?'snapshot':'home'} initialTag={snapshot?'':initialTag}
+   onClose={onClose} onTopic={snapshot||!preview?undefined:inspect} onKnowledge={snapshot?undefined:onKnowledge} actions={
+    snapshot?<button type="button" onClick={()=>setSnapshot(null)}>返回我的本体</button>:<>
+     <button type="button" disabled={busy} title="打开本机快照" aria-label="打开本机快照" onClick={open}><FolderOpen size={16}/></button>
+     <button type="button" disabled={busy} title="从云之家提取" aria-label="从云之家提取" onClick={onScan}><ScanLine size={16}/></button>
+    </>
+   }/>:<div className="nebula-start">
    <button className="nebula-close" onClick={onClose} aria-label="关闭星云"><X size={18}/></button>
    <Orbit size={40} strokeWidth={1.4}/>
    <h2>本体星云</h2>
-   <p>探索小K从群聊和会议中提取的主题。点选一颗星，查看它关联的消息和日程。</p>
-   <button disabled={busy} onClick={open}><FolderOpen size={18}/>打开本机快照</button>
+   <p>{!home&&!failed?'正在读取我的本体…':'从已有快照或授权的群聊和会议开始，小 K 会自动整理主题、来源和领域标签。'}</p>
    <button disabled={busy} onClick={onScan}><ScanLine size={18}/>从云之家提取</button>
-   <small>快照只在本机查看，关闭后清除。实时预览可回查证据。</small>
+   <button disabled={busy} onClick={open}><FolderOpen size={18}/>打开本机快照</button>
+   <small>快照仅在本机查看，关闭后清除。实时预览可回查证据。</small>
   </div>}
-  {graph&&preview?.partial&&!snapshot&&<div className="nebula-partial">仅覆盖部分来源</div>}
+  {graph&&!snapshot&&(preview?.partial||home?.limited||preview?.nebulaLimited)&&<div className="nebula-partial">仅覆盖部分来源</div>}
+  {failed&&!snapshot&&<div className="nebula-info" role="alert">读取本体失败
+    <button onClick={()=>retry(n=>n+1)}>重试</button></div>}
   {(busy||error)&&<div role="status" className="nebula-info">{error||'正在读取…'}
    {error&&<button aria-label="关闭提示" onClick={()=>setError('')}><X size={14}/></button>}</div>}
   {proof&&<dialog className="nebula-proof" aria-label="主题证据" ref={el=>{if(el&&!el.open)el.showModal();}}

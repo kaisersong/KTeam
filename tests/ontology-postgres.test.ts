@@ -328,6 +328,27 @@ test('PostgreSQL ontology security, versioning and recovery', {skip:!host && 'ru
           await call(admin,'consent',{id:pageId,revision:5,principal:access.principal,allowed:true});
         }
         assert.deepEqual(await shared.admin({action:'domains'}),{domains:['sales'],shared:true});
+        await local.admin({action:'draft',domain:'local',kind:'Concept',term:'offline-draft',definition:'private'});
+        await assert.rejects(shared.admin({action:'home',domain:'local'}),denied);
+        await assert.rejects(shared.admin({action:'home-map',domain:'sales'}),denied);
+        await assert.rejects(shared.admin({action:'home',offset:-1}),invalid);
+        const personal=record(await shared.admin({action:'home',query:'batch-',offset:40}));
+        assert.equal(personal.domain,'sales');
+        assert.equal(personal.shared,true);
+        assert.equal(record(personal.counts).current,51);
+        assert.ok(Array.isArray(personal.entries)&&personal.entries.length===11);
+        const map=record(await shared.admin({action:'home-map'}));
+        assert.ok(Array.isArray(map.topics)&&map.topics.filter(i=>i.term.startsWith('batch-')).length===51);
+        assert.doesNotMatch(JSON.stringify(map),/offline-draft|approvedBy|private-excerpt|definition/);
+        const viewer=await grant('viewer',0);
+        const restricted=new OntologyHost(root,connector,work,undefined,new PostgreSQLKnowledge({
+          tenant:'alpha',domain:'sales',token:String(viewer.token),connection:{...config,user:login},
+        }));
+        try {
+          await call(admin,'revoke',{capability:viewer.capability});
+          await assert.rejects(restricted.admin({action:'home'}),denied);
+          await assert.rejects(restricted.admin({action:'home-map'}),denied);
+        } finally {restricted.close();}
         await assert.rejects(shared.admin({action:'grant',domain:'sales',propose:true}),/managed_domain/);
         const direct=record(await upstream.read('ontology_search',{query:''}));
         assert.ok(Array.isArray(direct.items) && direct.items.filter(i=>i.term.startsWith('batch-')).length===51);

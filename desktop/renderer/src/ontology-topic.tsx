@@ -1,6 +1,7 @@
 import React,{useId,useLayoutEffect,useRef,useState} from 'react';
 import {ChevronDown,ChevronUp,MessageCircleQuestion,Send} from 'lucide-react';
 import type {EvidenceTimeline} from '../../../src/ontology/types';
+export {matchesTopic} from '../../../src/ontology/domain-tags';
 import type {OntologyTopic} from '../../semantic-api';
 import {api,explain} from './api';
 
@@ -8,8 +9,6 @@ type Reply=Awaited<ReturnType<typeof api.askOntology>>;
 const beijing=new Intl.DateTimeFormat('zh-CN',{
  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
-const searchKey=(text:string)=>text.normalize('NFKC').replace(/\s+/gu,'').toLowerCase();
-export const matchesTopic=(name:string,query:string)=>searchKey(name).includes(searchKey(query));
 export const lostSource=(e:unknown)=>['ontology_source_changed','ontology_topic_missing','ontology_group_unverified',
  'ontology_access_denied','yzj_login_required'].includes(e instanceof Error?e.message:String(e));
 

@@ -1,4 +1,5 @@
 import {nebulaGraph} from './nebula.js';
+import {homePage,homeMap,homeQuery} from './home.js';
 import {needsWork} from './collab.js';
 import type {WorkReference} from './collab-projection.js';
 import {randomUUID} from 'node:crypto';
@@ -15,7 +16,7 @@ import type {WorkFacts} from '../service/work-facts.js';
 import {collectYunzhijia, yunzhijiaGroups, type YunzhijiaRange} from './yunzhijia.js';
 
 type ActiveScan = Pick<Awaited<ReturnType<typeof collectYunzhijia>>,'verify'|'readBatch'|'partial'> & {
-  id:string;domain:string;index:TopicIndex;controller:AbortController;
+  id:string;domain:string;personal:boolean;index:TopicIndex;controller:AbortController;
 };
 
 export class OntologyHost {
@@ -64,7 +65,7 @@ export class OntologyHost {
       const signal = AbortSignal.any([current.controller.signal,AbortSignal.timeout(180000)]);
       const load = async()=>{
         const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal);
-        return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term));
+        return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term,current.personal));
       };
       const timeline = await load();
       signal.throwIfAborted();
@@ -105,6 +106,20 @@ export class OntologyHost {
     const {action,domain,...input} = record(value);
     this.lifetime.signal.throwIfAborted();
     if (this.shared) {
+      if (action==='home'||action==='home-map') {
+        if ('domain' in record(value)) throw new KTeamError('ontology_access_denied',403);
+        if (action==='home-map') fields(input,[]);
+        const options=homeQuery(input);
+        const domain=this.shared.domain;
+        // Managed users must never fall back to the offline owner store.
+        const read=async(query:string)=>await this.shared!.read('ontology_search',{query}) as {items:PackItem[];total:number};
+        const first=await read('');
+        const {items,total}=first.total>first.items.length&&options.query?await read(options.query):first;
+        this.lifetime.signal.throwIfAborted();
+        const scopes=[{domain,items:[],current:items,candidates:[]}];
+        const limited=total>items.length;
+        return action==='home-map'?homeMap(scopes,limited):homePage(scopes,{domain,shared:true,limited},options);
+      }
       if (action==='domains') {
         fields(record(value),['action']);
         return {domains:[this.shared.domain],shared:true};
@@ -121,7 +136,7 @@ export class OntologyHost {
         return {shared:true,items:[],current:items.slice(offset,offset+40),candidates:[],truncated:items.length>offset+40,limited:total>items.length};
       }
       // Publication and grants use the shared store's scoped administration path.
-      if (typeof action!=='string' || !['scan','groups','timeline','ask','clear'].includes(action))
+      if (typeof action!=='string' || !['scan','home-scan','groups','timeline','ask','clear'].includes(action))
         throw new KTeamError('ontology_managed_domain',403);
     }
     if (action==='timeline' || action==='ask' || action==='clear')
@@ -151,8 +166,9 @@ export class OntologyHost {
       }
       return this.knowledge.work(name,facts,input.id===undefined?undefined:text(input.id,'id'));
     }
-    if (action==='scan') {
-      const name = this.knowledge.requireDomain(domain);
+    if (action==='scan'||action==='home-scan') {
+      const personal=action==='home-scan'&&!this.shared;
+      const name = personal?this.knowledge.requireHome(domain):this.knowledge.requireDomain(domain);
       if (this.scan) throw new KTeamError('ontology_scan_busy',409);
       this.clear();
       this.scan = new AbortController();
@@ -170,7 +186,7 @@ export class OntologyHost {
         }
         const index = indexTopics(result.records,snippets,projection.candidates);
         const previewId = randomUUID();
-        this.preview = {domain:name,id:previewId,index,controller:new AbortController(),
+        this.preview = {domain:name,personal,id:previewId,index,controller:new AbortController(),
           verify:result.verify,readBatch:result.readBatch,partial:result.partial};
         this.expiry = setTimeout(()=>this.clear(),30*60*1000).unref();
         const summary: ScanSummary = {

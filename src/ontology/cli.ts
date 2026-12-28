@@ -3,6 +3,7 @@ import {parseJson} from '../protocol/json.js';
 import {hostRequest} from '../service/client.js';
 
 const help = `kteam ontology <操作> [业务域] [--stdin]
+  home                            我的本体，自动归类，可传 query、tag、view 和 offset
   domains                         列出本机业务域
   create sales                    创建业务域（小写字母、数字和连字符）
   list sales                      查看候选、审核队列和当前口径
@@ -40,7 +41,9 @@ const help = `kteam ontology <操作> [业务域] [--stdin]
 `;
 
 export async function ontologyCli(root:string, args:string[]) {
-  const [action,domain,mode] = args;
+  const [action,scope,option] = args;
+  const domain=action==='home'?undefined:scope;
+  const mode=action==='home'?scope:option;
   if (!action || ['help','-h','--help'].includes(action)) { process.stdout.write(help); return; }
   if (action==='postgres') {
     const {runOntologyPostgres}=await import('./postgres.js');
@@ -54,7 +57,7 @@ export async function ontologyCli(root:string, args:string[]) {
     const {serveOntology} = await import('./mcp.js');
     return serveOntology(root);
   }
-  if (args.length>3 || (mode!==undefined && mode!=='--stdin') || (action==='domains'?!!domain:!domain))
+  if (args.length>3 || (mode!==undefined && mode!=='--stdin') || (action==='home'?args.length>2:action==='domains'?!!domain:!domain))
     throw new KTeamError('invalid_arguments');
   let input:Record<string,unknown> = {};
   if (action==='ossie-zip') {

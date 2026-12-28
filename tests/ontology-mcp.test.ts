@@ -53,6 +53,14 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
       return {id, client, call};
     };
     const reader = await grant(false);
+    for(const action of ['home','home-map','home-scan']){
+      await assert.rejects(hostRequest(root,'kteam-companion','/v1/ontology',{action}),/user_action_required/);
+    }
+    const personal=record(await dispatchDesktop(desktop,'ontologyHome',[{domain:'sales',action:'grant',propose:true}]));
+    assert.notEqual(personal.domain,'sales');
+    assert.deepEqual(personal.entries,[]);
+    assert.deepEqual(await dispatchDesktop(desktop,'ontologyMap',[]),{topics:[],limited:false});
+    await assert.rejects(desktop.previewOntology({domain:'sales',from:'2026-11-01',to:'2026-11-02',groupIds:[],meetings:true}),/access_denied/);
     const tools = (await reader.client.listTools()).tools;
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
       'collab_get_task','collab_list_commitments','collab_propose_decision','collab_report_deviation',
@@ -87,6 +95,9 @@ test('本体 MCP 通过独立令牌只读正式知识，提案须显式授权，
     await assert.rejects(desktop.changeOntology({action:'publish', domain:'sales', id, revision:1, reason:'重复点击'}), /ontology_revision_conflict/);
     await desktop.changeOntology({action:'publish', domain:'sales', id, revision:2, reason:'根据验收规则确认'});
     const approved = (await desktop.ontologyList({domain:'sales'})).current[0];
+    const home=record(await desktop.ontologyHome({tag:'财务与经营'}));
+    assert.deepEqual(home.counts,{all:1,current:1,evidence:0,pending:0,history:0});
+    assert.deepEqual(await desktop.ontologyMap(),{topics:[{term:proposal.term,tags:['财务与经营','项目与交付']}],limited:false});
     assert.equal(approved.version, 1);
     const concept = await reader.call('ontology_get_concept', {id:approved.id});
     assert.ok(!concept.isError);

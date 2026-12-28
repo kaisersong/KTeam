@@ -1,5 +1,7 @@
 import {useCallback,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ArrowUpRight,ChevronRight,Focus,Minus,Orbit,Pause,Play,Plus,Search,X} from 'lucide-react';
+import {tagCounts} from '../../../src/ontology/domain-tags';
+import {taggedGraph} from './ontology-map';
 import {
   describe,focusScene,indexGraph,kinds,names,neighbors,overview,searchGraph,
   type Kind,type NebulaGraph,type Star,
@@ -8,7 +10,7 @@ import {controls} from './ontology-nebula-controls.js';
 import './ontology-nebula.css';
 
 export type {NebulaGraph} from './ontology-nebula-model.js';
-type Props={graph:NebulaGraph; onClose?:()=>void; onTopic?:(label:string)=>void};
+type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;onKnowledge?:(term:string)=>void;initialTag?:string;actions?:React.ReactNode};
 type Pick=(star?:Star)=>void;
 const count=(n:number)=>n.toLocaleString('zh-CN');
 const when=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',
@@ -59,7 +61,7 @@ function Find({stars,select}:{stars:Star[];select:Pick}) {
     }}>
     <div className="on-field">
       <Search size={16}/>
-      <input ref={input} aria-label="搜索全部节点" placeholder="搜索主题、群消息或会议" value={query}
+      <input ref={input} aria-label="搜索全部节点" placeholder="搜索主题或来源" value={query}
         onChange={e=>{setQuery(e.target.value); setOpen(true);}} onFocus={()=>setOpen(true)}
         onKeyDown={e=>{
           if (e.key==='Enter' && !e.nativeEvent.isComposing) {
@@ -74,20 +76,22 @@ function Find({stars,select}:{stars:Star[];select:Pick}) {
     {open && <div className="on-results on-glass" key={query}>
       <small role="status">{query.trim() ? '全图匹配' : '全部节点'} · {count(results.length)}</small>
       {results.length ? <Results items={results} select={choose} caption={s=>s.kind==='topic'
-        ? names[s.kind]+' · '+count(s.links.size)+' 条关联记录' : date(s) || names[s.kind]}/>
+        ? names[s.kind]+' · '+count(s.links.size)+' 条关联' : date(s) || names[s.kind]}/>
         : <p>没有匹配的节点</p>}
     </div>}
   </div>;
 }
 
-function Details({selection,select,back,onTopic}:{
-  selection:ReturnType<typeof neighbors>; select:Pick; back?:()=>void; onTopic?:Props['onTopic'];
+function Details({selection,select,back,onTopic,onKnowledge}:{
+  selection:ReturnType<typeof neighbors>; select:Pick; back?:()=>void; onTopic?:Props['onTopic'];onKnowledge?:Props['onKnowledge'];
 }) {
   const {center,direct,indirect,shared}=selection;
   const [second,setSecond]=useState(false);
   const topic=center.kind==='topic';
   const rows=second ? indirect : direct;
   const groups=topic ? direct.filter(s=>s.kind==='message').length : 0;
+  const meetings=topic ? direct.filter(s=>s.kind==='meeting').length : 0;
+  const facts=groups+meetings;
   return <aside className="on-detail on-glass" aria-label="节点详情">
     <div className="on-line">
       {back && <button type="button" aria-label="上一个节点" title="上一个节点" onClick={back}><ArrowLeft size={17}/></button>}
@@ -95,22 +99,28 @@ function Details({selection,select,back,onTopic}:{
       <button type="button" aria-label="返回全图" title="返回全图" onClick={()=>select()}><X size={17}/></button>
     </div>
     <h3><bdi>{center.label}</bdi></h3>
-    <p>{topic ? count(groups)+' 条群消息 · '+count(direct.length-groups)+' 场会议'
+    {topic && !!center.tags?.length && <div className="on-tags" aria-label="自动领域标签">
+      {center.tags.map(tag=><span key={tag}>{tag}</span>)}
+    </div>}
+    <p>{topic ? (facts?count(groups)+' 条群消息 · '+count(meetings)+' 场会议':'我的本体 · 暂无关联的群聊或会议')
       : [date(center) && date(center)+' 北京时间',count(direct.length)+' 个主题'].filter(Boolean).join(' · ')}</p>
-    {onTopic && topic && <button type="button" className="on-topic-link" onClick={()=>onTopic(center.label)}>
+    {onKnowledge && center.storedTerm && <button type="button" className="on-topic-link" onClick={()=>onKnowledge(center.storedTerm!)}>
+      在我的本体中查看 <ArrowUpRight size={14}/>
+    </button>}
+    {onTopic && topic && facts>0 && <button type="button" className="on-topic-link" onClick={()=>onTopic(center.label)}>
       查看主题时间线 <ArrowUpRight size={14}/>
     </button>}
     <div className="on-switch">
       <button type="button" aria-pressed={!second} onClick={()=>setSecond(false)}>
-        {topic?'来源记录':'关联主题'} {count(direct.length)}
+        {topic?'来源与标签':'关联主题'} {count(direct.length)}
       </button>
       <button type="button" aria-pressed={second} onClick={()=>setSecond(true)}>
-        {topic?'同源主题':'同主题记录'} {count(indirect.length)}
+        {topic?'相关主题':'相关节点'} {count(indirect.length)}
       </button>
     </div>
     <div className="on-list" key={String(second)}>
       {rows.length ? <Results items={rows} select={select} caption={node=>{
-        const relation=second ? '共享 '+count(shared.get(node)!)+' '+(topic?'条记录':'个主题')
+        const relation=second ? '共有 '+count(shared.get(node)!)+' '+(topic?'个来源或标签':'个主题')
           : describe(center.links.get(node)!);
         return [relation,date(node)].filter(Boolean).join(' · ');
       }}/> : <p>{second ? '没有共同关联的节点' : '暂无关联记录'}</p>}
@@ -118,8 +128,11 @@ function Details({selection,select,back,onTopic}:{
   </aside>;
 }
 
-export function OntologyNebula({graph,onClose,onTopic}:Props) {
-  const index=useMemo(()=>indexGraph(graph),[graph]);
+export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',actions}:Props) {
+  const [tag,setTag]=useState(initialTag);
+  const tags=useMemo(()=>tagCounts(graph.nodes.map(node=>node.tags??[])),[graph]);
+  const activeTag=tags.some(t=>t.label===tag)?tag:'';
+  const index=useMemo(()=>indexGraph(taggedGraph(graph,activeTag)),[graph,activeTag]);
   const [enabled,setEnabled]=useState<ReadonlySet<Kind>>(()=>new Set(kinds));
   const [history,setHistory]=useState<Star[]>([]);
   const [playing,setPlaying]=useState(false),[percent,setPercent]=useState(100);
@@ -137,7 +150,7 @@ export function OntologyNebula({graph,onClose,onTopic}:Props) {
     controller.current=view;
     return ()=>{view.dispose();controller.current=null;};
   },[select]);
-  useLayoutEffect(()=>setHistory([]),[index]);
+  useLayoutEffect(()=>{setHistory([]);setEnabled(new Set(kinds));},[index]);
   useLayoutEffect(()=>controller.current?.change(scene),[scene]);
 
   const back=()=>{
@@ -160,10 +173,14 @@ export function OntologyNebula({graph,onClose,onTopic}:Props) {
       {onClose && <button type="button" className="on-close" onClick={onClose} title="关闭星云" aria-label="关闭星云">
         <X size={20}/>
       </button>}
-      <Find stars={index.stars} select={select}/>
+      <Find key={activeTag} stars={index.stars} select={select}/>
     </div>
     <div className="on-filters" aria-label="筛选节点">
-      {kinds.map(kind=>
+      {tags.length>0 && <select aria-label="按领域标签筛选" value={activeTag} onChange={e=>setTag(e.target.value)}>
+        <option value="">全部领域</option>
+        {tags.map(t=><option key={t.label} value={t.label}>{t.label} · {count(t.count)}</option>)}
+      </select>}
+      {kinds.filter(kind=>index.counts[kind]>0).map(kind=>
         <button type="button" key={kind} aria-pressed={enabled.has(kind)}
           title={(enabled.has(kind)?'隐藏':'显示')+names[kind]}
           disabled={!index.counts[kind] || (enabled.has(kind) && !kinds.some(k=>k!==kind && enabled.has(k) && index.counts[k]))}
@@ -173,6 +190,7 @@ export function OntologyNebula({graph,onClose,onTopic}:Props) {
             setEnabled(next);
           }}><Dot kind={kind}/>{names[kind]} <span>{count(index.counts[kind])}</span></button>
       )}
+      {actions}
     </div>
     <div className="on-stage">
       <canvas ref={canvas} tabIndex={0}
@@ -198,6 +216,6 @@ export function OntologyNebula({graph,onClose,onTopic}:Props) {
       <span className="on-tip">拖动旋转 · 放大查看更多 · 点击节点聚焦</span>
     </div>
     {selection && <Details key={selection.center.id} selection={selection} select={select}
-      back={history.length>1 ? back : undefined} onTopic={onTopic}/>}
+      back={history.length>1 ? back : undefined} onTopic={onTopic} onKnowledge={onKnowledge}/>}
   </section>;
 }

@@ -1,4 +1,5 @@
 import type {Definition,Metric} from '../src/ontology/types.js';
+import type {HomeQuery} from '../src/ontology/home.js';
 import {randomBytes} from 'node:crypto';
 import {LINGEE_SESSION_AGENT,sessionAgentWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
@@ -135,11 +136,14 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  controlGitHubConnector:(input:unknown)=>options.nativeActions?.controlGitHubConnector?.(input)??Promise.reject(Error('desktop_action_unavailable')),
  mailConnectors:()=>call('/v1/app/mail-connectors'),controlMailConnector:(input:unknown)=>call('/v1/app/mail-connectors',input),
  openOntologySnapshot:()=>options.nativeActions?.openOntologySnapshot?.()??Promise.reject(Error('desktop_action_unavailable')),
+ ontologyHome:async({offset,query,view,tag}:HomeQuery={})=>
+  (await call('/v1/ontology',{action:'home',offset,query,view,tag})).result,
+ ontologyMap:async()=>(await call('/v1/ontology',{action:'home-map'})).result,
  ontologyGroups:async(input:{domain:string})=>(await call('/v1/ontology',{action:'groups',domain:text(input.domain)})).result,
  ontologyDomains:async()=>(await call('/v1/ontology',{action:'domains'})).result,
  ontologyList:async({domain,offset}: {domain:string;offset?:number})=>(await call('/v1/ontology',{action:'list',domain:text(domain),offset})).result,
  previewOntology:async({domain,from,to,groupIds,meetings}:OntologyScan)=>
-  (await call('/v1/ontology',{action:'scan',domain,from,to,groupIds,meetings,includeNebula:true})).result,
+  (await call('/v1/ontology',{action:'home-scan',domain,from,to,groupIds,meetings,includeNebula:true})).result,
  ontologyTimeline:async({domain,previewId,term}:OntologyTopic)=>
   (await call('/v1/ontology',{action:'timeline',domain:text(domain),previewId:text(previewId),term:text(term)})).result,
  askOntology:async({domain,previewId,term,question}:OntologyTopic&{question:string})=>{

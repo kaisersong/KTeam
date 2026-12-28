@@ -8,6 +8,7 @@ import {verifyTransition,verifyLink,approvalAllows} from '../src/ontology/lifecy
 import {createHash} from 'node:crypto';
 import {noDeliveryType,projectAssignment,type CollaborationFacts} from '../src/ontology/collab-projection.js';
 import {OntologyStore} from '../src/ontology/store.js';
+import type {HomePage} from '../src/ontology/home.js';
 
 function setup(t:TestContext) {
   const dir=privateTempDir(join(tmpdir(),'ontology-graph-'));
@@ -182,10 +183,13 @@ test('已定案决策进入正式检索与上下文包，草稿与跨域不可�
   const search=(token:string,q:string)=>f.call(token,'ontology_search',{query:q}).items
     .filter((i:any)=>i.kind==='Decision');
   const first=propose('活跃客户按已支付订单计');
+  const decisions=(view='all')=>(f.store.admin({action:'home',view}) as HomePage).entries
+    .flatMap(row=>'item' in row&&row.item.kind==='Decision'?[row.item.id]:[]);
   assert.deepEqual(first,propose('活跃客户按已支付订单计'));
   // 草稿与提议阶段不进正式检索。
   assert.equal(search(grant.token,'活跃客户').length,0);
   review(first.id,1,'proposed');
+  assert.deepEqual(decisions(),[]);
   assert.equal(search(grant.token,'活跃客户').length,0);
   f.tick(200);
   review(first.id,2,'decided');
@@ -212,6 +216,9 @@ test('已定案决策进入正式检索与上下文包，草稿与跨域不可�
   assert.equal(found[0].decision.replaces,first.id);
   assert.equal(found[1].status,'superseded');
   assert.equal(found[1].decision.supersededBy,second.id);
+  assert.deepEqual(decisions(),[second.id]);
+  assert.deepEqual(decisions('current'),[second.id]);
+  assert.deepEqual(decisions('history'),[first.id]);
   const pack2=f.call(grant.token,'ontology_context_pack',{query:'活跃客户'});
   assert.ok(pack2.warnings.some((w:string)=>/已被替代/.test(w)));
   // 越权：其他域的 grant 看不到本域决策；吊销后拒绝。

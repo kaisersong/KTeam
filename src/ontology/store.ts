@@ -1,4 +1,5 @@
 import {definitionKinds,verifyTransition} from './lifecycle.js';
+import {homePage,homeQuery,homeMap,withScopeConflicts,type LocalKnowledge} from './home.js';
 import {Collaboration,needsWork} from './collab.js';
 import type {CollaborationFacts} from './collab-projection.js';
 import type {ModelEntry} from './ossie.js';
@@ -15,6 +16,7 @@ import type {Definition, Metric, Observation, PackItem} from './types.js';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS domains(name TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, steward TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS ontology_home(steward TEXT PRIMARY KEY, domain TEXT UNIQUE NOT NULL REFERENCES domains(name));
   CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name),
     hash TEXT UNIQUE NOT NULL, propose INTEGER NOT NULL, revoked INTEGER);
   CREATE TABLE IF NOT EXISTS collab_grants(id TEXT PRIMARY KEY REFERENCES grants(id));
@@ -111,6 +113,64 @@ export class OntologyStore {
     if (!this.db.prepare('SELECT 1 FROM domains WHERE name=? AND steward=?').get(domain,owner))
       throw new KTeamError('ontology_domain_missing',404);
     return domain;
+  }
+
+  private ownedDomains() {
+    return this.db.prepare('SELECT name FROM domains WHERE steward=? ORDER BY name').all(owner).map(r=>String(r.name));
+  }
+  private homeDomain() {
+    const home=this.db.prepare('SELECT domain FROM ontology_home WHERE steward=?').get(owner);
+    return home && this.requireDomain(home.domain);
+  }
+  requireHome(value:unknown) {
+    const domain=this.requireDomain(value);
+    if(domain!==this.homeDomain())denied();
+    return domain;
+  }
+  // Called inside BEGIN IMMEDIATE. Never choose a legacy grant's target for
+  // new private material, even when it is the only existing scope.
+  private ensureHome(domains:string[]) {
+    const home=this.homeDomain();
+    if (home) return home;
+    let domain=domains.length===1 && !this.db.prepare('SELECT 1 FROM grants WHERE domain=?').get(domains[0]!)
+      ? domains[0] : undefined;
+    if (!domain) {
+      domain=this.db.prepare("SELECT 1 FROM domains WHERE name='personal'").get()?'personal-'+randomUUID():'personal';
+      this.db.prepare('INSERT INTO domains VALUES(?,?,?)').run(domain,randomUUID(),owner);
+      this.log(domain,owner,'create',domain);
+      domains.push(domain);
+    }
+    this.db.prepare('INSERT INTO ontology_home VALUES(?,?)').run(owner,domain);
+    return domain;
+  }
+
+  private listing(domain:string,q:string):LocalKnowledge {
+    const items = this.db.prepare(`SELECT detail FROM current_pages WHERE domain=?
+      ORDER BY status IN ('draft','review') DESC, seq DESC`).all(domain).map(page).filter(i=>matches(i,q));
+    const now=this.now();
+    const current = this.formal(domain,now,now,q);
+    const conflicts=new Set(current.filter(i=>i.conflict).map(i=>entityKey(i.term)));
+    const groups = candidates(storedSnippets(this.db,domain)).filter(i=>entityKey(i.term).includes(entityKey(q)))
+      .map(i=>conflicts.has(entityKey(i.term))?{...i,conflict:true,suggestion:undefined}:i);
+    return {domain,items,current,candidates:groups};
+  }
+
+  private home(action:'home'|'home-map',input:Input) {
+    if (action==='home-map') fields(input,[]);
+    const query=homeQuery(input);
+    return this.transaction(()=>{
+      const domains=this.ownedDomains();
+      const domain=this.ensureHome(domains);
+      const scopes=domains.map(scope=>{
+        const data=this.listing(scope,'');
+        data.items=this.history(scope,data.items);
+        const now=this.now();
+        data.decisions=this.decisions(scope,now,now,'',data.current);
+        this.log(scope,owner,action,scope,{offset:query.offset,view:query.view});
+        return data;
+      });
+      return action==='home-map'?homeMap(scopes):homePage(scopes,{domain,shared:false,limited:false},query);
+    });
   }
 
   private capture(domain: string, rows: EvidenceInput[], index?: (snippets:Snippet[])=>void) {
@@ -337,12 +397,21 @@ export class OntologyStore {
       Number(a.status==='superseded')-Number(b.status==='superseded') || b.recordedAt-a.recordedAt);
   }
 
-  answerPack(domain:string,term:string) {
-    this.requireDomain(domain);
+  answerPack(domain:string,term:string,personal=false) {
+    if(personal)this.requireHome(domain);
+    else this.requireDomain(domain);
     const at=this.now();
-    const items=this.formal(domain,at,at,normalize(term)).filter(row=>entityKey(row.term)===entityKey(term));
-    const pack=contextPack(items,12000,12000);
-    this.log(domain,owner,'answer_context',domain,{versions:pack.items.map(i=>[i.id,i.version]),omitted:pack.omitted});
+    // Only the authenticated owner's personal preview can consult their other
+    // scopes. Token-based tools always use the grant's own search path.
+    const domains=personal?this.ownedDomains():[domain];
+    const matches=domains.map(scope=>({scope,items:this.formal(scope,at,at,normalize(term))
+      .filter(row=>entityKey(row.term)===entityKey(term))}));
+    const pack=contextPack(withScopeConflicts(matches.flatMap(m=>m.items)),12000,12000);
+    for(const {scope,items} of matches) {
+      if(scope!==domain&&!items.length)continue;
+      this.log(scope,owner,'answer_context',scope,{versions:pack.items.filter(i=>items.some(row=>row.id===i.id))
+        .map(i=>[i.id,i.version]),omitted:pack.omitted});
+    }
     return pack;
   }
 
@@ -522,8 +591,11 @@ export class OntologyStore {
     const {action,domain:raw,...input} = request;
     if (action === 'domains') {
       fields(request,['action']);
-      const domains = this.db.prepare('SELECT name FROM domains WHERE steward=? ORDER BY name').all(owner).map(r=>r.name);
-      return {domains};
+      return {domains:this.ownedDomains()};
+    }
+    if (action==='home'||action==='home-map') {
+      if ('domain' in request) invalid();
+      return this.home(action,input);
     }
     const domain = name(raw);
     return this.transaction(() => {
@@ -582,12 +654,7 @@ export class OntologyStore {
           const q = query(input.query ?? '');
           const offset = input.offset ?? 0;
           if (typeof offset!=='number' || !Number.isSafeInteger(offset) || offset<0) invalid();
-          const items = this.db.prepare(`SELECT detail FROM current_pages WHERE domain=?
-            ORDER BY status IN ('draft','review') DESC, seq DESC`).all(domain).map(page).filter(i=>matches(i,q));
-          const current = this.formal(domain,this.now(),this.now(),q);
-          const conflicts=new Set(current.filter(i=>i.conflict).map(i=>entityKey(i.term)));
-          const groups = candidates(storedSnippets(this.db,domain)).filter(i=>entityKey(i.term).includes(entityKey(q)))
-            .map(i=>conflicts.has(entityKey(i.term))?{...i,conflict:true,suggestion:undefined}:i);
+          const {items,current,candidates:groups}=this.listing(domain,q);
           this.log(domain,owner,action,domain,{offset});
           const end = offset+40;
           return {items:this.history(domain,items.slice(offset,end)),current:current.slice(offset,end),candidates:groups.slice(offset,end),

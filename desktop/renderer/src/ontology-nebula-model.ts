@@ -1,5 +1,5 @@
 export type NebulaGraph = {
-  nodes: Array<{id:string; label:string; kind:'topic'|'message'|'meeting'; time?:number; count?:number}>;
+  nodes: Array<{id:string; label:string; kind:'topic'|'message'|'meeting'|'tag'; time?:number; count?:number;tags?:string[];storedTerm?:string}>;
   edges: Array<{from:string; to:string; relation:string}>;
 };
 export type Kind = NebulaGraph['nodes'][number]['kind'];
@@ -14,19 +14,19 @@ export type Scene = {
   center?:Star;
 };
 
-export const kinds = ['topic','message','meeting'] as const;
-export const names = {topic:'主题',message:'群消息',meeting:'会议'};
-export const colors = {topic:'#55f3d6',message:'#78adff',meeting:'#ffbc74'};
+export const kinds = ['topic','message','meeting','tag'] as const;
+export const names = {topic:'主题',message:'群消息',meeting:'会议',tag:'领域标签'};
+export const colors = {topic:'#55f3d6',message:'#78adff',meeting:'#ffbc74',tag:'#cbb2ff'};
 const relations = new Map(Object.entries({
   mentions:'提及', defines:'定义', discusses:'讨论',
-  commitment_hint:'承诺线索', decision_hint:'决策线索',
+  commitment_hint:'承诺线索', decision_hint:'决策线索', auto_tag:'自动归类',
 }));
 export const describe = (keys:Set<string>) => [...keys].map(k=>relations.get(k) ?? k).join('、');
 const normalize = (s:string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
 
 export function indexGraph(graph:NebulaGraph) {
   const byId=new Map<string,Star>();
-  const counts={topic:0,message:0,meeting:0};
+  const counts={topic:0,message:0,meeting:0,tag:0};
   for (const node of graph.nodes) {
     if (!node.id || byId.has(node.id) || !kinds.includes(node.kind)) continue;
     byId.set(node.id,{...node, key:normalize(node.label),links:new Map()});
@@ -36,6 +36,7 @@ export function indexGraph(graph:NebulaGraph) {
   for (const edge of graph.edges) {
     const a=byId.get(edge.from), b=byId.get(edge.to);
     if (a?.kind!=='topic' || !b || b.kind==='topic' || !edge.relation.trim()) continue;
+    if ((b.kind==='tag')!==(edge.relation==='auto_tag'))continue;
     const keys=a.links.get(b) ?? new Set<string>();
     if (keys.has(edge.relation)) continue;
     keys.add(edge.relation);
