@@ -9,7 +9,7 @@ import {TopicPanel,lostSource,matchesTopic} from './ontology-topic';
 import './ontology-settings.css';
 
 const kinds={Concept:'概念',Metric:'指标',Rule:'规则',Page:'知识页',Term:'术语',Class:'类',Property:'属性',Relationship:'关系',SourceMapping:'数据映射',TypedPage:'结构化知识页',Decision:'决策'};
-const labels={draft:'草稿',review:'待审核',published:'已发布',certified:'已认证',deprecated:'已停用',rejected:'已驳回',superseded:'已替代',decided:'已定案'};
+const labels={decided:'已定案',draft:'草稿',review:'待审核',published:'已发布',certified:'已认证',deprecated:'已停用',rejected:'已驳回',superseded:'已替代'};
 const sources:Record<string,string>={meeting:'会议',message:'群消息',document:'文档',manual:'手工录入',ossie:'结构导入'};
 const metrics=[['formula','计算公式'],['grain','统计粒度'],['timeBasis','时间口径'],['filters','过滤条件'],['unit','单位'],['owner','负责人']] as const;
 const day=86_400_000;
@@ -33,7 +33,7 @@ function Evidence({item}:{item:Candidate}){
 
 function DraftEditor({domain,origin,save,cancel,renew}:{domain:string;origin:Origin;save:Change;cancel:()=>void;renew:()=>void}){
  const {candidate,base}=origin;
- const [kind,setKind]=useState<Definition['kind']>(candidate?candidate.kind:base&&base.kind!=='Decision'?base.kind:'Concept');
+ const [kind,setKind]=useState<Definition['kind']>(candidate?.kind??(base?.kind==='Decision'?undefined:base?.kind)??'Concept');
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{
   event.preventDefault();
   const data=new FormData(event.currentTarget);
@@ -146,7 +146,7 @@ function DefinitionRow({item,list,domain,change,draft,evidence}:{item:Definition
    <strong>{item.term}</strong>
    {conflict&&<em>口径待核对</em>}
    {formal&&item.stale&&<em>来源已变化</em>}
-   <small>{kinds[item.kind]} · {labels[item.status]}{item.version>0&&(!('author' in item)||!active(item))?' · v'+item.version:''}</small>
+   <small>{item.kind==='Decision'?'决策':kinds[item.kind]} · {labels[item.status]}{item.version>0&&(!('author' in item)||!active(item))?' · v'+item.version:''}</small>
   </summary>
   <p>{item.definition}</p>
   {item.metric&&<MetricView value={item.metric}/>}
@@ -154,7 +154,7 @@ function DefinitionRow({item,list,domain,change,draft,evidence}:{item:Definition
   {revision&&<p className="form-note">{revision.author.startsWith('agent:')?'智能体提议':'人工起草'} · {date(revision.recordedAt)}{revision.evidence?' · 已关联来源':''}</p>}
   {revision?.reason&&<p>审核意见　{revision.reason}</p>}
   {candidate&&<Evidence item={candidate}/>}
-  {!list.shared&&(formal?<button className="secondary" onClick={()=>draft({base:item})}>起草新版本</button>:<>
+  {!list.shared&&item.kind!=='Decision'&&(formal?<button className="secondary" onClick={()=>draft({base:item})}>起草新版本</button>:<>
    {active(item)&&<Review domain={domain} item={item} current={list.current.find(i=>i.id===item.concept)} change={change}/>}
   </>)}
  </details>;
