@@ -27,10 +27,32 @@ const phases:Record<Snapshot['phase'],CollaborationJob['phase']>={
  confirming:'waiting',summarizing:'summarizing',completed:'complete',failed:'failed',cancelled:'cancelled'
 };
 
+// Handle earlier jobs as well. A forwarded stop can contain the coordinator's
+// prefix followed by the original peer. Display the responsible party once.
+export function attachmentFailure(code:string){
+ const source=code.match(/^(?:peer_k_)?peer_([abk])_([a-z_]+)$/);
+ const who=source?.[1]==='a'?'协作者 A ':source?.[1]==='b'?'协作者 B ':'小K';
+ const reasons:Record<string,string>={
+  invalid_series:'生成的示例未通过校验',
+  series_format:'返回的示例格式无法读取',
+  series_metric:'给出的指标名无效',
+  series_count:'给出的示例期数无效',
+  series_value:'给出的数值超出 1 到 100 的整数范围',
+  series_peak_index:'指定的峰值期号无效',
+  series_peak_conflict:'重做示例时改变了峰值期或期数',
+  invalid_peak:'生成的示例未满足唯一峰值要求',
+  sample_write_failed:'未能保存生成的示例',
+  source_changed:'的附件与原始内容不符',
+ };
+ const key=source?.[2]??code;
+ if(Object.hasOwn(reasons,key))return who+reasons[key]+'。';
+ return '附件任务未完成（'+code+'）。仅已核验的文件计入回执。';
+}
+
 function project(s:Snapshot):CollaborationJob{
  const {id,goal,created,until,phase,summary,error,peers,expected,counts,expectedAnalyses,rows,analyses,verified,cloudChecks,acknowledged,routes,lan,source}=s;
  return {id,created,until,goal,summary,phase:phases[phase],
-  error:error&&phase==='failed'?'附件任务未完成（'+error+'）。仅已核验的文件计入回执。':undefined,
+  error:error&&phase==='failed'?attachmentFailure(error):undefined,
   members:peers.slice(1).map(address=>({address})),
   attachments:{phase,expected,counts,expectedAnalyses,rows,analyses,verified,cloudChecks,acknowledged,routes,lan,source}};
 }

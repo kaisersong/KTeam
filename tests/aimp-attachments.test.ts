@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {selfIdentity} from 'aimp-bridge';
 import {configureTailscaleCli} from '../src/runtime/connector-clis.js';
 import {AimpFileStorage} from '../src/service/aimp-file-storage.js';
-import {AimpAttachments,selectedFiles,sharing} from '../src/service/aimp-attachments.js';
+import {AimpAttachments,attachmentFailure,selectedFiles,sharing} from '../src/service/aimp-attachments.js';
 import {fileTransport,localPeer} from '../src/service/aimp-file-transport.js';
 import {digest,type Config} from '../src/vendor/aimp-attachments/contract.js';
 import {author} from '../src/vendor/aimp-attachments/materials.js';
@@ -138,4 +138,14 @@ test('Stale, impermissible and simultaneous file jobs never enter a model or fal
  assert.throws(()=>controller.exportCopy({job:'../',id:'test'}));
  assert.equal(writes,0);
  await controller.close();
+});
+
+test('Attachment failures identify a single responsible participant, including older forwarded stops',()=>{
+ assert.equal(attachmentFailure('peer_a_invalid_series'),'协作者 A 生成的示例未通过校验。');
+ assert.equal(attachmentFailure('peer_k_peer_a_invalid_series'),attachmentFailure('peer_a_invalid_series'));
+ assert.match(attachmentFailure('peer_b_invalid_peak'),/协作者 B.*唯一峰值/);
+ assert.match(attachmentFailure('series_metric'),/小K.*指标名/);
+ assert.match(attachmentFailure('peer_a_sample_write_failed'),/协作者 A.*保存/);
+ assert.match(attachmentFailure('no_shared_route'),/no_shared_route/);
+ assert.match(attachmentFailure('constructor'),/仅已核验/);
 });

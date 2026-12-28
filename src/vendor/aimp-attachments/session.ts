@@ -5,7 +5,7 @@ import {canonical,check,digest,edges,hash,hex32,hex64,idOf,keyOf,keys,formats,li
   type Route,type Slot,type Ticket,type Turn} from "./contract.js";
 import {decodeLetter,validateLetter,certificate,load,publicCert,random,save,thread,unwrap,wrap,
   type WireEnvelope,type Stage} from "./wire.js";
-import {analysisInstruction,author,authorInstruction,extract,sampleReadout,summaryInstruction} from "./materials.js";
+import {analysisInstruction,authorInstruction,composeSample,extract,SampleError,sampleHint,sampleReadout,summaryInstruction,type SampleRetry} from "./materials.js";
 import {agreePaths,selectPaths} from "./routing.js";
 import {Files,initialFiles,type EngineHost,type FileState,type Material,artifactName} from "./runtime.js";
 import {report,reviewed,rows,validateReports,validateReview,type Completion,type Evidence} from "./evidence.js";
@@ -31,6 +31,7 @@ type Job={
   dispatched:Record<string,{nonce:string;id?:string}>;inbound:Record<string,string>;
   files:FileState;evidence:Evidence;answers:Partial<Record<Slot,Review>>;proposal?:Edge[];paths?:Edge[];
   summary?:string;failure?:string;verified?:string;retries?:number;retryAfter?:number;
+  sampleRetry?:SampleRetry;sampleAligned?:boolean;
 };
 const others=(me:Slot)=>slots.filter(s=>s!==me);
 const labels={k:"小K",a:"A",b:"B"} as const;
@@ -219,12 +220,23 @@ export class Exchange{
     const s=this.s,{g,me}=s;
     if(!formats(g,me).length)s.files.materials[me]={};
     if(!s.files.materials[me]){
-      for(let attempt=0;attempt<2;attempt++){
-        const draft=await this.model("author",{instruction:authorInstruction,source:me,role:labels[me],goal:s.goal,repair:!!attempt});
-        try{
-          const generated=author(draft,me);
-          s.files.materials[me]=this.files.create(generated);this.persist();break;
-        }catch{if(attempt)throw new Rejected("invalid_series")}
+      for(;;){
+        const retry=s.sampleRetry;
+        const draft=await this.model("author",{instruction:authorInstruction,source:me,role:labels[me],goal:s.goal,
+          repair:!!retry,...(retry?{correction:sampleHint(retry)}:{})});
+        let sample;
+        try{sample=composeSample(draft,me,retry)}
+        catch(error){
+          if(!(error instanceof SampleError)||retry)throw error;
+          // Persist the reason, never the raw answer. Restart resumes the one
+          // correction with the same constraints, not a new pair of drafts.
+          s.sampleRetry=error.retry;this.persist();continue;
+        }
+        await this.allowed();
+        try{s.files.materials[me]=this.files.create(sample.files)}
+        catch(error){if(error instanceof Rejected)throw error;throw new Rejected("sample_write_failed")}
+        if(sample.aligned)s.sampleAligned=true;
+        this.persist();break;
       }
     }
     for(const to of others(me)){
@@ -454,7 +466,12 @@ export class Exchange{
           const error=await this.take<{code:string}>(from,from==="k"?"stop":"failure");
           if(error){
             check(typeof error.code==="string"&&/^[a-z_]{1,52}$/.test(error.code));
-            if(from==="k"&&error.code==="cancelled"){this.stop("cancelled","cancelled");return}
+            // A coordinator stop already carries the originating peer. Do not
+            // turn it into another failure or send it back to the coordinator.
+            if(from==="k"){
+              this.stop(error.code==="cancelled"?"cancelled":"failed",error.code);
+              return;
+            }
             throw new Rejected("peer_"+from+"_"+error.code);
           }
         }

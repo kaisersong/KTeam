@@ -13,10 +13,11 @@ export function AttachmentResults({job}:{job:CollaborationJob}){
  const files=job.attachments!;
  const received=files.rows.filter(r=>r.status==='received').length;
  const expectedAnalyses=files.expectedAnalyses;
+ const pending=files.phase==='failed'||files.phase==='cancelled'?'未开始传输':'自动选路';
  return <section className="ac-files">
   <div className="ac-hint">{job.members.map((member,index)=><div key={member.address}>{index?'B':'A'} · <bdi>{member.address}</bdi></div>)}</div>
   <div className="ac-row ac-file-counts" aria-live="polite">
-   <strong>{files.expected?'回执 '+received+' / '+files.expected:'自动选路'}</strong><strong>分析 {files.analyses.length} / {expectedAnalyses}</strong>
+   <strong>{files.expected?'回执 '+received+' / '+files.expected:pending}</strong><strong>分析 {files.analyses.length} / {expectedAnalyses}</strong>
    {files.routes.includes('r2')&&<strong>云端核验 {files.cloudChecks} / {files.counts.r2}</strong>}
   </div>
   {files.routes.map(r=>{

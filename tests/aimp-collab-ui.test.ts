@@ -530,3 +530,24 @@ test('unattended attachment details follow newly confirmed receipts without pres
   assert.equal(timers.size,0);
  });
 });
+
+test('An attachment that fails before agreement stops polling and leaves no in-progress route label',async t=>{
+ const {api,timers,AimpCollaboration}=await renderer(t);
+ const job:CollaborationJob={...activeJob(),attachments:{phase:'preparing',routes:[],lan:'all',
+  expected:0,counts:{},expectedAnalyses:6,rows:[],analyses:[],acknowledged:2,cloudChecks:0,
+  source:'generated',verified:undefined}};
+ api.aimpCollaboration=async(input:CollaborationAction)=>{assert.equal(input.action,'list');return {jobs:[structuredClone(job)]};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpCollaboration));
+  await dom.click('AIMP 联合任务');
+  assert.match(dom.markup(),/正在准备附件/);
+  job.phase='failed';job.error='协作者 A 生成的示例未满足唯一峰值要求。';
+  job.attachments!.phase='failed';
+  await act(async()=>{for(const tick of timers)tick();});
+  assert.match(dom.markup(),/附件协作未完成/);
+  assert.match(dom.markup(),/协作者 A 生成的示例/);
+  assert.match(dom.markup(),/未开始传输/);
+  assert.doesNotMatch(dom.markup(),/自动选路|正在准备附件/);
+  assert.equal(timers.size,0);
+ });
+});
