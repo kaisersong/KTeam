@@ -172,6 +172,60 @@ test('决策草稿幂等，定案后只能以新决策替代，违约事件和�
   assert.equal(f.collab('collab-inbox').notices.length,0);
 });
 
+test('已定案决策进入正式检索与上下文包，草稿与跨域不可见，替代链可溯源',t=>{
+  const f=setup(t);
+  const {concept:id}=f.publish({term:'活跃客户',kind:'Rule',definition:'近90天有已支付订单'});
+  const grant=f.admin('grant',{collab:true,propose:true});
+  const propose=(proposal:string)=>f.call(grant.token,'collab_propose_decision',{id,expectedVersion:1,proposal});
+  const review=(pid:string,revision:number,status:string,replaces?:string)=>
+    f.collab('collab-review',{id:pid,revision,status,replaces,reason:'已确认口径'});
+  const search=(token:string,q:string)=>f.call(token,'ontology_search',{query:q}).items
+    .filter((i:any)=>i.kind==='Decision');
+  const first=propose('活跃客户按已支付订单计');
+  assert.deepEqual(first,propose('活跃客户按已支付订单计'));
+  // 草稿与提议阶段不进正式检索。
+  assert.equal(search(grant.token,'活跃客户').length,0);
+  review(first.id,1,'proposed');
+  assert.equal(search(grant.token,'活跃客户').length,0);
+  f.tick(200);
+  review(first.id,2,'decided');
+  let found=search(grant.token,'已支付订单');
+  assert.equal(found.length,1);
+  assert.equal(found[0].status,'decided');
+  assert.equal(found[0].term,'活跃客户');
+  assert.equal(found[0].decision.concept,id);
+  assert.equal(found[0].decision.reason,'已确认口径');
+  assert.ok(found[0].source.steward && found[0].source.approval===first.id);
+  // 上下文包同样带决策及出处。
+  const pack=f.call(grant.token,'ontology_context_pack',{query:'活跃客户'});
+  assert.ok(pack.items.some((i:any)=>i.kind==='Decision' && i.status==='decided'));
+  // get_concept 仍只返回定义本身，决策经检索面获取。
+  assert.doesNotMatch(JSON.stringify(f.call(grant.token,'ontology_get_concept',{id})),/按已支付订单计/);
+  // 新决策替代旧决策：两者都可查，替代链双向标注，现行在前。
+  const second=propose('活跃客户改按回款计');
+  review(second.id,1,'proposed');
+  f.tick(300);
+  review(second.id,2,'decided',first.id);
+  found=search(grant.token,'活跃客户');
+  assert.equal(found.length,2);
+  assert.equal(found[0].id,second.id);
+  assert.equal(found[0].decision.replaces,first.id);
+  assert.equal(found[1].status,'superseded');
+  assert.equal(found[1].decision.supersededBy,second.id);
+  const pack2=f.call(grant.token,'ontology_context_pack',{query:'活跃客户'});
+  assert.ok(pack2.warnings.some((w:string)=>/已被替代/.test(w)));
+  // 越权：其他域的 grant 看不到本域决策；吊销后拒绝。
+  f.admin('create',{domain:'other'});
+  const other=f.store.admin({domain:'other',action:'grant',propose:true}) as any;
+  assert.equal(search(other.token,'活跃客户').length,0);
+  f.admin('revoke',{id:grant.id});
+  assert.throws(()=>f.call(grant.token,'ontology_search',{query:'活跃客户'}),/access_denied/);
+  // 恢复：重启后定案决策仍可检索。
+  f.restart();
+  const again=f.admin('grant',{propose:true});
+  assert.equal(search(again.token,'活跃客户').length,2);
+});
+
 test('无交付声明须有受核验的同任务凭证，正文、空附件、缺失 caveats 和混合产物均不能替代',()=>{
   const task={state:'accepted',taskRef:'task',headId:'head',assignee:'member',revision:1,
     artifactVerification:{verified:true},caveats:[]};

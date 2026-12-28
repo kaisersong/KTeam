@@ -68,11 +68,15 @@ export type Definition = {
 
 export type PackItem = {
   id: string;
-  kind: Definition['kind'];
+  kind: Definition['kind'] | 'Decision';
   term: string;
   definition: string;
   metric?: Metric;
-  status: Definition['status'];
+  status: Definition['status'] | 'decided';
+  // Present only on Decision items: the formal knowledge the decision is
+  // about, who proposed it, the review reason, and the replacement chain.
+  decision?: {concept: string; conceptVersion: number; principal: string;
+    reason?: string; replaces?: string; supersededBy?: string};
   version: number;
   validFrom: number;
   validUntil?: number;
