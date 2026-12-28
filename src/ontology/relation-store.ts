@@ -56,6 +56,8 @@ const schema=`
 // principal, vendor locator or tool capability is part of the graph.
 export class RelationStore{
   readonly db:DatabaseSync;
+  // A page number can shorten the next lookup. It cannot prove membership.
+  private readonly groupPages=new Map<string,Map<string,number>>();
   constructor(root:string){
     ensurePrivateRoot(root);
     const file=join(root,relationFile);
@@ -69,7 +71,8 @@ export class RelationStore{
       this.db.exec(schema);
     }catch(e){this.close();throw e;}
   }
-  close(){this.db.close();}
+  close(){this.groupPages.clear();this.db.close();}
+  groupPage(feed:Feed,scope:string){return this.groupPages.get(feed.id)?.get(scope);}
   transaction<T>(work:()=>T){
     this.db.exec('BEGIN IMMEDIATE');
     try{const result=work();this.db.exec('COMMIT');return result;}
@@ -105,6 +108,7 @@ export class RelationStore{
       }
       this.log(id,action,at);
     });
+    this.groupPages.delete(id);
   }
   grant(label:string,at:number){
     if(!label||label.length>48||/[\p{Cc}\p{Cf}\p{Cs}<>]/u.test(label))throw invalid();
@@ -160,11 +164,13 @@ export class RelationStore{
         this.log(feed.id,'hidden',now,n);
       }
     });
+    for(const scope of scopes)this.groupPages.get(feed.id)?.delete(scope);
   }
   // Keep a display caption only for scopes with visible graph links. Do not
   // copy the connector directory or expose a stable group identifier.
   nameGroups(feed:Feed,groups:Group[],at:number){
     if(!groups.length)return;
+    const pages=new Map<string,number>();
     this.transaction(()=>{
       this.check(feed);
       const linked=new Set(this.db.prepare(`SELECT s.scope FROM streams s WHERE feed=? AND hidden=0 AND calendar=0
@@ -174,7 +180,8 @@ export class RelationStore{
         ON CONFLICT(feed,scope) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`);
       const erase=this.db.prepare('DELETE FROM stream_names WHERE feed=? AND scope=?');
       let n=0;
-      for(const {scope,id,name}of groups){
+      for(const {scope,id,name,page}of groups){
+        if(linked.has(scope)&&page&&feed.provider==='yzj')pages.set(scope,page);
         const label=cloudReader.excerpt(name,128);
         if(linked.has(scope)&&label&&label!==id&&!/[\p{Cs}<>]/u.test(label)&&label!=='…'){
           n+=Number(save.run(feed.id,scope,label).changes);
@@ -185,6 +192,7 @@ export class RelationStore{
         this.log(feed.id,'group_names',at,n);
       }
     });
+    this.groupPages.set(feed.id,pages);
   }
   apply(feed:Feed,changes:Update[]){
     return this.transaction(()=>{

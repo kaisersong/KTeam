@@ -270,3 +270,66 @@ test('同一次核对只保留目录位置，页码漂移后重新定位，已�
   await assert.rejects(load(),/source_changed/);
   assert.equal(history,3);
 });
+
+test('补读其他群时复用上次遍历的页码，仍回查该页且不使用被撤回的消息',async t=>{
+  const {group,feed,store,identity,scope}=database(t);
+  const other={...group,groupId:'extra-room'};
+  const rooms=[group,other];
+  const proof=rooms.map(({groupId},i)=>{
+    const s=groupScope(feed.account,groupId),at=date(4,i+1);
+    return {feed,scope:s,kind:'message' as const,source:digest([s,'entry',null]),version:digest([term,at,undefined]),
+      occurred:at,role:'mentions' as const,label:term};
+  });
+  assert.equal(proof[0]!.scope,scope);
+  const pages:number[]=[];
+  let withdrawn=false;
+  const read=sourceLoader(store,proof,{async dailyYzj(args){
+    if(args[0]==='whoami')return identity;
+    if(args[1]==='group'){
+      const n=Number(args[args.indexOf('--page')+1]);
+      pages.push(n);
+      return {more:n<2,list:[rooms[n-1]]};
+    }
+    const i=rooms.findIndex(g=>g.groupId===args[args.indexOf('--group-id')+1]);
+    return {...rooms[i],more:false,list:withdrawn?[]:[{msgId:'entry',sendTime:proof[i]!.occurred,content:term}]};
+  }},()=>false);
+  const load=(i:number)=>read([{sourceId:proof[i]!.source,version:proof[i]!.version}],new AbortController().signal);
+  await load(0);
+  assert.deepEqual(pages.splice(0),[1,2]);
+  await load(1);
+  assert.deepEqual(pages.splice(0),[2]);
+  withdrawn=true;
+  await assert.rejects(load(1),/source_changed/);
+  assert.deepEqual(pages,[2]);
+});
+
+test('同步页码仅用于有关系的可见群，重新核对同名群身份，隐藏及暂停立即清除页码',async t=>{
+  const {group,feed,store,identity,scope,input,save}=database(t);
+  const [hit]=input([row(term+'值班登记。',6)]);
+  save([hit!]);
+  const directory={scope,id:group.groupId,name:group.groupName,last:0,marker:'',page:7};
+  const update=()=>store.nameGroups(feed,[directory,{...directory,id:'not-linked',scope:'other'}],date(9));
+  update();
+  assert.equal(store.groupPage(feed,scope),7);
+  assert.equal(store.groupPage(feed,'other'),undefined);
+  const pages:number[]=[];
+  const read=sourceLoader(store,[{feed:store.byId(feed.id),kind:'message',source:hit!.sourceId,version:hit!.version!,
+    label:term,role:'mentions',scope,occurred:hit!.occurredAt}],{async dailyYzj(args){
+    if(args[0]==='whoami')return identity;
+    if(args[1]==='group'){
+      const n=Number(args[args.indexOf('--page')+1]);
+      pages.push(n);
+      return {more:false,list:[{...group,groupId:'same-name'}]};
+    }
+    assert.fail('不得读取同名群的历史记录');
+  }},()=>false);
+  await assert.rejects(read([{sourceId:hit!.sourceId,version:hit!.version!}],new AbortController().signal),/source_changed/);
+  assert.deepEqual(pages,[7,1]);
+  store.hide(feed,[scope],date(9));
+  assert.equal(store.groupPage(feed,scope),undefined);
+  save([hit!]);
+  update();
+  assert.equal(store.groupPage(feed,scope),7);
+  store.control(feed.id,feed.revision,'pause',date(9));
+  assert.equal(store.groupPage(feed,scope),undefined);
+});

@@ -17,7 +17,7 @@ const {read,date,stamp,excerpt}=cloudReader;
 const value=(s:unknown)=>typeof s==='string'?s.trim():'';
 const fail=()=>new KTeamError('ontology_source_changed',409);
 
-type Directory={full:Map<string,Promise<Group[]>>;hints:Map<string,number>;byPage:Map<string,ReturnType<typeof read>>};
+type Directory={full:Map<string,Promise<Group[]>>;hints:Map<string,number|undefined>;byPage:Map<string,ReturnType<typeof read>>};
 async function room(connector:Connectors,row:Proof,signal:AbortSignal,{full,hints,byPage}:Directory){
   const {account}=row.feed;
   const page=hints.get(row.scope);
@@ -42,11 +42,15 @@ async function room(connector:Connectors,row:Proof,signal:AbortSignal,{full,hint
         &&groupScope(account,id)===row.scope)return id;
     }
   }
-  if(!full.has(account))full.set(account,yunzhijiaReader(connector,account,signal).groups(row.occurred,row.occurred));
+  if(!full.has(account))full.set(account,yunzhijiaReader(connector,account,signal).groups(row.occurred,row.occurred).then(groups=>{
+    // One directory walk also locates other rooms in the current topic.
+    // A later batch must still fetch each hinted page and check the exact scope.
+    for(const g of groups)if(hints.has(g.scope))hints.set(g.scope,g.page);
+    return groups;
+  }));
   const groups=await full.get(account)!;
   const match=groups.find(g=>g.scope===row.scope);
   if(!match)throw fail();
-  if(match.page)hints.set(row.scope,match.page);
   return match.id;
 }
 
@@ -162,7 +166,9 @@ async function retrieve(connector:Connectors,row:Proof,signal:AbortSignal,{rooms
 
 export function sourceLoader(store:RelationStore,chosen:Proof[],connector:Connectors,paused:()=>boolean){
   const rows=new Map(chosen.map(row=>[row.source,row]));
-  const hints=new Map<string,number>();
+  const hints=new Map<string,number|undefined>();
+  for(const row of chosen)if(row.feed.provider==='yzj'&&row.kind==='message'&&!hints.has(row.scope))
+    hints.set(row.scope,store.groupPage(row.feed,row.scope));
   const cloud=retryCloudRead(connector);
   return async(refs:Key[],abort:AbortSignal)=>{
     const selected=refs.map(ref=>{
