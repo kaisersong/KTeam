@@ -20,6 +20,7 @@ import { PermissionManager } from '../permissions/manager.js';
 import { isEmptyConfiguredHooksRunner, type HooksRunner } from '../../runtime/hooks-runner.js';
 import { formatErrorText } from '../../utils/ui.js';
 import { isAbortError } from '../runtime/abort-utils.js';
+import { classifyPostDispatchUncertainError, createOutcomeUncertainInfo, isWriteToolPermission } from '../runtime/outcome-uncertain.js';
 import type { CapabilityRegistry } from '../../platform/runtime/capability-registry.js';
 import { validateToolInput } from './validate-input.js';
 import { evaluateProtectedOutputGuard } from '../../runtime/guards/protected-output-guard.js';
@@ -967,8 +968,14 @@ export class ToolRegistry {
     // Keep cancellation outside failure normalization, and do not start a new operation.
     context?.signal?.throwIfAborted();
     if (this.disposed) return stop('Error: tool registry is disposed', 'invalidated');
+    let dispatched = false;
     const normalizeFailure = async (e: unknown): Promise<string> => {
       if (name === 'bash' && context?.toolInvocationId) context.runtimeFactSink?.emit({invocationId:context.toolInvocationId,toolName:'bash',factKind:'command_result',exitCode:null});
+      const uncertainReason = dispatched && isWriteToolPermission(permission)
+        ? classifyPostDispatchUncertainError(e, Boolean(context?.signal?.aborted))
+        : undefined;
+      const uncertainInfo = uncertainReason ? createOutcomeUncertainInfo(name, uncertainReason) : undefined;
+      if (uncertainInfo) context?.onToolOutcomeUncertain?.(uncertainInfo);
       context?.signal?.throwIfAborted();
       if (isAbortError(e) || (e instanceof Error && e.message.startsWith('TOOL_IDLE_TIMEOUT'))) throw e;
       const errorMessage = formatErrorText(String(e));
@@ -1012,6 +1019,7 @@ export class ToolRegistry {
         await undefined;
       }
       context?.signal?.throwIfAborted();
+      if (uncertainInfo) return uncertainInfo.modelMessage;
       return `Error: ${errorMessage}`;
     };
     try {
@@ -1051,7 +1059,7 @@ export class ToolRegistry {
       // Scoped native wrappers re-enter this guard after their own journal await,
       // including auto/boolean approvals which do not carry a grant object.
       if (context) {
-        invocationContext = { ...context, retainToolOutput:undefined, prepareToolApproval:undefined, assertPermissionApproval: assertInvocationCurrent,
+        invocationContext = { ...context, retainToolOutput:undefined, prepareToolApproval:undefined, onToolDispatched:undefined, onToolOutcomeUncertain:undefined, assertPermissionApproval: assertInvocationCurrent,
           runtimeFactSink: {emit: fact => {
             if (name === 'bash' && fact.toolName === 'bash' && fact.factKind === 'command_result' && fact.invocationId === context.toolInvocationId)
               commandFact = retainCommandResult(commandFact, fact);
@@ -1070,6 +1078,8 @@ export class ToolRegistry {
           await assertNativeRegistryCheckpointCurrent(this);
           ctx?.signal?.throwIfAborted();
           assertInvocationCurrent();
+          dispatched = true;
+          context?.onToolDispatched?.({ toolName: name, permission });
           const processToken=processAuthorizationFreeze(processAuthorizationCreate(null));
           const processRow:OriginalProcessAuthorization={active:true,failed:false,failure:undefined,current(){
             if(!processRow.active)throw new ProcessAuthorizationError('TOOL_PROCESS_AUTHORIZATION_CLOSED');

@@ -15,6 +15,8 @@ import type { Message, MessageBlock, ModelAdapter, ToolCall, ToolExecutionContex
 import { join } from 'node:path';
 import type { ToolRegistry } from '../tools/index.js';
 import { isSuccessfulModelToolResult } from '../tools/index.js';
+import { isAbortError } from './abort-utils.js';
+import { classifyPostDispatchUncertainError, createOutcomeUncertainInfo, formatOutcomeUncertainModelMessage, isWriteToolPermission, OUTCOME_UNCERTAIN_USER_MESSAGE, type OutcomeUncertainInfo } from './outcome-uncertain.js';
 import type { PromptSnapshot } from '../prompts/types.js';
 import { recoverModelStream } from './model-stream-recovery.js';
 import { AgentRunController } from './controller.js';
@@ -251,6 +253,7 @@ export class AgentRuntime {
     let assistantBlocksCommitted = false;
     let toolResults: MessageBlock[] = [];
     let executedToolIds = new Set<string>();
+    const dispatchedWriteTools = new Map<string, string>();
     const checkpointBatch=async()=>{try{await this.checkpoint?.();}catch(error){const batch=this.session.getToolBatch();if(batch)this.session.setToolBatch({...batch,state:'executing'});throw error;}};
     let batchGuardFailure=false;const rejectBatch=(code:string):never=>{batchGuardFailure=true;throw Error(code);};
 
@@ -660,9 +663,16 @@ export class AgentRuntime {
           const toolImages = new InvocationToolImages(mergedSignal, supportsImages);
           let result: string;
           let invocationImages: MessageBlock[];
+          let uncertainInfo: OutcomeUncertainInfo | undefined;
           try {
             result = await this.registry.executeTool(toolCall.name, toolCall.input, {
               ...toolExecutionContext,
+              onToolDispatched: ({ toolName, permission }) => {
+                if (isWriteToolPermission(permission)) dispatchedWriteTools.set(toolCall.id, toolName);
+              },
+              onToolOutcomeUncertain: (info) => {
+                uncertainInfo = info;
+              },
               prepareToolApproval:this.toolApprovalPort?async value=>{const batch=this.session.getToolBatch()!;const approved=await this.toolApprovalPort!.prepare({batchId:batch.id,index:toolBatchCompletedCount(batch),...value});this.session.setToolBatch({...batch,state:'executing',approvalId:undefined});await checkpointBatch();return approved;}:undefined,
               retainToolOutput: content => {
                 if(['read_runtime_output','read_connected_obsidian'].includes(toolCall.name)||!this.spillDir||content.length<=2000||Buffer.byteLength(content)>32*1024*1024)return;
@@ -679,13 +689,40 @@ export class AgentRuntime {
             });
             mergedSignal.throwIfAborted();
             invocationImages = toolImages.finish(isSuccessfulModelToolResult(result, commandFact));
+          } catch (error) {
+            if (!isAbortError(error) && dispatchedWriteTools.has(toolCall.id)) {
+              const reason = uncertainInfo?.reason ?? classifyPostDispatchUncertainError(error, Boolean(mergedSignal.aborted));
+              if (reason) {
+                const info = uncertainInfo ?? createOutcomeUncertainInfo(toolCall.name, reason);
+                toolResults.push({
+                  type: 'tool_result',
+                  tool_use_id: toolCall.id,
+                  content: info.modelMessage,
+                  is_error: true,
+                  outcome_uncertain: true,
+                  reason: info.reason,
+                } as MessageBlock);
+                executedToolIds.add(toolCall.id);
+                onEvent({
+                  type: 'tool_finished',
+                  runId: run.runId,
+                  invocationId: toolCall.id,
+                  toolName: toolCall.name,
+                  ok: false,
+                  outcome_uncertain: true,
+                  reason: info.reason,
+                  statusMessage: info.userMessage,
+                });
+              }
+            }
+            throw error;
           } finally {
             toolImages.finish(false);
           }
           // Registry guards cannot cover the microtask before this await resumes.
           // Reject cancellation before spilling or retaining a successful result.
           mergedSignal.throwIfAborted();
-          const ok = isSuccessfulModelToolResult(result, commandFact);
+          const ok = uncertainInfo ? false : isSuccessfulModelToolResult(result, commandFact);
           const sessionSnapshot = this.session.exportSnapshot();
           if (observationProjectionFailure) {
             toolResults.push({ type: 'tool_result', tool_use_id: toolCall.id, content: result, is_error: !ok });
@@ -702,7 +739,13 @@ export class AgentRuntime {
           // Exact final history bytes; failure only makes this observation ineligible for P1-B.
           try { this.observationOwner?.finalizeToolResult(toolCall.id, truncated.content); } catch { /* provenance is optional; never replay a completed tool */ }
           measureToolResult('history_result', toolCall.id, toolCall.name, truncated.content);
-          toolResults.push({ type: 'tool_result', tool_use_id: toolCall.id, content: truncated.content, is_error: !ok });
+          toolResults.push({
+            type: 'tool_result',
+            tool_use_id: toolCall.id,
+            content: truncated.content,
+            is_error: !ok,
+            ...(uncertainInfo ? { outcome_uncertain: true as const, reason: uncertainInfo.reason } : {}),
+          } as MessageBlock);
           toolResults.push(...invocationImages);
           mergedSignal.throwIfAborted();
           this.reportActivity({ phase: 'model' });
@@ -724,6 +767,7 @@ export class AgentRuntime {
             invocationId: toolCall.id,
             toolName: toolCall.name,
             ok,
+            ...(uncertainInfo ? { outcome_uncertain: true as const, reason: uncertainInfo.reason, statusMessage: uncertainInfo.userMessage } : {}),
           });
         }
 
@@ -772,6 +816,28 @@ export class AgentRuntime {
           .filter((toolCall) => !executedToolIds.has(toolCall.id) && !seenToolResultIds.has(toolCall.id))
           .map((toolCall) => {
             seenToolResultIds.add(toolCall.id);
+            if (dispatchedWriteTools.has(toolCall.id)) {
+              const content = formatOutcomeUncertainModelMessage(toolCall.name, 'interrupted');
+              measureToolResult('history_result', toolCall.id, toolCall.name, content);
+              onEvent({
+                type: 'tool_finished',
+                runId: run.runId,
+                invocationId: toolCall.id,
+                toolName: toolCall.name,
+                ok: false,
+                outcome_uncertain: true,
+                reason: 'interrupted',
+                statusMessage: OUTCOME_UNCERTAIN_USER_MESSAGE,
+              });
+              return {
+                type: 'tool_result' as const,
+                tool_use_id: toolCall.id,
+                content,
+                is_error: true,
+                outcome_uncertain: true as const,
+                reason: 'interrupted' as const,
+              } as MessageBlock;
+            }
             measureToolResult('history_result', toolCall.id, toolCall.name, '[user-cancelled]');
             return {
               type: 'tool_result' as const,
