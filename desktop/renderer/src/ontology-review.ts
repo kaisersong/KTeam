@@ -7,8 +7,8 @@ function release(p:Review){
  void api.clearOntologyPreview({domain:p.domain,previewId:p.previewId}).catch(()=>{});
 }
 
-export function useReview(domain:string|undefined,version:string|undefined,items:SummaryRow[],readable:Set<string>){
- const [term,setTerm]=useState(''),[refresh,setRefresh]=useState(0);
+export function useReview(domain:string|undefined,version:string|undefined,items:SummaryRow[],readable:Set<string>,initialTerm:string){
+ const [term,setTerm]=useState(initialTerm),[refresh,setRefresh]=useState(0);
  const [preview,setPreview]=useState<Review>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const current=useRef<Review|undefined>(undefined),previous=useRef(Promise.resolve());
  const row=items.find(r=>r.term===term);

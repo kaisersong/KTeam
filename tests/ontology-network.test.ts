@@ -13,7 +13,7 @@ import {RelationStore} from '../src/ontology/relation-store.js';
 import {retryCloudRead,type Connectors} from '../src/ontology/relation-source.js';
 import {collaborationScene,indexGraph,neighbors,searchGraph} from '../desktop/renderer/src/ontology-nebula-model.js';
 import {collaborationCaption,matchesPeer,rankedPeers} from '../desktop/renderer/src/ontology-network.js';
-import {knowledgeOrder,summarizeRelations} from '../desktop/renderer/src/ontology-summary.js';
+import {knowledgeOrder,reviewCoverage,summarizeRelations} from '../desktop/renderer/src/ontology-summary.js';
 
 const now=Date.parse('2026-10-12T12:00:00+08:00');
 const user={orgId:'org-test',openId:'owner-test',name:'测试用户'},peer='peer-test';
@@ -191,6 +191,9 @@ test('按来源排序自动核对，伪造选择、切换账号、撤回和退�
   assert.ok(state.seen.includes('im message search'));
   assert.equal(result.candidates.length,1);
   assert.equal(result.candidates[0].term,term);
+  const checked=result.summary.messages+result.summary.meetings;
+  assert.ok(reviewCoverage(checked,result.summary).includes('全部 '+checked+' 条原文'));
+  assert.ok(reviewCoverage(12,result.summary).includes('12 条关联记录中自动核对 '+checked+' 条原文'));
   assert.equal((await admin('home')).counts.all,0);
   const {previewId}=result;
   const timeline=()=>admin('timeline',{domain,term,previewId});

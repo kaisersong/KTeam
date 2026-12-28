@@ -57,6 +57,8 @@ test('the topic component labels Beijing time, flags incomplete evidence and esc
   assert.ok(ui.lostSource(Error('ontology_source_changed')));
   assert.ok(!ui.lostSource(Error('ontology_assistant_unavailable')));
   const html=renderToStaticMarkup(createElement(ui.Timeline,{timeline}));
+  assert.doesNotMatch(html,/缩小范围|重新预览|选择工作群/);
+  assert.match(html,/查看全部关系/);
   for(const expected of ['北京时间','05:10','提出','群消息 [G1]','会议日程 [H2]','2 条证据','仅覆盖部分来源','核对会议安排。'])
     assert.ok(html.includes(expected),expected);
   assert.ok(html.includes('&lt;img src=x&gt;'));

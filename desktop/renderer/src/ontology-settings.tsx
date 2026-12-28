@@ -62,7 +62,7 @@ export function OntologySettings({openSources=false,initialTerm='',onConnect}:{o
   Number(b.term===query)-Number(a.term===query)||knowledgeOrder(a,b)):[],[connected,summary,query]);
  const live=useMemo(()=>automatic.filter(r=>(!tag||r.tags.includes(tag))&&supports(r,filter)),[automatic,tag,filter]);
  const readable=new Set(source.feeds.filter(s=>s.enabled&&s.provider!=='mcp'&&s.issue!=='account'&&s.issue!=='paused').map(s=>s.label));
- const review=useReview(data?.domain,source.version,live,readable);
+ const review=useReview(data?.domain,source.version,live,readable,initialTerm);
  const locked=useRef(false),alert=useRef<HTMLDivElement>(null);
  useEffect(()=>{if(error||home.error)alert.current?.scrollIntoView({block:'nearest'});},[error,home.error]);
  // An editor opened from a live source has to renew before saving if the

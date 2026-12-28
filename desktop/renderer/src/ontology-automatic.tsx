@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {ArrowUpRight,ChevronDown} from 'lucide-react';
 import {DomainLabels,Evidence,date} from './ontology-forms';
-import {linkNames,sourceCounts,type SummaryRow} from './ontology-summary';
+import {linkNames,reviewCoverage,sourceCounts,type SummaryRow} from './ontology-summary';
 import {TopicPanel} from './ontology-topic';
 import type {api} from './api';
 
@@ -33,12 +33,12 @@ export function AutomaticKnowledge({items,selected,preview,read,inspect,busy,dra
      <div className="kg-auto-evidence">
       {row.proof.slice(0,3).map(p=><button type="button" className="text-link" key={p.ref} onClick={()=>inspect(p.ref)}>
        <time>{date(p.at)}</time><span>{linkNames[p.role]}</span><bdi>{p.label}</bdi><ArrowUpRight size={13}/></button>)}
-      <button type="button" className="text-link" onClick={()=>inspect(row.id)}>查看全部 {row.proof.length.toLocaleString('zh-CN')} 条关系 <ArrowUpRight size={13}/></button>
+      <button type="button" className="text-link" onClick={()=>inspect(row.id)}>查看全部关系 · {row.proof.length.toLocaleString('zh-CN')} 条 <ArrowUpRight size={13}/></button>
      </div>
      {busy?<p role="status">正在核对原始来源…</p>:error?<p role="alert" className="settings-error">{error}
        <button className="text-link" onClick={()=>read(row.term)}>重新核对</button></p>:result&&item?<>
        <p className="form-note">{item.conflict?'发现不同说法，请先核对适用范围。':''}
-        {result.partial?'已核对部分相关来源。':''}候选证据仅供参考，发布后才是正式口径。</p>
+        {reviewCoverage(row.proof.length,result.summary)}候选证据仅供参考，发布后才是正式口径。</p>
        <TopicPanel key={result.previewId} topic={{domain:result.domain,previewId:result.previewId,term:item.term}}
         draft={()=>draft(result)} expire={expire}><Evidence item={item}/></TopicPanel>
       </>:!canRead?<p className="form-note">当前仅显示已建立的关系。回查原文需要启用可读取的来源。</p>:null}

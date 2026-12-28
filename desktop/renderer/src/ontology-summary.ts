@@ -39,3 +39,10 @@ export function sourceCounts(row:SummaryRow){
   return [row.messages&&count(row.messages)+' 条群消息',row.meetings&&count(row.meetings)+' 场会议',
     row.documents&&count(row.documents)+' 份文档'].filter(Boolean).join(' · ');
 }
+
+export function reviewCoverage(total:number,checked:{messages:number;meetings:number}){
+  const n=checked.messages+checked.meetings;
+  if(!n)return '';
+  return n<total?'小 K 已从 '+total.toLocaleString('zh-CN')+' 条关联记录中自动核对 '+n+' 条原文。':
+    '小 K 已自动核对全部 '+n+' 条原文。';
+}

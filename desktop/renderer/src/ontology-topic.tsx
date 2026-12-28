@@ -10,11 +10,12 @@ const beijing=new Intl.DateTimeFormat('zh-CN',{
  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
 export const lostSource=(e:unknown)=>['ontology_source_changed','ontology_topic_missing','ontology_group_unverified',
- 'ontology_access_denied','yzj_login_required'].includes(e instanceof Error?e.message:String(e));
+ 'ontology_access_denied','ontology_account_changed','ontology_connector_required','ontology_revision_conflict',
+ 'yzj_login_required'].includes(e instanceof Error?e.message:String(e));
 
 export function Timeline({timeline}:{timeline:EvidenceTimeline}){
  const notices=new Set(timeline.warnings);
- if(timeline.partial)notices.add('仅覆盖部分来源，请缩小范围后重新预览。');
+ if(timeline.partial)notices.add('时间线仅覆盖部分来源。可在「查看全部关系」中浏览其余记录。');
  if(timeline.omitted>0)notices.add('另有 '+timeline.omitted+' 条证据未列入本次时间线。');
  return <section className="ontology-timeline" aria-label={timeline.term+'的证据时间线'}>
   <header>证据时间线 · {timeline.entries.length} 条 <span>北京时间</span></header>
