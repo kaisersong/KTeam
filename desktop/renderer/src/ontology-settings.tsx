@@ -33,7 +33,7 @@ function Evidence({item}:{item:Candidate}){
 
 function DraftEditor({domain,origin,save,cancel,renew}:{domain:string;origin:Origin;save:Change;cancel:()=>void;renew:()=>void}){
  const {candidate,base}=origin;
- const [kind,setKind]=useState<Definition['kind']>(candidate?.kind??base?.kind??'Concept');
+ const [kind,setKind]=useState<Definition['kind']>(candidate&&candidate.kind!=='Decision'?candidate.kind:base&&base.kind!=='Decision'?base.kind:'Concept');
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{
   event.preventDefault();
   const data=new FormData(event.currentTarget);
@@ -48,7 +48,7 @@ function DraftEditor({domain,origin,save,cancel,renew}:{domain:string;origin:Ori
    <Evidence item={candidate}/></>}
   <div className="ontology-grid">
    <SettingField label="名称"><input name="term" autoFocus={!candidate&&!base} required maxLength={80} readOnly={!!(candidate||base)} defaultValue={candidate?.term??base?.term}/></SettingField>
-   <SettingField label="类型"><select value={kind} disabled={!!base} onChange={e=>setKind(e.target.value as typeof kind)}>{Object.entries(kinds).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></SettingField>
+   <SettingField label="类型"><select value={kind} disabled={!!base} onChange={e=>setKind(e.target.value as typeof kind)}>{Object.entries(kinds).filter(([id])=>id!=='Decision').map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></SettingField>
   </div>
   <SettingField label="定义"><textarea key={origin.expired?'expired':candidate?.id} name="definition" required autoFocus={!!(candidate||base)} rows={4} maxLength={2000} defaultValue={base?.definition??candidate?.suggestion}/></SettingField>
   {kind==='Metric'&&<div className="ontology-grid">{metrics.map(([key,label])=>
