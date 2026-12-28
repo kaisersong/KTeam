@@ -1,4 +1,5 @@
 import {nebulaGraph} from './nebula.js';
+import {homePage,homeMap,homeQuery} from './home.js';
 import {needsWork} from './collab.js';
 import type {WorkReference} from './collab-projection.js';
 import {randomUUID} from 'node:crypto';
@@ -7,15 +8,17 @@ import {join} from 'node:path';
 import {configuredKnowledge,type PostgreSQLKnowledge} from './postgres-host.js';
 import {digest,type Snippet} from './evidence.js';
 import type {Answer} from './ask.js';
+import type {QuestionCatalog} from './question-plan.js';
 import {fields, KTeamError, record, text} from '../errors.js';
-import type {EnterpriseConnectors} from '../service/enterprise-connectors.js';
+import type {Connectors} from './relation-source.js';
+import {RelationService} from './relation-service.js';
 import type {PackItem,ScanSummary} from './types.js';
 import {OntologyStore} from './store.js';
 import type {WorkFacts} from '../service/work-facts.js';
 import {collectYunzhijia, yunzhijiaGroups, type YunzhijiaRange} from './yunzhijia.js';
 
 type ActiveScan = Pick<Awaited<ReturnType<typeof collectYunzhijia>>,'verify'|'readBatch'|'partial'> & {
-  id:string;domain:string;index:TopicIndex;controller:AbortController;
+  id:string;domain:string;personal:boolean;index:TopicIndex;controller:AbortController;catalog?:QuestionCatalog;
 };
 
 export class OntologyHost {
@@ -25,8 +28,12 @@ export class OntologyHost {
   private preview?: ActiveScan;
   private reading = false;
   private expiry?: NodeJS.Timeout;
-  constructor(private readonly root:string, private readonly connector:Pick<EnterpriseConnectors,'dailyYzj'>, private readonly work:Pick<WorkFacts,'list'>&Partial<Pick<WorkFacts,'ontology'>>,
-    private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge()) {}
+  private readonly relations?:RelationService;
+  constructor(private readonly root:string, private readonly connector:Connectors, private readonly work:Pick<WorkFacts,'list'>&Partial<Pick<WorkFacts,'ontology'>>,
+    private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge(),paused?:()=>boolean) {
+    if(!shared)this.relations=new RelationService(root,connector,paused);
+  }
+  start(){this.relations?.start();}
   private get knowledge() {
     this.lifetime.signal.throwIfAborted();
     if (this.store) return this.store;
@@ -41,6 +48,7 @@ export class OntologyHost {
   }
   close() {
     this.lifetime.abort();
+    this.relations?.close();
     this.scan?.abort();
     this.clear();
     this.store?.close();
@@ -63,8 +71,8 @@ export class OntologyHost {
     try {
       const signal = AbortSignal.any([current.controller.signal,AbortSignal.timeout(180000)]);
       const load = async()=>{
-        const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal);
-        return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term));
+        const t=await buildTimeline(current.index,term,question,current.partial,current.readBatch,signal,current.catalog);
+        return withKnowledge(t,this.shared?await this.shared.pack(t.term):this.knowledge.answerPack(domain,t.term,current.personal));
       };
       const timeline = await load();
       signal.throwIfAborted();
@@ -93,6 +101,11 @@ export class OntologyHost {
     const match = /^Ontology ([0-9a-f]{64})$/.exec(header ?? '');
     if (!match) throw new KTeamError('ontology_access_denied',401);
     const token=match[1]!,request=record(value);
+    if(request.tool==='ontology_ingest'){
+      fields(request,['tool','input']);
+      if(!this.relations)throw new KTeamError('ontology_access_denied',403);
+      return this.relations.ingest(token,request.input);
+    }
     if (this.shared) {
       fields(request,['tool','input']);
       return this.shared.tool(token,text(request.tool,'tool',60),record(request.input));
@@ -104,7 +117,25 @@ export class OntologyHost {
   async admin(value:unknown) {
     const {action,domain,...input} = record(value);
     this.lifetime.signal.throwIfAborted();
+    if(action==='relations'||action==='source-grant'){
+      if('domain' in record(value)||!this.relations)throw new KTeamError('ontology_access_denied',403);
+      return action==='relations'?this.relations.request(input):this.relations.grant(input);
+    }
     if (this.shared) {
+      if (action==='home'||action==='home-map') {
+        if ('domain' in record(value)) throw new KTeamError('ontology_access_denied',403);
+        if (action==='home-map') fields(input,[]);
+        const options=homeQuery(input);
+        const domain=this.shared.domain;
+        // Managed users must never fall back to the offline owner store.
+        const read=async(query:string)=>await this.shared!.read('ontology_search',{query}) as {items:PackItem[];total:number};
+        const first=await read('');
+        const {items,total}=first.total>first.items.length&&options.query?await read(options.query):first;
+        this.lifetime.signal.throwIfAborted();
+        const scopes=[{domain,items:[],current:items,candidates:[]}];
+        const limited=total>items.length;
+        return action==='home-map'?{...homeMap(scopes,limited),shared:true}:homePage(scopes,{domain,shared:true,limited},options);
+      }
       if (action==='domains') {
         fields(record(value),['action']);
         return {domains:[this.shared.domain],shared:true};
@@ -121,7 +152,7 @@ export class OntologyHost {
         return {shared:true,items:[],current:items.slice(offset,offset+40),candidates:[],truncated:items.length>offset+40,limited:total>items.length};
       }
       // Publication and grants use the shared store's scoped administration path.
-      if (typeof action!=='string' || !['scan','groups','timeline','ask','clear'].includes(action))
+      if (typeof action!=='string' || !['scan','home-scan','groups','timeline','ask','clear'].includes(action))
         throw new KTeamError('ontology_managed_domain',403);
     }
     if (action==='timeline' || action==='ask' || action==='clear')
@@ -151,8 +182,9 @@ export class OntologyHost {
       }
       return this.knowledge.work(name,facts,input.id===undefined?undefined:text(input.id,'id'));
     }
-    if (action==='scan') {
-      const name = this.knowledge.requireDomain(domain);
+    if (action==='scan'||action==='home-scan'||action==='review-topic') {
+      const personal=action!=='scan'&&!this.shared;
+      const name = personal?this.knowledge.requireHome(domain):this.knowledge.requireDomain(domain);
       if (this.scan) throw new KTeamError('ontology_scan_busy',409);
       this.clear();
       this.scan = new AbortController();
@@ -160,17 +192,22 @@ export class OntologyHost {
       try {
         const {includeNebula,...range}=input;
         if(includeNebula!==undefined && typeof includeNebula!=='boolean')throw new KTeamError('ontology_invalid_input',400);
-        const result = await collectYunzhijia(range as YunzhijiaRange,this.connector,signal);
+        const subject=action==='review-topic'?text(input.term,'term',80):undefined;
+        if(subject)fields(input,['term','since']);
+        const result = subject
+          ?await this.relations!.review(subject,text(input.since,'since',64),signal)
+          :await collectYunzhijia(range as YunzhijiaRange,this.connector,signal);
         signal.throwIfAborted();
         let snippets:Snippet[] = [];
-        const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;});
+        const projection = this.knowledge.observe(name,result.account,result.records,rows=>{snippets=rows;},subject);
         if (this.shared) {
           await this.shared.ingest(projection.candidates);
           signal.throwIfAborted();
         }
         const index = indexTopics(result.records,snippets,projection.candidates);
         const previewId = randomUUID();
-        this.preview = {domain:name,id:previewId,index,controller:new AbortController(),
+        this.preview = {domain:name,personal,id:previewId,index,controller:new AbortController(),
+          catalog:'catalog' in result?result.catalog:undefined,
           verify:result.verify,readBatch:result.readBatch,partial:result.partial};
         this.expiry = setTimeout(()=>this.clear(),30*60*1000).unref();
         const summary: ScanSummary = {
@@ -211,10 +248,15 @@ export class OntologyHost {
       const name=this.knowledge.requireDomain(domain);
       const source=this.knowledge.cloudSource(name,action,input);
       if (source) {
-        const preview=this.preview;
-        if (!preview || preview.domain!==name) throw new KTeamError('ontology_source_changed',409);
-        await preview.verify(source.sourceId,source.version,AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(30000)]));
-        if (this.preview!==preview) throw new KTeamError('ontology_source_changed',409);
+        const signal=AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(180000)]);
+        if(action!=='draft'&&await this.relations?.recheck(source,signal)){
+          this.knowledge.requireHome(name);
+        }else{
+          const preview=this.preview;
+          if (!preview || preview.domain!==name) throw new KTeamError('ontology_source_changed',409);
+          await preview.verify(source.sourceId,source.version,signal);
+          if (this.preview!==preview) throw new KTeamError('ontology_source_changed',409);
+        }
       }
     }
     return this.knowledge.admin(value);

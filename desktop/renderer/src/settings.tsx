@@ -41,10 +41,10 @@ function useResource<T=any>(method:'spaceSettings'|'appPreferences'|'status'|'mo
 function Loading(){return <p className="settings-loading" role="status"><LoaderCircle size={17} className="spinner"/>正在读取…</p>;}
 function Failure({error,retry}:{error:string;retry:()=>void}){return <div className="settings-error" role="alert"><p>{error}</p><button className="secondary" onClick={retry}><RefreshCw size={14}/>重新读取</button></div>;}
 function Section({title,description,children}:{title:string;description?:string;children:React.ReactNode}){return <section className="settings-block"><h2>{title}</h2>{description&&<p className="settings-description">{description}</p>}{children}</section>;}
-const sections=[['general','通用设置',SlidersHorizontal],['permissions','授权管理',Shield],['mobile','手机连接',Smartphone],['aimp-network','AIMP Network',Network],['models','模型设置',Cpu],['decision','决策与主动性',Settings],['connectors','连接器',Users],['tools','工具管理',Search],['ontology','知识与口径',BookOpen],['memory','记忆',Info],['voice','语音',SlidersHorizontal],['appearance','外观设置',Palette],['data','数据与关于',Info]] as const;
+const sections=[['general','通用设置',SlidersHorizontal],['permissions','授权管理',Shield],['mobile','手机连接',Smartphone],['aimp-network','AIMP Network',Network],['models','模型设置',Cpu],['decision','决策与主动性',Settings],['connectors','连接器',Users],['tools','工具管理',Search],['ontology','知识本体',BookOpen],['memory','记忆',Info],['voice','语音',SlidersHorizontal],['appearance','外观设置',Palette],['data','数据与关于',Info]] as const;
 type Page=typeof sections[number][0];
 
-export function SettingsWorkspace({request,initialPage='general',initialTool,initialConnector,needsAssistant,preferences,onPreferences,onModelsSaved,onClose,onCreate,onBot,onOpenConversation,bots}:{request?:number;initialPage?:Page;initialTool?:ToolsTab;initialConnector?:'enterprise'|'mail';needsAssistant?:boolean;onModelsSaved?:()=>Promise<void>;preferences?:AppPreferences;onPreferences:(value:AppPreferences)=>void;onClose:()=>void;onCreate:()=>void;onBot:(bot:Bot)=>void;onOpenConversation:(roomId:string)=>Promise<void>;bots:Bot[]}){
+export function SettingsWorkspace({request,ontologyTerm,initialPage='general',initialTool,initialConnector,needsAssistant,preferences,onPreferences,onModelsSaved,onClose,onCreate,onBot,onOpenConversation,bots}:{request?:number;ontologyTerm?:string;initialPage?:Page;initialTool?:ToolsTab;initialConnector?:'enterprise'|'mail';needsAssistant?:boolean;onModelsSaved?:()=>Promise<void>;preferences?:AppPreferences;onPreferences:(value:AppPreferences)=>void;onClose:()=>void;onCreate:()=>void;onBot:(bot:Bot)=>void;onOpenConversation:(roomId:string)=>Promise<void>;bots:Bot[]}){
  const [page,setPage]=useState<Page>(initialPage);
  const [toolsTab,setToolsTab]=useState<ToolsTab>(initialTool??'web');
  // A second panel request can target the same page after manual navigation.
@@ -61,7 +61,7 @@ export function SettingsWorkspace({request,initialPage='general',initialTool,ini
  {page==='decision'&&<DecisionPanel/>}
  {page==='connectors'&&<ConnectorSettings initialConnector={initialConnector} bots={bots.filter(bot=>bot.directoryMember)} onBot={onBot} onCreate={onCreate} onOpenConversation={onOpenConversation}/>}
  {page==='tools'&&<ToolsSettings tab={toolsTab} onTabChange={setToolsTab} skills={<SkillSettings preferences={preferences} onSaved={onPreferences}/>}/>}
- {page==='ontology'&&<OntologySettings startEvidence={initialPage==='ontology'}/>}
+ {page==='ontology'&&<OntologySettings initialTerm={ontologyTerm} openSources={initialPage==='ontology'&&!ontologyTerm} onConnect={()=>setPage('connectors')}/>}
  {page==='memory'&&<MemorySettings/>}{page==='voice'&&<>
   {clientPlatform()==='mac'&&<AssistSettings openModels={()=>setPage('models')}/>}
   <VoiceSettings/>

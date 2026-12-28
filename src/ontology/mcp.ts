@@ -6,6 +6,7 @@ import {parseDataJson} from '../protocol/json.js';
 import {versionHeaders} from '../service/api-version.js';
 import {ensurePrivateRoot} from '../service/config.js';
 import {localRequest} from '../service/windows-transport.js';
+import {ingestSchema} from './relation-mcp.js';
 
 const asOf = z.int().positive().optional().describe('查询生效时间，Unix 毫秒');
 const id = z.string().trim().min(1).max(200);
@@ -63,15 +64,18 @@ function request(root:string, token:string, tool:string, input:unknown, signal:A
   });
 }
 
-export async function serveOntology(root:string):Promise<void> {
-  const token = process.env.KTEAM_ONTOLOGY_TOKEN;
+export async function serveOntology(root:string,source=false):Promise<void> {
+  const token = source?process.env.KTEAM_ONTOLOGY_SOURCE_TOKEN:process.env.KTEAM_ONTOLOGY_TOKEN;
   if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new KTeamError('ontology_token_required', 401);
   ensurePrivateRoot(root);
   serveStdio(() => {
-    const server = new McpServer({name:'kteam-ontology', version:'1.0.0'});
-    for (const [name, description, inputSchema, readOnlyHint] of tools) {
+    const server = new McpServer({name:source?'kteam-ontology-source':'kteam-ontology', version:'1.0.0'});
+    const visible:typeof tools=source?[
+      ['ontology_ingest','向该来源增量提交群消息、会议或文档，由小 K 提取候选关系。每批最多 30 条、15000 字节 JSON。版本递增，重复版本须内容相同。removed=true 撤回。',ingestSchema,false],
+    ]:tools;
+    for (const [name, description, inputSchema, readOnlyHint] of visible) {
       server.registerTool(name, {
-        description, inputSchema, annotations:{readOnlyHint, destructiveHint:false, openWorldHint:false},
+        description, inputSchema, annotations:{readOnlyHint, destructiveHint:source, openWorldHint:false},
       }, async (input, {mcpReq}) => {
         try {
           const text = await request(root, token, name, input, mcpReq.signal);

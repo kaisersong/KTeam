@@ -44,6 +44,7 @@ asarUnpack:
   - build/host.cjs
   - build/native-child.cjs
   - build/agent-cli.cjs
+  - build/ontology-source.cjs
   - build/shared/**
   - build/service-owner.cjs
   - build/service-child.cjs

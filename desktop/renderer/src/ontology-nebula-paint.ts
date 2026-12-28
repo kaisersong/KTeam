@@ -92,6 +92,7 @@ export function painter(canvas:HTMLCanvasElement) {
   const ctx=canvas.getContext('2d')!;
   const haze=dust();
   const sprites=new Map(kinds.map(kind=>[kind,light(colors[kind])]));
+  const self=light('#59ffe3'),calendar=light('#c4afff');
   let width=0,height=0;
   let spots:Spot[]=[];
   let labels:Label[]=[];
@@ -129,6 +130,7 @@ export function painter(canvas:HTMLCanvasElement) {
     const {yaw,pitch,zoom,dx,dy}=view;
     const cx=width*.5+dx, cy=height*.5+dy;
     const scale=Math.min(width*.43,height*(center ? .435 : .555))*zoom*(.82+.18*progress);
+    const spread=center?.person?.owner?Math.min(1.68,Math.max(1,width/height*.85)):1;
     const cos=Math.cos(yaw),sin=Math.sin(yaw),slope=Math.sin(pitch),lift=Math.cos(pitch);
     const roll=mobile ? .77 : -.245, a=Math.cos(roll),b=Math.sin(roll);
     ctx.clearRect(0,0,width,height);
@@ -154,7 +156,7 @@ export function painter(canvas:HTMLCanvasElement) {
       const u=cos*x+sin*z, v=cos*z-sin*x;
       const h=y*lift+v*slope;
       const depth=1/(1-(v*lift-y*slope)*.27);
-      p.x=cx+(u*a-h*b)*scale*depth;
+      p.x=cx+(u*a-h*b)*scale*depth*spread;
       p.y=cy+(u*b+h*a)*scale*depth;
       p.depth=depth;
       p.focus=level<0 ? 1 : Math.max(0,Math.min(1,1.38-level/detail));
@@ -182,9 +184,12 @@ export function painter(canvas:HTMLCanvasElement) {
       ctx.quadraticCurveTo((from.x+to.x)/2+(to.y-from.y)*bend,
         (from.y+to.y)/2-(to.x-from.x)*bend,to.x,to.y);
     }
-    for (const kind of ['message','meeting'] as const) {
+    for (const kind of kinds) {
+      if(kind==='topic')continue;
+      // A classification is a browsing aid, not a source or a decision.
+      if(kind==='tag')ctx.setLineDash([4,4]);
       ctx.strokeStyle=colors[kind];
-      ctx.lineWidth=center ? 1 : .86;
+      ctx.lineWidth=kind==='tag'?1.35:center ? 1 : .86;
       ctx.globalAlpha=(active ? .16 : center ? .48 : .43)*progress;
       ctx.beginPath();
       for (const [i,j] of lines) {
@@ -192,6 +197,7 @@ export function painter(canvas:HTMLCanvasElement) {
         curve(i,j);
       }
       ctx.stroke();
+      if(kind==='tag')ctx.setLineDash([]);
     }
     if (active) {
       ctx.globalAlpha=.78;
@@ -213,13 +219,14 @@ export function painter(canvas:HTMLCanvasElement) {
       ctx.globalAlpha=progress*(dim ? .36 : strong ? 1 : Math.min(1,1.08*p.depth)*(.3+.7*p.focus));
       if (r>2.7 || strong) {
         const radius=4.2*r;
-        ctx.drawImage(sprites.get(star.kind)!,p.x-radius,p.y-radius,radius*2,radius*2);
+        const sprite=star.person?.owner?self:star.person&&!star.person.sent&&!star.person.received?calendar:sprites.get(star.kind)!;
+        ctx.drawImage(sprite,p.x-radius,p.y-radius,radius*2,radius*2);
       } else {
         ctx.fillStyle=colors[star.kind];
         dot(ctx,p.x,p.y,r);
       }
       if (strong) {
-        ctx.strokeStyle=colors[star.kind];
+        ctx.strokeStyle=star.person?.owner?colors.topic:colors[star.kind];
         ctx.lineWidth=1;
         ctx.beginPath();
         ctx.arc(p.x,p.y,r+7,0,2*Math.PI);
@@ -235,11 +242,11 @@ export function painter(canvas:HTMLCanvasElement) {
     const drawLabel=(i:number,priority=false)=>{
       const p=spots[i]!,{star}=points[i]!;
       if (!priority && !active && points[i]!.level>detail*.86) return;
-      if (!priority && !active && !center && star.kind!=='topic' && hasTopics && points.length>24) return;
-      if (!priority && (star===active || active && !active.links.has(star))) return;
+      if (!priority && !active && !center && star.kind!=='topic' && star.kind!=='tag' && hasTopics && points.length>24) return;
+      if (!priority && (star===active || star!==center&&active&&!active.links.has(star))) return;
       const letters=Array.from(star.label);
       const limit=mobile?9:15;
-      const label=letters.length>limit ? letters.slice(0,limit).join('')+'…' : star.label;
+      const label=(letters.length>limit ? letters.slice(0,limit).join('')+'…' : star.label)+(star.person?.owner?' · 我':'');
       const bright=priority || star===center;
       ctx.font=(bright?'600 16px':mobile?'500 12px':center?'500 13px':'600 15px')+' -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       const w=ctx.measureText(label).width;

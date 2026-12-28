@@ -32,6 +32,11 @@ test('the desktop only forwards topic references, an explicit question or the pr
   await assert.rejects(request('askOntology',{...scope,question:'最新进展'}),/invalid_input/);
   await assert.rejects(request('ontologyTimeline',{...topic,previewId:''}),/invalid_input/);
   await assert.rejects(request('changeOntology',{...topic,action:'ask'}),/desktop_method_forbidden/);
+  const selection={domain:topic.domain,term:topic.term,since:'active-version'};
+  await request('reviewOntology',{...selection,...extra,groupIds:['untrusted'],from:'2020-01-01'});
+  assert.deepEqual(sent.pop(),{action:'review-topic',...selection});
+  await assert.rejects(request('reviewOntology',{...selection,term:''}),/invalid_input/);
+  assert.ok(DESKTOP_METHODS.includes('reviewOntology'));
   await request('askOntology',{...topic,...extra,question:' 最新进展 '});
   await request('clearOntologyPreview',{...topic,...extra});
   assert.deepEqual(sent,[{action:'timeline',...topic},{action:'ask',...topic,question:'最新进展'},{action:'clear',...scope}]);
@@ -52,6 +57,8 @@ test('the topic component labels Beijing time, flags incomplete evidence and esc
   assert.ok(ui.lostSource(Error('ontology_source_changed')));
   assert.ok(!ui.lostSource(Error('ontology_assistant_unavailable')));
   const html=renderToStaticMarkup(createElement(ui.Timeline,{timeline}));
+  assert.doesNotMatch(html,/缩小范围|重新预览|选择工作群/);
+  assert.match(html,/查看全部关系/);
   for(const expected of ['北京时间','05:10','提出','群消息 [G1]','会议日程 [H2]','2 条证据','仅覆盖部分来源','核对会议安排。'])
     assert.ok(html.includes(expected),expected);
   assert.ok(html.includes('&lt;img src=x&gt;'));

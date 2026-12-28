@@ -202,7 +202,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     const budget={calls:0,roomId:team.roomId};
     return {binding,roomId:team.roomId,revision:team.revision,
       reserve:(witness:unknown)=>teamStore.reserveCall(budget,team,false,witness)};
-  }));
+  }),undefined,()=>teamStore.workPaused());
   const artifactReview=new ArtifactReview(upstream,teamStore,conversations,automation.inputs!);
   const inboxSource=(includeNetwork=false)=>({ok:true,workingBotIds:teamStore.workingBotIds(),approvals:approvals.list().map(item=>attentionSource(item,id=>teamStore.job(id))),recentApprovals:approvals.recent(undefined,12,true).map(item=>attentionSource(item,id=>teamStore.job(id))),questions:(automation.privateChats?.questions()??[]).map(item=>attentionSource(item,id=>teamStore.job(id))),creations:coordinator.pendingCreations(),proposals:coordinator.proposals().filter(p=>!p.operation&&p.expiresAt>Date.now()),jobs:teamStore.inboxJobs().filter(item=>!teamStore.state('deleted-conversation:'+item.roomId)),peerMails:peerInbox.listInboxItems(200,includeNetwork?aimpNetwork.noticeScope():undefined)});
   const sendHumanMessage=async(value:unknown,dispatch?:CodexDispatch)=>{
@@ -944,6 +944,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     automation.start();
     pendingOutcomeRecovery=businessFollowups.reconcileOutcomes();
     dailyWork.start();
+    ontology.start();
     aimpNotices.start();
     void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
   } catch (error) { await aimpNotices.close();clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
