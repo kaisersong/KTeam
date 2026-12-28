@@ -140,7 +140,6 @@ jobs:
           repository: kaisersong/kai-xiaok-plugins
           ref: ${{ steps.pins.outputs.creator_plugins }}
           path: creator-plugins
-          token: ${{ secrets.SIBLING_READ_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -420,7 +419,6 @@ jobs:
           repository: kaisersong/kai-xiaok-plugins
           ref: ${{ steps.pins.outputs.creator_plugins }}
           path: creator-plugins
-          token: ${{ secrets.SIBLING_READ_TOKEN }}
           persist-credentials: false
       - uses: ./kteam/.github/actions/windows-arm-helper
         if: matrix.arch == 'arm64'
