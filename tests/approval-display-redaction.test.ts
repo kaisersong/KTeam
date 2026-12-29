@@ -102,6 +102,29 @@ test("redacted approval keeps its input and hash, and mixed inspection permits o
     controller.abort();
     assert.equal(await pendingWork, false);
 
+    const credential = 'a'.repeat(32) + '.' + 'demoOnly'.repeat(2);
+    const keyInput = {command: 'example set --api-key "' + credential + '"'};
+    const keyed = approvals.ask(
+      {roomId:'room',botId:'bot',jobId:'job-key',cwd:root}, 'bash', keyInput,
+      AbortSignal.timeout(10000), async()=>{}
+    );
+    const question = await listed(approvals,'job-key');
+    assert.equal(question.canAlways,false);
+    assert.equal(question.highRisk,true);
+    assert.equal(JSON.stringify(question).includes(credential),false);
+    assert.equal(store.operation(question.id).display.includes(credential),false);
+    await assert.rejects(approvals.decide({id:question.id,expectedHash:question.hash,decision:'allow_always'}),/tool_permission_once_required/);
+    await approvals.decide({id:question.id,expectedHash:question.hash,decision:'deny'});
+    assert.equal(await keyed,false);
+    const old=store.operation(question.id);
+    store.saveOperation({...old,display:JSON.stringify(keyInput),status:'cancelled',cancelledAt:Date.now()},old.revision);
+    const persisted=approvals.recent('room',20).find(row=>row.id===question.id);
+    assert.ok(persisted);
+    assert.match(persisted.display,/redacted/);
+    assert.equal(JSON.stringify(persisted).includes(credential),false);
+    assert.deepEqual(store.operation(old.id).input,keyInput);
+    assert.equal(store.operation(old.id).hash,question.hash);
+
     const mixed = new AbortController();
     const mixedInput = { command: 'rm -f "old fixture.txt" old.log 2>&1\necho exit=$?\nls . 2>ignored.log' };
     const mixedWork = approvals.ask(

@@ -1,3 +1,4 @@
+import {localLimitMessage} from '../protocol/execution-failure.js';
 import {projectAssignment,noDeliveryType,type CollaborationFacts,type WorkReference} from '../ontology/collab-projection.js';
 import {createHash} from 'node:crypto';
 import {latestWorkRoot} from '../protocol/work-recovery-view.js';
@@ -8,7 +9,7 @@ import {rootBudgetView} from './root-budget.js';
 const version=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const labels:Record<string,string>={blocked:'执行受阻',unknown:'结果待核实',waiting:'等待交付',waiting_user:'需要本人确认',routing:'选择成员',queued:'已排队',running:'正在执行',stopping:'正在停止'};
 const reasons:Record<string,string>={handoff_wait_expired:'查看已交付的结果，核对缺口后再决定是否继续',
- model_response_protocol_invalid:'请先核对工具回执，模型未能返回有效总结',team_budget_exhausted:'额度不足，请核对已完成的部分',
+ model_response_protocol_invalid:'请先核对工具回执，模型未能返回有效总结',
  handoff_result_unknown:'成员回执待查证，请勿重复派工'};
 const changed=()=>new KTeamError('work_fact_changed',409);
 
@@ -30,7 +31,7 @@ export class WorkFacts{
   if(j&&labels[j.state]&&!j.stagedDraftPrivate&&!j.peer&&!j.masterRelay){
    const budget=rootBudgetView(this.store,j),check=j.handoffWait?.reconciliation;
    const needs=check?.receipts?.some((r:any)=>['failed','unknown','late'].includes(r.state));
-   const next=reasons[j.failure?.code]??(needs?'核对交接凭据':j.state==='unknown'?'请核对实际结果，未确认前不要重试':
+   const next=localLimitMessage(j.failure)??reasons[j.failure?.code]??(needs?'核对交接凭据':j.state==='unknown'?'请核对实际结果，未确认前不要重试':
     j.state==='waiting_user'?'回到原会话处理审批或补充材料':j.state==='blocked'?'核对原会话中的阻断原因':'无需操作');
    rows.push({...scope,kind:'work',id:j.id,originId:j.originId,owner:j.activeBotId??j.groupPlan?.ownerId,
     status:labels[j.state],next,lastReceipt:j.results?.at(-1)?.messageId,
