@@ -1,26 +1,89 @@
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Smartphone, QrCode, RefreshCw, ShieldCheck } from "lucide-react";
-import { mobilePairConfirmation } from "../../../src/protocol/mobile-pairing";
+import { mobileDeviceLabel, mobilePairConfirmation } from "../../../src/protocol/mobile-pairing";
 import { api, explain } from "./api";
+
+type Device = {
+  id: string;
+  name: string;
+  createdAt: number;
+  pairedAt?: number;
+  lastConnectedAt?: number;
+  allowApprovals: boolean;
+  allowTaskReview?: boolean;
+};
+
+function ConnectedDevice({ device, busy, change }: {
+  device: Device;
+  busy: boolean;
+  change: (input: {action: "revoke" | "rename"; id: string; name?: string}) => Promise<boolean>;
+}) {
+  const [mode, setMode] = useState<"view" | "rename" | "revoke">("view");
+  const [name, setName] = useState(device.name);
+  const label = mobileDeviceLabel(device.id);
+  return (
+    <div className="settings-field mobile-device">
+      <div>
+        <strong><bdi>{device.name}</bdi> · {label}</strong>
+        <small>{device.allowApprovals ? "可处理审批" : "不可处理审批"} · {device.allowTaskReview?"可验收任务":"不可验收任务"}</small>
+        <small>{device.lastConnectedAt ? "上次连接" : "配对时间"} {new Date(device.lastConnectedAt ?? device.pairedAt ?? device.createdAt).toLocaleString()}</small>
+        {mode === "revoke" && (
+          <p role="alert">撤销后，这台设备将失去访问权限，恢复访问需重新配对。请在手机设置中核对编号 {label}。</p>
+        )}
+      </div>
+      {mode === "rename" ? (
+        <form className="mobile-device-actions" onSubmit={async event => {
+          event.preventDefault();
+          if (!busy && name.trim() && await change({action:"rename", id:device.id, name:name.trim()})) setMode("view");
+        }}>
+          <input aria-label="设备备注名" autoFocus maxLength={40} value={name} onChange={e => setName(e.target.value)} />
+          <button className="primary" disabled={busy || !name.trim()}>保存</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => setMode("view")}>取消</button>
+        </form>
+      ) : mode === "revoke" ? (
+        <div className="mobile-device-actions">
+          <button className="secondary" disabled={busy} onClick={() => setMode("view")}>取消</button>
+          <button className="secondary" disabled={busy} onClick={() => void change({action:"revoke", id:device.id})}>确认撤销</button>
+        </div>
+      ) : (
+        <div className="mobile-device-actions">
+          <button className="text-button" disabled={busy} onClick={() => { setName(device.name); setMode("rename"); }}>修改备注</button>
+          <button className="secondary" disabled={busy} onClick={() => setMode("revoke")}>撤销连接</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MobileSettings() {
   const [data, setData] = useState<any>(),
     [invite, setInvite] = useState<any>(),
     [qr, setQr] = useState(""),
+    [syncFailed, setSyncFailed] = useState(false),
     [error, setError] = useState(""),
     [copied, setCopied] = useState(false),
     [busy, setBusy] = useState(false),
     [relayUrl, setRelayUrl] = useState(""),
     [relayToken, setRelayToken] = useState(""),
-    [typedFingerprint, setTypedFingerprint] = useState<Record<string, string>>({});
+    [typedFingerprint, setTypedFingerprint] = useState<Record<string, string>>({}),
+    [approvalGrants, setApprovalGrants] = useState<Record<string, boolean>>({}),
+    [reviewGrants, setReviewGrants] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now());
   const preparing = useRef(false);
+  const updating = useRef(false);
+  const revision = useRef(0);
   const load = async () => {
+    if (updating.current || preparing.current) return;
+    const request = ++revision.current;
     try {
       const v = await api.mobileSettings();
-      setData(v);
-    } catch (e) {
-      setError(explain(e));
+      if (request === revision.current) {
+        setData(v);
+        setSyncFailed(false);
+      }
+    } catch {
+      if (request === revision.current) setSyncFailed(true);
     }
   };
   useEffect(() => {
@@ -33,10 +96,14 @@ export function MobileSettings() {
     };
   }, []);
   const change = async (input: any) => {
+    if (updating.current || preparing.current) return false;
+    updating.current = true;
+    revision.current++;
     setBusy(true);
     setError("");
     try {
       const v = await api.changeMobileSettings(input);
+      setSyncFailed(false);
       if (v.payload) {
         setInvite(v);
         setQr(
@@ -48,23 +115,31 @@ export function MobileSettings() {
         );
       } else {
         setData(v);
-        setInvite(undefined);
-        setQr("");
+        if (input.action === "disable" || input.id === invite?.payload?.inviteId) {
+          setInvite(undefined);
+          setQr("");
+          setCopied(false);
+        }
       }
+      return true;
     } catch (e) {
       setError(explain(e));
+      return false;
     } finally {
+      updating.current = false;
       setBusy(false);
     }
   };
   const showCode = async () => {
-    if (preparing.current) return;
+    if (preparing.current || updating.current) return;
     preparing.current = true;
+    revision.current++;
     setBusy(true);
     setError("");
     setCopied(false);
     try {
       const current = await api.mobileSettings();
+      setSyncFailed(false);
       setData(current);
       if (!current.enabled)
         setData(await api.changeMobileSettings({ action: "enable" }));
@@ -100,7 +175,8 @@ export function MobileSettings() {
           {error}
         </p>
       )}
-      {busy && !invite && (
+      {syncFailed && <p role="status" className="settings-description">设备状态暂时无法更新，正在重试。请核对后再操作。</p>}
+      {busy && preparing.current && !invite && (
         <p role="status" className="settings-description">
           正在准备二维码…
         </p>
@@ -137,7 +213,7 @@ export function MobileSettings() {
                     ? "已收到连接请求，请核对设备上的配对码。"
                     : `扫码后，在此核对配对码。二维码还剩 ${Math.max(0, Math.ceil((expiresAt - now) / 1000))} 秒。`}
               </p>
-              {!expired && (
+              {!expired && !currentClaim && (
                 <button
                   className="text-button"
                   disabled={busy}
@@ -146,7 +222,7 @@ export function MobileSettings() {
                   换一个二维码
                 </button>
               )}
-              {!expired && (
+              {!expired && !currentClaim && (
                 <details>
                   <summary>无法扫码？</summary>
                   <button
@@ -159,7 +235,7 @@ export function MobileSettings() {
                           setError("");
                         })
                         .catch(() =>
-                          setError("复制失败，请刷新二维码后重新扫码"),
+                          setError("当前无法复制链接，请用手机扫描上方二维码。"),
                         );
                     }}
                   >
@@ -171,11 +247,12 @@ export function MobileSettings() {
           )}
           {data.requests?.map((r: any) => {
             const canCompare = typeof r.claimId === "string" && typeof r.verificationCode === "string";
+            const grantKey = canCompare ? r.claimId : r.id;
             const fingerprint = (typedFingerprint[r.id] ?? "").trim().toLowerCase();
             return (
-              <div className="settings-field" key={r.id}>
+              <div className="settings-field mobile-device" key={r.id}>
                 <div>
-                  <strong>{r.name} 请求连接</strong>
+                  <strong><bdi>{r.name}</bdi> 请求连接</strong>
                   {canCompare ? (
                     <>
                       <code className="mobile-pairing-code" aria-label={"配对码 " + r.verificationCode}>
@@ -184,6 +261,24 @@ export function MobileSettings() {
                       <small>请核对设备上显示的配对码</small>
                     </>
                   ) : <small>输入设备上显示的配对码</small>}
+                  <p>连接后可查看本机同步的会话和文件、发送消息并管理工作。</p>
+                  <label className="mobile-permission">
+                    <input type="checkbox" checked={approvalGrants[grantKey] === true} disabled={busy}
+                      onChange={event => {
+                        const enabled = event.currentTarget.checked;
+                        setApprovalGrants(previous => ({ ...previous, [grantKey]: enabled }));
+                      }} />
+                    允许这台设备批准或拒绝电脑上的操作
+                  </label>
+                  <label className="mobile-permission">
+                    <input type="checkbox" checked={reviewGrants[grantKey]===true} disabled={busy}
+                      onChange={event=>{
+                        const enabled=event.currentTarget.checked;
+                        setReviewGrants(previous=>({...previous,[grantKey]:enabled}));
+                      }}/>
+                    允许这台设备验收已交付的任务
+                  </label>
+                  <small>这两项权限独立生效。未勾选时仍可查看，需在电脑或其他获准设备上确认。</small>
                 </div>
                 {!canCompare && (
                   <input
@@ -205,7 +300,8 @@ export function MobileSettings() {
                     action: "approve",
                     id: r.id,
                     ...(canCompare ? { claimId: r.claimId } : { fingerprint }),
-                    allowApprovals: true,
+                    allowApprovals: approvalGrants[grantKey] === true,
+                    ...(reviewGrants[grantKey] ? {allowTaskReview:true} : {}),
                   })}
                 >
                   <ShieldCheck size={16} />
@@ -220,21 +316,7 @@ export function MobileSettings() {
           )}
           {data.devices
             ?.filter((d: any) => !d.revokedAt)
-            .map((d: any) => (
-              <div className="settings-field" key={d.id}>
-                <div>
-                  <strong>{d.name}</strong>
-                  <small>{new Date(d.createdAt).toLocaleString()}</small>
-                </div>
-                <button
-                  className="secondary"
-                  disabled={busy}
-                  onClick={() => void change({ action: "revoke", id: d.id })}
-                >
-                  撤销连接
-                </button>
-              </div>
-            ))}
+            .map((d: Device) => <ConnectedDevice key={d.id + ":" + d.pairedAt} device={d} busy={busy} change={change} />)}
           <details>
             <summary>远程连接</summary>
             <p className="settings-description">

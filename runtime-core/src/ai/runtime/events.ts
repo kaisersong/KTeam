@@ -19,7 +19,7 @@ export type AgentRuntimeEvent =
   | { type: 'assistant_thinking'; runId: string; delta: string }
   | { type: 'tool_started'; runId: string; toolName: string; input: Record<string, unknown> }
   | { type: 'tool_output_saved'; runId: string; invocationId: string; toolName: string; sessionId: string; key: string; sha256: string; bytes: number }
-  | { type: 'tool_finished'; runId: string; invocationId: string; toolName: string; ok: boolean; outcome_uncertain?: true; reason?: import('./outcome-uncertain.js').OutcomeUncertainReason; statusMessage?: string }
+  | { type: 'tool_finished'; runId: string; invocationId: string; toolName: string; ok: boolean; permissionDenied?: true; outcome_uncertain?: true; reason?: import('./outcome-uncertain.js').OutcomeUncertainReason; statusMessage?: string }
   | { type: 'tool_execution_fact'; runId: string; invocationId: string; toolName: string; factKind: 'command_result' | 'file_mutation'; exitCode?: number | null; normalizedFilePaths?: string[] }
   | { type: 'usage_updated'; runId: string; usage: UsageStats; providerUsage?:UsageStats; providerInvocationId?:string }
   | { type: 'compact_triggered'; runId: string; summary: string; compactionId?: string }

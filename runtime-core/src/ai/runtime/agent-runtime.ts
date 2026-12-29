@@ -664,16 +664,28 @@ export class AgentRuntime {
           let result: string;
           let invocationImages: MessageBlock[];
           let uncertainInfo: OutcomeUncertainInfo | undefined;
+          // Presentation evidence for this call only. Never derive denial from
+          // model text, a previous call in the batch or a tool's error message.
+          let permissionDenied = false;
+          let dispatched = false;
           try {
             result = await this.registry.executeTool(toolCall.name, toolCall.input, {
               ...toolExecutionContext,
               onToolDispatched: ({ toolName, permission }) => {
+                dispatched = true;
                 if (isWriteToolPermission(permission)) dispatchedWriteTools.set(toolCall.id, toolName);
               },
               onToolOutcomeUncertain: (info) => {
                 uncertainInfo = info;
               },
-              prepareToolApproval:this.toolApprovalPort?async value=>{const batch=this.session.getToolBatch()!;const approved=await this.toolApprovalPort!.prepare({batchId:batch.id,index:toolBatchCompletedCount(batch),...value});this.session.setToolBatch({...batch,state:'executing',approvalId:undefined});await checkpointBatch();return approved;}:undefined,
+              prepareToolApproval: this.toolApprovalPort ? async value => {
+                const batch = this.session.getToolBatch()!;
+                const approved = await this.toolApprovalPort!.prepare({batchId: batch.id, index: toolBatchCompletedCount(batch), ...value});
+                permissionDenied = approved === false;
+                this.session.setToolBatch({...batch, state: 'executing', approvalId: undefined});
+                await checkpointBatch();
+                return approved;
+              } : undefined,
               retainToolOutput: content => {
                 if(['read_runtime_output','read_connected_obsidian'].includes(toolCall.name)||!this.spillDir||content.length<=2000||Buffer.byteLength(content)>32*1024*1024)return;
                 const snapshot=this.session.exportSnapshot(),saved=truncateToolResult(content,0,{sessionId:snapshot.sessionId,toolCallId:toolCall.id,runId:spillRunId,spillDir:this.spillDir??join(snapshot.cwd,'.kteam','spill')});
@@ -767,6 +779,7 @@ export class AgentRuntime {
             invocationId: toolCall.id,
             toolName: toolCall.name,
             ok,
+            ...(!ok && permissionDenied && !dispatched && !commandFact && !uncertainInfo ? { permissionDenied: true as const } : {}),
             ...(uncertainInfo ? { outcome_uncertain: true as const, reason: uncertainInfo.reason, statusMessage: uncertainInfo.userMessage } : {}),
           });
         }

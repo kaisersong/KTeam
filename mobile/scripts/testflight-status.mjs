@@ -5,6 +5,11 @@ import {setTimeout} from 'node:timers/promises';
 const mode=process.argv[2];
 if(!['ensure-new','wait'].includes(mode))throw Error('invalid_testflight_status_mode');
 const {expo}=JSON.parse(readFileSync(new URL('../app.json',import.meta.url),'utf8'));
+// Check annotations remain available separately from the signing logs.
+const notice=message=>{
+ if(process.env.GITHUB_ACTIONS==='true')console.log('::notice title=TestFlight::'+message);
+};
+const betaState=value=>typeof value==='string'&&/^[A-Z_]{1,64}$/.test(value)?value:'UNKNOWN';
 const key=createPrivateKey(readFileSync(process.env.APPLE_AUTH_KEY_PATH));
 const base64=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 const token=()=>{
@@ -37,9 +42,14 @@ const exactBuild=async()=>{
 
 if(mode==='ensure-new'){
  const build=await exactBuild();
- if(build)throw Error('testflight_build_number_already_present');
+ if(build){
+  notice('Build number already present. Upload stopped.');
+  throw Error('testflight_build_number_already_present');
+ }
+ notice('App identity verified. Build number available.');
  console.log('App Store Connect app and build identity verified.');
 }else{
+ notice('Checking Apple processing status after upload.');
  const deadline=Date.now()+20*60000;
  while(Date.now()<deadline){
   const build=await exactBuild();
@@ -48,6 +58,8 @@ if(mode==='ensure-new'){
    const link='https://appstoreconnect.apple.com/apps/'+encodeURIComponent(appId)+'/testflight/ios';
    const details=await get('buildBetaDetails',{'filter[build]':build.id,'fields[buildBetaDetails]':'internalBuildState,externalBuildState',limit:'1'});
    const beta=details[0]?.attributes;
+   notice('VALID internal='+betaState(beta?.internalBuildState)+' external='+betaState(beta?.externalBuildState)+
+    (/^[0-9]+$/.test(appId)?' '+link:''));
    const summary='TestFlight '+expo.version+' ('+expo.ios.buildNumber+') 已通过 Apple 构建处理。\n'+
     '内部测试 '+(beta?.internalBuildState??'待核对')+' · 外部测试 '+(beta?.externalBuildState??'待核对')+'\n'+link+'\n';
    if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary);

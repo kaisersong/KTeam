@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, sign, verify, type KeyLike } from 'node:crypto';
 import { canonical } from './json.js';
+import { MAX_CHAT_TEXT } from './message-limits.js';
 import { KTeamError, fields, record, text } from '../errors.js';
 
 export const AIMP_SPEC = '3.2';
@@ -60,7 +61,7 @@ export function validateL0(value: unknown): L0Envelope {
   if (m.aimp !== AIMP_WIRE) throw new KTeamError('unsupported_aimp_version');
   text(m.id, 'message_id'); text(m.room_id, 'room_id'); text(m.thread_id, 'thread_id');
   if (!/^msg_[a-f0-9]{32}$/.test(String(m.id))) throw new KTeamError('invalid_message_id');
-  text(m.body, 'body', 32_768);
+  text(m.body, 'body', MAX_CHAT_TEXT);
   if (typeof m.act !== 'string' || !['chat','inform'].includes(m.act)) throw new KTeamError('aimp_effect_not_enabled', 409);
   if (typeof m.source_level !== 'string' || !['principal','peer','environment'].includes(m.source_level)) throw new KTeamError('invalid_source_level');
   if (typeof m.from !== 'string' || !/^(human|agent):\/\/[a-z0-9.-]+\/[^/\s]+$/.test(m.from)) throw new KTeamError('invalid_from');

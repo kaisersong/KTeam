@@ -6,9 +6,28 @@ import { ResponseBarrier } from "../src/protocol/mobile-authority.js";
 import {
   MobileWriteGate,
   MobileWriteRefused,
+  errorAfterMobileReconnect,
   mobileActionDisabled,
+  needsMobileReceipt,
   performMobileCall,
 } from "../src/protocol/mobile-write-entry.js";
+
+test("reconnect clears both socket interruptions but preserves unrelated errors and receipt checks", () => {
+  for (const message of ["连接中断，操作结果待核对", "连接已断开，操作结果待核对"]) {
+    assert.equal(needsMobileReceipt(message), true);
+    assert.equal(errorAfterMobileReconnect(message), "");
+  }
+  assert.equal(errorAfterMobileReconnect("连接已断开"), "");
+  assert.equal(needsMobileReceipt("连接已断开"), false);
+  for (const message of ["mobile_device_revoked", "手机权限已被撤销", "会话已锁定", "mobile_approval_not_granted"]) {
+    assert.equal(needsMobileReceipt(message), false);
+    assert.equal(errorAfterMobileReconnect(message), message);
+  }
+  for (const message of ["请求超时，操作结果待核对", "mobile_operation_unknown"]) {
+    assert.equal(needsMobileReceipt(message), true);
+    assert.equal(errorAfterMobileReconnect(message), message);
+  }
+});
 
 type Write = { method: string; payload: unknown };
 

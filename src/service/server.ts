@@ -37,7 +37,7 @@ import {SharedArtifactWork} from './shared-artifact-work.js';
 import {SharedGateway} from './shared-gateway.js';
 import {MobileGateway} from '../mobile/gateway.js';
 import {MobileFacade} from '../mobile/facade.js';
-import {RewardMemory} from './reward-memory.js';
+import {acceptDelivery} from './task-review.js';
 import {GroupMembers} from './group-members.js';
 import {groupTopicRootOf,listGroupTopics} from './group-topics.js';
 import {InboxState,inboxChangeItems,projectInbox} from './inbox.js';
@@ -899,8 +899,12 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const membership=await upstream.membership(roomId);
         if(req.method==='POST'&&action==='edit')return send(res,200,await coordinator.editGroup({...record(await body(req)),roomId}));
         if(req.method==='GET'&&action==='shared')return send(res,200,await conversations.data(roomId));
-        if(req.method==='POST'&&action==='shared')return send(res,200,await conversations.shared(roomId,await body(req)));
-        if(req.method==='POST'&&action==='message-state')return send(res,200,await conversations.updateMessage(roomId,await body(req)));
+        if(req.method==='POST'&&(action==='shared'||action==='message-state')){
+          const input=await body(req);
+          const result=action==='shared'?await conversations.shared(roomId,input):await conversations.updateMessage(roomId,input);
+          conversationUpdates.invalidateShared(roomId);
+          return send(res,200,result);
+        }
         if(req.method==='GET'&&action==='message')return send(res,200,await conversations.message(roomId,url.searchParams.get('messageId')??''));
         if(req.method==='GET'&&action==='search')return send(res,200,await conversations.search(roomId,url.searchParams.get('query')??'',url.searchParams.has('before')?Number(url.searchParams.get('before')):undefined));
         if(req.method==='POST'&&action==='library-import')return send(res,201,await conversations.importFile(roomId,await body(req,8*1024*1024)));
@@ -939,10 +943,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         }
         if(req.method==='POST'&&action==='review'){
           const input=record(await body(req));if(typeof input.taskRef!=='string'||input.decision!=='pass')throw new KTeamError('review_decision_not_supported');
-          const tasks=(await upstream.aimp(roomId,'tasks')).tasks as any[],task=tasks.find(task=>task.taskRef===input.taskRef);if(!task)throw new KTeamError('task_not_found');
-          const result=await upstream.aimp(roomId,'event',{id:'msg_'+createHash('sha256').update(String(input.taskRef)+String(task.revision)+String(input.decision)).digest('hex').slice(0,32),roomId,threadId:task.threadId,taskRef:task.taskRef,targetEvent:{id:task.headId,hash:task.headHash},act:'review',body:input.decision==='pass'?'用户验收通过。':'用户要求返工。',payload:{kind:'task.review@1',must_understand:true,decision:input.decision,findings:[],trust_root:'human://kteam.local/user.local'}});
-          if((result as any).ok!==false){try{const accepted=((await upstream.aimp(roomId,'tasks')).tasks as any[]).find(t=>t.taskRef===task.taskRef);if(accepted)new RewardMemory(teamStore).recordAccepted(roomId,accepted);}catch{/* Optional memory never changes the accepted task or blocks its response. */}}
-          return send(res,200,result);
+          const expected=input.expectedRevision===undefined?undefined:{
+            expectedRevision:Number(input.expectedRevision),expectedHead:text(input.expectedHead,'head_id'),
+            expectedHash:text(input.expectedHash,'head_hash'),
+          };
+          return send(res,200,await acceptDelivery(upstream,teamStore,roomId,input.taskRef,expected));
         }
       }
       const history = /^\/v1\/teams\/([^/]+)\/messages$/.exec(url.pathname);

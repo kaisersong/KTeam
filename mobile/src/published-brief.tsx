@@ -1,5 +1,6 @@
+import { useDialog } from "./action-dialog";
 import { useEffect, useRef, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import {
   applyDailyCardUpdates,
   completedAttentionLabel,
@@ -17,6 +18,7 @@ export function PublishedBrief({ card, roomId, messageId, onUpdate, ...props }: 
   messageId: string;
   onUpdate: () => void;
 }) {
+ const showDialog = useDialog();
   const { colors, call, mutate, disabled } = props;
   const [updates, setUpdates] = useState<DailyCardUpdates>({});
   const [draft, setDraft] = useState<{ reply: DailyQuickReply; choice: number; text: string; salutation?: string }>();
@@ -76,7 +78,7 @@ export function PublishedBrief({ card, roomId, messageId, onUpdate, ...props }: 
       <View style={styles.actions}>
         <ToolButton colors={colors} disabled={busy} onPress={() => setDraft(undefined)}>取消</ToolButton>
         <ToolButton colors={colors} disabled={locked || !draft.text.trim()} onPress={() => {
-          Alert.alert("确认发送回复", draft.reply.recipient, [
+          showDialog("确认发送回复", draft.reply.recipient, [
             { text: "取消", style: "cancel" },
             { text: "发送", onPress: () => void act(async () => {
               const { reply, choice, text, salutation } = draft;

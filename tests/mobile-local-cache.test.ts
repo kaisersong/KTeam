@@ -133,6 +133,8 @@ test("lost room access and team scope changes still delete the matching local hi
     await cache.write("overview", { rooms: { value: [{ roomId: "keep" }, { roomId: "gone" }] } });
     await cache.write("room-view:gone", { messages: [{ messageId: "x" }] });
     await cache.write("draft:gone", { text: "草稿" });
+    await cache.write("note-draft:gone", { roomId:"gone", text:"私有草稿", revision:1 });
+    await cache.write("note-draft:keep", { roomId:"keep", text:"保留", revision:0 });
     await cache.write(assetIndexKey("gone"), [{ id: "a" }]);
     await cache.write(assetContentKey({ roomId: "gone", toolCallId: "t", name: "a.md" }), { name: "a.md", kind: "markdown", content: "x" });
     await cache.write("room-view:keep", { messages: [{ messageId: "y" }] });
@@ -142,14 +144,58 @@ test("lost room access and team scope changes still delete the matching local hi
     await cache.clearRoomContent("gone");
     assert.equal(await cache.read("room-view:gone"), undefined);
     assert.equal(await cache.read("draft:gone"), undefined);
+    assert.equal(await cache.read("note-draft:gone"), undefined);
+    assert.equal((await cache.read("note-draft:keep")).text,"保留");
     assert.equal(await cache.read(assetIndexKey("gone")), undefined);
     assert.equal((await cache.read("room-view:keep")).messages[0].messageId, "y");
 
     await cache.clearReadCache();
     assert.equal(await cache.read("overview"), undefined);
+    assert.equal(await cache.read("note-draft:keep"), undefined);
     assert.equal(await cache.read("room-view:keep"), undefined);
     assert.equal((await cache.pending())[0]?.operationId, "op");
     assert.equal((await cache.read("tool-intent:keep")).operationId, "tool");
+  });
+});
+
+test("only the exact saved version and source clear a local note even if a receipt arrives late", async () => {
+  await withCache(async ({cache})=>{
+    const saved={roomId:"a",revision:2,text:"相同内容",sourceMessageId:"origin"};
+    for(const change of [{text:"新草稿"},{revision:3},{sourceMessageId:"other"},{sourceMessageId:undefined}]){
+      const newer={...saved,...change};
+      await cache.write("note-draft:a",newer);
+      await cache.settleNoteDraft(saved);
+      assert.deepEqual(await cache.read("note-draft:a"),JSON.parse(JSON.stringify(newer)));
+      await cache.settleNoteDraft(newer);
+      assert.equal(await cache.read("note-draft:a"),undefined);
+    }
+  });
+});
+
+test("reopened cache keeps both receipt kinds and an older response cannot erase a newer intent", async () => {
+  await withCache(async ({cache,path}) => {
+    const key = "tool-intent:member";
+    await cache.write(key, {operationId:"first", method:"members.create", targetName:"未确认成员", createdAt:12});
+    await cache.savePending("decision", {operationId:"decision", method:"approvals.decide"});
+    const reopened = sqliteCache(path);
+    try {
+      const items = await reopened.cache.pending();
+      const creation = items.find(v => v.method === "members.create");
+      assert.equal(creation.key, key);
+      assert.equal(creation.targetName, "未确认成员");
+      assert.equal(creation.createdAt, 12);
+      assert.equal(items.length, 2);
+      await cache.write(key, {operationId:"next",method:"members.create"});
+      await reopened.cache.settlePending(key, "first");
+      await reopened.cache.settlePending("pending:decision", "next");
+      assert.equal((await reopened.cache.pending()).length, 2);
+      assert.equal((await reopened.cache.read(key)).operationId, "next");
+      await reopened.cache.settlePending("pending:decision", "decision");
+      await reopened.cache.settlePending(key, "next");
+      assert.deepEqual(await cache.pending(), []);
+    } finally {
+      reopened.db.close();
+    }
   });
 });
 

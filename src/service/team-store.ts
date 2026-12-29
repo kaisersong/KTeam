@@ -11,6 +11,18 @@ import {join} from 'node:path';
 import {KTeamError} from '../errors.js';
 import {randomUUID} from 'node:crypto';
 
+// A reply in the same room may be unrelated. Join only a persisted recovery
+// receipt with the matching source, trigger and message, never by timestamp.
+const recoveryJoin = `
+ LEFT JOIN product_operations receipt
+   ON receipt.id='work-recovery:'||source.id
+   AND json_extract(receipt.value_json,'$.sourceJobId')=source.id
+ LEFT JOIN team_jobs follow
+   ON follow.id=json_extract(receipt.value_json,'$.jobId')
+   AND follow.room_id=source.room_id AND follow.origin_id=source.origin_id
+   AND json_extract(follow.value_json,'$.trigger')='recovery'
+   AND json_extract(follow.value_json,'$.recoveryOf')=source.id AND follow.id!=source.id`;
+
 export interface Binding {botId:string;modelId:string;fingerprint:string;model:string;revision:number;kind:'xiaok-hosted'|'local-native'}
 export interface TeamSettings {roomId:string;goal:string;mode:'auto'|'mentions';paused:boolean;quiet:boolean;revision:number;maxRuns?:number;dailyCalls?:number;kind?:'assistant'|'direct'|'group'|'peer';delivery?:'external-agent';goalConfirmed?:boolean;lastGoalOperation?:string}
 // The old factory pair was copied into every room. Retire it on read so an
@@ -278,7 +290,21 @@ export class TeamStore {
    }));
  }
  jobForMessage(roomId:string,messageId:string){const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE room_id=? AND EXISTS(SELECT 1 FROM json_each(team_jobs.value_json,'$.results') WHERE json_extract(value,'$.messageId')=?) ORDER BY rowid DESC LIMIT 1").get(roomId,messageId);return row?JSON.parse(String(row.value_json)):null;}
- inboxJobs(){return this.db.prepare("SELECT id,room_id AS roomId,state,substr(json_extract(value_json,'$.reason'),1,512) AS reason FROM (SELECT * FROM team_jobs ORDER BY rowid DESC LIMIT 100) WHERE state IN ('unknown','blocked')").all();}
+ recoveryLink(roomId:string,jobId:string){
+  const row=this.db.prepare(`SELECT follow.id,follow.state FROM team_jobs source ${recoveryJoin}
+   WHERE source.room_id=? AND source.id=? AND follow.id IS NOT NULL`).get(roomId,jobId);
+  return row?{id:String(row.id),state:String(row.state)}:undefined;
+ }
+ inboxJobs(){
+  return this.db.prepare(`SELECT source.id,source.room_id AS roomId,source.state,
+   substr(json_extract(source.value_json,'$.reason'),1,512) AS reason,
+   follow.id AS recoveryId,follow.state AS recoveryState
+   FROM (SELECT * FROM team_jobs ORDER BY rowid DESC LIMIT 100) source ${recoveryJoin}
+   WHERE source.state IN ('unknown','blocked')`).all().map(row=>({
+     id:String(row.id), roomId:String(row.roomId),state:String(row.state),reason:row.reason,
+     ...(row.recoveryId?{continued:{id:String(row.recoveryId),state:String(row.recoveryState)}}:{}),
+   }));
+ }
  /** An upgrade cannot infer the contents of an earlier reply from a truncated job page. */
  groupAnswerAlreadySent(roomId:string,originId:string,correctedJobId?:string){
   return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE room_id=? AND origin_id=? AND id!=?
@@ -349,7 +375,17 @@ export class TeamStore {
  seenWithin(roomId:string,sequences:number[]){if(!sequences.length)return [];return this.db.prepare('SELECT sequence FROM team_seen WHERE room_id=? AND sequence IN ('+sequences.map(()=>'?').join(',')+') ORDER BY sequence').all(roomId,...sequences).map(row=>Number(row.sequence));}
  viewRevision(roomId?:string){return Number(this.db.prepare('SELECT revision FROM view_revisions WHERE scope=?').get(roomId?'room:'+roomId:'global')?.revision??0);}
  generatedFilesForJob(roomId:string,jobId:string){return projectGeneratedFiles(this.db,roomId,jobId);}
- workPage(roomId:string,before?:number,activeOnly=false){return workPage(this.db,roomId,before,activeOnly); }
+ workPage(roomId:string,before?:number,activeOnly=false){
+  const page=workPage(this.db,roomId,before,activeOnly);
+  const ids=page.jobs.filter(job=>job.state==="blocked"||job.state==="unknown").map(job=>job.id);
+  if(!ids.length)return page;
+  const rows=this.db.prepare(`SELECT source.id,follow.id AS recoveryId,follow.state
+    FROM team_jobs source ${recoveryJoin} WHERE source.room_id=? AND follow.id IS NOT NULL
+    AND source.id IN (SELECT value FROM json_each(?))`).all(roomId,JSON.stringify(ids));
+  if(!rows.length)return page;
+  const links=new Map(rows.map(row=>[row.id,{id:String(row.recoveryId),state:String(row.state)}]));
+  return {...page,jobs:page.jobs.map(job=>links.has(job.id)?{...job,continued:links.get(job.id)}:job)};
+ }
  jobsByOrigin(roomId:string,originId:string){
   return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? AND origin_id=? ORDER BY rowid')
    .all(roomId,originId).map(row=>JSON.parse(String(row.value_json)));

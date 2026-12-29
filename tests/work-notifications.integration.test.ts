@@ -217,6 +217,62 @@ test('peer mail reaches the desktop as one L1 notice through the shared gate and
  }finally{await f.end();}
 });
 
+test("task review is separately opted in, versioned and deduplicated on the broker after loss of a mobile receipt",async()=>{
+ const f=await setup();
+ try{
+  const {MobileDevices,mobilePairFingerprint}=await import("../src/mobile/devices.js");
+  const {mobileB64,newMobileKeypair}=await import("../src/protocol/mobile-wire.js");
+  const {MobileFacade}=await import("../src/mobile/facade.js");
+  const {ConversationService}=await import("../src/service/conversation.js");
+  await f.automation.tick();
+  const devices=new MobileDevices(f.store);
+  devices.configure({action:"enable"});
+  const pair=(allowTaskReview:boolean)=>{
+   const {payload}=devices.invite(1),peer=mobileB64(newMobileKeypair().publicKey);
+   const initial=devices.authenticate(payload.inviteId).principal;
+   devices.pair(initial,peer,{name:"验收设备"});
+   devices.configure({action:"approve",id:payload.inviteId,fingerprint:mobilePairFingerprint(peer),
+    allowTaskReview,allowApprovals:!allowTaskReview});
+   const credential=devices.pair(initial,peer,{name:"验收设备"});
+   devices.pair(initial,peer,{action:"finish"});
+   return devices.authenticate(credential.deviceId).principal;
+  };
+  const phone=pair(true),other=pair(false);
+  assert.throws(()=>devices.assert(phone,true),/mobile_approval_not_granted/);
+  const facade=new MobileFacade({upstream:f.upstream,conversations:new ConversationService(f.root,f.upstream,f.store)},f.store,devices);
+  const taskRef=f.store.job("notification-root").results[0].taskRef;
+  const read=async()=>((await f.upstream.aimp(f.roomId,"tasks")).tasks as any[]).find(row=>row.taskRef===taskRef);
+  const delivered=await read();
+  const request={roomId:f.roomId,operationId:"review",taskRef,expectedHead:delivered.headId,
+   expectedHash:delivered.headHash,expectedRevision:delivered.revision};
+  await assert.rejects(facade.call(other,"tasks.review",request),/mobile_review_not_granted/);
+  await assert.rejects(facade.call(phone,"tasks.review",{...request,decision:"pass"}),/field|input/);
+  await assert.rejects(facade.call(phone,"tasks.review",{...request,operationId:"stale",expectedHash:"old"}),/review_delivery_changed/);
+  await assert.rejects(facade.call(phone,"tasks.review",{...request,operationId:"foreign",roomId:f.member.roomId}),/task_not_found/);
+  assert.equal((await read()).state,"delivered");
+  const result=await facade.call(phone,"tasks.review",request);
+  assert.equal(result.state,"accepted");
+  const accepted=await read();
+  assert.equal(accepted.revision,delivered.revision+1);
+  assert.deepEqual(await facade.call(phone,"tasks.review",request),result);
+  await assert.rejects(facade.call(phone,"tasks.review",{...request,operationId:"extra"}),/review_delivery_changed/);
+  await assert.rejects(facade.call(phone,"tasks.review",{...request,expectedHead:"different"}),/mobile_operation_conflict/);
+  // Simulate loss of just the final phone receipt. The real accepted event
+  // must match the exact originating phone operation to allow recovery.
+  const lookup={operationId:request.operationId},id="mobile-operation:"+phone.id+":"+request.operationId;
+  const row=f.store.operation(id);
+  f.store.saveOperation({...row,status:"executing",result:undefined},row.revision);
+  f.store.saveOperation({...row,id:id+"2",status:"unknown",result:undefined},0);
+  assert.equal((await facade.call(phone,"operations.get",{operationId:"review2"})).status,"unknown");
+  assert.equal((await facade.call(other,"operations.get",lookup)).status,"not_received");
+  const recovered=await facade.call(phone,"operations.get",lookup);
+  assert.equal(recovered.result.reconciled,true);
+  assert.equal((await read()).headId,accepted.headId);
+  devices.configure({action:"revoke",id:phone.id});
+  await assert.rejects(facade.call(phone,"operations.get",lookup),/mobile_device_revoked/);
+ }finally{await f.end();}
+});
+
 test('an accepted delivery is classified L2 on the production review path and can be claimed after the two-second window',async()=>{
  const f=await setup();
  try{

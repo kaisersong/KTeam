@@ -3,28 +3,35 @@ import {messageDisplayText} from '../../src/protocol/message-attachments';
 import {useEffect,useState} from 'react';
 import {ActivityIndicator,ScrollView,Text,TextInput,View} from 'react-native';
 import {ChevronDown,ChevronRight} from 'lucide-react-native';
-import {activeWorkLabels,conversationWork} from '../../src/protocol/conversation-work';
+import {activeWorkLabels,conversationWork,type WorkAttention} from '../../src/protocol/conversation-work';
+import {dependentWork} from '../../src/protocol/work-recovery-view';
+import type {mobileWorkPrompt} from '../../src/protocol/mobile-receipt';
 import type {MessageReference} from '../../src/protocol/message-reference';
 
 type Color={text:string;muted:string;green:string;line:string;panel:string};
 type Button=(title:string,action:()=>void,icon?:undefined,disabled?:boolean)=>React.ReactNode;
 type Call=(method:string,input:unknown)=>Promise<any>;
 
-export function ActiveConversationWork({roomId,jobs,attention,bots,button,colors,disabled,onOpen,onAttention,onAppend,onStop}:{
+export function ActiveConversationWork({roomId,jobs,attention,prompt,bots,button,colors,disabled,onOpen,onAttention,onAppend,onStop}:{
  roomId:string;jobs:any[];attention:any[];bots:any[];button:Button;colors:Color;disabled:boolean;
+ prompt:(item:WorkAttention)=>ReturnType<typeof mobileWorkPrompt>;
  onOpen:(jobId:string)=>void;onAttention:(item:any)=>void;onAppend:(jobId:string,independent?:boolean)=>void;onStop:(jobId:string)=>void;
 }){
  const [expanded,setExpanded]=useState(false);
  const rows=conversationWork(roomId,jobs,attention);
  if(!rows.length)return null;
- const waiting=rows.filter(row=>row.attention).length;
+ const waiting=rows.flatMap(row=>row.attention?[prompt(row.attention).summary]:[]);
+ const queued=rows.filter(row=>dependentWork(row.job));
+ const summary=waiting.length?waiting.length+' '+(new Set(waiting).size===1?waiting[0]:'项工作待处理'):
+  queued.length===rows.length?queued.length+' 条消息等待前一项工作':rows.length+' 项工作进行中';
  return <View style={{paddingHorizontal:16,paddingVertical:6,borderBottomWidth:1,borderColor:colors.line}}>
-  {button((waiting?waiting+' 项等待你处理':rows.length+' 项工作进行中')+(rows[0]?.progress?' · '+rows[0].progress:''),()=>setExpanded(value=>!value))}
+  {button(summary+(rows[0]?.progress?' · '+rows[0].progress:''),()=>setExpanded(value=>!value))}
   {expanded&&<ScrollView style={{maxHeight:220}}>{rows.map(({job,attention,progress})=><View key={job.id} style={{gap:4,marginVertical:6}}>
-   <Text style={{color:colors.text}}>{bots.find(bot=>bot.id===job.activeBotId)?.name??'会话工作'} · {attention?'等待你处理':activeWorkLabels[job.state]}{progress?' · '+progress:''}</Text>
+   <Text style={{color:colors.text}}>{bots.find(bot=>bot.id===job.activeBotId)?.name?.replace(/ · KTeam .+$/,'')??'会话工作'} · {attention?prompt(attention).label:dependentWork(job)?"消息已保留，暂未执行":activeWorkLabels[job.state]}{progress?' · '+progress:''}</Text>
    <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
-    {!!attention&&button('去处理',()=>onAttention(attention))}
+    {!!attention&&button(prompt(attention).action,()=>onAttention(attention))}
     {button('查看记录',()=>onOpen(job.id))}
+    {dependentWork(job)&&button('查看前一项',()=>onOpen(job.afterJobId))}
     {job.state!=='stopping'&&button('补充要求',()=>onAppend(job.id),undefined,disabled)}
     {job.state!=='stopping'&&button('另提问题',()=>onAppend(job.id,true),undefined,disabled)}
     {job.state!=='stopping'&&button('停止',()=>onStop(job.id),undefined,disabled)}

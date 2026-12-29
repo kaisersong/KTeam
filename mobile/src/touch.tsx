@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { Animated, Easing, Pressable, useAnimatedValue, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
+import { Animated, Easing, Platform, Pressable, useAnimatedValue, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 import { touchTiming } from "./gestures";
 
 export const TouchMotion = createContext(false);
@@ -32,12 +32,12 @@ export function TouchButton({ respond, disabled, children, style, onPressIn, onP
     if (!motion) { press.setValue(down ? 1 : 0); return; }
     Animated.timing(press, {
       toValue: down ? 1 : 0, duration: down ? touchTiming.down : touchTiming.up,
-      easing: Easing.out(down ? Easing.quad : Easing.back(1.45)), isInteraction: false, useNativeDriver: true,
+      easing: Easing.out(down ? Easing.quad : Easing.back(1.45)), isInteraction: false, useNativeDriver: Platform.OS !== "web",
     }).start();
     if (down && blink) {
       blink.setValue(0);
       Animated.timing(blink, {
-        toValue: 1, duration: touchTiming.blink, easing: Easing.linear, isInteraction: false, useNativeDriver: true,
+        toValue: 1, duration: touchTiming.blink, easing: Easing.linear, isInteraction: false, useNativeDriver: Platform.OS !== "web",
       }).start();
     }
   };

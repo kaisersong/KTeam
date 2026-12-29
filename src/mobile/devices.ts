@@ -7,6 +7,7 @@ import {
 import { hostname, networkInterfaces } from "node:os";
 import type { TeamStore } from "../service/team-store.js";
 import { KTeamError, record, fields, text } from "../errors.js";
+import { hasApprovalControl } from "../protocol/approval-invisible-chars.js";
 import {
   mobileB64,
   mobileBytes,
@@ -100,12 +101,15 @@ export class MobileDevices {
       publicKey: this.state.key.publicKey,
       relay: this.relay ? { url: this.relay.url, configured: true } : undefined,
       devices: this.state.devices.map(
-        ({ id, name, createdAt, revokedAt, allowApprovals }: any) => ({
+        ({ id, name, alias, createdAt, pairedAt, lastConnectedAt, revokedAt, allowApprovals, allowTaskReview }: any) => ({
           id,
-          name,
+          name: alias ?? name,
           createdAt,
+          pairedAt,
+          lastConnectedAt,
           revokedAt,
           allowApprovals,
+          allowTaskReview:allowTaskReview===true,
         }),
       ),
       requests: this.state.invites
@@ -129,8 +133,9 @@ export class MobileDevices {
   }
   configure(value: unknown) {
     const i = record(value);
-    fields(i, ["action", "id", "port", "url", "token", "allowApprovals", "fingerprint", "claimId"]);
     const action = text(i.action, "action");
+    fields(i, action === "rename" ? ["action", "id", "name"] :
+      ["action", "id", "port", "url", "token", "allowApprovals", "allowTaskReview", "fingerprint", "claimId"]);
     if (action === "enable") {
       if (
         i.port !== undefined &&
@@ -166,12 +171,14 @@ export class MobileDevices {
       const device = {
         id,
         name: invite.claim.name,
+        alias: previous?.alias,
         createdAt: previous?.createdAt ?? Date.now(),
         pairedAt: Date.now(),
         epoch: (previous?.epoch ?? 0) + 1,
         psk: mobileB64(createHash("sha256").update(secret).digest()),
         peerKey: bound,
         allowApprovals: i.allowApprovals === true,
+        allowTaskReview: i.allowTaskReview === true,
       };
       this.state.devices = this.state.devices.filter((d: any) => d.peerKey !== invite.claim.peerKey);
       this.state.devices.push(device);
@@ -183,7 +190,15 @@ export class MobileDevices {
         publicKey: this.state.key.publicKey,
         epoch: device.epoch,
         fingerprint: mobilePairFingerprint(bound),
+        allowApprovals: device.allowApprovals,
+        allowTaskReview: device.allowTaskReview,
       };
+    } else if (action === "rename") {
+      const device = this.state.devices.find((d: any) => d.id === i.id && !d.revokedAt);
+      if (!device) throw new KTeamError("mobile_device_missing", 404);
+      const name = text(i.name, "name", 40).trim();
+      if (!name || /\p{Cc}/u.test(name) || hasApprovalControl(name)) throw new KTeamError("mobile_name_invalid");
+      device.alias = name;
     } else if (action === "revoke") {
       const d = this.state.devices.find((d: any) => d.id === i.id);
       if (!d) throw new KTeamError("mobile_device_missing", 404);
@@ -334,17 +349,29 @@ export class MobileDevices {
     this.revocations = [];
     return notices;
   }
+  connected(p: MobilePrincipal) {
+    this.assert(p);
+    if (p.kind !== "device") return;
+    const device = this.state.devices.find((d: any) => d.id === p.id);
+    const now = Date.now();
+    if (!device.lastConnectedAt || now - device.lastConnectedAt >= 30_000) {
+      device.lastConnectedAt = now;
+      this.save();
+    }
+    return device.allowApprovals === true;
+  }
+  canReviewTasks(p:MobilePrincipal) {
+    this.assert(p);
+    return p.kind==="device"&&this.state.devices.some((d:any)=>d.id===p.id&&d.allowTaskReview===true);
+  }
   assert(p: MobilePrincipal, approve = false) {
     if (p.kind === "device" && this.state.devices.find((d: any) => d.id === p.id)?.revokedAt)
       throw new KTeamError("mobile_device_revoked", 403);
     const current = this.authenticate(p.id).principal;
-    if (
-      current.kind !== p.kind ||
-      current.epoch !== p.epoch ||
-      (approve &&
-        !this.state.devices.find((d: any) => d.id === p.id)?.allowApprovals)
-    )
+    if (current.kind !== p.kind || current.epoch !== p.epoch)
       throw new KTeamError("mobile_device_revoked", 403);
+    if (approve && !this.state.devices.find((d: any) => d.id === p.id)?.allowApprovals)
+      throw new KTeamError("mobile_approval_not_granted", 403);
   }
   pair(p: MobilePrincipal, peerKey: string, value: unknown) {
     this.assert(p);

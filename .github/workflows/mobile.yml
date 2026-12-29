@@ -10,8 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag on main to upload to TestFlight
+        description: Published version tag on main (e.g. v0.18.0)
         required: true
+        type: string
+      mobile_revision:
+        description: For TestFlight only, enter the full main SHA. Leave blank to build the tag itself.
+        required: false
         type: string
 
 permissions:
@@ -24,10 +28,20 @@ jobs:
   verify:
     runs-on: macos-26
     timeout-minutes: 45
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
     steps:
+      - name: Require the selected main revision for mobile-only builds
+        if: github.event_name == 'workflow_dispatch' && inputs.mobile_revision != ''
+        env:
+          MOBILE_REVISION: ${{ inputs.mobile_revision }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$MOBILE_REVISION" = "$GITHUB_SHA"
       - uses: actions/checkout@v4
+        id: source
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && !inputs.mobile_revision && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -81,14 +95,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ needs.verify.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify release source and version
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          VERIFIED_REVISION: ${{ needs.verify.outputs.revision }}
+          MOBILE_REVISION: ${{ inputs.mobile_revision }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$VERIFIED_REVISION"
           git merge-base --is-ancestor HEAD origin/main
           node --input-type=module <<'JS'
           import {readFileSync} from 'node:fs';
@@ -101,6 +119,16 @@ jobs:
             throw Error('mobile_release_identity_mismatch');
           }
           JS
+          # A mobile-only build must descend from the published version on main.
+          # Keep the original tag-only path pinned to the exact commit verified above.
+          base="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          if [[ -n "$MOBILE_REVISION" ]]; then
+            test "$MOBILE_REVISION" = "$GITHUB_SHA"
+            test "$VERIFIED_REVISION" = "$MOBILE_REVISION"
+            git merge-base --is-ancestor "$base" HEAD
+          else
+            test "$VERIFIED_REVISION" = "$base"
+          fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
       - uses: actions/setup-node@v4
         with:

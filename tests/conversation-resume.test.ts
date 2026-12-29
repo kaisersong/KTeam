@@ -83,13 +83,19 @@ test('scope rejection, duplicate refresh and navigation away cancel remaining op
  assert.deepEqual(await open('read',false,'roles'),['enter','reconcile','roles']);
 });
 
-test('a read sidebar needs no duplicate update, while manual unread and new replies are acknowledged',()=>{
+test('opening a conversation clears a reminder, a passive refresh or incoming reply preserves it',()=>{
+ const reminder={unread:true,manualUnread:true,lastMessage:{roomSequence:7}};
+ assert.equal(needsSidebarRead(reminder,7,'incoming'),false);
+ assert.equal(needsSidebarRead(reminder,8,'incoming'),false);
+ assert.equal(needsSidebarRead(reminder,7,'open'),true);
+});
+
+test('a read sidebar needs no duplicate update, while new messages are acknowledged',()=>{
  const read={unread:false,lastMessage:{roomSequence:7}};
- assert.equal(needsSidebarRead(read,7),false);
- assert.equal(needsSidebarRead(read,8),true);
- assert.equal(needsSidebarRead({...read,manualUnread:true},7),true);
- assert.equal(needsSidebarRead({...read,unread:true},7),true);
- assert.equal(needsSidebarRead({unread:false,lastMessage:null},0),false);
+ assert.equal(needsSidebarRead(read,7,'incoming'),false);
+ assert.equal(needsSidebarRead(read,8,'incoming'),true);
+ assert.equal(needsSidebarRead({...read,unread:true},7,'incoming'),true);
+ assert.equal(needsSidebarRead({unread:false,lastMessage:null},0,'open'),false);
 });
 
 test('read receipts update only the confirmed row and preserve newer messages and mutations',()=>{

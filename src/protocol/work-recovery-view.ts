@@ -11,6 +11,28 @@ type RecoveryCandidate = {
 
 const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
+
+export type RecoveryLink = {id:string; state:string};
+
+export function continuationText(next:RecoveryLink) {
+ const state=next.state;
+ const summary=state==='delivered'?'已提交答复':state==='noop'?'已结束':
+   state==='waiting'?'在等待处理':state==='blocked'?'也受阻了':
+   state==='unknown'?'的结果待核对':state==='stopped'||state==='cancelled'?'已停止':
+   state==='queued'||state==='held'?'在排队':state==='running'||state==='routing'?'正在进行':'状态请在详情核对';
+ return '后续工作'+summary+' · '+next.id.slice(-8).toUpperCase();
+}
+
+// Only user-facing, known reasons leave this projection.
+export function workInterruption(reason?:string){
+ switch(reason){
+  case 'group_plan_invalid':return '群聊分工未通过校验，尚未派发任务。';
+  case 'group_dependency_cycle':return '成员分工相互依赖，暂时无法执行。';
+  case 'routing_invalid':
+  case 'routing_response_invalid':return '未能选定处理成员，请核对群成员和分工。';
+  case 'group_dependency_failed':return '前一步未完成，请先查看相关工作。';
+ }
+}
 const dispatchedDiscussion = (job:RecoveryCandidate) => job.state==='noop'&&job.reason==='group_discussion_dispatched';
 
 export function dependentWork(job:RecoveryCandidate) {
