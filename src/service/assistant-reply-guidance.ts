@@ -56,7 +56,8 @@ export function suggestedReplies(item:DailyItem,profile?:CommunicationProfile,ad
    ['收到，以最新通知为准。',/会议室|地点/u.test(text)?'线上参会方式有变化吗？':'其他安排有变化吗？'];
  }else if(kind==='invitation'||isMeetingProposal(text)||/约.{0,5}(?:时间|聊|通话)|接电话|方便.{0,8}(?:电话|聊|语音|沟通|开会)|有空.{0,5}(?:聊|吗)|几点.{0,8}方便/u.test(text)){
   const scheduled=/\d{1,2}[:：点]|[一二三四五六七八九十两]点/.test(text);
-  drafts=[scheduled?'我先核对下这个时间。':dated?'具体几点开始？':brief?'你什么时间方便？':'你看什么时间方便？',/议题|讨论|材料见/.test(text)?
+  const onDay=/(?:今|明|后)[天早晚]|(?:周|星期)[一二三四五六日天]|\d{1,2}[日号]/u.test(text);
+  drafts=[scheduled?'我先核对下这个时间。':onDay?'具体几点开始？':brief?'你什么时间方便？':'你看什么时间方便？',/议题|讨论|材料见/.test(text)?
    '这次需要我定的有哪几项？':brief?'主要想聊什么？':'先把要讨论的重点发我，方便提前看下。'];
  }else if(/报错|无法(?:使用|登录|访问|打开|进入)|(?:登录|访问|提交)失败|进不去|打不开|进不了|系统故障/u.test(text)){
   drafts=[supplied?'现在还有哪些人受影响？':'有什么报错信息或截图吗？','具体到哪一步开始出问题的？'];

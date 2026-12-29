@@ -128,6 +128,8 @@ test('本机建议贴合已给的时间、选项和事项，避免替用户承�
  assert.match(suggestedReplies(compare,profile)![0]!,/建议|考虑/);
  const scheduled=item('下周三 09:30 方便开个短会吗？');
  assert.doesNotMatch(suggestedReplies(scheduled,profile)!.join(' '),/什么时间方便|我会参加|一定|没问题/);
+ const broad=item('下周能约一次线上会议吗？');
+ assert.match(suggestedReplies(broad,profile)![0]!,/什么时间方便/);
  const partial=item('下周四下午可以约个时间吗？');
  assert.match(suggestedReplies(partial,profile)![0]!,/几点/);
  const known=item('明天上午要用，请把最终版报告发我。');
