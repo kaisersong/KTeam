@@ -149,14 +149,15 @@ export class AimpReplyBook{
    const paired=!!wait&&wait.thread===r.thread&&(wait.act==='propose'?r.act==='deliver':r.act==='chat'||r.act==='inform');
    const result=this.db.prepare('INSERT OR IGNORE INTO refs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(r.scope,r.peer,r.innerId,mail,r.act,r.thread,r.replyTo??null,r.expires,r.digest,r.nonce,r.binding,paired?wait.room:null);
+   let replied=false;
    if(result.changes&&paired&&wait.state==='pending'){
     if(wait.deadline<=now)this.stop(wait.scope,wait.waitId,'closed');
     else if(wait.binding!==r.binding||wait.room!==this.room())this.stop(wait.scope,wait.waitId,'blocked');
-    else this.db.prepare("UPDATE waits SET state='replied',mail=? WHERE scope=? AND waitId=? AND state='pending'")
-      .run(mail,r.scope,wait.waitId);
+    else replied=!!this.db.prepare("UPDATE waits SET state='replied',mail=? WHERE scope=? AND waitId=? AND state='pending'")
+      .run(mail,r.scope,wait.waitId).changes;
    }
    this.db.exec('COMMIT');
-   return !!result.changes;
+   return replied&&wait?{waitId:wait.waitId}:!!result.changes;
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
  outgoing(scope:string,sent:SentLetter[]):AimpLetter[]{

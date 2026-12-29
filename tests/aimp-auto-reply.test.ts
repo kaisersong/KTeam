@@ -6,6 +6,7 @@ import {readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {setTimeout as delay} from 'node:timers/promises';
 import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
 import {AimpAnswerError} from '../src/service/aimp-assistant-turn.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
@@ -27,6 +28,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  const sender=device(address),recipient=device(self);
  const ctl={owner:undefined as {id:string;status:'pending'|'active';expires_at:number|null;requester:string}|undefined,
   own:[] as unknown[],links:[] as any[],reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
+  receipts:[] as string[],receipt:async(_id:string):Promise<string>=>'waiting',
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...recipient,handle:'receiver',status:'connected',device:'local'}),{mode:0o600});
  const server=createServer(async(req,res)=>{
@@ -66,6 +68,15 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
    assert.ok(verify(null,Buffer.from(payload),recipient.key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
    const {ids}=JSON.parse(raw);
    ctl.acks.push(ids);ctl.ack+=ids.length;return reply({acked:ids.length});
+  }
+  if(req.url?.startsWith('/aimp/v1/messages/msg_')){
+   const id=req.url.split('/')[4]!;
+   assert.equal(req.method,'GET');
+   assert.equal(req.url,'/aimp/v1/messages/'+id+'/status?recipient='+encodeURIComponent(address));
+   const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],req.headers['x-aimp-nonce'],createHash('sha256').update(raw).digest('hex')].join('|');
+   assert.ok(verify(null,Buffer.from(payload),recipient.key,Buffer.from(String(req.headers['x-aimp-signature']),'base64')));
+   ctl.receipts.push(id);
+   return reply({id,sender_address:self,recipient:address,status:await ctl.receipt(id)});
   }
   if(req.url==='/aimp/v1/messages'){
    ctl.send++;ctl.outbound.push(JSON.parse(raw));
@@ -521,4 +532,51 @@ test('host rejects a bilateral grant for a different device or a forged directio
  await assert.rejects(run({...change,reason:'bad\u202e'}),/aimp_invalid_permission/);
  await assert.rejects(run({action:'accept_both',id:'a'.repeat(32),tier:'L3'}),/unknown_field/);
  assert.equal(f.ctl.outbound.length,0);
+});
+
+test('only the confirmed parent bypasses long history backoff, and a late ACK is independently confirmed',async t=>{
+ const f=await fixture(t);
+ for(const c of ['a','b']){
+  await f.network.message({revision:f.network.conversation().revision,action:'send',to:address,waitId:'w_'+c.repeat(32),
+   body:'review '+c,act:'propose',thread:'shared'});
+ }
+ let now=Date.now()-310000;
+ for(let i=0;i<6;i++){
+  await f.network.refreshReceipts(now);
+  now+=10000*2**i;
+ }
+ assert.equal(f.ctl.receipts.length,12);
+ f.ctl.receipts=[];
+ const [first,second]=f.ctl.outbound.map(m=>m.payload.id);
+ const answer=(id:string,replyTo:string,thread='shared')=>({id,status:'waiting',
+  envelope:envelope(f.sender,self,'reply',new Date().toISOString(),thread,'deliver',{replyTo})});
+ const altered=answer('altered',second);
+ altered.envelope.payload.reply_to=first;
+ f.ctl.messages=[altered,answer('different',first,'other')];
+ await f.scan();
+ await f.network.refreshReceipts();
+ assert.deepEqual(f.ctl.receipts,[]);
+ f.ctl.receipt=async()=>f.ctl.receipts.length===1?'waiting':'delivered';
+ f.ctl.messages=[answer('back',second)];
+ const before=Date.now();
+ await f.scan();await f.scan();
+ for(let i=0;i<150&&!f.ctl.receipts.length;i++)await delay(10);
+ assert.deepEqual(f.ctl.receipts,['msg_2']);
+ const history=()=>f.network.conversation().outgoing;
+ assert.equal(history()[1]?.reply?.state,'replied');
+ assert.equal(history()[1]?.status,'waiting');
+ const wakes=f.ctl.wakes;
+ for(let i=0;i<400&&history()[1]?.status==='waiting';i++)await delay(10);
+ assert.ok(Date.now()-before<5000);
+ assert.equal(history()[1]?.status,'delivered');
+ assert.ok(f.ctl.wakes>wakes);
+ assert.equal(history()[0]?.status,'waiting');
+ assert.equal(history()[0]?.reply?.state,'pending');
+ assert.deepEqual(f.ctl.receipts,['msg_2','msg_2']);
+ assert.equal(f.ctl.send,2);
+ f.ctl.mine='L1';
+ f.ctl.messages=[answer('revoked',first)];
+ await f.scan();
+ assert.equal(history()[0]?.reply?.state,'blocked');
+ assert.equal(f.network.nextReplyReceipt(),Infinity);
 });

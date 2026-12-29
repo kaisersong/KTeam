@@ -117,3 +117,40 @@ test('a failed optional observation cannot replace a confirmed action or expose 
   assert.ok(!JSON.stringify(receipt).includes('row-177'));
  }
 });
+
+test('filtered captures compare returned rows to matches, including empty and paginated results',async()=>{
+ for(const count of [0,3,127]){
+  const tree={...snapshot(1,count),elements_complete:false,total_element_count:500,filtered_element_count:count};
+  let page=JSON.parse(await tool({...input,query:'row'},async()=>JSON.stringify({ok:true,result:result(tree)})));
+  const rows=[];
+  for(;;){
+   assert.equal(page.ok,true);
+   assert.equal(page.result.structuredContent.filtered_element_count,count);
+   assert.equal(page.result.structuredContent.total_element_count,500);
+   rows.push(...page.result.structuredContent.elements);
+   if(!page.cursor)break;
+   page=JSON.parse(await tool({...input,cursor:page.cursor},never));
+  }
+  assert.deepEqual(rows,tree.elements);
+ }
+});
+
+test('filtered reads still reject partial, malformed and unscoped captures',async()=>{
+ const tree={...snapshot(1,2),filtered_element_count:2,total_element_count:12};
+ for(const change of [{truncated:true},{degraded:true},{truncation_reason:'limit'},{observations_truncated:true},
+  {filtered_element_count:3},{filtered_element_count:'2'},{filtered_element_count:undefined},{total_element_count:1},
+  {returned_element_count:1},{elements:[]},{truncated:undefined},null]){
+  const reply=JSON.parse(await tool(change?{...input,query:'row'}:input,
+   async()=>JSON.stringify({ok:true,result:result({...tree,...change})})));
+  assert.equal(reply.code,'ax_snapshot_incomplete');assert.equal(reply.ok,false);
+ }
+});
+
+test('a query matching every row cannot confirm a later pointer effect',async()=>{
+ const before=snapshot(1,3),after=snapshot(2,3);
+ after.elements[1]!.selected=true;
+ await tool({...input,query:'row'},async()=>JSON.stringify({ok:true,result:result({...before,filtered_element_count:3})}));
+ const reply=JSON.parse(await tool({...window,action:'click',element_index:'1',snapshot_id:before.snapshot_id,capture_after:true},
+  async()=>JSON.stringify({ok:true,result:result({effect:'unverifiable'}),captureAfter:result(after)})));
+ assert.equal(reply.effect,'blocked');assert.equal(reply.verification,undefined);
+});

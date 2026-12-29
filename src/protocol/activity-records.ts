@@ -55,6 +55,7 @@ export function messageRecordEvents(record:ActivityRecord){
 const messageEventLabels:Record<string,string>={
  run_started:'成员运行',run_completed:'成员运行',run_suspended:'成员运行',
  usage_updated:'用量记录',execution_health:'执行状态检查',
+ memory_distillation_deferred:'记忆提炼',memory_write_deferred:'记忆写入',
  tool_output_saved:'工具输出已保存',tool_policy_deferred:'按策略暂缓',
 };
 export function messageRecordEventLabel(event:ActivityEvent){
@@ -100,6 +101,8 @@ export function messageRecordEventStatus(event:ActivityEvent,jobState:string){
  case 'execution_health':return '已记录';
  case 'run_completed':return '已结束';
  case 'run_suspended':return '已暂停';
+ case 'memory_distillation_deferred':
+ case 'memory_write_deferred':return '已暂缓';
  case 'run_aborted':return event.state==='waiting'?'已保存':'已中止';
  case 'tool_policy_deferred':return '未执行';
  }

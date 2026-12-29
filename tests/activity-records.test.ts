@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventStatus,mobileMilestones} from '../src/protocol/activity-records.js';
+import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventLabel,messageRecordEventStatus,mobileMilestones} from '../src/protocol/activity-records.js';
 
 test('mobile and desktop keep denial separate from failed, unknown and successful calls in the same job',()=>{
  const finish={type:'tool_finished',state:'failed',name:'bash'};
@@ -22,6 +22,16 @@ test('mobile and desktop keep denial separate from failed, unknown and successfu
   assert.deepEqual(mobile.steps.map(event=>event.status),statuses);
   assert.doesNotMatch(JSON.stringify(mobile),/权限不足/);
  }
+});
+
+test('deferred memory work is labeled separately from the delivered answer',()=>{
+ const toolTrace=['memory_distillation_deferred','memory_write_deferred'].map(type=>({id:type,name:type,type,state:'running'}));
+ const [job]=activityRecords([{id:'reply',roomId:'room',state:'delivered',toolTrace}],'room');
+ assert.ok(job);
+ const {steps,otherEvents}=messageRecordEvents(job);
+ assert.equal(steps.length,0);
+ assert.deepEqual(otherEvents.map(messageRecordEventLabel),['记忆提炼','记忆写入']);
+ assert.deepEqual(otherEvents.map(event=>messageRecordEventStatus(event,job.state)),['已暂缓','已暂缓']);
 });
 
 test('activity stays in the current Room and never projects internal execution credentials',()=>{
