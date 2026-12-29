@@ -37,3 +37,11 @@
 .aimp-card-note{margin:10px 0;flex-wrap:wrap;gap:6px;color:var(--text-secondary)}
 .aimp-card-note button,.aimp-actions .text-button{color:var(--green);padding:3px 6px}
 .aimp-draft-hint button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--green);vertical-align:top}
+.aimp-message .message-text,.aimp-message .message-text :is(div,strong),.aimp-review-body,.aimp-message .message-byline strong{
+ -webkit-user-select:text;user-select:text;cursor:text
+}
+.aimp-draft-hint{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0}
+.aimp-draft-hint button:first-child{min-width:0}
+.aimp-draft-hint .aimp-copy-action{width:auto;padding:3px 5px;font-size:12px}
+.aimp-copy-action,.aimp-draft-hint .aimp-copy-action{display:inline-flex;align-items:center;gap:4px;flex:none}
+.aimp-draft-card footer .aimp-copy-action{margin-inline-end:auto;color:var(--green)}

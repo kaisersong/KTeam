@@ -20,6 +20,10 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 Go to **Settings → 决策与主动性 (Decisions and initiative) → 回复建议 (Reply suggestions)** and turn on 自动按我的风格起草. The assistant uses your knowledge graph and recent collaboration to prioritize Yunzhijia messages. Simple acknowledgments stay on your device. For other eligible messages, the assistant sends the current message and a short style summary to its assigned model. Cloud charges may apply. Review or edit each draft in your briefing before sending.
 
+### Attach files and copy text in AIMP replies
+
+In **小 K 助理 (Assistant)**, click 回复 (Reply) under a message. Use the paperclip, drag in files or paste them. Review the recipient, text and files before sending. Copy a received message, a sent message or a draft, or select part of the text and right-click to copy it.
+
 ### Follow the team in group chat
 
 Bots in the group header move as they use tools, respond to teammates and exchange confirmed messages. Open **Settings → 调用预算 (Call budgets)** to set separate limits on model requests for background tasks, group collaboration and delegation. Leave a limit blank for unlimited requests.

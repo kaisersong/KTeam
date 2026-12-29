@@ -1,3 +1,5 @@
+import {MailStore} from './aimp-mail-store.js';
+import type {FileFields,MailFile} from '../protocol/aimp-mail-files.js';
 import {createHash} from 'node:crypto';
 import {chmodSync} from 'node:fs';
 import {join} from 'node:path';
@@ -8,7 +10,7 @@ import {redactSecrets} from '../../runtime-core/src/shared/stream-safety/redact.
 import {trackedId,verifyText} from './aimp-verify-proposal.js';
 import type {SentLetter} from './aimp-receipts.js';
 
-export type ReplyOptions={waitId?:string;replyTo?:string;automatic?:boolean};
+export type ReplyOptions={attachment?:{fields:FileFields;files:MailFile[]};waitId?:string;replyTo?:string;automatic?:boolean};
 type Request={scope:string;room:string;peer:string;waitId:string;innerId:string;act:string;thread:string;
  digest:string;binding:string;deadline:number};
 type Stored=Request&{state:ReplyStatus['state'];mail:string|null};
@@ -56,6 +58,7 @@ export function verifyReference(scope:string,contact:NetworkContact|undefined,se
 // Only correlation metadata lives here. Text, receipts, read state and
 // deletion remain owned by the existing sent history and PeerInbox.
 export class AimpReplyBook{
+ readonly files:MailStore;
  private readonly db:DatabaseSync;
  constructor(root:string,private room:()=>string|undefined){
   const path=join(root,'aimp-replies.sqlite');
@@ -63,6 +66,7 @@ export class AimpReplyBook{
   chmodSync(path,0o600);
   const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
   if(version!==0&&version!==1){this.db.close();throw new KTeamError('aimp_reply_schema_unsupported');}
+  this.files=new MailStore(this.db);
   this.db.exec(`PRAGMA busy_timeout=3000;
    PRAGMA synchronous=FULL;
    CREATE TABLE IF NOT EXISTS waits(
@@ -168,7 +172,7 @@ export class AimpReplyBook{
    if(!body)return [];
    const r=waitId?find.get(scope,waitId) as Stored|undefined:undefined;
    if(waitId&&(!r||r.room!==room||r.innerId!==innerId||r.peer!==to))return [];
-   return [{id:last.id??'local-'+(innerId??last.at),address:to,body,thread,act,at:last.at,status:last.status,
+   return [{id:last.id??'local-'+(innerId??last.at),address:to,body,thread,act,at:last.at,status:last.status,...(letter.files?{files:letter.files}:{}),
     ...(innerId?{innerId}:{}),...(replyTo?{replyTo}:{}),...(r?{reply:this.status(r,letter)}:{})}];
   });
  }

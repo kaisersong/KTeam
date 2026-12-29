@@ -1,4 +1,5 @@
 import {createHash,createPublicKey,verify} from 'node:crypto';
+import {canonical} from '../vendor/aimp-attachments/contract.js';
 import {fields,record} from '../errors.js';
 
 const headerKeys=['aimp_relay','from','to','sender_key_id','sent_at','expires_at','nonce','idempotency_key','content_type','payload_hash'].sort();
@@ -38,6 +39,14 @@ export function verifyDelivery(outer:unknown,directoryResponse:unknown,self:stri
  return verifyText(outer,directoryResponse,self,now,'deliver');
 }
 export function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:number,act:'deliver'|'propose'|'chat'|'inform'):VerifiedText|undefined{
+ return verifyLetter(outer,directoryResponse,self,now,act);
+}
+
+// File mail is never a text proposal, a wait response, an execution request or a permission grant.
+export function verifyFileLetter(outer:unknown,directory:unknown,self:string,now:number){
+ return verifyLetter(outer,directory,self,now,'chat',true);
+}
+function verifyLetter(outer:unknown,directoryResponse:unknown,self:string,now:number,act:string,file=false):VerifiedText|undefined{
  try{
   const e=record(outer),p=record(e.payload),directory=record(directoryResponse);
   fields(e,[...headerKeys,'payload','sig','id','received_at','queued_at']);
@@ -45,7 +54,13 @@ export function verifyText(outer:unknown,directoryResponse:unknown,self:string,n
   if(ref!==undefined&&(typeof ref!=='string'||!trackedId.test(ref)||ref===p.id||act==='propose'||
       /^AIMP-(ATTACH|COLLAB|FILE)\//.test(String(p.body).trimStart())||
       /^(attach|file|collab)_/.test(String(p.thread_id))))return;
-  const keys=ref===undefined?messageKeys:[...messageKeys,'reply_to'].sort();
+  const member=p.inline_attachments!==undefined?'inline_attachments':'artifacts';
+  if(file){
+   if(ref!==undefined||trackedId.test(String(p.id))||!['chat','inform','deliver'].includes(String(p.act))||
+     !Array.isArray(p[member])||!p[member].length||p[member].length>4)return;
+   act=String(p.act);
+  }
+  const keys=file?[...messageKeys,member]:ref===undefined?messageKeys:[...messageKeys,'reply_to'].sort();
   fields(p,keys);
   if(e.aimp_relay!=='0.1-draft'||e.content_type!=='application/aimp+json'||e.to!==self||
      typeof e.from!=='string'||e.from===self||typeof e.nonce!=='string'||!/^[a-f0-9]{32}$/.test(e.nonce)||
@@ -63,8 +78,7 @@ export function verifyText(outer:unknown,directoryResponse:unknown,self:string,n
   if(!(Number.isSafeInteger(now)&&created<=sentAt&&sentAt-created<=300000&&sentAt<=now&&
        now<expiresAt&&expiresAt-sentAt<=maxTTL))return;
   if(Buffer.byteLength(JSON.stringify(e))>256*1024)return;
-  // Only scalar fields and a single string array survive the allowlist, so sorted JSON is canonical.
-  if(createHash('sha256').update(JSON.stringify(p,keys)).digest('hex')!==e.payload_hash)return;
+  if(createHash('sha256').update(file?canonical(p):JSON.stringify(p,keys)).digest('hex')!==e.payload_hash)return;
   const device=directory.devices.find(item=>item?.key_fingerprint===e.sender_key_id);
   if(!device||(device.status!==undefined&&device.status!=='active')||device.revoked_at!=null||
      (device.address!==undefined&&device.address!==e.from))return;
