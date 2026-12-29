@@ -1,6 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventStatus} from '../src/protocol/activity-records.js';
+import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventLabel,messageRecordEventStatus} from '../src/protocol/activity-records.js';
+
+test('deferred memory work is labeled separately from the delivered answer',()=>{
+ const toolTrace=['memory_distillation_deferred','memory_write_deferred'].map(type=>({id:type,name:type,type,state:'running'}));
+ const [job]=activityRecords([{id:'reply',roomId:'room',state:'delivered',toolTrace}],'room');
+ assert.ok(job);
+ const {steps,otherEvents}=messageRecordEvents(job);
+ assert.equal(steps.length,0);
+ assert.deepEqual(otherEvents.map(messageRecordEventLabel),['记忆提炼','记忆写入']);
+ assert.deepEqual(otherEvents.map(event=>messageRecordEventStatus(event,job.state)),['已暂缓','已暂缓']);
+});
 
 test('activity stays in the current Room and never projects internal execution credentials',()=>{
  const jobs=[{id:'foreign',roomId:'private-room',toolTrace:[{name:'read',input:'PRIVATE'}]},null,

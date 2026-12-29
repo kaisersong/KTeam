@@ -10,6 +10,8 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {modelFingerprint} from './model-fingerprint.js';
 import type {HarnessRuntimeOwner} from './harness-session.js';
 
+// All automatic memory calls after a reply share one foreground deadline.
+const REPLY_MEMORY_TIMEOUT_MS=5_000;
 const requestBudget=new AsyncLocalStorage<{origin:string;mode?:'shadow'|'enforce';before:(witness?:any)=>void|Promise<void>}>();
 let accountingCore:any;
 const nativeFetch=globalThis.fetch;
@@ -151,7 +153,18 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
   if(failure)throw failure;
   if(!text.trim()||!completed)throw new KTeamError('model_response_incomplete');
   if(unexecutedModelToolOutput(text,{toolsEnabled})){failure=new KTeamError('model_response_protocol_invalid',502);throw failure;}
-  if(owner)await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:async witness=>{await input.onRequest?.(witness);}},()=>owner.distill(text));
+  if(owner){
+   // Optional extraction must not abort a finished answer. A refused admission
+   // cancels the whole extraction, including any transport-level retries.
+   const refused=new AbortController();
+   const extraction=AbortSignal.any([signal,refused.signal,AbortSignal.timeout(REPLY_MEMORY_TIMEOUT_MS)]);
+   await requestBudget.run({origin,mode:input.requestAccountingMode??'enforce',before:async witness=>{
+    extraction.throwIfAborted();
+    try{await input.onRequest?.(witness);}
+    catch(error){refused.abort(error);throw error;}
+    extraction.throwIfAborted();
+   }},()=>owner.distill(text,extraction));
+  }
   signal.throwIfAborted();
   return {text,usage,usageReported:usageReported===true,model,fingerprint};
  }catch(error){if(budgetFailure)throw budgetFailure;if(owner?.session.getToolBatch()&&!suspended)throw new KTeamError('tool_batch_execution_unknown',503);throw error;}
