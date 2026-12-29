@@ -10,7 +10,9 @@ export async function hostRequest(root: string, client: ClientId, route: string,
   // Only explicit main-client previews and bounded history responses use the larger budget.
   const extended=client==='kteam-main'&&(['/v1/ontology','/v1/composer-attachments/preview','/v1/shared-groups/client','/v1/business-followups/change'].includes(route)
     ||route.startsWith('/v1/business-followups?roomId='));
-  const maxResponseBytes=extended?6*1024*1024:2*1024*1024;
+  // This projection retains up to 256 outstanding waits in addition to recent UTF-8 mail.
+  const mail=client==='kteam-main'&&route==='/v1/aimp-network/conversation';
+  const maxResponseBytes=mail?8*1024*1024:extended?6*1024*1024:2*1024*1024;
   const response=await hostResponse(root,client,route,value,maxResponseBytes);
   return hostJson(response.status,response.body,maxResponseBytes);
 }

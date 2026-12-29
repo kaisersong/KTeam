@@ -52,6 +52,9 @@ export function AimpDraftCard({draft,grant,busy,checking,review,issue,onAct,onCh
   </header>
   {review?<div className="aimp-review-content">
    <div className="aimp-review-kind">{types[draft.act]} · {required}{draft.act==='request'?' · 由对方逐次审批':''}</div>
+   {draft.reply?.innerId&&!draft.reply.replyTo&&(draft.reply.act==='propose'?draft.act==='deliver':draft.act==='chat')
+    ?<small>将引用这条已验签的原消息。</small>
+    :draft.act==='propose'&&<small>自动跟踪这条提案的回信。短等超时后仍会继续收件。</small>}
    <div className="aimp-review-body" dir="auto">{draft.body}</div>
    <footer>
     <button type="button" disabled={busy} onClick={onEdit}>继续编辑</button>

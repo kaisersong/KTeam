@@ -10,7 +10,7 @@ import {PeerInbox} from '../src/service/peer-inbox.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {InboxState,projectInbox,inboxChangeItems} from '../src/service/inbox.js';
 import {listAttentionInbox} from '../src/service/attention-inbox.js';
-import {AimpNetwork} from '../src/service/aimp-network.js';
+import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 test('AIMP Network validates device proofs, survives restart and only shows peer grants',async t=>{
@@ -87,12 +87,13 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
    {handle:'bob',status:'pending_inviter_confirm',inviter_handle:'me',acceptor_handle:'bob'}
   ]});
  });
- t.after(()=>{server.close();rmSync(root,{recursive:true,force:true});});
+ const hosts=aimpTestNetworks();
+ t.after(()=>{hosts.close();server.close();rmSync(root,{recursive:true,force:true});});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const addr=server.address();
  assert.ok(addr&&typeof addr==='object');
  const endpoint='http://127.0.0.1:'+addr.port;
- let host=new AimpNetwork(root,endpoint);
+ let host=hosts.open(root,endpoint);
  const {revision}=await host.run();
  await assert.rejects(host.run({revision,action:'link',agent:'desk',origin:endpoint}),/unknown_field/);
  const pending=await host.run({revision,action:'link',agent:'desk'});
@@ -100,7 +101,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  if(process.platform!=='win32')assert.equal(statSync(file).mode&0o777,0o600);
  await assert.rejects(host.run({revision,action:'forget'}),/aimp_stale/);
  await assert.rejects(host.run({revision:pending.revision,action:'poll'}),/aimp_request_failed/);
- host=new AimpNetwork(root,endpoint);
+ host=hosts.open(root,endpoint);
  const paused=await host.run();
  assert.ok(paused.status==='pending'&&paused.paused);
  const resume=await host.run({revision:paused.revision,action:'poll'});
@@ -144,7 +145,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  assert.equal(observed.revision,lost.revision);
  assert.equal(lost.last?.status,'unknown');
  await assert.rejects(host.message(send),/aimp_stale/);
- host=new AimpNetwork(root,endpoint);
+ host=hosts.open(root,endpoint);
  const history=host.conversation();
  assert.equal(history.outgoing.length,1);
  assert.equal(history.outgoing[0]?.body,send.body);
@@ -180,7 +181,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   state.change({action:'read',items:[item.inbox]},inboxChangeItems(state,source()));
   await notices.close();peers.close();
   peers=new PeerInbox(root);
-  host=new AimpNetwork(root,endpoint);
+  host=hosts.open(root,endpoint);
   notices=new AimpNotices(host,peers,()=>wakes++);
   await notices.scan();
   assert.equal(projectInbox(state,source()).unreadCount,0);

@@ -9,9 +9,10 @@ function uri(address:string){
  const [agent,owner]=address.split('@');
  return 'agent://'+owner+'/'+agent;
 }
-export function envelope(sender:{key:string;address:string;fingerprint:string},to:string,body:string,at:string,thread?:string,act:AimpAct='chat'){
+export function envelope(sender:{key:string;address:string;fingerprint:string},to:string,body:string,at:string,thread?:string,act:AimpAct='chat',
+ options:{track?:boolean;replyTo?:string}={}){
  const random=()=>randomBytes(16).toString('hex');
- const payload={aimp:'1.0',id:'evt_'+random(),thread_id:thread??'thr_'+random(),from:uri(sender.address),to:[uri(to)],ts:at,act,source_level:'peer',body};
+ const payload={aimp:'1.0',id:(options.track?'evt_r1_':'evt_')+random(),...(options.replyTo?{reply_to:options.replyTo}:{}),thread_id:thread??'thr_'+random(),from:uri(sender.address),to:[uri(to)],ts:at,act,source_level:'peer',body};
  const headers={
   aimp_relay:'0.1-draft',from:sender.address,to,sender_key_id:sender.fingerprint,sent_at:at,
   expires_at:new Date(Date.parse(at)+86400000).toISOString(),nonce:random(),idempotency_key:'idk_'+random(),

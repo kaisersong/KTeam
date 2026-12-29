@@ -85,7 +85,7 @@ async function fixture(t:TestContext){
   return JSON.stringify({a:'Review the contract',b:'Check deployment steps'});
  },()=>true,()=>{state.changed++;});
  let host=open(),listener=new AimpNotices(network,box,()=>{},undefined,host);
- t.after(async()=>{await listener.close();box.close();rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{await listener.close();network.close();box.close();rmSync(root,{recursive:true,force:true});});
  for(const {address} of peers)await network.run({action:'autoReply',address,enabled:true,revision:network.conversation().revision});
  const current=async()=>(await host.action({action:'list'})).jobs[0]!;
  await host.action({action:'start',goal:'Review a release',peers:peers.map(p=>p.address),revision:network.conversation().revision});

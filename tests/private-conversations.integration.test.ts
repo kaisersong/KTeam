@@ -388,5 +388,5 @@ test('AIMP questions reach the master turn but unrelated turns and other rooms c
   f.store.enqueue('master-network',f.master.roomId,message.message.messageId);
   await automation.tick();
   assert.equal(checked,true);
- }finally{await automation.close();await f.close();}
+ }finally{await automation.close();network.close();await f.close();}
 });

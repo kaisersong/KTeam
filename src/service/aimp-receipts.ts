@@ -1,7 +1,7 @@
 import type {AimpAct,AimpProgress} from '../protocol/aimp-network.js';
 
 type Receipt=NonNullable<AimpProgress['last']>;
-export type SentLetter={to:string;body?:string;thread?:string;act?:AimpAct;last:Receipt};
+export type SentLetter={innerId?:string;replyTo?:string;waitId?:string;to:string;body?:string;thread?:string;act?:AimpAct;last:Receipt};
 export type DeliveryUpdate={letter:SentLetter;status:Receipt['status']};
 type Plan={due:number;attempt:number};
 
