@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {calendarWindow} from '../src/runtime/calendar.js';
-import {chargeWork,rootBudgetView} from '../src/service/root-budget.js';
+import {chargeWork,rootBudgetView,verifiedAssistantRecovery} from '../src/service/root-budget.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {WorkInputs} from '../src/service/work-inputs.js';import {AutomaticInputs,type InputDecision} from '../src/service/automatic-inputs.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {intentHash} from '../src/protocol/aimp.js';import {KTeamError} from '../src/errors.js';
 const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(r=>resolve=r),resolve:()=>resolve()};};
@@ -32,6 +32,9 @@ test('a foreground assistant request and its verified continuations meter past b
   const first=recover(job,true);
   for(let i=0;i<111;i++)store.reserveCall(first,team);
   const next=recover(first,false);
+  assert.equal(verifiedAssistantRecovery(store,team,first),true);
+  assert.equal(verifiedAssistantRecovery(store,team,next),true);
+  assert.equal(verifiedAssistantRecovery(store,team,{...next,originId:'unverified'}),false);
   const w={phase:'reserved',version:1,attemptId:randomUUID(),logicalCallId:randomUUID(),adapter:'test',kind:'chat'};
   for(let i=0;i<3;i++)store.reserveCall(next,team,true,w);
   assert.equal(next.calls,1);
@@ -54,12 +57,15 @@ test('a foreground assistant request and its verified continuations meter past b
    (e:any)=>e.code==='team_budget_exhausted'&&e.details.causeCode==='room_daily_limit');
   const forged={...next,id:'not-verified',calls:0};
   store.enqueueFollowup(forged);
+  assert.equal(verifiedAssistantRecovery(store,team,forged),false);
   assert.throws(()=>store.reserveCall(forged,team),/team_budget_exhausted/);
   assert.throws(()=>store.reserveCall({...next,task:{terms:{deadline:'2001-01-01'}}},team),/execution_deadline_expired/);
   store.save({...next,state:'stopped',stopCause:'manual'});
   assert.throws(()=>store.reserveCall(next,team),/team_paused/);
   assert.equal(rootBudgetView(store,first)?.calls,view.calls);
   const limited=store.configure({...team,maxRuns:2},team.revision);
+  assert.equal(verifiedAssistantRecovery(store,team,first),false);
+  assert.equal(verifiedAssistantRecovery(store,limited,first),true);
   assert.throws(()=>store.reserveCall(job,limited),/team_budget_exhausted/);
   assert.equal(count(interactive),team.dailyCalls+view.calls);
  }finally{db.close();await f.close();}

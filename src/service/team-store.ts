@@ -389,13 +389,16 @@ export class TeamStore {
  }
  // Only a committed human send in the current assistant room qualifies. Background
  // services and delegated work must never opt in by supplying a room name or a flag.
- metersAssistantMessage(team:TeamSettings,originId:string){
-  if(team.kind!=='assistant'||team.maxRuns!==defaultWorkLimits.maxRuns||team.dailyCalls!==defaultWorkLimits.dailyCalls||!originId)return false;
+ hasAssistantMessage(team:TeamSettings,originId:string){
+  if(team.kind!=='assistant'||!originId)return false;
   const current=this.settings(team.roomId);
   return current?.kind==='assistant'&&current.revision===team.revision&&!current.paused&&
    current.delivery!=='external-agent'&&current.maxRuns===team.maxRuns&&current.dailyCalls===team.dailyCalls&&
    !this.state('deleted-conversation:'+team.roomId)&&
    !!this.db.prepare("SELECT 1 FROM team_outbox WHERE room_id=? AND origin_id=? AND state='sent'").get(team.roomId,originId);
+ }
+ metersAssistantMessage(team:TeamSettings,originId:string){
+  return team.maxRuns===defaultWorkLimits.maxRuns&&team.dailyCalls===defaultWorkLimits.dailyCalls&&this.hasAssistantMessage(team,originId);
  }
  reserveInputCall(job:{calls:number;originId:string;roomId:string;id:string},team:TeamSettings,witness?:unknown){
   if(job.roomId!==team.roomId)throw new KTeamError('work_input_target_changed',409);

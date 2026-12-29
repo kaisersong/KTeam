@@ -11,14 +11,17 @@ import {TeamCoordinator} from '../src/service/coordination.js';
 import {ModelSettings} from '../src/service/model-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
+import {WorkRecovery} from '../src/service/work-recovery.js';
+import {executionState} from '../src/service/execution-state.js';
 
 const user={requestSource:'user'};
 async function enqueue(upstream:any,store:TeamStore,roomId:string){
  const id=randomUUID();
  const {message}=await upstream.sendMessage(roomId,{text:'核对本机模型设置和默认模型。',kind:'text',threadId:id,
   responsePolicy:'none',contextScope:{kind:'room_only'},idempotencyKey:'msg_'+id.replaceAll('-','')});
- store.enqueue(id,roomId,message.messageId);
- return id;
+ store.prepareSubmission(id,roomId,'fixture',{});
+ store.completeSubmission(id,message.messageId);
+ return 'job-'+message.messageId;
 }
 
 test('the owner can request a read-only model list in the assistant runtime but not in a member chat',async t=>{
@@ -71,6 +74,21 @@ test('the owner can request a read-only model list in the assistant runtime but 
   assert.doesNotMatch(JSON.stringify(actual),/SYNTHETIC_PRIVATE|hidden\.invalid|127\.0\.0\.1|apiKey|baseUrl|credentials|revision/i);
   for(const index of [0,2,3])assert.doesNotMatch(JSON.stringify(requests[index].messages),/alternate-model|SYNTHETIC_PRIVATE/);
   assert.doesNotMatch(output(3),/modelSettings/);
+  const source=await enqueue(fixture.upstream,store,assistant.roomId);
+  store.save({...store.job(source),state:'blocked',activeBotId:assistant.botId,reason:'team_budget_exhausted',
+   finishedAt:new Date().toISOString()});
+  const recovery=new WorkRecovery(fixture.upstream,store,coordinator);
+  const resume={jobId:source,requestId:randomUUID()};
+  const nextWork=await recovery.continue(assistant.roomId,resume);
+  assert.equal((await recovery.continue(assistant.roomId,resume)).jobId,nextWork.jobId);
+  await automation.tick();
+  assert.equal(store.job(nextWork.jobId).state,'delivered');
+  assert.equal(requests.length,6);
+  assert.equal(schema(4).properties.includeModels.type,'boolean');
+  // Recovery may append a separate checkpoint notice after the tool receipt.
+  assert.deepEqual(JSON.parse(output(5).split('\n',1)[0]).modelSettings,actual);
+  assert.deepEqual(approvals.list(),[]);
+  assert.doesNotMatch(JSON.stringify(requests.slice(4)),/SYNTHETIC_PRIVATE|hidden\.invalid/);
   assert.deepEqual(readFileSync(file),before);
  }finally{
   await automation?.close();approvals.close();store.close();
@@ -90,6 +108,14 @@ test('assistant model state rechecks identity and binding and recovers without r
    catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({model:'fixture',fingerprint:'fixture'}),
   });
   const assistant=await coordinator.bootstrap(user);
+  const legacy={id:'tool-approval:'+randomUUID(),roomId:assistant.roomId,botId:assistant.botId,status:'pending',
+   expiresAt:Date.now()+60000,display:'echo '+'a'.repeat(32)+'.'+'b'.repeat(16)};
+  store.saveOperation(legacy,0);
+  const snapshot=await executionState(fixture.upstream,store,assistant.botId,assistant.roomId);
+  assert.equal(snapshot.approvals.length,1);
+  assert.ok(snapshot.approvals[0]?.display);
+  assert.doesNotMatch(snapshot.approvals[0].display,/a{32}/);
+  assert.equal(store.operation(legacy.id).display,legacy.display);
   let checked=false;
   automation=new TeamAutomation(fixture.upstream,store,1,async turn=>{
    await turn.onRequest?.();

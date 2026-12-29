@@ -33,20 +33,32 @@ function continuationDeadline(store:TeamStore,owner:any){
  return {key,previous,at:Math.min(previous??Infinity,deadline)};
 }
 const remaining=(v:Ledger)=>Math.max(0,v.final-v.inReview);
-// The room's default numeric limits are safeguards for unattended execution.
-// An interactive turn is still bounded by its contract, iteration and stop guards.
-function interactiveWork(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings,entry:Ledger){
+function assistantLineage(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings){
  const {root,chain}=work;
- if(team.kind!=='assistant'||entry.limit!==team.maxRuns||root.roomId!==team.roomId||
-    root.id!=='job-'+root.originId||root.trigger||root.groupPlan||root.routine||root.codexDispatch)return false;
+ if(team.kind!=='assistant'||root.roomId!==team.roomId||root.id!=='job-'+root.originId||root.trigger||
+    root.groupPlan||root.routine||root.codexDispatch||root.peer||root.masterRelay||root.groupResponse||root.groupInput)return false;
  for(const current of chain.slice(0,-1)){
-  if(current.trigger!=='recovery'||current.peer||current.groupResponse||current.routine||
+  if(current.trigger!=='recovery'||current.peer||current.groupResponse||current.routine||current.masterRelay||current.groupInput||
      current.roomId!==root.roomId||current.originId!==root.originId||
      current.recoveryOf!==current.recoveryContext?.sourceJobId||!current.recoveryOf||parent(current)!==current.recoveryOf)return false;
   const receipt=store.operation('work-recovery:'+current.recoveryOf);
   if(receipt?.jobId!==current.id||receipt.sourceJobId!==current.recoveryOf)return false;
  }
- return store.metersAssistantMessage(team,root.originId);
+ return true;
+}
+// Check persisted receipts independently of the numeric limits. A custom cap
+// must not force an authenticated settings query back to a shell command.
+export function verifiedAssistantRecovery(store:TeamStore,team:TeamSettings,job:any){
+ if(team.kind!=='assistant'||job.trigger!=='recovery'||team.roomId!==job.roomId)return false;
+ const saved=store.job(job.id);
+ if(saved?.trigger!=='recovery'||saved.originId!==job.originId||saved.roomId!==job.roomId||
+    saved.recoveryOf!==job.recoveryOf||!store.hasAssistantMessage(team,saved.originId))return false;
+ return assistantLineage(store,ancestry(store,saved),team);
+}
+// The room's default numeric limits are safeguards for unattended execution.
+// An interactive turn is still bounded by its contract, iteration and stop guards.
+function interactiveWork(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings,entry:Ledger){
+ return entry.limit===team.maxRuns&&assistantLineage(store,work,team)&&store.metersAssistantMessage(team,work.root.originId);
 }
 export function rootBudgetView(store:TeamStore,job:any){
  const work=ancestry(store,job),{root}=work,entry=store.state<Ledger>(key(root.id));

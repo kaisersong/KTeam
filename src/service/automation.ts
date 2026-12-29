@@ -1,5 +1,5 @@
 import {isLocalLimit} from '../protocol/execution-failure.js';
-import {chargeWork,noteUsage} from './root-budget.js';
+import {chargeWork,noteUsage,verifiedAssistantRecovery} from './root-budget.js';
 import {publishGroupAnswer} from './group-answer.js';
 import {reconcileDeliveryStatus} from '../protocol/delivery-status.js';
 import {parseConversationReviewCommand} from '../protocol/skill-command.js';
@@ -726,11 +726,13 @@ export class TeamAutomation {
     const evidenceTools=harness?[{permission:'prompt',definition:{name:'export_redacted_evidence',description:'将文本或 JSON 配置导出为脱敏证据副本，按凭据字段和已知密钥格式清除，不覆盖原文件和已有证据；使用专用测试配置，分享前核对业务敏感内容。',inputSchema:{type:'object',additionalProperties:false,required:['source','destination'],properties:{source:{type:'string'},destination:{type:'string'}}}},execute:async(input:unknown)=>{const core=await sharedRuntime();return JSON.stringify(await exportEvidence(input,profile(bot).workspace||process.env.HOME||process.cwd(),assertBotCurrent,toolScopePolicy(core,toolScope,this.store.root).assertFile,core.redactSecrets));}}]:[];
     const backupTools=harness?[{permission:'prompt',definition:{name:'backup_database',description:'为运行中的 SQLite 数据库创建一致性私有快照，校验完整性和每张表行数；不覆盖旧快照，不切换写入位置。不能用 WAL 为零作为热复制安全依据。',inputSchema:{type:'object',additionalProperties:false,required:['source','destination'],properties:{source:{type:'string'},destination:{type:'string'}}}},execute:async(input:unknown)=>JSON.stringify(await snapshotDatabase(input,profile(bot).workspace||process.env.HOME||process.cwd(),assertBotCurrent,toolScopePolicy(await sharedRuntime(),toolScope,this.store.root).assertFile))}]:[];
     const assistantModelQuery=harness&&this.coordinator&&team.kind==='assistant'&&origin.sender?.kind==='user'&&
-     origin.sender.userId==='user.local'&&!job.trigger&&!sourceConversation&&!continuation?.readonly&&!job.groupResponse
+     origin.sender.userId==='user.local'&&!sourceConversation&&!continuation?.readonly&&!job.groupResponse&&
+     (!job.trigger||verifiedAssistantRecovery(this.store,team,job))
      ?{modelId:binding.modelId,assertCurrent:async()=>{
        await this.assistant.verifyDailyScope();
        const assistant=this.assistant.identity();
-       if(!assistant||assistant.botId!==botId||assistant.roomId!==job.roomId)throw new KTeamError('assistant_scope_required',403);
+       if(!assistant||assistant.botId!==botId||assistant.roomId!==job.roomId||
+          job.trigger&&!verifiedAssistantRecovery(this.store,team,job))throw new KTeamError('assistant_scope_required',403);
        this.assertBinding(botId,binding);
       }}:undefined;
     const stateTools=collaborationTurn(job.trigger)?[executionStateTool(
