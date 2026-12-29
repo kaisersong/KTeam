@@ -118,9 +118,11 @@ export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown
    frames.forEach((frame,i)=>{for(let j=0;j<frame.length;j++)samples[i*320+j]=frame[j]!/32768;});
    const recording={mimeType:'audio/wav',audioBase64:base64(new Uint8Array(encodeMonoWav(samples))),expectedRevision:config.revision};
    if(dictation){
-    const lease=await api.voiceDictation({action:'open'});
+    id=(await api.voiceDictation({action:'open'})).id;
+    if(closed){cancel();throw Error('voice_stream_closed');}
+    const result=await api.voiceDictation({action:'finish',id,recording});
     if(closed)throw Error('voice_stream_closed');
-    return (await api.voiceDictation({action:'finish',id:lease.id,recording})).text;
+    return result.text;
    }
    const result=await api.transcribeAudio(recording);
    return result.text as string;

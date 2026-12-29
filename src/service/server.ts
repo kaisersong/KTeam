@@ -1027,7 +1027,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await sharedListener?.close();
         await dailyWork.close();
         await pendingOutcomeRecovery;
-        screenAssist.close();voiceDuplex.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        screenAssist.close();voiceDuplex.close();dictation.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));

@@ -31,8 +31,9 @@ export async function proofHost(root:string,configRoot:string,upstream:Parameter
    if(failure)throw failure;
    if(child.exitCode!==null||child.signalCode!==null)throw Error('proof_host_exited:'+output);
    try{
-    await hostRequest(root,'kteam-main','/v1/handshake');
-    return {close};
+    const {ownerEpoch}=await hostRequest(root,'kteam-main','/v1/handshake');
+    if(typeof ownerEpoch!=='number'||!Number.isSafeInteger(ownerEpoch))throw Error('proof_epoch_invalid');
+    return {close,epoch:ownerEpoch};
    }catch{await delay(40);}
   }
   throw Error('proof_host_timeout:'+output);

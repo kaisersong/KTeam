@@ -25,7 +25,7 @@ import {initConfig} from '../src/service/config.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {integrationDefaults} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {startHost} from '../src/service/server.js';
+import {proofHost} from './helpers/proof-host.js';
 import {parseAssistAnswer,ScreenAssistHost} from '../src/service/screen-assist.js';
 import {VoiceLocalPace} from '../src/service/voice-preparation.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
@@ -50,7 +50,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
  mkdirSync(modelRoot,{mode:0o700});
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  process.env.KTEAM_MODEL_CONFIG_DIR=modelRoot;
- let host:Awaited<ReturnType<typeof startHost>>|undefined;
+ let host:Awaited<ReturnType<typeof proofHost>>|undefined;
  const answer={suggestion:'核实范围',tradeoff:'有分歧',draft:'请确认模块',box:{x:.3,y:.2,w:.2,h:.4}};
  const calls:any[]=[],picks:any[]=[];
  let decision='none',beforeDecision=()=>{};
@@ -112,7 +112,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   integrations(true);
   const options=f.upstream.options;
   initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});
-  host=await startHost({root,upstream:options});
+  host=await proofHost(root,modelRoot,options);
   const call=(url:string,input?:unknown)=>hostRequest(root,'kteam-main',url,input);
   let now=1000,stable=false,same=true,documentChecks=0;
   const png=await sharp({create:{width:64,height:32,channels:3,background:'#f6edd4'}}).png().toBuffer();
@@ -146,6 +146,27 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   const {version,generation,instanceId,ownerEpoch}=await api.workInsights('week');
   await api.changeWorkInsights({version,generation,instanceId,ownerEpoch,action:'enable',confirmed:true});
   const totals=()=>api.workInsights('all');
+  await t.test('composer dictation requires the desktop method and counts delivered speech once, excluding cancellations',async()=>{
+   const input=(value:unknown)=>dispatchDesktop(api,'voiceDictation',[value]) as Promise<{id:string;text:string}>;
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/voice/dictation',{action:'open'}),/app_settings_forbidden/);
+   const expectedRevision=(await api.integrationSettings()).revision;
+   const recording={mimeType:'audio/wav',expectedRevision,audioBase64:Buffer.from(encodeMonoWav(new Float32Array(1600))).toString('base64')};
+   const {id}=await input({action:'open'});
+   const final={action:'finish',id,recording};
+   assert.equal((await input(final)).text,recognizedSpeech);
+   await assert.rejects(input(final),/voice_stream_closed/);
+   let ready!:()=>void,release!:()=>void;
+   const started=new Promise<void>(done=>ready=done),pending=new Promise<void>(done=>release=done);
+   beforeRecognition=async()=>{ready();await pending;};
+   try{
+    const next=await input({action:'open'});
+    const cancelled=assert.rejects(input({...final,id:next.id}));
+    await Promise.race([started,cancelled.then(()=>{throw Error('transcription_not_started');})]);
+    await input({action:'cancel',id:next.id});
+    release();await cancelled;
+    assert.equal((await totals()).activities.dictation,1);
+   }finally{release();beforeRecognition=async()=>{};}
+  });
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/screen-assist',{action:'inspect',...target}),/user_action_required/);
   await assert.rejects(run({action:'list',...target,requestSource:'user'}),/assist_invalid/);
   await assert.rejects(run({action:'list',...target,botId:'other'}),/assist_unsupported/);
