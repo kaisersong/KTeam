@@ -18,7 +18,7 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:[
    "export {ProviderModelSettings,DefaultModelSummary,currentDefaultModel} from './model-manager';",
    "export {api} from './api';",
-   "export {DecisionModelSettings} from './model-settings';",
+   "export {DecisionModelSettings,ModelSettingsPanel} from './model-settings';",
    "export {AssistantQuickReply} from './assistant-quick-reply';",
   ].join('\n')},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
@@ -30,6 +30,15 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
  const file=join(directory,'test.mjs');
  writeFileSync(file,result.outputFiles[0]!.text);
  return import(pathToFileURL(file).href);
+}
+
+function provideSelectOptions(){
+ const create=document.createElement.bind(document);
+ document.createElement=((name:string)=>{
+  const el=create(name);
+  if(name==='select')Object.defineProperty(el,'options',{get:()=>el.childNodes});
+  return el;
+ }) as typeof document.createElement;
 }
 
 async function flush(){await act(async()=>{await Promise.resolve();await Promise.resolve();});}
@@ -109,12 +118,7 @@ test('模型设置展示当前默认模型，未设置时提示选择，切换�
    return state;
   };
   await withClickDom(async dom=>{
-   const create=document.createElement.bind(document);
-   document.createElement=((name:string)=>{
-    const el=create(name);
-    if(name==='select')Object.defineProperty(el,'options',{get:()=>el.childNodes});
-    return el;
-   }) as typeof document.createElement;
+   provideSelectOptions();
    await dom.mount(createElement(ui.ProviderModelSettings,{renderImport:()=>null}));
    await flush();
    const initial=dom.markup();
@@ -143,12 +147,7 @@ test('模型设置展示当前默认模型，未设置时提示选择，切换�
  await t.test('尚未配置默认模型时设置页显示空态',async()=>{
   ui.api.modelSettings=async()=>catalog('',[deepseek]);
   await withClickDom(async dom=>{
-   const create=document.createElement.bind(document);
-   document.createElement=((name:string)=>{
-    const el=create(name);
-    if(name==='select')Object.defineProperty(el,'options',{get:()=>el.childNodes});
-    return el;
-   }) as typeof document.createElement;
+   provideSelectOptions();
    await dom.mount(createElement(ui.ProviderModelSettings,{renderImport:()=>null}));
    await flush();
    const html=dom.markup();
@@ -157,5 +156,22 @@ test('模型设置展示当前默认模型，未设置时提示选择，切换�
    assert.match(html,/设为默认/);
    assert.doesNotMatch(html,/当前默认<\/span>/);
   });
+ });
+});
+
+test('模型设置显示本机应用标志，只有点击导入按钮才带当前版本发起一次请求',async t=>{
+ const ui=await loadUi(t),state=catalog('deepseek-chat');
+ const imports:unknown[]=[];
+ ui.api.modelSettings=async()=>state;
+ ui.api.importXiaokModels=async(input:unknown)=>{imports.push(input);return state;};
+ await withClickDom(async dom=>{
+  provideSelectOptions();
+  await dom.mount(createElement(ui.ModelSettingsPanel));
+  await flush();
+  assert.match(dom.markup(),/<img[^>]*data-product="xiaok"[^>]*><\/img>从小K导入/);
+  assert.deepEqual(imports,[]);
+  await dom.click('从小K导入');
+  await flush();
+  assert.deepEqual(imports,[{expectedRevision:state.revision}]);
  });
 });
