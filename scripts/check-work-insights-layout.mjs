@@ -56,7 +56,10 @@ try{
   const calls=[];
   const handlers={
    statusBoard:()=>({ok:true,neverRan:true}),
-   workInsights:range=>({...stats.read(range,directory),instanceId:'isolated',ownerEpoch:1}),
+   workInsights:range=>{
+    const data=stats.read(range,directory);
+    return {...data,instanceId:'isolated',ownerEpoch:1,peerNamesUntil:data.peers.length?Date.now()+60_000:undefined};
+   },
    changeWorkInsights:input=>{stats.change(input);return {ok:true};},
    lookupWorkInsights:()=>({items:[]}),
   };
@@ -66,7 +69,12 @@ try{
    return handlers[method](...args);
   });
   await page.setContent('<!doctype html><html lang="zh-CN" data-app-theme="'+(width%2?'dark':'light')+'"><body><main class="app-shell"></main></body></html>');
-  await page.evaluate(()=>{window.kteam=new Proxy({},{get:(_,method)=>(...args)=>window.localAPI(method,args)});});
+  await page.evaluate(()=>{
+   window.kteam=new Proxy({},{get:(_,method)=>method==='onAimpChanged'?callback=>{
+    window.addEventListener('fixture-update',callback);
+    return ()=>window.removeEventListener('fixture-update',callback);
+   }:(...args)=>window.localAPI(method,args)});
+  });
   for(const file of bundle.outputFiles){
    if(file.path.endsWith('.css'))await page.addStyleTag({content:file.text});
    if(file.path.endsWith('.js'))await page.addScriptTag({content:file.text});
@@ -91,6 +99,16 @@ try{
   await page.mouse.move(1,1);
   await snap();
   await click('往来 Agent 与联合交付');
+  await page.getByText('外部伙伴').waitFor();
+  const totals=await page.locator('.wi-aimp tbody td').allTextContents();
+  const actions=calls.length;
+  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-update')));
+  await page.getByText('全部往来').waitFor();
+  assert.equal(await page.getByText('外部伙伴').count(),0);
+  assert.deepEqual(await page.locator('.wi-aimp tbody td').allTextContents(),totals);
+  assert.equal(calls.length,actions);
+  if(width===1230)await page.clock.install();
+  await click('刷新');
   await page.getByText('外部伙伴').waitFor();
   assert.equal(await page.locator('.wi-plot path').count(),2);
   const cached=await page.locator('.wi-plot .wi-reused path').getAttribute('d');
@@ -117,6 +135,13 @@ try{
   assert.equal(await page.locator('.wi-plot path').count(),1);
   await page.locator('#wi-participants').evaluate(n=>n.scrollIntoView());
   await snap('-participants');
+  if(width===1230){
+   const count=calls.length;
+   await page.clock.fastForward(60_001);
+   await page.getByText('全部往来').waitFor();
+   assert.equal(await page.getByText('外部伙伴').count(),0);
+   assert.equal(calls.length,count);
+  }
   await click('今天');
   await page.locator('.wi-plot .wi-primary rect').waitFor({state:'attached'});
   await click('管理统计');await click('暂停统计');await confirm('暂停统计');

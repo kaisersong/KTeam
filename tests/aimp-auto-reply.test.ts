@@ -11,6 +11,7 @@ import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
 import {AimpAnswerError} from '../src/service/aimp-assistant-turn.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
+import {insightFixture} from './helpers/insight-fixture.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {envelope} from '../src/service/aimp-message.js';
@@ -23,10 +24,11 @@ function device(address:string){
  const fingerprint='SHA256:'+createHash('sha256').update(raw).digest('base64');
  return {address,fingerprint,key:pair.privateKey.export({format:'pem',type:'pkcs8'}).toString(),public_key_b64:raw.toString('base64')};
 }
-async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
+async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask,stats?:ReturnType<typeof insightFixture>){
  const root=privateTempDir(join(tmpdir(),'kteam-receiver-'));
  const sender=device(address),recipient=device(self);
  const ctl={owner:undefined as {id:string;status:'pending'|'active';expires_at:number|null;requester:string}|undefined,
+  directories:0,pause:undefined as (()=>Promise<void>)|undefined,
   own:[] as unknown[],links:[] as any[],reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
   receipts:[] as string[],receipt:async(_id:string):Promise<string>=>'waiting',
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
@@ -53,7 +55,9 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
    return reply({id:input.id,status:'closed'});
   }
   if(req.url==='/aimp/v1/friends'){
+   ctl.directories++;
    if(ctl.offline)return reply({},503);
+   if(ctl.pause){const pause=ctl.pause;ctl.pause=undefined;await pause();}
    if(ctl.broken){res.writeHead(200);res.end('{');return;}
    return reply({own_agents:ctl.own,friends:[{status:'active',handle:'sender',owner_link:ctl.owner,my_exposed_agents:[{address:self,agent_id:'desk',tier:ctl.mine}],
     peer_exposed_agents:[{owner_handle:'sender',agent_id:'bot',address,tier:ctl.theirs}]}]});
@@ -89,7 +93,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  const addr=server.address();assert.ok(addr&&typeof addr!=='string');
  const session={room:'assistant-room' as string|undefined};
  const hosts=aimpTestNetworks();
- const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port,()=>session.room);
+ const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port,()=>session.room,stats);
  const network=reopen(),box=new PeerInbox(root);
  const turn=async(body:string)=>{
   ctl.turns++;await ctl.during();if(ctl.fail)throw Error('private model detail');return 'reply to '+body;
@@ -310,6 +314,75 @@ test('desktop signs both ends of explicit pairing, never caches the pairing code
  await assert.rejects(f.network.run({action:'rule',address,config:{target:'codex'},revision:unlinked.revision,expectedOwnerId:id}),/aimp_stale/);
  assert.ok((await f.view()).rules?.[0]?.blocked);
  f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
+});
+
+test('work insights never fetch contacts and require recent bilateral authority before naming a peer',async t=>{
+ const stats=insightFixture(t);
+ const f=await fixture(t,undefined,stats);
+ const read=(host=f.network)=>stats.read('all',{peer:host.insightDirectory()});
+ const id='9'.repeat(32);
+ const owner={id,status:'active' as const,requester:'sender',expires_at:null};
+ f.ctl.owner=owner;f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ await f.network.message({action:'send',to:address,revision:f.network.conversation().revision,body:'fixture'});
+ const requests=f.ctl.directories;
+ assert.equal(read().peers[0]?.name,'bot');
+ assert.equal(read(f.reopen()).peers[0]?.kind,'unknown');
+ assert.equal(f.ctl.directories,requests);
+ assert.equal(read().peers[0]?.accepted,1);
+ f.ctl.offline=true;
+ assert.equal((await f.view()).issue,'offline');
+ assert.equal(read().peers[0]?.kind,'unknown');
+ f.ctl.offline=false;f.ctl.broken=true;
+ assert.equal((await f.view()).issue,'invalid');
+ assert.equal(read().peers[0]?.kind,'unknown');
+ f.ctl.broken=false;
+ await f.view();
+ assert.equal(read().peers[0]?.name,'bot');
+ const old=f.network.insightDirectory()!;
+ const pending=stats.outgoing(old[0]!.id);
+ // Losing the owner link retires the category even before reopening the dashboard.
+ f.ctl.owner=undefined;
+ assert.equal((await f.view()).rules?.[0]?.blocked,true);
+ pending?.('accepted');
+ assert.equal(stats.read('all',{peer:old}).peers[0]?.kind,'unknown');
+ f.ctl.owner=owner;
+ await f.view();
+ assert.deepEqual(read().peers.map(r=>[r.kind,r.sent,r.accepted,r.uncertain]),[['unknown',2,1,1]]);
+ assert.equal(f.ctl.send,1);
+ assert.equal(f.ctl.ack,0);
+});
+
+test('stale directory replies, expiry and a local unlink during an outage cannot restore an AIMP label',async t=>{
+ const stats=insightFixture(t);
+ const f=await fixture(t,undefined,stats);
+ const id='8'.repeat(32);
+ f.ctl.owner={id,status:'active',requester:'sender',expires_at:null};
+ f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ const labels=f.network.insightDirectory()!;
+ assert.equal(labels[0]?.name,'bot');
+ stats.outgoing(labels[0]!.id)?.('accepted');
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ t.mock.timers.tick(60_001);
+ assert.equal(f.network.insightDirectory(),undefined);
+ t.mock.timers.reset();
+ await f.view();
+ assert.equal(f.network.insightDirectory()?.[0]?.name,'bot');
+ let started!:()=>void,release!:()=>void;
+ const ready=new Promise<void>(resolve=>{started=resolve;});
+ const queued=new Promise<void>(resolve=>{release=resolve;});
+ f.ctl.pause=async()=>{started();await queued;};
+ const delayed=f.view();
+ try{
+  await ready;
+  f.ctl.offline=true;
+  assert.equal((await f.view()).issue,'offline');
+ }finally{release();}
+ await delayed;
+ assert.equal(f.network.insightDirectory(),undefined);
+ await f.owner({action:'revoke',id});
+ assert.equal(stats.read('all',{peer:labels}).peers[0]?.kind,'unknown');
 });
 
 test('own agents require authenticated exact addresses, are L3 and still require a local rule',async t=>{

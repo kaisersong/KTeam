@@ -41,6 +41,7 @@ export interface WorkInsightsSnapshot extends InsightStamp {
  agents:(Usage & UsageLabel & {turns:number})[];
  models:(Usage & UsageLabel)[];
  peers:(Exchanges & UsageLabel)[];
+ peerNamesUntil?:number;
  activities:Counts<typeof activities>;
 }
 export type InsightFilter = {range:InsightRange;subject:Subject;origin?:WorkOrigin;outcome:Outcome};

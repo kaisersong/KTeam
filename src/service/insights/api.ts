@@ -65,6 +65,10 @@ export class InsightsAPI {
    directory.model=routes.value.rows;
    if(routes.value.incomplete)directory.incomplete=['model'];
   }
+  return directory;
+ }
+ // Resolve the short lived network proof after all asynchronous lookups, immediately before use.
+ private peers(directory:InsightDirectory){
   try{directory.peer=this.network.insightDirectory();}catch{/* no names without the host-owned session */}
   return directory;
  }
@@ -74,7 +78,7 @@ export class InsightsAPI {
    if(!before.since)return;
    const current=await this.directory();
    this.current(before);
-   this.stats.reconcile(current);
+   this.stats.reconcile(this.peers(current));
   }catch{/* Revalidate again when the owner opens the view. No stale directory cache. */}
  }
  private current(input:Pick<InsightControl,'version'|'generation'>){
@@ -99,7 +103,9 @@ export class InsightsAPI {
    const before=this.stats.totals.control();
    const directory=await this.directory();
    this.current(before);
-   return {...this.stamp,...this.stats.read(v.range as InsightRange,directory)};
+   const data=this.stats.read(v.range as InsightRange,this.peers(directory));
+   const until=data.peers.some(row=>row.kind==='named')?this.network.insightNamesUntil:undefined;
+   return {...this.stamp,...data,...(until?{peerNamesUntil:until}:{})};
   }
   if(route==='lookup'){
    fields(v,[...versionFields,'range','origin','subject','outcome','cursor','focus']);

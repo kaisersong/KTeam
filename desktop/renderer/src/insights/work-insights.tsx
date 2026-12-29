@@ -16,6 +16,10 @@ const controls={
  pause:['暂停统计','已累计的数据会保留。暂停期间和跨越暂停的工作不再计入，之后可以从新的起点继续。'],
  clear:['清空统计','这会删除这台电脑上的全部工作回顾统计并关闭统计。操作无法撤销。原工作、消息、文件、调用预算和未读状态均保留。'],
 } as const;
+function hidePeers(view:View):View{
+ const {received,sent,accepted,rejected,uncertain}=view.activities;
+ return {...view,peerNamesUntil:undefined,peers:[{kind:'unknown',name:'全部往来',received,sent,accepted,rejected,uncertain}]};
+}
 function flagText(v:View){
  const labels=[];
  if(v.state==='paused')labels.push('已暂停，显示暂停前的结果');
@@ -97,7 +101,10 @@ export function WorkInsights(){
   working(true);fail('');manage(false);ask(undefined);
   try{
    const result=await api.workInsights(range);
-   if(ticket===seq.current)setView(result);
+   if(ticket===seq.current){
+    const expired=result.peers.some(row=>row.kind==='named')&&!(Number(result.peerNamesUntil)>Date.now());
+    setView(expired?hidePeers(result):result);
+   }
   }catch{if(ticket===seq.current){setView(undefined);fail('暂时无法读取工作回顾，请检查本机服务后重试。');}}
   finally{if(ticket===seq.current)working(false);}
  },[range]);
@@ -111,6 +118,13 @@ export function WorkInsights(){
   return ()=>{seq.current++;window.removeEventListener('blur',hide);window.removeEventListener('focus',focus);
    document.removeEventListener('visibilitychange',visible);};
  },[load]);
+ useEffect(()=>{
+  if(!view?.peerNamesUntil)return;
+  const hide=()=>setView(current=>current===view?hidePeers(view):current);
+  const timer=window.setTimeout(hide,Math.max(0,Math.min(view.peerNamesUntil-Date.now(),60_000)));
+  const off=api.onAimpChanged?.(hide);
+  return ()=>{window.clearTimeout(timer);off?.();};
+ },[view]);
  const update=async()=>{
   if(!action||!view||busy)return;
   const ticket=++seq.current;

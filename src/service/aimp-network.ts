@@ -1,3 +1,5 @@
+import {AimpInsightLabels} from './aimp-insight-labels.js';
+import type {WorkInsights} from './insights/collector.js';
 import {ReceiptSchedule,mergeReceipts,type DeliveryUpdate,type SentLetter} from './aimp-receipts.js';
 import {ownerChange,ownerLink,ownContact,pairedCode} from './aimp-owner.js';
 import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules.js';
@@ -23,11 +25,7 @@ type Session={key:string; fingerprint:string} & (
   | {status:'connected'; device:string; address:string; handle:string;autoReply?:AutoGrant[];sent?:SentLetter[]}
 );
 type Connected=Extract<Session,{status:'connected'}>;
-import type {WorkInsights} from './insights/collector.js';
-function peerCategory(session:Connected,address:string){
- const grant=session.autoReply?.find(g=>g.address===address);
- if(grant?.ownerId&&grant.id)return JSON.stringify([session.address,session.device,grant.ownerId,grant.id,address]);
-}
+type Friends={raw:Record<string,unknown>;view:NetworkDirectory};
 function signature(key:string,domain:string,payload:string){
   return sign(null,Buffer.from('AIMP-RELAY/1/'+domain+'\0'+payload),key).toString('base64');
 }
@@ -123,8 +121,10 @@ export class AimpNetwork{
     return ()=>{this.writing=undefined;release();};
   }
   private readonly book:AimpReplyBook;
+  private readonly labels:AimpInsightLabels;
   constructor(root:string,private readonly origin=relay,originRoom:()=>string|undefined=()=>undefined,private insights?:WorkInsights){
     this.book=new AimpReplyBook(root,originRoom);
+    this.labels=new AimpInsightLabels(insights);
     if(origin!==relay&&!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw new KTeamError('aimp_invalid_relay');
     this.file=join(root,'aimp-network.json');
   }
@@ -137,12 +137,21 @@ export class AimpNetwork{
    * Opening the dashboard never polls a contact, refreshes a grant or acknowledges mail. */
   insightDirectory(){
     const session=this.session();
-    if(session?.status!=='connected')return [];
-    return (session.autoReply??[]).flatMap(grant=>{
-      const id=peerCategory(session,grant.address);
-      const name=grant.address.split('@')[0];
-      return id&&name?[{id,name}]:[];
-    });
+    return session?.status==='connected'?this.labels.directory(session):[];
+  }
+  get insightNamesUntil(){return this.labels.until;}
+  private async friends(s:Connected):Promise<Friends>{
+    const ticket=this.labels.begin();
+    try{
+      const raw=await this.request('/aimp/v1/friends',undefined,s);
+      const view=directory(raw,s.handle,s.address);
+      // Aggregate collection must never change the result of a relay operation.
+      try{this.labels.observe(ticket,s,view,raw);}catch{this.labels.failed(ticket,false);}
+      return {raw,view};
+    }catch(error){
+      this.labels.failed(ticket,error instanceof KTeamError&&error.code==='aimp_unauthorized');
+      throw error;
+    }
   }
   private async request(path:string,body?:object,session?:Extract<Session,{status:'connected'}>,entered?:()=>void){
     const method=body?'POST':'GET', raw=body?JSON.stringify(body):'';
@@ -271,7 +280,7 @@ export class AimpNetwork{
     const peers=[...new Set(this.book.pending(scope).map(row=>row.peer))];
     if(!peers.length)return false;
     this.verifyAfter=now+60000;
-    const snapshot=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle,s.address);
+    const snapshot=(await this.friends(s)).view;
     const keys=new Map<string,Record<string,unknown>>();
     // Rotate bounded background checks. Each incoming reply is checked separately.
     const start=this.nextPeer%peers.length;
@@ -322,8 +331,8 @@ export class AimpNetwork{
     while(this.writing)await this.writing;
     return this.persistReceipts(s,updates);
   }
-  private async progress(s:Connected,to:string,friends:Record<string,unknown>,send?:string,thread?:string,act:AimpAct='chat',options:ReplyOptions={}):Promise<AimpProgress>{
-    const contact=directory(friends,s.handle,s.address).contacts.find(c=>c.agents.includes(to));
+  private async progress(s:Connected,to:string,friends:Friends,send?:string,thread?:string,act:AimpAct='chat',options:ReplyOptions={}):Promise<AimpProgress>{
+    const contact=friends.view.contacts.find(c=>c.agents.includes(to));
     if(!contact&&options.waitId&&send===undefined){
       const scope=this.replyScope(s);
       const previous=s.sent?.find(r=>r.waitId===options.waitId&&r.to===to);
@@ -332,7 +341,7 @@ export class AimpNetwork{
       return {to,canReply:false,last:previous.last,reply:this.book.progress(scope,previous)};
     }
     if(!contact)throw new KTeamError('aimp_contact_changed',409);
-    const peer=(friends.friends as Record<string,unknown>[]).find(row=>row.handle===contact.handle);
+    const peer=(friends.raw.friends as Record<string,unknown>[]).find(row=>row.handle===contact.handle);
     const route=taskAccess(contact,s.address,to);
     const canReply=act==='propose'?route.allowed:contact.own===true||Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
     const {waitId,replyTo,automatic}=options,scope=this.replyScope(s);
@@ -381,7 +390,7 @@ export class AimpNetwork{
       let settle:ReturnType<WorkInsights['outgoing']>;
       try{
         const receipt=await this.request('/aimp/v1/messages',message,s,()=>{
-          settle=this.insights?.outgoing(peerCategory(s,to),!automatic);
+          settle=this.insights?.outgoing(this.labels.peer(s,to),!automatic);
         });
         last={at,id:checked(receipt.id,/^[a-zA-Z0-9_-]{1,128}$/),status:delivery(receipt.status)};
       }catch(error){
@@ -430,7 +439,7 @@ export class AimpNetwork{
     if((waitId||replyTo)&&body)plainAimpText(body);
     const finish=sending?this.beginWrite():undefined;
     try{
-      const friends=await this.request('/aimp/v1/friends',undefined,s);
+      const friends=await this.friends(s);
       const progress=await this.progress(s,to,friends,body,thread,act,{waitId,replyTo});
       if(!sending&&args.revision!==this.revision)throw new KTeamError('aimp_stale',409);
       return {...progress,revision:this.revision};
@@ -470,8 +479,8 @@ export class AimpNetwork{
     if(!scope||s?.status!=='connected'||peers.length!==2||new Set(peers).size!==2||
        new Set(peers.map(a=>a.split('@')[1])).size!==2)throw new KTeamError('aimp_permission_required',403);
     if(revision!==undefined&&(this.writing||this.revision!==revision))throw new KTeamError('aimp_stale',409);
-    const [snapshot,keys]=await Promise.all([this.request('/aimp/v1/friends',undefined,s),this.collaborationKeys(peers,s)]);
-    const friends=directory(snapshot,s.handle,s.address);
+    const [snapshot,keys]=await Promise.all([this.friends(s),this.collaborationKeys(peers,s)]);
+    const friends=snapshot.view;
     const current=this.session();
     if(!current||current.status!=='connected'||this.noticeScope()!==scope||
       (revision!==undefined&&(this.writing||this.revision!==revision)))throw new KTeamError('aimp_stale',409);
@@ -493,8 +502,8 @@ export class AimpNetwork{
     try{
       const s=this.session();
       if(s?.status!=='connected'||this.noticeScope()!==scope)throw new KTeamError('aimp_stale',409);
-      const [snapshot,keys]=await Promise.all([this.request('/aimp/v1/friends',undefined,s),this.collaborationKeys(peers,s)]);
-      const friends=directory(snapshot,s.handle,s.address);
+      const [snapshot,keys]=await Promise.all([this.friends(s),this.collaborationKeys(peers,s)]);
+      const friends=snapshot.view;
       if(!peers.every((address,i)=>{
         const grant=s.autoReply?.find(a=>a.address===address&&keys[i]?.binding===grants[i]);
         return grant?.ownerId&&grant.ownerId!=='self'&&!grant.rule?.keyword&&authorized(friends,s.address,grant);
@@ -519,9 +528,9 @@ export class AimpNetwork{
     const {session,grant}=current;
     const [keys,peers]=await Promise.all([
       this.request('/aimp/v1/directory/resolve/'+encodeURIComponent(source.from)),
-      this.request('/aimp/v1/friends',undefined,session)
+      this.friends(session)
     ]);
-    if(!this.automaticSession(source)||!authorized(directory(peers,session.handle,session.address),session.address,grant))return;
+    if(!this.automaticSession(source)||!authorized(peers.view,session.address,grant))return;
     const proposal=verifyProposal(source.outer,keys,session.address,Date.now());
     if(!proposal||!ordinaryText(proposal.body,proposal.thread)||proposal.from!==source.from||!matches(grant,proposal.body,proposal.sentAt))return;
     return {proposal,peers,to:session.address,rule:grant.rule};
@@ -558,7 +567,7 @@ export class AimpNetwork{
     if(!Array.isArray(messages)||scope!==this.noticeScope())return;
     const reconfirm=reconfirmRequests(page.reconfirm,messages,s.address);
     if(!messages.length)return reconfirm.length?{scope,address:s.address,items:[],reconfirm}:undefined;
-    const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle,s.address);
+    const friends=(await this.friends(s)).view;
     const owners=new Set(friends.contacts.map(c=>c.handle));
     // Resolve once per sender. An unavailable key must defer this envelope,
     // without delaying unrelated mail or handing ACK to a status reader.
@@ -613,7 +622,7 @@ export class AimpNetwork{
         const collaboration=mail.act==='deliver'&&complete&&mail.thread?.startsWith('collab_')
           ?row.envelope as unknown:undefined;
         const reference=proofs.get(row);
-        return {...mail,from,complete,automatic,insightPeer:peerCategory(s,from),...(reference?{reference}:{}),...(collaboration?{collaboration}: {})};
+        return {...mail,from,complete,automatic,insightPeer:this.labels.peer(s,from),...(reference?{reference}:{}),...(collaboration?{collaboration}: {})};
       });
     });
     return {scope,address:s.address,items,reconfirm,...(attachmentJobs.size?{attachmentJobs:[...attachmentJobs]}:{})};
@@ -622,8 +631,8 @@ export class AimpNetwork{
     const s=this.session();
     if(s?.status!=='connected')return {status:s?.status??'disconnected',guidance:'在设置的 AIMP Network 页面核对或连接账号。'};
     const revision=this.revision;
-    const friends=await this.request('/aimp/v1/friends',undefined,s);
-    const {contacts,pending,bilateral}=directory(friends,s.handle,s.address);
+    const friends=await this.friends(s);
+    const {contacts,pending,bilateral}=friends.view;
     const terms=query.toLowerCase().split(/[^a-z0-9_-]+/);
     const matches=contacts.filter(c=>terms.includes(c.handle)||c.agents.some(a=>terms.includes(a.split('@')[0]!)));
     const handles=Array.from(query.toLowerCase().matchAll(/@([a-z0-9][a-z0-9-]*)/g),hit=>hit[1]);
@@ -671,7 +680,7 @@ export class AimpNetwork{
           if(action==='autoReply'&&typeof args.enabled!=='boolean')throw new KTeamError('aimp_invalid_value');
           const next=(s.autoReply??[]).filter(a=>a.address!==address);
           if(action==='rule'||args.enabled){
-            const friends=directory(await this.request('/aimp/v1/friends',undefined,s),s.handle,s.address);
+            const friends=(await this.friends(s)).view;
             const config=action==='rule'?args.config:{target:'assistant'};
             const grant=newGrant(address,s.address,friends,config);
             // An owner link can be revoked or replaced remotely while the
@@ -681,20 +690,26 @@ export class AimpNetwork{
           }
           s={...s,autoReply:next};
           this.save(s);
-          this.insights?.reconcile({peer:this.insightDirectory()});
+          this.labels.restrict(s,()=>true);
         }else if(action==='ownerLink'&&s?.status==='connected'){
           const payload=ownerChange(args.change,s.handle);
           this.revision=randomUUID();
+          this.labels.invalidate();
           const result=await this.request('/aimp/v1/owner-links',payload,s);
+          if(payload.action==='revoke')this.labels.restrict(s,g=>g.ownerId!==payload.id);
           if(payload.action==='request')pairCode=pairedCode(result,payload.peer);
         }else if(action==='permission'&&s?.status==='connected'){
           const payload=permissionChange(args.change);
           if(payload.action==='request_both'&&(payload.peer===s.handle||payload.return_agent!==s.address.split('@')[0]))
             throw new KTeamError('aimp_invalid_permission');
           this.revision=randomUUID();
+          this.labels.invalidate();
           await this.request('/aimp/v1/permission-requests',payload,s);
+          if(payload.action==='lower'&&payload.agent===s.address.split('@')[0])
+            this.labels.restrict(s,g=>!g.address.endsWith('@'+payload.peer+'.aimp.space'));
         }else if(action==='forget'){
           this.save();
+          this.labels.invalidate();
           this.insights?.reconcile({peer:[]});
           s=undefined;
         }else if(action==='link'&&!s){
@@ -725,9 +740,9 @@ export class AimpNetwork{
       let issue:Extract<NetworkView,{status:'connected'}>['issue'];
       let ownDirectoryAvailable=false;
       try{
-        const snapshot=await this.request('/aimp/v1/friends',undefined,s);
-        ownDirectoryAvailable=Array.isArray(snapshot.own_agents);
-        contacts=directory(snapshot,s.handle,s.address);
+        const snapshot=await this.friends(s);
+        ownDirectoryAvailable=Array.isArray(snapshot.raw.own_agents);
+        contacts=snapshot.view;
       }
       catch(error){
         // Only transient failures may keep recent recipient suggestions visible.

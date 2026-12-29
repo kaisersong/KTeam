@@ -30,7 +30,7 @@ export function Collaboration({view}:{view:View}){
    {view.peers.length>0&&<table><thead><tr><th scope="col">往来 Agent</th><th>新收</th><th>外发</th><th>已受理</th><th>拒绝</th><th>未确认</th></tr></thead>
     <tbody>{view.peers.map(row=><tr key={row.name}><th scope="row">{row.name}</th>
      {[row.received,row.sent,row.accepted,row.rejected,row.uncertain].map((n,i)=><td key={i}>{number(n)}</td>)}</tr>)}</tbody></table>}
-   <p className="wi-note">仅在本机仍有可核验授权时单列往来对象。外发受理只表示网络已接收，联合交付单独统计。</p>
+   <p className="wi-note">仅在近期已核验授权时显示往来名称。授权过期或变化后先隐藏，可刷新查看。外发受理只表示网络已接收，联合交付单独统计。</p>
   </div>}
  </section>;
 }
