@@ -3,6 +3,8 @@ import {attachmentMessageView} from '../src/protocol/message-attachments.js';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {saveCallBudgets} from '../src/service/call-budgets.js';
+import {unlimitedCallBudgets} from '../src/protocol/call-budgets.js';
 import {calendarWindow} from '../src/runtime/calendar.js';
 import {chargeWork,rootBudgetView,verifiedAssistantRecovery} from '../src/service/root-budget.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
@@ -13,14 +15,25 @@ async function fixture(decide:InputDecision){const f=await realUpstreams(),store
  const original=await send('1','整理这份合成销售表。');store.completeSubmission(original.id,original.messageId);const job=store.claim();job.state='running';job.activeBotId=a.botId;store.save(job);const context=inputs.context(job,a.botId,new AbortController().signal,()=>coordinator.guardConversation(a.roomId).then(()=>{}));await context.ready();
  return {...f,store,coordinator,inputs,automatic,a,b,job,context,send,async close(){await automatic.close();store.close();await f.close();}};
 }
+const formerWorkCap=128,formerDayCap=1000;
+function exhaustedAutomaticCalls(store:TeamStore,db:DatabaseSync){
+ const limits=unlimitedCallBudgets();
+ for(const scope of ['background','delegation'] as const){
+  limits[scope].daily=formerDayCap;
+  const key=calendarWindow().today+'/budget:'+scope;
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(key,formerDayCap);
+ }
+ saveCallBudgets(store,{expectedRevision:0,limits});
+}
 test('a foreground assistant request and its verified continuations meter past both defaults without draining other work',async()=>{
  const f=await fixture(async()=>null),{store,job}=f,team=store.settings(job.roomId)!;
  const db=new DatabaseSync(join(f.root,'team-extensions.sqlite'));
  try{
+  exhaustedAutomaticCalls(store,db);
   const day=calendarWindow().today,background=day+':'+job.roomId,interactive=day+'/assistant:'+job.roomId;
   const count=(key:string)=>db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(key)?.calls;
-  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(background,team.dailyCalls);
-  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(interactive,team.dailyCalls);
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(background,formerDayCap);
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(interactive,formerDayCap);
   const recover=(prior:any,automatic:boolean)=>{
    const id='job-recovery-'+randomUUID();
    store.saveOperation({id:'work-recovery:'+prior.id,sourceJobId:prior.id,jobId:id,status:'queued'},0);
@@ -41,20 +54,20 @@ test('a foreground assistant request and its verified continuations meter past b
   assert.equal(rootBudgetView(store,job)?.pending,1);
   store.observeRequest(next,{...w,phase:'responded',status:200});
   assert.throws(()=>store.reserveCall(first,team,true,w),/request_witness_changed/);
-  for(let i=0;i<team.maxRuns;i++)store.reserveCall(next,team);
+  for(let i=0;i<formerWorkCap;i++)store.reserveCall(next,team);
   const ledger=store.state<any>('root-work-budget:'+job.id);
-  store.setState('root-work-budget:'+job.id,{...ledger,tools:team.maxRuns*8});
+  store.setState('root-work-budget:'+job.id,{...ledger,tools:formerWorkCap*8});
   store.transaction(()=>chargeWork(store,next,team,'tool'));
   const view=rootBudgetView(store,next)!;
-  assert.equal(view.calls,129+team.maxRuns);
-  assert.equal(view.tools,team.maxRuns*8+1);
+  assert.equal(view.calls,129+formerWorkCap);
+  assert.equal(view.tools,formerWorkCap*8+1);
   assert.equal(view.pending,0);
   assert.equal(view.metered,true);
   assert.equal(view.limit,undefined);
-  assert.equal(count(interactive),team.dailyCalls+view.calls);
-  assert.equal(count(background),team.dailyCalls);
+  assert.equal(count(interactive),formerDayCap+view.calls);
+  assert.equal(count(background),formerDayCap);
   assert.throws(()=>store.reserveCall({calls:0,roomId:team.roomId},team,false),
-   (e:any)=>e.code==='team_budget_exhausted'&&e.details.causeCode==='room_daily_limit');
+   (e:any)=>e.code==='team_budget_exhausted'&&e.details.causeCode==='background_day_call_limit');
   const forged={...next,id:'not-verified',calls:0};
   store.enqueueFollowup(forged);
   assert.equal(verifiedAssistantRecovery(store,team,forged),false);
@@ -67,7 +80,7 @@ test('a foreground assistant request and its verified continuations meter past b
   assert.equal(verifiedAssistantRecovery(store,team,first),false);
   assert.equal(verifiedAssistantRecovery(store,limited,first),true);
   assert.throws(()=>store.reserveCall(job,limited),/team_budget_exhausted/);
-  assert.equal(count(interactive),team.dailyCalls+view.calls);
+  assert.equal(count(interactive),formerDayCap+view.calls);
  }finally{db.close();await f.close();}
 });
 test('a new assistant input bypasses only a confirmed legacy budget stop and never retries the original work',async()=>{
@@ -96,7 +109,8 @@ test('assistant classification has its own metering while unverified, background
  const db=new DatabaseSync(join(f.root,'team-extensions.sqlite'));
  try{
   const {store,job}=f,team=store.settings(job.roomId)!;
-  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(calendarWindow().today+':'+job.roomId,team.dailyCalls);
+  exhaustedAutomaticCalls(store,db);
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(calendarWindow().today+':'+job.roomId,formerDayCap);
   const message=await f.send('b','独立处理新的事项。');
   await f.automatic.accept(message.roomId,message.id,message.messageId);await f.automatic.settle();
   assert.equal(store.job('job-'+message.messageId).afterJobId,undefined);

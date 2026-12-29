@@ -1,4 +1,5 @@
 import {assistantAnswer} from '../ontology/ask.js';
+import {callBudgetView,saveCallBudgets} from './call-budgets.js';
 import {OntologyHost} from '../ontology/host.js';
 import {AimpCollaboration} from './aimp-collaboration.js';
 import {AimpAutoReply} from './aimp-auto-reply.js';
@@ -537,6 +538,10 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(url.pathname==='/v1/app/space'){
           if(req.method==='GET')return send(res,200,{ok:true,space:spaceSettings(teamStore)});
           if(req.method==='POST')return send(res,200,{ok:true,space:saveSpaceSettings(teamStore,await body(req))});
+        }
+        if(url.pathname==='/v1/app/call-budgets'&&!url.searchParams.size){
+          if(req.method==='GET')return send(res,200,{ok:true,budgets:callBudgetView(teamStore)});
+          if(req.method==='POST')return send(res,200,{ok:true,budgets:saveCallBudgets(teamStore,await body(req,4096))});
         }
         if(url.pathname==='/v1/app/preferences'){
           if(req.method==='GET')return send(res,200,{ok:true,preferences:appPreferences(teamStore)});

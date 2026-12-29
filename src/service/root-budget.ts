@@ -1,7 +1,9 @@
 import {KTeamError} from '../errors.js';
+import type {BudgetScope,CallBudgetPolicy} from '../protocol/call-budgets.js';
+import {budgetExceeded,callBudgetPolicy} from './call-budgets.js';
 import type {TeamSettings,TeamStore} from './team-store.js';
 
-type Ledger={rootId:string;limit:number;calls:number;tools:number;final:number;inReview:number;
+type Ledger={rootId:string;limit?:number;calls:number;delegatedCalls?:number;tools:number;final:number;inReview:number;
  inputTokens:number;outputTokens:number;unknown:number;pending:number;deadline?:number;revision:number};
 const key=(id:string)=>'root-work-budget:'+id;
 const parent=(j:any)=>j.peer?.rootJobId??j.masterRelay?.rootJobId??j.groupResponse?.sourceJobId??
@@ -55,28 +57,48 @@ export function verifiedAssistantRecovery(store:TeamStore,team:TeamSettings,job:
     saved.recoveryOf!==job.recoveryOf||!store.hasAssistantMessage(team,saved.originId))return false;
  return assistantLineage(store,ancestry(store,saved),team);
 }
-// The room's default numeric limits are safeguards for unattended execution.
-// An interactive turn is still bounded by its contract, iteration and stop guards.
-function interactiveWork(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings,entry:Ledger){
- return entry.limit===team.maxRuns&&assistantLineage(store,work,team)&&store.metersAssistantMessage(team,work.root.originId);
+// Derive both scopes from the persisted lineage. An automatic task can run in a
+// group and a delegate can run in another room without losing the source cap.
+function budgetFor(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings,policy:CallBudgetPolicy){
+ const {root,chain}=work;
+ const delegated=chain.some(j=>j.peer||j.masterRelay||j.codexDispatch||j.trigger==='peer'||j.trigger==='assistant-relay')||team.kind==='peer';
+ const assistant=team.kind==='assistant'&&assistantLineage(store,work,team)&&store.hasAssistantMessage(team,root.originId);
+ const interactive=assistant&&team.maxRuns===undefined&&team.dailyCalls===undefined;
+ let source:BudgetScope|undefined;
+ if(root.routine||['routine','followup','assistant-notice'].includes(root.trigger))source='background';
+ else if(team.kind==='group'||root.groupPlan)source='group';
+ else if(!delegated&&!assistant&&team.kind!=='direct')source='background';
+ const scopes:BudgetScope[]=source?[source]:[];
+ if(delegated)scopes.push('delegation');
+ // An explicitly restricted room keeps its contract when another category
+ // changes. The retired factory pair has already been removed by the store.
+ const legacy=team.maxRuns,configured=source?policy.limits[source].perTask:null;
+ const limit=configured===null?legacy:legacy===undefined?configured:Math.min(legacy,configured);
+ // Only legacy contracts reserved part of their quota for final review. A
+ // user-entered model count must allow exactly that many ordinary requests.
+ const final=legacy!==undefined&&limit===legacy&&root.groupPlan?.mode==='work'&&root.groupPlan.stages?.length?
+  Math.min(4,Math.floor(legacy/5)):0;
+ return {scopes,source,delegated,interactive,limit,legacy,final};
 }
 export function rootBudgetView(store:TeamStore,job:any){
- const work=ancestry(store,job),{root}=work,entry=store.state<Ledger>(key(root.id));
+ const work=ancestry(store,store.job(job.id)??job),{root}=work,entry=store.state<Ledger>(key(root.id));
  if(!entry)return;
  const {rootId:_,...view}=entry;
  const renewed=continuationDeadline(store,work.owner);
  const settings=store.settings(root.roomId);
- const metered=settings&&interactiveWork(store,work,settings,entry);
- return {...view,...(renewed?{deadline:renewed.at}:{}),held:remaining(entry),metered:!!metered,
-  ...(metered?{limit:undefined,available:undefined}:{available:Math.max(0,entry.limit-entry.calls-remaining(entry))})};
+ const current=settings&&budgetFor(store,work,settings,callBudgetPolicy(store));
+ const limit=current?.limit,final=current?.final??0,held=Math.max(0,final-entry.inReview);
+ return {...view,...(renewed?{deadline:renewed.at}:{}),held,final,metered:!!current?.interactive,limit,
+  available:limit===undefined?undefined:Math.max(0,limit-entry.calls-held)};
 }
 // Caller holds the same immediate transaction as the durable request witness.
-export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'|'tool',pending=false){
- const saved=store.job(job.id),persisted=saved??job;
- if(persisted.roomId!==job.roomId||parent(persisted)!==parent(job))throw new KTeamError('root_work_invalid',409);
- const work=ancestry(store,persisted),{root,owner}=work,settings=store.settings(root.roomId)??team;
- const limit=settings.maxRuns;
- const entry:Ledger=store.state<Ledger>(key(root.id))??{rootId:root.id,limit,calls:root.calls??0,tools:0,final:0,
+export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'|'tool',pending=false,policy=callBudgetPolicy(store)){
+ const persisted=store.job(job.id);
+ if(!persisted||persisted.roomId!==job.roomId||persisted.roomId!==team.roomId||parent(persisted)!==parent(job))
+  throw new KTeamError('root_work_invalid',409);
+ const work=ancestry(store,persisted),{root,owner}=work,settings=store.settings(root.roomId);
+ if(!settings)throw new KTeamError('root_work_missing',409);
+ const entry:Ledger=store.state<Ledger>(key(root.id))??{rootId:root.id,calls:root.calls??0,tools:0,final:0,
   inReview:0,inputTokens:0,outputTokens:0,unknown:0,pending:0,revision:0};
  const deadline=(work:any)=>Date.parse(work.task?.terms?.deadline);
  const earliest=(values:number[])=>Math.min(...values.filter(Number.isFinite));
@@ -87,25 +109,35 @@ export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'
  if(Date.now()>=earliest([limitAt,deadline(owner),deadline(persisted),deadline(job)]))throw new KTeamError('execution_deadline_expired',409);
  if(store.workPaused()||settings.paused||[job,persisted,owner].some(w=>w.stopCause||['stopped','cancelled','stopping'].includes(w.state)))
   throw new KTeamError('team_paused',409);
- entry.limit=Math.min(entry.limit,limit);
- const interactive=!!saved&&team.roomId===settings.roomId&&team.revision===settings.revision&&
-  team.maxRuns===settings.maxRuns&&team.dailyCalls===settings.dailyCalls&&interactiveWork(store,work,settings,entry);
+ const budget=budgetFor(store,work,settings,policy);
+ // Limits are live settings, not a low-water mark retained by an old receipt.
+ entry.limit=budget.limit;
+ entry.final=budget.final;
+ if(budget.interactive&&(team.roomId!==settings.roomId||team.revision!==settings.revision||
+    team.maxRuns!==settings.maxRuns||team.dailyCalls!==settings.dailyCalls))throw new KTeamError('work_input_target_changed',409);
  const plan=root.groupPlan;
- if(plan?.mode==='work'&&plan.stages?.length)entry.final=Math.min(4,Math.floor(entry.limit/5));
  const reviewing=(root.id===job.id&&plan?.mode==='work'&&plan.stages?.length&&
    plan.stages.every((_:unknown,i:number)=>{
     const ref=plan.stageOperations?.[i],op=ref&&store.operation(ref);
     return op?.jobId===root.id&&op.status==='returned'&&op.results?.length>0&&op.results.every((r:any)=>r.state==='delivered');
-   }))||job.groupResponse?.researchClosure===true;
+   }))||persisted.groupResponse?.researchClosure===true;
  if(kind==='call'){
-  if(!interactive&&entry.calls+(reviewing?0:remaining(entry))>=entry.limit)throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_call_limit'});
+  if(entry.limit!==undefined&&entry.calls+(reviewing?0:remaining(entry))>=entry.limit){
+   if(budget.source&&policy.limits[budget.source].perTask===entry.limit&&entry.calls>=entry.limit)budgetExceeded(budget.source,'task');
+   throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_call_limit'});
+  }
+  if(budget.delegated){
+   const delegated=entry.delegatedCalls??0,cap=policy.limits.delegation.perTask;
+   if(cap!==null&&delegated>=cap)budgetExceeded('delegation','task');
+   entry.delegatedCalls=delegated+1;
+  }
   entry.calls++;if(reviewing)entry.inReview++;if(pending)entry.pending++;
  }else{
-  if(!interactive&&entry.tools>=entry.limit*8)throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_tool_limit'});
+  if(budget.legacy!==undefined&&entry.tools>=budget.legacy*8)throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_tool_limit'});
   entry.tools++;
  }
  if(renewed&&renewed.at!==renewed.previous)store.setState(renewed.key,renewed.at);
- entry.revision++;store.setState(key(root.id),entry);return {rootId:root.id,interactive};
+ entry.revision++;store.setState(key(root.id),entry);return {rootId:root.id,interactive:budget.interactive,scopes:budget.scopes};
 }
 export function settleWork(store:TeamStore,id:string,prior:string,phase:string){
  const entry=store.state<Ledger>(key(id));if(!entry||prior===phase||prior==='responded'||phase==='reserved')return;

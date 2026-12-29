@@ -1,3 +1,4 @@
+import {budgetLabels,budgetScopes} from './call-budgets.js';
 export type ExecutionPhase='routing'|'preparing'|'model'|'tool'|'delivery'|'unknown';
 export interface ExecutionFailure{code:string;phase:ExecutionPhase;at:string;botId?:string;model?:string;toolName?:string;httpStatus?:number;exception?:string;message?:string;causeCode?:string;evidence:'captured'|'legacy-inferred'|'legacy-unavailable'}
 export function unsupportedCodexModel(code:string,causeCode?:string){
@@ -10,6 +11,10 @@ export function isLocalLimit(failure?:LimitFailure){
 }
 export function localLimitMessage(failure?:LimitFailure){
  if(!isLocalLimit(failure))return;
+ for(const scope of budgetScopes){
+  if(failure?.causeCode===scope+'_task_call_limit')return budgetLabels[scope]+'已达到单次调用上限，可在「设置 → 调用预算」调整后继续';
+  if(failure?.causeCode===scope+'_day_call_limit')return budgetLabels[scope]+'已达到每日调用上限，可在「设置 → 调用预算」调整，或明天继续';
+ }
  switch(failure?.causeCode){
   case 'work_call_limit':return '已达到这项工作的本地模型调用上限，请先核对已完成的步骤';
   case 'work_tool_limit':return '已达到这项工作的本地工具调用上限，请先核对执行记录';
