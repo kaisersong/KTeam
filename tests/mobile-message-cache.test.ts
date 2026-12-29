@@ -66,6 +66,13 @@ test("incremental room reads replace remote versions while cursor resets remove 
   assert.deepEqual(incremental.messages, [previous.messages[0], edited]);
   assert.equal(incremental.work, previous.work);
   assert.equal(incremental.cursor, "next");
+  const mark={messageId:edited.messageId,pinned:true,reactions:["👍"],updatedAt:"2026-11-01T00:00:00Z"};
+  const marked=reconcileMobileRoom(incremental,{
+    cursor:"marked",reset:false,messages:{messages:[]},shared:{messageState:[mark]},
+  });
+  assert.deepEqual(marked.marks,[mark]);
+  assert.equal(reconcileMobileRoom(marked,{cursor:"later",reset:false,messages:{messages:[]}}).marks,marked.marks);
+  assert.equal(reconcileMobileRoom(marked,{cursor:"other",reset:true,messages:{messages:[]}}).marks,undefined);
   const reset = reconcileMobileRoom(previous, {
     cursor: "new-host", reset: true, messages: { messages: [edited] }, settings: { members: [] },
   });

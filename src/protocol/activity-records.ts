@@ -2,6 +2,7 @@
 export interface ActivityEvent {
  id:string; name:string; type?:string; state:string; observedState?:string; botId?:string;
  input?:string; result?:string; code?:string; startedAt?:string; finishedAt?:string;
+ permissionDenied?:true; outcomeUncertain?:true;
  previewTruncated:boolean;
 }
 export interface ActivityRecord {
@@ -24,7 +25,7 @@ export function activityRecords(jobs:unknown[],roomId:string):ActivityRecord[]{
    return {id:text(event.id)??'record-'+index,name:text(event.name)??text(event.type)??'未命名事件',
     type:text(event.type),state:job.handoffPauseEventIds?.includes(event.id)?'waiting':text(event.state)??'unreported',observedState:job.handoffPauseEventIds?.includes(event.id)?text(event.state):undefined,botId:text(event.botId),
     input:input.value,result:result.value,code:text(event.code),startedAt:text(event.startedAt),finishedAt:text(event.finishedAt),
-    previewTruncated:input.truncated||result.truncated};
+    ...toolOutcomeFlags(event),previewTruncated:input.truncated||result.truncated};
   });
   return {id:job.id,state:job.needsReview?'needs_review':text(job.state)??'unknown',reason:text(job.reason),createdAt:text(job.createdAt),originId:job.trigger==='routine'?undefined:text(job.originId),sourceLabel:job.trigger==='routine'?(job.routine?.trial?'例行试运行：':'例行任务：')+(text(job.routine?.name)??'已安排的工作'):undefined,
    resultMessageIds:[...new Set<string>((Array.isArray(job.results)?job.results:[]).map((result:any)=>text(result?.messageId)).filter((id:unknown):id is string=>typeof id==='string'))].slice(0,128),
@@ -40,7 +41,8 @@ export function activityEventLabel(event:ActivityEvent){if(event.type==='run_abo
 /** The wrapped calls are the tool facts. Keep lifecycle/usage telemetry in Events/Raw. */
 export function readableActivityEvents(record:ActivityRecord):ActivityEvent[]{
  const wrapped=record.events.filter(event=>!event.type),tools=wrapped.length?wrapped:record.events.filter(event=>['tool_started','tool_finished','tool_failed'].includes(event.type??''));
- const selected=new Set([...tools,...record.events.filter(event=>event.type==='run_aborted'&&event.state==='waiting')]);return record.events.filter(event=>selected.has(event));
+ const selected=new Set([...tools,...record.events.filter(event=>event.permissionDenied||event.outcomeUncertain||
+  event.type==='run_aborted'&&event.state==='waiting')]);return record.events.filter(event=>selected.has(event));
 }
 
 export function messageRecordEvents(record:ActivityRecord){
@@ -51,7 +53,7 @@ export function messageRecordEvents(record:ActivityRecord){
 }
 
 const messageEventLabels:Record<string,string>={
- run_started:'运行开始',run_completed:'运行结束',run_suspended:'运行已暂停',
+ run_started:'成员运行',run_completed:'成员运行',run_suspended:'成员运行',
  usage_updated:'用量记录',execution_health:'执行状态检查',
  memory_distillation_deferred:'记忆提炼',memory_write_deferred:'记忆写入',
  tool_output_saved:'工具输出已保存',tool_policy_deferred:'按策略暂缓',
@@ -60,10 +62,40 @@ export function messageRecordEventLabel(event:ActivityEvent){
  return messageEventLabels[event.type??'']??activityEventLabel(event);
 }
 
+function toolOutcomeFlags(event:Partial<ActivityEvent>){
+ if(event.type!=="tool_finished"||event.state!=="failed")return {};
+ if(event.outcomeUncertain===true)return {outcomeUncertain:true as const};
+ return event.permissionDenied===true?{permissionDenied:true as const}:{};
+}
+
+// Keep the desktop event order and vocabulary. An arbitrary plugin name, output or
+// tool argument must not become a notification or leave the host in this summary.
+export function mobileMilestones(job: {state:string; toolTrace?:Partial<ActivityEvent>[]}) {
+ const events=Array.isArray(job.toolTrace)?job.toolTrace.slice(-100):[];
+ const wrapped=events.some(event=>!event.type);
+ const steps=events.flatMap(event=>{
+  const type=event.type;
+  const outcome=toolOutcomeFlags(event);
+  const tool=wrapped?!type||outcome.permissionDenied||outcome.outcomeUncertain:["tool_started","tool_finished","tool_failed"].includes(type??"");
+  if(!tool&&!["run_started","run_completed","run_suspended","run_aborted","tool_policy_deferred","model_request_started"].includes(type??""))return [];
+  const name=event.name&&Object.hasOwn(toolLabels,event.name)?event.name:"工具操作";
+  const safe={id:"",previewTruncated:false,type,name,...outcome,state:event.state&&Object.hasOwn(eventStateLabels,event.state)?event.state:"unreported"};
+  const at=Date.parse(event.finishedAt??event.startedAt??"");
+  return [{label:messageRecordEventLabel(safe),status:messageRecordEventStatus(safe,job.state),
+   ...(Number.isFinite(at)?{at}:{}),
+  }];
+ });
+ return {steps:steps.slice(-20),limited:steps.length>20||events.length===100};
+}
+
 export function messageRecordEventStatus(event:ActivityEvent,jobState:string){
  switch(event.type){
- case 'run_started':
- case 'tool_started':return '已开始';
+ case 'run_started':return '已开始';
+ case 'tool_started':return '已发起调用请求';
+ case 'tool_finished':
+  if(event.state==='failed'&&event.outcomeUncertain===true)return '结果待核对';
+  if(event.state==='failed'&&event.permissionDenied===true)return '未获准，未执行';
+  break;
  case 'model_request_started':return '已发出';
  case 'usage_updated':
  case 'execution_health':return '已记录';

@@ -14,6 +14,36 @@ import {startHost} from '../src/service/server.js';
 import {initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
 
+test('old interruption links require matching room, source, trigger, origin and receipt',()=>{
+ const root=privateTempDir(join(tmpdir(),'kteam-inbox-links-')),store=new TeamStore(root);
+ try{
+  store.enqueue("root","room","trigger");
+  const blocked=store.job("root");blocked.state="blocked";store.save(blocked);
+  const nextId="continued";
+  store.enqueue(nextId,"room","trigger");
+  const next=store.job(nextId);next.state="delivered";next.trigger="recovery";next.recoveryOf=blocked.id;store.save(next);
+  const link=()=>store.recoveryLink("room","root");
+  assert.equal(link(),undefined);
+  store.saveOperation({id:"work-recovery:root",sourceJobId:"root",jobId:nextId,requestId:"fixture",status:"queued"},0);
+  assert.deepEqual(link(),{id:nextId,state:"delivered"});
+  assert.deepEqual(store.inboxJobs()[0]?.continued,link());
+  assert.deepEqual((store.workPage("room").jobs.find(row=>row.id==="root") as any).continued,link());
+  assert.equal(store.recoveryLink("other-room","root"),undefined);
+  for(const change of [{trigger:"routine"},{recoveryOf:"other"}]){
+    store.save({...next,...change});
+    assert.equal(link(),undefined);
+    assert.equal(store.inboxJobs()[0]?.continued,undefined);
+  }
+  for(const [room,origin] of [["another","trigger"],["room","unrelated"]] as const){
+   const id=room+origin;
+   store.enqueue(id,room,origin);store.save({...store.job(id),state:"blocked"});
+   store.save({...next,recoveryOf:id});
+   store.saveOperation({id:"work-recovery:"+id,sourceJobId:id,jobId:nextId,requestId:"fixture",status:"queued"},0);
+   assert.equal(store.recoveryLink(room,id),undefined);
+  }
+ }finally{store.close();rmSync(root,{recursive:true,force:true});}
+});
+
 test('inbox presentation receipts are persistent, versioned, atomic and cannot replay deleted notices',()=>{
  const root=privateTempDir(join(tmpdir(),'kteam-inbox-'));let store=new TeamStore(root);
  try{

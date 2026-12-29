@@ -8,11 +8,17 @@ import type { MobileDevices, MobilePrincipal } from "./devices.js";
 import { generatedFilePreview } from "../runtime/generated-files.js";
 import { generatedFileRecords } from "../runtime/generated-file-receipts.js";
 import { isMobileWrite } from "../protocol/mobile-write-entry.js";
+import { MAX_CHAT_TEXT } from "../protocol/message-limits.js";
 import { Plugins } from "../service/plugins.js";
 import { modelCatalog } from "../runtime/native.js";
 import { BotCapabilities } from "../service/bot-capabilities.js";
 import { mobileApprovalOperationId } from "../protocol/mobile-approval-operation.js";
 import { inboxChangeItems, projectInbox } from "../service/inbox.js";
+import { isDirectoryMember } from "../service/member-directory.js";
+import { mobileMilestones } from "../protocol/activity-records.js";
+import {workInterruption} from "../protocol/work-recovery-view.js";
+import {acceptDelivery,mobileReviewEventId} from "../service/task-review.js";
+import { messageReactions,roomMessageMarks,type RoomDetails } from "../protocol/mobile-room-details.js";
 import { routineExecutionMode } from "../protocol/routine-execution.js";
 import type { MobileRoomWindow } from "../protocol/mobile-room-window.js";
 import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
@@ -20,7 +26,8 @@ import { publishedDailyReply, setAssistantDailyAttention } from "../service/assi
 
 const dailyCardWrites = new Set(["dailyWork.cardReply", "dailyWork.cardAttention", "dailyWork.cardAddress"]);
 const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft", ...dailyCardWrites]);
-const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove","work.recover","rooms.organize"]);
+const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove","work.recover","rooms.organize","messages.organize","notes.save","tasks.review"]);
+const requestIdFor = (id: string) => createHash("sha256").update(id).digest("hex");
 
 export class MobileFacade {
   private voices = new WeakMap<MobilePrincipal, MobileVoice>();
@@ -42,6 +49,7 @@ export class MobileFacade {
   }
   async call(p: MobilePrincipal, method: string, value: unknown) {
     this.assert(p, method === "approvals.decide");
+    if(method==="tasks.review")this.assertReviewer(p);
     const input = record(value ?? {});
     if (method === "voice.stream") {
       let voice = this.voices.get(p);
@@ -61,8 +69,7 @@ export class MobileFacade {
         throw new KTeamError("voice_transcription_failed", 502);
       }
     }
-    const write=isMobileWrite(method)||method==="messages.seen";
-    if (!write) {
+    if (!isMobileWrite(method)) {
       const result = await this.read(p, method, input);
       this.assert(p);
       return result;
@@ -72,6 +79,15 @@ export class MobileFacade {
       throw new KTeamError("mobile_operation_invalid");
     const payload = { ...input };
     delete payload.operationId;
+    if(method==="tasks.review"){
+      fields(payload,["roomId","taskRef","expectedRevision","expectedHead","expectedHash"]);
+      text(payload.roomId,"room_id");
+      text(payload.taskRef,"task_ref");
+      text(payload.expectedHead,"head_id");
+      text(payload.expectedHash,"head_hash");
+      if(!Number.isSafeInteger(payload.expectedRevision)||Number(payload.expectedRevision)<1)
+        throw new KTeamError("review_delivery_changed",409);
+    }
     if (method === "approvals.decide") {
       if (!["allow_once", "allow_window", "deny"].includes(String(payload.decision)))
         throw new KTeamError("mobile_approval_scope_forbidden", 403);
@@ -91,6 +107,14 @@ export class MobileFacade {
     if (prior) {
       if (prior.digest !== digest)
         throw new KTeamError("mobile_operation_conflict", 409);
+      if(prior.method==="tasks.review"&&["unknown","executing"].includes(prior.status)){
+        const recovered=await this.reviewReceipt(p,prior);
+        if(recovered.status==="completed")return recovered.result;
+      }
+      if (prior.method === "members.create" || prior.method === "groups.create") {
+        const creation = await this.creationReceipt(p, prior);
+        if (creation.status === "completed") return creation.result;
+      }
       if (prior.status === "completed") {
         if (prior.method === "approvals.decide") return (await this.approvalReceipt(p, prior))?.result ?? prior.result;
         if(scopedWorkWrites.has(prior.method))await this.deps.conversations.owner(text(prior.roomId,"room_id"));
@@ -113,6 +137,7 @@ export class MobileFacade {
           ? { roomId: payload.roomId, messageId: payload.id }
           : scopedWorkWrites.has(method)||dailyWorkWrites.has(method)?{roomId:payload.roomId}:{}),
         ...(method==="dailyWork.replyDraft"?{sourceItemId:payload.id}:{}),
+        ...(method==="tasks.review"?{taskRef:payload.taskRef,reviewRevision:payload.expectedRevision}:{}),
         ...(dailyCardWrites.has(method) ? { sourceItemId: payload.itemId, sourceMessageId: payload.messageId } : {}),
         ...(method === "approvals.decide"
           ? {
@@ -127,7 +152,7 @@ export class MobileFacade {
       0,
     );
     try {
-      const requestId=createHash("sha256").update(id).digest("hex");
+      const requestId=requestIdFor(id);
       const result = await this.write(p, method, payload, requestId),
         current = this.store.operation(id);
       const receipt=method==="dailyWork.confirm"?{appliedRevision:result.appliedRevision}
@@ -156,6 +181,63 @@ export class MobileFacade {
       );
       throw error;
     }
+  }
+  private assertReviewer(p:MobilePrincipal) {
+    if(!this.devices.canReviewTasks(p))throw new KTeamError("mobile_review_not_granted",403);
+  }
+  // A desktop or another device may have accepted the same task. Only a
+  // sequenced review using this phone's exact operation ID closes its receipt.
+  private async reviewReceipt(p:MobilePrincipal,op:any){
+    this.assertReviewer(p);
+    if(!["executing","unknown"].includes(op.status))return op;
+    const {roomId,taskRef}=op;
+    await this.deps.conversations.owner(roomId);
+    const {tasks}=await this.deps.upstream.aimp(roomId,"tasks");
+    const task=tasks.find((row:any)=>row.taskRef===taskRef);
+    await this.deps.conversations.owner(roomId);
+    this.assertReviewer(p);
+    const current=this.store.operation(op.id);
+    if(current?.revision!==op.revision)return current??op;
+    if(task?.state!=="accepted"||task.headId!==mobileReviewEventId(requestIdFor(op.id))||
+      task.revision!==op.reviewRevision+1)return current;
+    const {code:_code,...entry}=current;
+    return this.store.saveOperation({...entry,status:"completed",result:{
+      ok:true,taskRef,revision:task.revision,state:"accepted",reconciled:true,
+    }},op.revision);
+  }
+  // Desktop can finish the original creation after mobile loses its reply. Only read
+  // that exact coordinator receipt. A matching member name is never proof of success.
+  private async creationReceipt(p: MobilePrincipal, op: any) {
+    if (op.status === "rejected") return op;
+    const group = op.method === "groups.create";
+    const creation = this.store.operation((group ? "manual-group:" : "manual-member:") + requestIdFor(op.id));
+    const receipt = op.status === "completed" ? op.result :
+      creation?.status === "complete" ? creation.receipt : undefined;
+    const roomId = group ? receipt?.room?.roomId : receipt?.roomId;
+    if (!roomId || (!group && !receipt.bot?.id)) return op;
+    await this.deps.conversations.owner(roomId);
+    await this.deps.coordinator.guardConversation(roomId);
+    this.assert(p);
+    const current = this.store.operation(op.id);
+    if (current?.revision !== op.revision || !["unknown", "executing"].includes(op.status)) return current ?? op;
+    const { code: _code, ...record } = op;
+    return this.store.saveOperation({
+      ...record, status: "completed", result: group ? {
+        ok: true, reconciled: true, room: {roomId, title: receipt.room.title},
+      } : {
+        ok: true, reconciled: true, roomId: receipt.roomId,
+        bot: { id: receipt.bot.id, name: receipt.bot.name },
+        ...(receipt.presetId ? {presetId: receipt.presetId} : {}),
+      },
+    }, op.revision);
+  }
+  private groupCandidates(agents: any[]) {
+    const assistant = this.deps.automation.assistant.identity()?.botId;
+    return agents.flatMap(agent => {
+      if (agent.id === assistant || !isDirectoryMember(this.store, agent)) return [];
+      const binding = this.store.binding(agent.id);
+      return binding ? [{id: agent.id as string, name: agent.name as string, revision: binding.revision}] : [];
+    });
   }
   private async approvalScope(p: MobilePrincipal, approval: { roomId: string; displayRoomId?: string }) {
     await this.deps.conversations.scope(approval.roomId);
@@ -245,6 +327,9 @@ export class MobileFacade {
             ...(d.automation.dailyWork?["assistant_daily_work","assistant_watch"]:[]),
             "declarative_plugins",
             "member_creation",
+            "group_creation",
+            "conversation_search",
+            "room_details",
             "inbox",
             "approval_once",
             "single_chat_skills",
@@ -332,6 +417,8 @@ export class MobileFacade {
         return previewMessageReference(d.upstream,i);
       case "messages.page":
         return d.conversationUpdates.history(i);
+      case "messages.search":
+        return d.conversationUpdates.search(i);
       case "conversations.updates": {
         let input = i;
         if (i.windowRef !== undefined) {
@@ -382,6 +469,27 @@ export class MobileFacade {
         } catch {
           throw new KTeamError("status_board_refresh_failed", 500);
         }
+      case "notes.history": {
+        fields(i,["roomId"]);
+        const roomId=text(i.roomId,"room_id");
+        if(this.store.settings(roomId)?.kind==="peer")throw new KTeamError("peer_exchange_forbidden",403);
+        const {history}=await d.conversations.data(roomId);
+        await d.conversations.scope(roomId);
+        return {roomId,versions:(history??[]).slice(0,30).map(({revision,text,updatedAt}:any)=>({revision,text,updatedAt}))};
+      }
+      case "rooms.details": {
+        fields(i,["roomId"]);
+        const roomId=text(i.roomId,"room_id");
+        if(this.store.settings(roomId)?.kind==="peer")throw new KTeamError("peer_exchange_forbidden",403);
+        const {shared,messageState,library}=await d.conversations.data(roomId);
+        const scope=await d.conversations.scope(roomId);
+        return {
+          roomId, notes:{revision:shared.revision,text:shared.text,sourceMessageIds:shared.sourceMessageIds??[],updatedAt:shared.updatedAt},
+          messageState:roomMessageMarks(messageState),
+          memberIds:scope.members.filter((m:any)=>m.status==="active"&&m.subject.kind==="agent").map((m:any)=>m.subject.logicalAgentId),
+          library:(library??[]).map((f:any)=>({name:f.name,bytes:f.bytes})),
+        } satisfies RoomDetails;
+      }
       case "group.members": {
         fields(i, ["roomId"]);
         const roomId = text(i.roomId, "room_id");
@@ -404,8 +512,9 @@ export class MobileFacade {
       case "work.list": {
         fields(i, ["roomId","before"]);
         const result=await d.conversationUpdates.records(i);
-        return {ok:true,nextBefore:result.nextBefore,jobs:result.jobs.filter((job:any)=>job.groupPlanAvailable||job.workEvidenceAvailable||job.peerReviewVersion||job.dispatchEvidence||["blocked","stopped","unknown"].includes(job.state))
-          .map(({id,createdAt,state,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}:any)=>({id,createdAt,state,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}))};
+        return {ok:true,nextBefore:result.nextBefore,jobs:result.jobs
+          .map(({id,originId,createdAt,state,continued,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}:any)=>
+            ({id,originId,createdAt,state,continued,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}))};
       }
       case "work.stageEvidence":
         return d.conversationUpdates.stageEvidence(i);
@@ -414,6 +523,10 @@ export class MobileFacade {
         const roomId=text(i.roomId,"room_id");
         const {job,viewRevision}=await d.conversationUpdates.detail({roomId,jobId:text(i.jobId,"job_id"),part:"summary"});
         return {ok:true,viewRevision,work:{
+          originId:job.originId,state:job.state,createdAt:job.createdAt,finishedAt:job.finishedAt,
+          interruption:workInterruption(job.reason),continued:job.continued,
+          activity:mobileMilestones(job),resultMessageIds:(job.results??[])
+            .flatMap((result:any)=>typeof result.messageId==="string"?[result.messageId]:[]),
           groupPlan:job.groupPlan,workEvidence:job.workEvidence,workEvidenceLimited:job.workEvidenceLimited,
           peerReviewVersion:job.peerReviewVersion,peerReviewStale:job.peerReviewStale,
           diagnostic:job.diagnostic,dispatchEvidence:job.dispatchEvidence,
@@ -447,6 +560,10 @@ export class MobileFacade {
         return new Plugins(this.store).draft(i);
       case "plugins.preview":
         return new Plugins(this.store).preview(i);
+      case "groups.candidates": {
+        fields(i, []);
+        return {ok:true, members:this.groupCandidates((await d.upstream.listBots()).agents)};
+      }
       case "members.models": {
         fields(i, []);
         const {models,defaultModelId}=await modelCatalog();
@@ -474,6 +591,23 @@ export class MobileFacade {
       }
       case "attachments.preview":
         return d.composerAttachments.preview(i, true);
+      case "attachments.status": {
+        // A desktop user can remove or send a staged file. Do not expose
+        // the desktop composer, its text or uploads staged by other devices.
+        fields(i, ["roomId", "uploadIds"]);
+        const roomId = text(i.roomId, "room_id");
+        if (!Array.isArray(i.uploadIds) || !i.uploadIds.length || i.uploadIds.length > 4)
+          throw new KTeamError("attachment_invalid");
+        const ids: string[] = i.uploadIds.map((id:unknown) => this.uploadId(p,id));
+        await d.conversations.scope(roomId);
+        const states = ids.map(id => {
+          const row = this.store.operation("composer-upload:" + id);
+          if (!row || row.roomId !== roomId || row.status === "needs_reupload") return "unavailable";
+          if (row.status === "cancelled" || row.status === "attached") return row.status;
+          return row.status === "staged" && !row.sendId ? "staged" : "busy";
+        });
+        return {ok:true,states};
+      }
       case "connectors.mailStatus": {
         fields(i, ["roomId","botId"]);
         return new BotCapabilities(d.upstream,this.store).mail(
@@ -496,6 +630,8 @@ export class MobileFacade {
             ":" +
             text(i.operationId, "operation_id"),
         );
+        if (op?.method === "members.create" || op?.method === "groups.create") op = await this.creationReceipt(p,op);
+        if (op?.method === "tasks.review") op = await this.reviewReceipt(p,op);
         if (op?.method === "approvals.decide") {
           this.assert(p, true);
           const receipt = await this.approvalReceipt(p, op);
@@ -563,6 +699,65 @@ export class MobileFacade {
     const d = this.deps;
     this.assert(p, method === "approvals.decide");
     switch (method) {
+      case "messages.organize": {
+        fields(i,["roomId","messageId","action","value","emoji","expectedUpdate"]);
+        const roomId=text(i.roomId,"room_id"),messageId=text(i.messageId,"message_id");
+        if(typeof i.value!=="boolean" || (i.action!=="pin"&&i.action!=="react") ||
+          (i.action==="react"?!messageReactions.includes(i.emoji):i.emoji!==undefined))
+          throw new KTeamError("invalid_input");
+        await d.conversations.owner(roomId);
+        if(this.store.settings(roomId)?.kind==="peer")throw new KTeamError("peer_exchange_forbidden",403);
+        const current=(await d.conversations.data(roomId)).messageState?.find((m:any)=>m.messageId===messageId);
+        if(i.expectedUpdate!==(current?.updatedAt??null))throw new KTeamError("message_state_changed",409);
+        const result=await d.conversations.updateMessage(roomId,{
+          messageId,action:i.action,value:i.value,...(i.action==="react"?{emoji:i.emoji}:{}),requestId,
+        },()=>this.assert(p));
+        d.conversationUpdates.invalidateShared(roomId);
+        return {ok:true,mark:roomMessageMarks([result.messageState])[0]};
+      }
+      case "tasks.review": {
+        this.assertReviewer(p);
+        const {roomId,taskRef,expectedRevision,expectedHead,expectedHash}=i;
+        await d.conversations.owner(roomId);
+        if(this.store.settings(roomId)?.kind==="peer")throw new KTeamError("peer_exchange_forbidden",403);
+        const eventId=mobileReviewEventId(requestId);
+        const result=await acceptDelivery(d.upstream,this.store,roomId,taskRef,{expectedRevision,expectedHead,expectedHash},
+          {eventId,assertCurrent:()=>this.assertReviewer(p)});
+        const task=result.task as Record<string,unknown>|undefined;
+        if(!task||task.taskRef!==taskRef||task.state!=="accepted"||
+          task.revision!==expectedRevision+1||task.headId!==eventId)
+          throw new KTeamError("mobile_operation_unknown",503);
+        return {ok:true,taskRef,state:"accepted",revision:task.revision};
+      }
+      case "notes.save": {
+        fields(i,["roomId","text","expectedRevision","sourceMessageId"]);
+        const roomId=text(i.roomId,"room_id");
+        if(typeof i.text!=="string"||!i.text.trim()||i.text.length>8192||
+          !Number.isSafeInteger(i.expectedRevision)||i.expectedRevision<0)throw new KTeamError("invalid_input");
+        await d.conversations.owner(roomId);
+        if(this.store.settings(roomId)?.kind==="peer")throw new KTeamError("peer_exchange_forbidden",403);
+        const {shared}=await d.conversations.data(roomId);
+        if(shared.revision!==i.expectedRevision)throw new KTeamError("conversation_revision_conflict",409);
+        const sourceMessageIds:string[]=[...(shared.sourceMessageIds??[])];
+        if(i.sourceMessageId!==undefined) {
+          const id=text(i.sourceMessageId,"message_id");
+          const {message}=await d.conversations.message(roomId,id);
+          if(message?.roomId!==roomId||message?.messageId!==id||message?.sender?.kind!=="user"||
+            message.sender.userId!=="user.local")throw new KTeamError("notes_source_invalid",403);
+          if(!sourceMessageIds.includes(id))sourceMessageIds.push(id);
+          if(sourceMessageIds.length>20)throw new KTeamError("notes_source_limit",409);
+        }
+        const result=await d.conversations.shared(roomId,{
+          text:i.text,expectedRevision:i.expectedRevision,sourceMessageIds,requestId,
+        },()=>{
+          this.assert(p);
+          if(this.store.settings(roomId)?.kind==="group"&&this.store.operationsWithPrefix("tool-approval:")
+            .some(op=>op.status==="pending"&&(op.roomId===roomId||op.displayRoomId===roomId)))
+            throw new KTeamError("notes_pending_approval",409);
+        });
+        d.conversationUpdates.invalidateShared(roomId);
+        return {ok:true,revision:result.shared.revision,sourceWarning:!!result.sourceWarnings?.length};
+      }
       case "messages.send": {
         fields(i, [
           "roomId",
@@ -592,7 +787,7 @@ export class MobileFacade {
           ...(i.replyToMessageId
             ? { reply_to: text(i.replyToMessageId, "message_id") }
             : {}),
-          body: text(i.text, "text"),
+          body: text(i.text, "text", MAX_CHAT_TEXT),
         });
       }
       case "attachments.stage":
@@ -692,12 +887,44 @@ export class MobileFacade {
         return new Plugins(this.store).change(i);
       case "members.create":
         return d.coordinator.createMember({...i,requestId},{requestSource:"user",assertCurrent:()=>this.assert(p)});
+      case "groups.create": {
+        fields(i, ["title", "members"]);
+        const title = text(i.title, "title", 80).trim();
+        if (!title || !Array.isArray(i.members) || i.members.length < 1 || i.members.length > 5)
+          throw new KTeamError("invalid_members");
+        const selected = i.members.map((value: unknown) => {
+          const entry = record(value);
+          fields(entry, ["id", "name", "revision"]);
+          if (!Number.isSafeInteger(entry.revision)) throw new KTeamError("invalid_members");
+          return {id:text(entry.id,"member_id"), name:text(entry.name,"member_name"), revision:entry.revision};
+        });
+        const memberAgentIds = selected.map(({id}: {id: string}) => id);
+        if (new Set(memberAgentIds).size !== selected.length) throw new KTeamError("invalid_members");
+        const assertCurrent = () => {
+          this.assert(p);
+          for (const item of selected) {
+            if (item.id === d.automation.assistant.identity()?.botId || this.store.binding(item.id)?.revision !== item.revision)
+              throw new KTeamError("group_members_changed", 409);
+          }
+        };
+        return d.coordinator.createGroup({title, memberAgentIds, requestId}, {
+          requestSource:"user", assertCurrent,
+          checkRoster:(agents:any[]) => {
+            const current = this.groupCandidates(agents);
+            for (const item of selected) {
+              if (!current.some(row => row.id === item.id && row.name === item.name && row.revision === item.revision))
+                throw new KTeamError("group_members_changed",409);
+            }
+          },
+        });
+      }
       case "work.stageReview":
         return d.conversationUpdates.reviewStage(i,()=>this.assert(p));
       case "rooms.organize": {
         const { roomId, ...input } = i;
-        fields(input, input.action === "pin" ? ["action", "pinned", "expectedRevision"] : ["action", "expectedRevision"]);
-        if (!["pin", "unread"].includes(String(input.action)) ||
+        fields(input, input.action === "pin" ? ["action", "pinned", "expectedRevision"] :
+          input.action === "read" ? ["action","throughSequence","expectedRevision"] : ["action", "expectedRevision"]);
+        if (!["pin", "read", "unread"].includes(String(input.action)) ||
             !Number.isSafeInteger(input.expectedRevision) || Number(input.expectedRevision) < 0)
           throw new KTeamError("sidebar_input_invalid");
         await d.conversations.owner(text(roomId, "room_id"));
@@ -737,6 +964,7 @@ export class MobileFacade {
           i.sequences.some((v: any) => !Number.isSafeInteger(v) || v < 1)
         )
           throw new KTeamError("invalid_input");
+        this.assert(p);
         this.store.markSeen(roomId, i.sequences);
         return { ok: true };
       }

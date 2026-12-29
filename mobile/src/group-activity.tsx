@@ -52,15 +52,17 @@ export const MobileGroupActivity = memo(function MobileGroupActivity({ roomId, m
       style={styles.scroll} contentContainerStyle={styles.rail}>
       {visible.map(({ member, cue }) => {
         return <View key={member.id} style={styles.actor}>
-          <MobileAvatar {...member} size={39} cue={cue} motion={animated.has(member.id)}
-            motionKey={cue === "group" ? pulse?.id : undefined} />
-          {!['idle','unknown','offline'].includes(cue) && (
-            <View pointerEvents="none" style={[styles.badge, {backgroundColor: panel, borderColor: accent + "40"}]}>
-              <Text accessibilityElementsHidden importantForAccessibility="no" maxFontSizeMultiplier={1.2}
-                style={[styles.cue, {color: accent}]}>{activityCues[cue].symbol}</Text>
-            </View>
-          )}
-          <Text numberOfLines={1} style={[styles.name, {color: muted}]}>{member.name}</Text>
+          <View style={styles.portrait}>
+            <MobileAvatar {...member} size={39} cue={cue} motion={animated.has(member.id)}
+              motionKey={cue === "group" ? pulse?.id : undefined} />
+            {!['idle','unknown','offline'].includes(cue) && (
+              <View pointerEvents="none" style={[styles.badge, {backgroundColor: panel, borderColor: accent + "40"}]}>
+                <Text accessibilityElementsHidden importantForAccessibility="no" maxFontSizeMultiplier={1.2}
+                  style={[styles.cue, {color: accent}]}>{activityCues[cue].symbol}</Text>
+              </View>
+            )}
+          </View>
+          <Text numberOfLines={2} style={[styles.name, {color: muted}]}>{member.name}</Text>
         </View>;
       })}
       {spare > 0 && <Text style={[styles.more, {color: muted}]} accessibilityLabel={`另有 ${spare} 位成员`}>+{spare}</Text>}
@@ -70,11 +72,12 @@ export const MobileGroupActivity = memo(function MobileGroupActivity({ roomId, m
 
 const styles = StyleSheet.create({
   scroll: { flexGrow: 0, flexShrink: 0 },
-  rail: { flexGrow: 1, justifyContent: "center", alignItems: "center", gap: 5, paddingHorizontal: 16, paddingBottom: 8 },
-  actor: { width: 59, gap: 2, alignItems: "center" },
+  rail: { flexGrow: 1, justifyContent: "center", alignItems: "flex-start", gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
+  actor: { minWidth: 59, maxWidth: 130, flexShrink: 0, gap: 2, alignItems: "center" },
+  portrait: { width: 59, alignItems: "center" },
   badge: { position: "absolute", top: 0, right: 1, minWidth: 17, minHeight: 17, paddingHorizontal: 2,
     alignItems: "center", justifyContent: "center", borderWidth: 1, borderRadius: 10 },
   cue: { fontSize: 11, fontWeight: "600" },
-  name: { fontSize: 11, maxWidth: "100%" },
-  more: { fontSize: 12, paddingHorizontal: 7 },
+  name: { fontSize: 12, textAlign: "center", maxWidth: 130 },
+  more: { fontSize: 12, paddingHorizontal: 7, alignSelf: "center" },
 });

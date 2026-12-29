@@ -1,5 +1,5 @@
 import { memo, useContext, useEffect } from "react";
-import { Animated, Easing, View, StyleSheet, useAnimatedValue } from "react-native";
+import { Animated, Easing, Platform, View, StyleSheet, useAnimatedValue } from "react-native";
 import { UserRound, UsersRound } from "lucide-react-native";
 import { parse, SvgAst, type JsxAST } from "react-native-svg";
 import { BotResponse } from "./touch";
@@ -106,7 +106,7 @@ export const MobileAvatar = memo(function MobileAvatar({ name, id, description, 
   useEffect(() => {
     if (!gesture) return;
     const animation = Animated.timing(pulse, {
-      toValue: 1, duration: gesture.duration, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+      toValue: 1, duration: gesture.duration, easing: Easing.linear, useNativeDriver: Platform.OS !== "web", isInteraction: false,
     });
     const running = cue === "group" ? animation : Animated.loop(animation);
     running.start();

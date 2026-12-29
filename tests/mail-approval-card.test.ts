@@ -157,6 +157,7 @@ test('desktop terminal cards show the redacted trigger once before details along
    const html=render({});
    const front=html.slice(0,html.indexOf('<details'));
    assert.equal(html.match(/触发确认的命令段/g)?.length,1);
+   assert.equal(front.match(/Notes\.app/g)?.length,1);
    assert.match(front,/触发确认的命令段.*sdef .*Notes\.app.*&gt; lookup\.sdef.*写入或覆盖.*\/workspace\/lookup\.sdef/);
    assert.doesNotMatch(front,/head lookup|<code>\/dev\/null<\/code>/);
    assert.match(html,/技术详情.*完整工具参数.*head lookup\.sdef.*复制完整命令/);
@@ -164,7 +165,11 @@ test('desktop terminal cards show the redacted trigger once before details along
    const mixed=render({inspectionRequired:true,terminalTrigger:'rm old.txt',display:JSON.stringify({command:'ls; rm old.txt'}),
     operationFacts:[{kind:'delete',target:'/workspace/old.txt'}]});
    assert.match(mixed.slice(0,mixed.indexOf('<details')),/role="alert".*触发确认的命令段.*rm old\.txt.*删除或清空/);
-   assert.doesNotMatch(render({terminalTrigger:undefined}),/触发确认的命令段|RAW_SECRET/);
+   for(const trigger of [undefined,'   ']){
+    const fallback=render({terminalTrigger:trigger});
+    assert.doesNotMatch(fallback,/触发确认的命令段|RAW_SECRET/);
+    assert.match(fallback.slice(0,fallback.indexOf('<details')),/待执行命令.*head lookup\.sdef/);
+   }
   }finally{rmSync(loaded.directory,{recursive:true,force:true});}
  });
 });
