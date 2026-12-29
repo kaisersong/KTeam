@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mentionQuery,rebaseMentions,selectedMentions,groupMentionTargets} from '../src/protocol/mentions.js';
+import {updateMentionDirectory,mentionResults} from '../desktop/renderer/src/aimp-mentions.js';
 const member={name:'CTO',address:'agent://kteam.local/a'},token={...member,start:0,end:4};
 test('mention picker finds cursor-local queries without treating email addresses as mentions',()=>{
  assert.deepEqual(mentionQuery('@',1),{start:0,end:1,query:''});
@@ -37,4 +38,34 @@ test('assistant @ uses only shared Agent identities and keeps same-name addresse
  assert.equal(aimpQuery(a,a.length),undefined);
  assert.equal(aimpQuery('@studio ',8),undefined);
  assert.deepEqual(aimpQuery('发给 @st 内容',6),{start:3,end:6,query:'st'});
+});
+
+test('recent @ suggestions are scoped to a single current connection, expire and never carry permissions',()=>{
+ const address='work@peer.aimp.space',self='desk@me.aimp.space';
+ const account={status:'connected' as const,handle:'me',address:self,revision:'one'};
+ const current=updateMentionDirectory(undefined,{...account,invite:'one-time',directory:{contacts:[
+  {handle:'peer',agents:[address,address],grants:[{address,agent:'work',mine:false,peer:'peer',tier:'L3'}]},
+  {handle:'quiet',agents:[]},{handle:'me',own:true,agents:[self]}
+ ],pending:[{handle:'pending',canConfirm:true}]}},100);
+ assert.doesNotMatch(JSON.stringify(current),/one-time|pending|grants|L3/);
+ assert.deepEqual(mentionResults(current,'PEER',false,110).choices.map(x=>x.address),[address]);
+ assert.match(mentionResults(current,'quiet',false,110).hint,/尚未共享/);
+ assert.match(mentionResults(current,'pending',false,110).hint,/没有匹配/);
+ const outage={...account,issue:'offline' as const};
+ const recent=updateMentionDirectory(current,outage,200);
+ assert.equal(recent.status,'recent');
+ assert.equal(mentionResults(recent,'work',false,201).action,'重试');
+ assert.equal(mentionResults(recent,'work',false,201).revision,account.revision);
+ assert.equal(mentionResults(recent,'work',false,201).choices[0]?.address,address);
+ const again=updateMentionDirectory(recent,outage,59_999);
+ assert.deepEqual(mentionResults(again,'',false,60_100).choices,[]);
+ for(const view of [undefined,{...outage,revision:'two'},{...outage,address:'other@me.aimp.space'},
+  {...account,issue:'unauthorized' as const},{...account,issue:'invalid' as const},
+  {...account,directory:{contacts:[],pending:[]}},{status:'disconnected' as const,revision:'two'},
+  {status:'pending' as const,revision:'three',expires:999,code:'x',fingerprint:'f',paused:true}]){
+  const gone=updateMentionDirectory(recent,view,300);
+  assert.deepEqual(mentionResults(gone,'',false,301).choices,[]);
+  assert.equal(mentionResults(gone,'',false,301).revision,undefined);
+  assert.deepEqual(mentionResults(updateMentionDirectory(gone,outage,302),'',false,303).choices,[]);
+ }
 });

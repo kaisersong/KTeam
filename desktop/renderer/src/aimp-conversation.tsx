@@ -1,5 +1,6 @@
 import {collaborationPreview} from './aimp-collab-model';
 import {loadAimpDirectory} from './aimp-directory';
+import {updateMentionDirectory,type MentionDirectory} from './aimp-mentions';
 import {accessFor} from '../../../src/protocol/aimp-task-access';
 import {PairDecision} from './aimp-bilateral';
 import {PermissionRow} from './aimp-permission';
@@ -17,7 +18,7 @@ function grantsOf(network?:NetworkView){
  return network?.status==='connected'?network.directory?.contacts.flatMap(c=>c.grants??[])??[]:[];
 }
 
-export function useAimpMessages(active:boolean,inboxVersion:string,unread:string[],read:(id:string)=>Promise<void>){
+export function useAimpMessages(active:boolean,inboxVersion:string,unread:string[],read:(id:string)=>Promise<void>,settingsOpen=false){
  const [view,setView]=useState<AimpConversationView>();
  const [target,jump]=useState<{id:string;outgoing?:boolean}>();
  const [focus,setFocus]=useState('');
@@ -27,6 +28,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  const [cancelled,setCancelled]=useState<Draft>();
  const [checking,setChecking]=useState(false),[offline,setOffline]=useState(false);
  const [network,setNetwork]=useState<NetworkView>();
+ const [directory,setDirectory]=useState<MentionDirectory>();
  const grants=grantsOf(network);
  const recipient=grants.find(g=>!g.mine&&g.address===draft?.address.trim());
  const route=accessFor(network,draft?.address.trim());
@@ -49,20 +51,33 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   try{
    const next=change&&network?await api.changeAimpNetwork({action:'permission',change,revision:network.revision}):await loadAimpDirectory();
    setNetwork(next);setOffline(false);
+   const now=Date.now();
+   setDirectory(previous=>updateMentionDirectory(previous,next,now));
    setReview(current=>current&&!change&&current.revision===next.revision&&current.route===accessFor(next,current.draft.address)?.signature&&
     grantsOf(next).some(g=>!g.mine&&g.address===current.draft.address&&g.tier===current.tier)?current:undefined);
    if(change)await refresh();
   }catch(reason){
    setOffline(true);setReview(undefined);
+   setDirectory({status:'offline'});
    if(change)setError(permissionError(reason));
   }finally{permissionBusy.current=false;setChecking(false);if(change)setBusy(false);}
  }
+ // An incoming letter may refresh the current account. Opening settings can
+ // change accounts, so do not carry suggestions across that boundary.
+ useEffect(()=>{setDirectory(undefined);},[active,settingsOpen]);
+ const expires=directory&&'expires' in directory?directory.expires:undefined;
+ useEffect(()=>{
+  if(!expires)return;
+  const timer=setTimeout(()=>setDirectory(current=>current&&'expires' in current&&current.expires===expires?
+   {status:'offline'}:current),Math.max(0,expires-Date.now()));
+  return ()=>clearTimeout(timer);
+ },[expires]);
  useEffect(()=>{
   if(!active)return;
   void loadAccess();
   const timer=setInterval(()=>{if(document.visibilityState==='visible'&&!lock.current)void loadAccess();},draft?8000:30000);
   return ()=>clearInterval(timer);
- },[active,!!draft,inboxVersion]);
+ },[active,!!draft,inboxVersion,settingsOpen]);
  const generation=useRef(0),lock=useRef(false);
  async function refresh(background=false){
   const ticket=++generation.current;
@@ -79,7 +94,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   if(active)void refresh();
   else {setView(undefined);setFocus('');setReview(undefined);}
   return ()=>{generation.current++;};
- },[active,inboxVersion]);
+ },[active,inboxVersion,settingsOpen]);
  // An occluded desktop may throttle timers and pause ordinary inbox sync.
  // A host change is a hint only. Never send a message, fetch the external
  // directory, or change a draft in response to this event.
@@ -248,5 +263,6 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
    </small>
   </>;
  }
- return {rows,cards,composer,jump,start,composing:active&&!!draft};
+ return {rows,cards,composer,jump,start,composing:active&&!!draft,
+  mentions:{directory,checking,refresh:()=>void loadAccess()}};
 }

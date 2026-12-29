@@ -164,7 +164,8 @@ export class AimpNetwork{
       return record(JSON.parse(Buffer.concat(chunks).toString()));
     }catch(error){
       if(error instanceof KTeamError)throw error;
-      throw new KTeamError('aimp_unreachable',503);
+      // A truncated read is still retryable for a later permission preflight.
+      throw new KTeamError('aimp_unreachable',503,error instanceof SyntaxError?{invalidBody:true}:undefined);
     }
   }
   private async link(agent:unknown):Promise<Session>{
@@ -689,14 +690,22 @@ export class AimpNetwork{
       if(s.status==='pending')return {revision,status:s.status,expires:s.expires,code:s.code,fingerprint:s.fingerprint,paused:s.paused};
       const view={revision,status:s.status,address:s.address,handle:s.handle,invite,...(pairCode?{pairCode}:{}),...(s.autoReply?.length?{autoReply:s.autoReply.map(a=>a.address)}:{})};
       let contacts:NetworkDirectory|undefined;
-      let issue:'unauthorized'|'offline'|undefined;
+      let issue:Extract<NetworkView,{status:'connected'}>['issue'];
       let ownDirectoryAvailable=false;
       try{
         const snapshot=await this.request('/aimp/v1/friends',undefined,s);
         ownDirectoryAvailable=Array.isArray(snapshot.own_agents);
         contacts=directory(snapshot,s.handle,s.address);
       }
-      catch(error){issue=error instanceof KTeamError&&error.code==='aimp_unauthorized'?'unauthorized':'offline';}
+      catch(error){
+        // Only transient failures may keep recent recipient suggestions visible.
+        issue='invalid';
+        if(error instanceof KTeamError){
+          if(error.code==='aimp_unauthorized')issue='unauthorized';
+          else if(error.code==='aimp_unreachable'&&error.details===undefined||
+            error.code==='aimp_request_failed'&&(error.status>=500||error.status===408||error.status===429))issue='offline';
+        }
+      }
       return {...view,...(contacts?{directory:contacts,ownDirectoryAvailable}:{issue}),...(s.autoReply?.length?{rules:ruleViews(s.autoReply,s.address,contacts)}:{})};
   }
 }

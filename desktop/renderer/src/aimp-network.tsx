@@ -166,7 +166,7 @@ export function AimpNetworkSettings(){
      finally{lock.current=false;setBusy(false);}
     }}>导入 R2 配置</button>}
    </div>
-   {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
+   {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':view.issue==='invalid'?'联系人目录不可用，请核对连接后刷新。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
    {unavailable.map(address=><article className="aimp-person" key={address}>
     <div className="aimp-address"><Bot size={16}/>{address}</div>
     {control(address,false)}

@@ -35,7 +35,7 @@ export type NetworkDirectory = {
 export type NetworkView = {revision:string; invite?:string; attachmentStorage?:boolean} & (
   | {status:'disconnected'}
   | {status:'pending'; code:string; fingerprint:string; expires:number; paused:boolean}
-  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; ownDirectoryAvailable?:boolean; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'}
+  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; ownDirectoryAvailable?:boolean; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'|'invalid'}
 );
 export type NetworkAction =
   | {action:'permission';change:PermissionChange}
