@@ -3,7 +3,7 @@ import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} fr
 import type {Stream as OriginalOpenAiStream} from 'openai/core/streaming';
 import { associateModelFailure, createModelProviderError, getModelFailure, type ModelFailureProvider } from '../runtime/model-failure.js';
 import { isStrictKimiK3ProfileId } from '../providers/kimi-models.js';
-import { getDefaultModelReasoningEffort, getSupportedModelReasoningEfforts } from '../providers/model-reasoning-effort.js';
+import { getDefaultModelReasoningEffort, getSupportedModelReasoningEfforts, supportsLowGlmReasoning } from '../providers/model-reasoning-effort.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
 import { resolveSemanticSummaryAttempt } from '../../runtime/sol-pi/semantic-summary-attempt.js';
 import { createProviderDisclosureFetch, getProviderDisclosureSignal, assertProviderDisclosureActive, disposeProviderDisclosureContext } from '../../runtime/sol-pi/provider-disclosure.js';
@@ -1048,7 +1048,16 @@ export class OpenAIAdapter implements ModelAdapter {
     const supportedEfforts = getSupportedModelReasoningEfforts({ ...identity, baseUrl: identity.canonicalBaseUrl });
     const selectedEffort = this.harnessContext.runtimeOptions?.reasoningEffort
       ?? getDefaultModelReasoningEffort(supportedEfforts);
-    if (!memoryThinkingDisabled && selectedEffort && supportedEfforts.includes(selectedEffort)) {
+    // For an explicitly bounded, tool-free answer, GLM counts reasoning and
+    // final text together. Some versions reject thinking.type=disabled.
+    const total = options?.maxOutputTokensWithReasoning;
+    if (options?.reasoningMode === 'disabled' && options.requireCompleteResponse && !openaiTools.length
+      && this.harnessContext.profile.id === 'generic-openai' && !options.semanticSummaryAttempt
+      && total !== undefined && Number.isSafeInteger(total) && options.maxOutputTokens !== undefined
+      && total >= options.maxOutputTokens && supportsLowGlmReasoning(this.client.baseURL, identity.wireModel)) {
+      request.max_tokens = total;
+      Object.assign(request, { reasoning_effort: 'low' } satisfies ReasoningEffortRequestExtension);
+    } else if (!memoryThinkingDisabled && selectedEffort && supportedEfforts.includes(selectedEffort)) {
       Object.assign(request, { reasoning_effort: selectedEffort } satisfies ReasoningEffortRequestExtension);
     }
 

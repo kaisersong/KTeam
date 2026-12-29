@@ -1,5 +1,7 @@
 import {collaborationPreview} from './aimp-collab-model';
 import {loadAimpDirectory} from './aimp-directory';
+import {accessFor} from '../../../src/protocol/aimp-task-access';
+import {PairDecision} from './aimp-bilateral';
 import {PermissionRow} from './aimp-permission';
 import type {NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
@@ -20,14 +22,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  const [target,jump]=useState<{id:string;outgoing?:boolean}>();
  const [focus,setFocus]=useState('');
  const [draft,setDraft]=useState<Draft>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const [review,setReview]=useState<{draft:Draft;revision:string;tier:Tier}>();
+ const [review,setReview]=useState<{draft:Draft;revision:string;tier:Tier;route?:string}>();
  const submission=useRef<{draft:Draft;waitId:string}|undefined>(undefined);
  const [cancelled,setCancelled]=useState<Draft>();
  const [checking,setChecking]=useState(false),[offline,setOffline]=useState(false);
  const [network,setNetwork]=useState<NetworkView>();
  const grants=grantsOf(network);
  const recipient=grants.find(g=>!g.mine&&g.address===draft?.address.trim());
- const reviewing=!!review&&review.draft===draft&&review.revision===network?.revision&&review.tier===recipient?.tier;
+ const route=accessFor(network,draft?.address.trim());
+ const reviewing=!!review&&review.route===route?.signature&&review.draft===draft&&review.revision===network?.revision&&review.tier===recipient?.tier;
  const unavailable=offline||network?.status==='connected'&&!network.directory;
  const issue=!draft?'':unavailable?'暂时无法核对权限，草稿已保留。':
   !network?'正在核对收件人…':network.status!=='connected'?'AIMP 未连接，请在设置中检查账号。':
@@ -36,7 +39,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   draft.body.length>4000?'消息超过 4000 字，请缩短后再发送。':'';
  const reference=draft?.reply?.innerId&&!draft.reply.replyTo&&/^evt_r1_[a-f0-9]{32}$/.test(draft.reply.innerId)&&
   (draft.reply.act==='propose'?draft.act==='deliver':draft.reply.act==='chat'&&draft.act==='chat')?draft.reply.innerId:undefined;
- const blocked=!view||!draft||!!issue||!recipient||recipient.tier<needs[draft.act];
+ const blocked=!view||!draft||!!issue||!recipient||recipient.tier<needs[draft.act]||(draft.act==='propose'&&!route?.allowed);
  const permissionBusy=useRef(false);
  async function loadAccess(change?:PermissionChange){
   if(permissionBusy.current){if(change)setError('正在核对权限，请稍后再次确认。');return;}
@@ -46,7 +49,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   try{
    const next=change&&network?await api.changeAimpNetwork({action:'permission',change,revision:network.revision}):await loadAimpDirectory();
    setNetwork(next);setOffline(false);
-   setReview(current=>current&&!change&&current.revision===next.revision&&
+   setReview(current=>current&&!change&&current.revision===next.revision&&current.route===accessFor(next,current.draft.address)?.signature&&
     grantsOf(next).some(g=>!g.mine&&g.address===current.draft.address&&g.tier===current.tier)?current:undefined);
    if(change)await refresh();
   }catch(reason){
@@ -134,7 +137,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  useLayoutEffect(()=>{if(review)reveal();},[review]);
  function preview(){
   if(!draft||!network||!recipient||!draft.body.trim()||busy||blocked){reveal();return;}
-  setReview({draft,revision:network.revision,tier:recipient.tier});
+  setReview({draft,revision:network.revision,tier:recipient.tier,route:route?.signature});
  }
  async function send(){
   if(!draft||!reviewing||!review||busy||lock.current||permissionBusy.current||blocked)return;
@@ -208,6 +211,11 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  function cards(restore:(body:string)=>void,hasLocalDraft:boolean){
   if(!active)return null;
   return <>
+   {network?.status==='connected'&&network.directory?.contacts.flatMap(c=>c.bilateral??[])
+    .filter(p=>p.status==='pending'&&(p.recipient===network.handle||p.to===draft?.address))
+    .map(p=><article className="aimp-access-card" aria-label="双向协作权限申请" key={p.id}>
+     <PairDecision pair={p} self={network.handle} busy={busy||checking} change={change=>void loadAccess(change)}/>
+    </article>)}
    {grants.filter(g=>g.mine&&g.request?.status==='pending').map(g=>
     <article className="aimp-access-card" aria-label="收到的权限申请" key={g.request?.id}>
      <PermissionRow grant={g} busy={busy||checking} change={change=>void loadAccess(change)}/>
@@ -217,7 +225,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     <button type="button" disabled={busy} onClick={()=>{setDraft(cancelled);setCancelled(undefined);edit();}}>恢复草稿</button>
     <button type="button" onClick={()=>setCancelled(undefined)}>关闭</button>
    </div>}
-   {draft&&<AimpDraftCard draft={draft} grant={recipient} busy={busy} checking={checking}
+   {draft&&<AimpDraftCard draft={draft} grant={recipient} route={route} busy={busy} checking={checking}
     review={reviewing&&!blocked} issue={issue} onRetry={unavailable?retry:undefined} onEdit={edit}
     onAct={act=>{setReview(undefined);setDraft({...draft,act});setError('');}}
     onChange={change=>void loadAccess(change)} onConfirm={()=>void send()}

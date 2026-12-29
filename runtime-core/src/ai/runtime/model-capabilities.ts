@@ -38,6 +38,8 @@ export interface StreamOptions extends ModelInvocationOptions {
   requireCompleteResponse?: boolean;
   maxOutputTokens?: number;
   reasoningMode?: 'disabled';
+  /** Total completion budget for a text-only model that must reason even at its lowest effort. */
+  maxOutputTokensWithReasoning?: number;
   responseFormat?: 'json_object';
   signal?: AbortSignal;
 }

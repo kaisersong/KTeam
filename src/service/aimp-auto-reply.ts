@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {dispatchAimpTask} from './aimp-dispatch.js';
-import {plainAimpText} from './aimp-assistant-turn.js';
+import {AimpAnswerError,plainAimpText} from './aimp-assistant-turn.js';
 import type {AimpLetter,RuleTarget} from '../protocol/aimp-network.js';
 import type {AimpNetwork,AutoSource} from './aimp-network.js';
 import {KTeamError} from '../errors.js';
@@ -29,15 +29,18 @@ export class AimpAutoReply{
     due INTEGER NOT NULL,UNIQUE(scope,peer,event));
    CREATE INDEX IF NOT EXISTS proposals_due ON proposals(state,due);
    UPDATE proposals SET state='uncertain',source=NULL,answer=NULL WHERE state IN ('running','sending');`);
-  if(!this.db.prepare('PRAGMA table_info(proposals)').all().some(col=>col.name==='target')){
-   this.db.exec('ALTER TABLE proposals ADD COLUMN target TEXT');
-  }
+  const columns=this.db.prepare('PRAGMA table_info(proposals)').all();
+  if(!columns.some(col=>col.name==='target'))this.db.exec('ALTER TABLE proposals ADD COLUMN target TEXT');
+  if(!columns.some(col=>col.name==='failure'))this.db.exec('ALTER TABLE proposals ADD COLUMN failure TEXT');
  }
- projection(mail:string):Pick<AimpLetter,'autoStatus'|'autoTarget'>{
-  const row=this.db.prepare('SELECT state,target FROM proposals WHERE mail=?').get(mail);
+ projection(mail:string):Pick<AimpLetter,'autoStatus'|'autoTarget'|'autoFailure'>{
+  const row=this.db.prepare('SELECT state,target,failure FROM proposals WHERE mail=?').get(mail);
   if(!row)return {};
   const autoStatus:ViewState=row.state==='sending'?'ready':row.state as ViewState;
-  return {autoStatus,...(row.target?{autoTarget:row.target as RuleTarget}:{})};
+  const failure=row.failure;
+  const detail=autoStatus==='failed'&&row.target==='assistant'&&
+   (failure==='reasoning_only'||failure==='incomplete'||failure==='empty'||failure==='timeout');
+  return {autoStatus,...(row.target?{autoTarget:row.target as RuleTarget}:{}),...(detail?{autoFailure:failure}:{})};
  }
  status(mail:string){
   return this.projection(mail).autoStatus;
@@ -64,8 +67,8 @@ export class AimpAutoReply{
    await this.process(work);
   }
  }
- private finish(mail:string,state:ViewState){
-  this.db.prepare('UPDATE proposals SET state=?,source=NULL,answer=NULL WHERE mail=?').run(state,mail);
+ private finish(mail:string,state:ViewState,failure?:AimpLetter['autoFailure']){
+  this.db.prepare('UPDATE proposals SET state=?,source=NULL,answer=NULL,failure=? WHERE mail=?').run(state,failure??null,mail);
   this.changed();
  }
  private async process(work:Work){
@@ -121,6 +124,8 @@ export class AimpAutoReply{
       (error.code==='aimp_busy'||error.code==='aimp_unreachable'||error.status>=500||error.status===429)){
     const delay=Math.min(60000,10000*2**Math.min(work.attempts,3));
     this.db.prepare('UPDATE proposals SET attempts=attempts+1,due=? WHERE mail=?').run(this.now()+delay,mail);
+   }else if(!sending&&!signal.aborted&&phase==='running'&&error instanceof AimpAnswerError){
+    this.finish(mail,'failed',error.reason);
    }else{
     this.finish(mail,sending||signal.aborted?'uncertain':'failed');
    }

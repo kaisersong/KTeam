@@ -7,7 +7,7 @@ import {test,type TestContext} from 'node:test';
 import {privateTempDir} from './helpers/private-temp.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
 import {AimpCollaboration} from '../src/service/aimp-collaboration.js';
-import {createAimpAssistantTurn,isAssistantAvailable} from '../src/service/aimp-assistant-turn.js';
+import {AimpAnswerError,createAimpAssistantTurn,isAssistantAvailable} from '../src/service/aimp-assistant-turn.js';
 import type {LocalAgents} from '../src/service/local-agents.js';
 import {TeamStore} from '../src/service/team-store.js';
 
@@ -18,7 +18,7 @@ async function fixture(t:TestContext){
  process.env.KTEAM_MODEL_CONFIG_DIR=root;
  const store=new TeamStore(root);
  const calls:any[]=[];
- const response={text:'任务 A1 合计 26',status:200,finish:'stop',before:()=>{}};
+ const response={text:'任务 A1 合计 26',reasoning:'',status:200,finish:'stop',before:()=>{}};
  const server=createServer(async(req,res)=>{
   let bytes='';
   for await(const chunk of req)bytes+=chunk;
@@ -27,7 +27,7 @@ async function fixture(t:TestContext){
   if(response.status!==200){res.writeHead(response.status);res.end('private diagnostic');return;}
   res.writeHead(200,{'content-type':'text/event-stream'});
   const piece=(delta:object,finish_reason:string|null)=>'data: '+JSON.stringify({id:'turn',object:'chat.completion.chunk',model:'fixture-chat',choices:[{index:0,delta,finish_reason}]})+'\n\n';
-  res.end(piece({role:'assistant',content:response.text},null)+piece({},response.finish)+'data: [DONE]\n\n');
+  res.end(piece({role:'assistant',content:response.text,...(response.reasoning?{reasoning_content:response.reasoning}:{})},null)+piece({},response.finish)+'data: [DONE]\n\n');
  });
  t.after(async()=>{
   server.closeAllConnections();
@@ -115,6 +115,52 @@ test('suppresses unsafe, incomplete, stale and cancelled results without replay'
  response.before=()=>store.bind({...binding,revision:2});
  await assert.rejects(ask());
  assert.equal(calls.length,9);
+});
+
+test('distinguishes reasoning without an answer, truncation and empty completion without exposing a partial response',async t=>{
+ const {ask,calls,response}=await fixture(t);
+ const expected=(reason:string)=>(error:unknown)=>{
+  assert.ok(error instanceof AimpAnswerError);
+  assert.equal(error.reason,reason);
+  assert.doesNotMatch(JSON.stringify(error),/private/);
+  return true;
+ };
+ response.reasoning='private reasoning';response.text='';response.finish='length';
+ await assert.rejects(ask(),expected('reasoning_only'));
+ response.text='private fragment';
+ await assert.rejects(ask(),expected('incomplete'));
+ response.reasoning='';response.text='';response.finish='stop';
+ await assert.rejects(ask(),expected('empty'));
+ response.reasoning='private reasoning';response.text='公开答复';
+ assert.equal(await ask(),'公开答复');
+ assert.equal(calls.length,4);
+ for(const wire of calls){
+  assert.equal(wire.max_tokens,2048);
+  assert.equal(wire.reasoning_effort,undefined);
+  assert.equal(wire.maxOutputTokensWithReasoning,undefined);
+ }
+});
+
+test('a bounded reasoning allowance is opt-in and only applies on a supported official GLM text route',async()=>{
+ const core=await sharedRuntime();
+ const official='https://open.bigmodel.cn/api/paas/v4';
+ const preview=(url=official,model='glm-x-preview',overrides={},tools:unknown[]=[])=>{
+  const adapter=core.createAdapter({schemaVersion:2,defaultProvider:'fixture',defaultModelId:'fixture',
+   providers:{fixture:{type:'custom',protocol:'openai_legacy',baseUrl:url,apiKey:'SYNTHETIC_TEST_KEY'}},models:{fixture:{provider:'fixture',model}}});
+  const options={requireCompleteResponse:true,reasoningMode:'disabled',maxOutputTokens:2048,maxOutputTokensWithReasoning:8192,...overrides};
+  const wire=JSON.parse(adapter.getObservationRequestPreview([{role:'user',content:[{type:'text',text:'fixture'}]}],tools,'text',options).serializedBody);
+  return [wire.reasoning_effort,wire.max_tokens,wire.thinking,wire.maxOutputTokensWithReasoning];
+ };
+ const reduced=['low',8192,undefined,undefined],normal=[undefined,2048,undefined,undefined];
+ assert.deepEqual(preview(),reduced);
+ assert.deepEqual(preview(official+'/','glm-x-preview-0101'),reduced);
+ assert.deepEqual(preview(official,'GLM-5.3'),reduced);
+ for(const url of ['https://open.bigmodel.cn.example.org/api/paas/v4','http://open.bigmodel.cn/api/paas/v4',
+  'https://open.bigmodel.cn:8443/api/paas/v4',official+'/other','https://fixture.example/v1'])assert.deepEqual(preview(url),normal);
+ for(const model of ['glm-5.2','some-glm-x-preview','glm-x-preview-fake','other'])assert.deepEqual(preview(official,model),normal);
+ for(const options of [{requireCompleteResponse:false},{reasoningMode:undefined},{maxOutputTokensWithReasoning:undefined},
+  {maxOutputTokensWithReasoning:100},{maxOutputTokensWithReasoning:Infinity}])assert.deepEqual(preview(official,undefined,options),normal);
+ assert.deepEqual(preview(official,undefined,{},[{name:'list',description:'fixture',inputSchema:{type:'object',properties:{}}}]),normal);
 });
 
 test('one provider attempt per proposal, with the assistant room budget enforced at the transport',async t=>{
