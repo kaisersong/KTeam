@@ -48,7 +48,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   attached&&draft.self!==network.address?'当前账号已变化，请取消草稿后重新选择附件。':
   attached&&draft.act!=='chat'&&draft.act!=='deliver'?'附件仅用于沟通或交付，请切换消息类型。':
   attached&&!route?.allowed?fileAccessIssue(route):
-  large&&!card?'附件合计超过 176 KB，请对方在你的消息下点「临时接收文件」。开启后可直接核对发送。':
+  large&&!card?'附件合计超过 176 KB，请对方在你的消息下点「临时接收文件」。开启后即可核对发送。':
   draft.body.length>4000?'消息超过 4000 字，请缩短后再发送。':'';
  const reference=draft?.reply?.innerId&&!draft.reply.replyTo&&/^evt_r1_[a-f0-9]{32}$/.test(draft.reply.innerId)&&
   (draft.reply.act==='propose'?draft.act==='deliver':draft.reply.act==='chat'&&draft.act==='chat')?draft.reply.innerId:undefined;
@@ -170,7 +170,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
    reveal();
   });
  }
- useLayoutEffect(()=>{if(review)reveal();},[review]);
+ useLayoutEffect(()=>{if(review||draft?.files.length)reveal();},[review,draft?.files]);
  async function attach(files:File[],target?:string){
   if(!draft||!files.length||busy||reading.current||lock.current||target!==draft.id)return;
   if(network?.status!=='connected'||draft.self&&draft.self!==network.address){
@@ -347,7 +347,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   if(!active||!draft)return null;
   return <>
    <MailFiles items={draft.files} remove={remove} disabled={busy||loading}/>
-   {attached&&issue?<div className="aimp-file-note" role="status">暂不能发送，草稿和附件已保留。</div>:
+   {attached&&issue?<div className="aimp-file-note" role="alert">{issue}</div>:
     fileError?<div className="aimp-file-note" role="alert">{fileError}</div>:
     attached&&<div className="aimp-file-note" role="status">
      {large?'已取得对方的临时接收卡，文件将单独直传。':'文件随 AIMP 消息发送，确认前不会外发。'}

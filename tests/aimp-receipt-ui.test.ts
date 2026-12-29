@@ -244,7 +244,7 @@ test('reply controls copy the original text and draft, review file-only messages
   await refresh();
   await trigger('onSend');
   assert.doesNotMatch(dom.markup(),/申请 L3|确认发送/);
-  assert.match(dom.markup(),/确认 L2 接收权限/);
+  assert.match(dom.markup(),/class="aimp-file-note" role="alert"[^>]*>[^<]*确认 L2 接收权限/);
   assert.equal(controls.input.submitDisabled,true);
   bilateral=true;
   await refresh();

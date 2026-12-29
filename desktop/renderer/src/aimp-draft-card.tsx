@@ -85,6 +85,6 @@ export function AimpDraftCard({draft,grant,route,busy,checking,review,issue,onAc
    {draft.act==='request'&&!insufficient&&<small>每次执行都需要对方审批。</small>}
    {showPermissions&&<PermissionRow key={grant.address+grant.request?.id+grant.request?.status+grant.tier+required+route?.signature+attached} grant={grant} route={route} busy={busy||checking} need={required} compact change={onChange}/>}
   </>}
-  {issue&&<div role="alert" className="aimp-card-note">{issue}{onRetry&&<button type="button" disabled={checking||busy} onClick={onRetry}><RefreshCw size={13}/>重新核对</button>}</div>}
+  {issue&&(!attached||onRetry)&&<div role="alert" className="aimp-card-note">{!attached&&issue}{onRetry&&<button type="button" disabled={checking||busy} onClick={onRetry}><RefreshCw size={13}/>重新核对</button>}</div>}
  </article>;
 }
