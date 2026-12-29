@@ -14,7 +14,7 @@ import {isSensitiveFilePath} from '../../runtime-core/src/shared/stream-safety/r
 
 export type TurnSource = 'human' | 'routine' | 'peer';
 export interface HarnessSessionScope {root:string;botId:string;roomId:string;bindingRevision:number;fingerprint:string;profileRevision:number;memorySource?:TurnSource;managedWorkspace?:boolean;routine?:RoutineSessionScope}
-export interface HarnessRuntimeOwner {rawMemory?:{sessionId:string;source:TurnSource};toolApprovalPort?:any;registry:any;session:any;memoryStore:any;promptSnapshot:any;system:string;persist:()=>Promise<void>;close:()=>Promise<void>;onEvent:(event:any)=>void;runOwned:<T>(work:()=>T)=>T;settleChildren:()=>Promise<any[]>;distill:(text:string)=>Promise<void>;spillDir:string}
+export interface HarnessRuntimeOwner {rawMemory?:{sessionId:string;source:TurnSource};toolApprovalPort?:any;registry:any;session:any;memoryStore:any;promptSnapshot:any;system:string;persist:()=>Promise<void>;close:()=>Promise<void>;onEvent:(event:any)=>void;runOwned:<T>(work:()=>T)=>T;settleChildren:()=>Promise<any[]>;distill:(text:string,signal?:AbortSignal)=>Promise<void>;spillDir:string}
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
 // never a writable Room transcript or an authoritative project/task store.
@@ -95,7 +95,27 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
   const hasPendingBatch = !!session.getToolBatch();
   const attachmentFirst = input.attachmentFirst === true && !hasPendingBatch;
   const snapshot=await buildPrompt(cwd,attachmentFirst,input.concisePrompt === true && !hasPendingBatch);
-  const sideCall=async(prompt:string)=>{await input.assertCurrent();let output='',done=false;for await(const event of core.streamStatelessSideCallProviderConversation({adapter:input.adapter,messages:[{role:'user',content:[{type:'text',text:prompt}]}],tools:[],systemPrompt:'只按本次要求输出数据，不执行工具。',invocationId:'inv_'+key([Date.now(),Math.random()]),options:{signal:input.processOwner?.signal,maxOutputTokens:8192,reasoningMode:'disabled'}})){if(event.type==='text')output+=event.delta;if(event.type==='done')done=true;}await input.assertCurrent();if(!done)throw new KTeamError('model_response_incomplete');return output;};
+  const sideCall=async(prompt:string,compactionSignal?:AbortSignal)=>{
+   const parent=input.processOwner?.signal;
+   const signal=compactionSignal&&parent?AbortSignal.any([parent,compactionSignal]):compactionSignal??parent;
+   signal?.throwIfAborted();
+   await input.assertCurrent();
+   signal?.throwIfAborted();
+   let output='',done=false;
+   for await(const event of core.streamStatelessSideCallProviderConversation({
+    adapter:input.adapter,messages:[{role:'user',content:[{type:'text',text:prompt}]}],tools:[],
+    systemPrompt:'只按本次要求输出数据，不执行工具。',invocationId:'inv_'+key([Date.now(),Math.random()]),
+    options:{signal,maxOutputTokens:8192,reasoningMode:'disabled'},
+   })){
+    signal?.throwIfAborted();
+    if(event.type==='text')output+=event.delta;
+    if(event.type==='done')done=true;
+   }
+   signal?.throwIfAborted();
+   await input.assertCurrent();
+   if(!done)throw new KTeamError('model_response_incomplete');
+   return output;
+  };
   if(integration.memory.autoCompact)memory.setLLMFn?.(sideCall);
   const backgroundBefore=new Set(platform.listBackgroundJobs(sessionId).map((j:any)=>j.jobId));
   const hostInstructions="大工具输出只保存在本会话私有存储。按返回提示调用 read_runtime_output，不能用文件路径或终端读取。\n"+'\n'+input.system+'\n子 Agent 是本成员在当前会话中的内部工作线程，不能创建群成员、改变项目权限或代表其他 Bot 发言。记忆只属于当前 Bot 与当前群，不跨群读取。';
@@ -147,7 +167,22 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
   const joined=new Set<string>();
   const collect=()=>[...factory.listChildren().filter((a:any)=>a.id!=='main').map((a:any)=>({id:a.id,turn:a.turn,state:a.status,active:a.executionActive||a.status==='pending',result:a.lastResult,error:a.error})),...platform.listBackgroundJobs(sessionId).filter((j:any)=>!backgroundBefore.has(j.jobId)).map((j:any)=>({id:j.jobId,state:j.status,active:['queued','running'].includes(j.status),result:j.summary,error:j.errorMessage}))];
   const settleChildren=async()=>{if(!collect().some((r:any)=>!joined.has(key(r))))return [];for(;;){await input.assertCurrent();const rows=collect();if(!rows.some((r:any)=>r.active)){const pending=rows.filter((r:any)=>!joined.has(key(r)));for(const row of pending)joined.add(key(row));return pending;}await new Promise(r=>setTimeout(r,1000));}};
-  const distill=async(text:string)=>{await input.assertCurrent();input.processOwner?.signal.throwIfAborted();try{await memory.writeRawMessage?.(sessionId,'assistant',text,rawMemory.source);}catch{input.onEvent?.({type:'memory_write_deferred'});}if(memoryEnabled&&integration.memory.autoCompact&&memory.compact&&(memory.getStats?.().l0??0)>=5){try{await core.withKTeamRequestKind('distill',()=>memory.compact({requestSource:'scheduler'}));}catch{input.processOwner?.signal.throwIfAborted();await input.assertCurrent();input.onEvent?.({type:'memory_distillation_deferred'});}}input.processOwner?.signal.throwIfAborted();await input.assertCurrent();};
+  const distill=async(text:string,signal?:AbortSignal)=>{
+   await input.assertCurrent();
+   input.processOwner?.signal.throwIfAborted();
+   try{await memory.writeRawMessage?.(sessionId,'assistant',text,rawMemory.source);}
+   catch{input.onEvent?.({type:'memory_write_deferred'});}
+   if(memoryEnabled&&integration.memory.autoCompact&&memory.compact&&(memory.getStats?.().l0??0)>=5){
+    try{await core.withKTeamRequestKind('distill',()=>memory.compact({requestSource:'scheduler',signal}));}
+    catch{
+     input.processOwner?.signal.throwIfAborted();
+     await input.assertCurrent();
+     input.onEvent?.({type:'memory_distillation_deferred'});
+    }
+   }
+   input.processOwner?.signal.throwIfAborted();
+   await input.assertCurrent();
+  };
   let closing:Promise<void>|undefined;
   return {rawMemory,toolApprovalPort:input.toolApprovalPort,registry,session,settleChildren,distill,spillDir:join(directory,'spill'),runOwned:<T>(work:()=>T):T=>core.withHarnessProcessOwner(input.processOwner,work),memoryStore:memory,promptSnapshot,system,persist,onEvent:event=>input.onEvent?.(event),close(){return closing??=Promise.resolve().then(async()=>{
    const resourceErrors:unknown[]=[];
