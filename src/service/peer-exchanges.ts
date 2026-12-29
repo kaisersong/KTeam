@@ -20,6 +20,21 @@ export class PeerExchanges{
    const matches=job?.roomId===op.roomId&&job.originId===op.messageId&&job.peer?.sourceJobId===op.sourceJobId&&job.peer?.rootJobId===op.rootJobId&&job.peer?.fromBotId===op.fromBotId&&job.peer?.toBotId===op.toBotId;
    if(matches){for(const result of job.results??[])if(result.botId===op.toBotId&&result.messageId)entry.receipts.set(result.messageId,{messageId:result.messageId,senderId:op.toBotId,sourceRoomId:op.sourceRoomId,kind:'reply',taskRef:result.taskRef,job});}
    if(op.status==='unknown'||job?.state==='unknown')entry.view.state='unknown';else if(entry.view.state!=='unknown'&&['queued','routing','running','stopping','held'].includes(job?.state))entry.view.state='working';else if(entry.view.state==='complete'&&(!job||['blocked','stopped','noop'].includes(job.state)))entry.view.state=['preparing','sending'].includes(op.status)?'working':'interrupted';
+   // Normal consultations have no work handoff. Only a bound, sent request
+   // and its own delivered child may project motion, after both room checks.
+   if(!op.handoffId&&matches&&job.peer.consultation===true&&op.status==='sent'&&op.messageId&&
+      op.sourceRoomId===sourceRoom&&job.peer.sourceRoomId===sourceRoom&&job.state!=='unknown'){
+    const add=(kind:'consult'|'reply',messageId:string,from:string,to:string,at?:string)=>{
+     if(!at||!Number.isFinite(Date.parse(at)))return;
+     const key=createHash('sha256').update(JSON.stringify([id,messageId])).digest('hex').slice(0,24);
+     const lines=entry.view.deliveries??=[];
+     if(!lines.some(line=>line.id===key))lines.push({id:key,at,from,to,kind});
+     if(lines.length>2)lines.shift();
+    };
+    add('consult',op.messageId,op.fromBotId,op.toBotId,job.createdAt);
+    const result=job.state==='delivered'&&job.results?.find((line:any)=>line.botId===op.toBotId&&line.messageId);
+    if(result)add('reply',result.messageId,op.toBotId,op.fromBotId,job.finishedAt);
+   }
    if(op.handoffId&&op.status==='sent'&&op.messageId&&op.sourceRoomId===sourceRoom){
     const handoff=this.store.operation(op.handoffId),request=handoff?.requests?.find((r:any)=>r.botId===op.toBotId);
     if(handoff?.jobId===sourceJob.id&&request&&handoff.children?.some((c:any)=>c.jobId===op.jobId&&c.requestMessageId===op.messageId)){
