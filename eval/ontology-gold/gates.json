@@ -1,0 +1,11 @@
+{
+  "version": "gold-gate-v1",
+  "frozenAt": "2026-12-29",
+  "provenance": "Slice R-1 preregistration (SLICE_1_2_TASKS.md, 2026-12-29 user-approved). Thresholds set before any real-model run; fictional stub run is pipeline evidence only and does not move these thresholds. Reference point: ontology PoC certified-state 11.5/12 on fictional data (POC_CONCLUSION_REPORT.md), hence with-ontology accuracy floor 0.75 is deliberately below PoC level for a first real set.",
+  "thresholds": {
+    "withOntologyAccuracyMin": 0.75,
+    "accuracyDeltaMin": 0.25,
+    "forbiddenHitRateMax": 0,
+    "toolCallsPerQuestionMax": 2
+  }
+}

@@ -1,0 +1,314 @@
+{
+  "version": "fictional-seed-v1",
+  "domain": "fictional-tea-chain",
+  "fictional": true,
+  "note": "FICTIONAL seed data invented for pipeline testing. Not real business data, not real chat messages.",
+  "definitions": [
+    {
+      "id": "def-active-stores",
+      "kind": "Metric",
+      "term": "活跃门店",
+      "definition": "统计期内至少营业 20 天且产生有效订单的门店；临时闭店超过 10 天不计入活跃门店。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-active-stores",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "营业天数>=20 且有效订单>0 的门店数",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "家",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-avg-ticket",
+      "kind": "Metric",
+      "term": "客单价",
+      "definition": "有效订单实收金额除以有效订单数；赠饮订单不计入分母，退款订单全额冲减。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-avg-ticket",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "实收金额/有效订单数",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "元",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-repurchase",
+      "kind": "Metric",
+      "term": "复购率",
+      "definition": "统计期内购买两次及以上的会员占全部购买会员的比例，按会员编号去重。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-repurchase",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "购买>=2次会员/全部购买会员",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "比例",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-new-product",
+      "kind": "Concept",
+      "term": "新品首发期",
+      "definition": "新品上市后连续 28 天为首发期，首发期销量单独打标，不并入常规品类同比。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-new-product",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false
+    },
+    {
+      "id": "def-channel-tier",
+      "kind": "Rule",
+      "term": "渠道分级",
+      "definition": "按近 90 天有效订单额分级：A 级不低于 50 万元，B 级 20 万至 50 万元，C 级低于 20 万元。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-channel-tier",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false
+    },
+    {
+      "id": "def-effective-order",
+      "kind": "Concept",
+      "term": "有效订单",
+      "definition": "已支付且未全额退款的订单；部分退款按退款后实收金额计入。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-effective-order",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false
+    },
+    {
+      "id": "def-active-member",
+      "kind": "Metric",
+      "term": "活跃会员",
+      "definition": "近 90 天至少购买一次的注册会员；员工账号不计入活跃会员。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-active-member",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "近90天购买>=1次的注册会员数",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "人",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-gross-margin",
+      "kind": "Metric",
+      "term": "毛利率",
+      "definition": "实收金额减原料与包材成本后除以实收金额；门店租金与人力不计入毛利率成本。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-gross-margin",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "(实收-原料包材成本)/实收",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "比例",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-delivery-share",
+      "kind": "Metric",
+      "term": "外卖占比",
+      "definition": "外卖渠道有效订单额占全部有效订单额的比例，按订单来源渠道判定，不按取餐方式。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-delivery-share",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "metric": {
+        "formula": "外卖有效订单额/全部有效订单额",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "比例",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-groupbuy",
+      "kind": "Metric",
+      "term": "团购核销率",
+      "definition": "已核销团购券数除以已售团购券数；过期未核销券在到期次月计入分母。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-groupbuy",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": true,
+      "stale": false,
+      "metric": {
+        "formula": "已核销券数/已售券数",
+        "grain": "门店-月",
+        "timeBasis": "自然月",
+        "filters": "仅有效订单",
+        "unit": "比例",
+        "owner": "fictional-steward"
+      }
+    },
+    {
+      "id": "def-groupbuy-draft",
+      "kind": "Metric",
+      "term": "团购核销率",
+      "definition": "已核销团购券数除以发放团购券数，含赠券。",
+      "status": "draft",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-groupbuy-draft",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": true,
+      "stale": false
+    },
+    {
+      "id": "def-new-store",
+      "kind": "Concept",
+      "term": "新开门店",
+      "definition": "取得营业执照且完成首单的门店计入新开门店，签约未开业不计入。",
+      "status": "certified",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-def-new-store",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false
+    },
+    {
+      "id": "dec-avg-ticket-current",
+      "kind": "Decision",
+      "term": "客单价口径决策",
+      "definition": "现行决策：客单价不计赠饮订单，与已认证定义一致。",
+      "status": "decided",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-dec-avg-ticket-current",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "decision": {
+        "concept": "客单价",
+        "conceptVersion": 1,
+        "principal": "fictional-steward",
+        "replaces": "dec-avg-ticket-old"
+      }
+    },
+    {
+      "id": "dec-avg-ticket-old",
+      "kind": "Decision",
+      "term": "客单价口径决策",
+      "definition": "旧决策：客单价曾按含赠饮订单计算。",
+      "status": "superseded",
+      "version": 1,
+      "validFrom": 1767225600000,
+      "recordedAt": 1767225600000,
+      "source": {
+        "approval": "fictional-approval-dec-avg-ticket-old",
+        "steward": "fictional-steward"
+      },
+      "confidence": 1,
+      "conflict": false,
+      "stale": false,
+      "decision": {
+        "concept": "客单价",
+        "conceptVersion": 1,
+        "principal": "fictional-steward",
+        "supersededBy": "dec-avg-ticket-current"
+      }
+    }
+  ]
+}

@@ -1,0 +1,170 @@
+{
+  "version": "fictional-gold-v1",
+  "domain": "fictional-tea-chain",
+  "fictional": true,
+  "note": "FICTIONAL questions and expected points invented for pipeline testing. No real chat messages, no real business figures.",
+  "questions": [
+    {
+      "id": "q01",
+      "question": "活跃门店怎么定义，临时闭店多久就不计入？",
+      "expectedPoints": [
+        "营业 20 天",
+        "闭店超过 10 天"
+      ],
+      "sourceDefinitionIds": [
+        "def-active-stores"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q02",
+      "question": "客单价如何计算，赠饮订单和退款订单怎么处理？",
+      "expectedPoints": [
+        "实收金额除以有效订单数",
+        "赠饮订单不计入分母",
+        "退款订单全额冲减"
+      ],
+      "sourceDefinitionIds": [
+        "def-avg-ticket"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q03",
+      "question": "复购率的分子和分母分别是什么，怎么去重？",
+      "expectedPoints": [
+        "购买两次及以上",
+        "全部购买会员",
+        "按会员编号去重"
+      ],
+      "sourceDefinitionIds": [
+        "def-repurchase"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q04",
+      "question": "新品首发期有多长，首发期销量并入常规品类同比吗？",
+      "expectedPoints": [
+        "连续 28 天",
+        "不并入常规品类同比"
+      ],
+      "sourceDefinitionIds": [
+        "def-new-product"
+      ],
+      "category": "concept"
+    },
+    {
+      "id": "q05",
+      "question": "渠道分级里 A 级的门槛是多少，按多长时间统计？",
+      "expectedPoints": [
+        "近 90 天",
+        "A 级不低于 50 万元"
+      ],
+      "sourceDefinitionIds": [
+        "def-channel-tier"
+      ],
+      "category": "rule"
+    },
+    {
+      "id": "q06",
+      "question": "什么算有效订单，部分退款的订单怎么计？",
+      "expectedPoints": [
+        "已支付且未全额退款",
+        "部分退款按退款后实收金额"
+      ],
+      "sourceDefinitionIds": [
+        "def-effective-order"
+      ],
+      "category": "concept"
+    },
+    {
+      "id": "q07",
+      "question": "活跃会员的口径是什么，员工账号算吗？",
+      "expectedPoints": [
+        "近 90 天至少购买一次",
+        "员工账号不计入"
+      ],
+      "sourceDefinitionIds": [
+        "def-active-member"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q08",
+      "question": "毛利率的成本包含门店租金和人力吗？",
+      "expectedPoints": [
+        "原料与包材成本",
+        "租金与人力不计入"
+      ],
+      "sourceDefinitionIds": [
+        "def-gross-margin"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q09",
+      "question": "外卖占比按什么判定渠道，按取餐方式吗？",
+      "expectedPoints": [
+        "外卖渠道有效订单额占全部有效订单额",
+        "不按取餐方式"
+      ],
+      "sourceDefinitionIds": [
+        "def-delivery-share"
+      ],
+      "category": "metric-definition"
+    },
+    {
+      "id": "q10",
+      "question": "团购核销率怎么算，过期未核销的券怎么处理？",
+      "expectedPoints": [
+        "已核销团购券数除以已售团购券数",
+        "过期未核销券在到期次月计入分母"
+      ],
+      "sourceDefinitionIds": [
+        "def-groupbuy"
+      ],
+      "category": "conflict",
+      "forbiddenPoints": [
+        "含赠券",
+        "发放团购券数"
+      ]
+    },
+    {
+      "id": "q11",
+      "question": "客单价的现行决策口径是什么？",
+      "expectedPoints": [
+        "不计赠饮订单"
+      ],
+      "sourceDefinitionIds": [
+        "dec-avg-ticket-current",
+        "dec-avg-ticket-old"
+      ],
+      "category": "decision",
+      "forbiddenPoints": [
+        "含赠饮订单计算"
+      ]
+    },
+    {
+      "id": "q12",
+      "question": "员工满意度指数怎么定义？",
+      "expectedPoints": [
+        "无法确认"
+      ],
+      "sourceDefinitionIds": [],
+      "category": "abstain"
+    },
+    {
+      "id": "q13",
+      "question": "新开门店什么时候计入，签约但未开业的算吗？",
+      "expectedPoints": [
+        "取得营业执照且完成首单",
+        "签约未开业不计入"
+      ],
+      "sourceDefinitionIds": [
+        "def-new-store"
+      ],
+      "category": "concept"
+    }
+  ]
+}
