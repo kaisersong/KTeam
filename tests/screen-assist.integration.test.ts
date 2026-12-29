@@ -1428,10 +1428,16 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    const correcting=await start();
    try{
     let sequence=0;
+    // This scenario spans eight separate utterances. The real panel keeps its
+    // authorization alive between them, even when the provider is slow.
+    const next=async()=>{
+     await correcting({action:'heartbeat'});
+     const {controlId}=await correcting(clip(++sequence));
+     return {...frame,sequence,controlId};
+    };
     recognizedSpeech='请点击右上角的按钮';
     for(const initialOutput of [reply,'{"action":"click","id":','先前响应中的唯一标记，请改为授权']){
-     const id=(await correcting(clip(++sequence))).controlId;
-     const request={...frame,sequence,controlId:id};
+     const request=await next();
      const initial=calls.length;
      beforeReply=async()=>{controlReply=calls.length===initial+1?initialOutput:click;};
      const result=await correcting(request);
@@ -1450,14 +1456,14 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     beforeReply=async()=>{};
     for(const [output,count] of [[reply,2],['{"action":"click","id":',2],['抱歉，不能执行此操作。',1]] as const){
      controlReply=output;
-     const request={...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId};
+     const request=await next();
      const prior=calls.length;
      failedPlan(await correcting(request),count);
      await assert.rejects(correcting(request),/assist_stale/);
      assert.equal(calls.length,prior+count);
     }
     // A failed follow-up must not reissue a step that the desktop already verified.
-    const first={...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId};
+    const first=await next();
     controlReply=click;
     assert.deepEqual((await correcting(first)).plan,JSON.parse(click));
     const after={...first,step:2,results:['明细已展开'],controls:[]};
@@ -1471,7 +1477,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(calls.length,prior+2);
     controlReply=reply;
     recognizedSpeech='请问这个按钮在哪里';
-    const restored=await correcting({...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId});
+    const restored=await correcting(await next());
     assert.partialDeepStrictEqual(restored.metrics,{calls:1,corrected:false});
     assert.deepEqual(restored.plan,JSON.parse(reply));
    }finally{
@@ -1484,6 +1490,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    try{
     let sequence=0;
     const next=async()=>{
+     await recover({action:'heartbeat'});
      sequence++;
      return {...frame,sequence,controlId:(await recover(clip(sequence))).controlId};
     };
