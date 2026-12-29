@@ -44,7 +44,7 @@ export class BuiltinAgent {
     const state={...context,state:'running',startedAt:Date.now()};this.store.setState(this.key(context.modelId),state);
     const task=Promise.resolve().then(async()=>{
       try{
-        const result=await this.ports.turn({modelId:context.modelId,fingerprint:context.fingerprint,system:'This is a connection check. Reply with the exact requested nonce. Do not use tools.',prompt:nonce,tools:[],maxIterations:1,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])});
+        const result=await this.ports.turn({insightProbe:true,modelId:context.modelId,fingerprint:context.fingerprint,system:'This is a connection check. Reply with the exact requested nonce. Do not use tools.',prompt:nonce,tools:[],maxIterations:1,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])});
         if(result.text.trim()!==nonce)throw new KTeamError('native_probe_response_invalid',502);
         const after=await this.context(context.modelId);if(after.fingerprint!==context.fingerprint)throw new KTeamError('model_binding_changed',409);
         this.current();this.store.setState(this.key(context.modelId),{...state,state:'ready',verifiedAt:Date.now()});

@@ -214,8 +214,20 @@ export class SharedArtifactWork{
   const checked=await this.read(row,null);
   requireCurrent(checked.scope===row.sourceScope&&stamp(auditText(checked.data))===stamp(row.report));
   await this.inspection.submit(row,row.project,stamp(row.report),stamp([row.manifest,row.stored,row.verified]),confirm);
-  const current=this.get(row.manifest.attempt);
-  return this.store.saveOperation({...current,projectSubmitted:true,projectConfirmed:confirm||!!current.projectConfirmed},current.revision) as Transfer;
+  const {project,manifest}=row;
+  return this.store.transaction(()=>{
+   const current=this.get(manifest.attempt);
+   const next=this.store.saveOperation({...current,projectSubmitted:true,projectConfirmed:confirm||!!current.projectConfirmed},current.revision) as Transfer;
+   // Only the initiating host can observe acceptance of this independent inspection.
+   if(confirm&&!current.projectConfirmed&&current.project?.projectId===project.projectId&&this.store.insights?.running){
+    try{
+     const at=this.inspection.requestedAt(project.projectId,manifest.attempt);
+     if(at)this.store.insights.result(at,undefined,{at:this.now(),subject:'files',origin:'collaboration',outcome:'success'});
+     else this.store.insights.gap();
+    }catch{this.store.insights.inconsistent();}
+   }
+   return next;
+  });
  }
  private async publish(input:Record<string,unknown>){
   fields(input,['action','attempt','expectedRevision','expectedResult','expectedCandidate']);

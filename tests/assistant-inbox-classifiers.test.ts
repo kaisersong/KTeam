@@ -8,6 +8,7 @@ import {writeFileSync,rmSync} from 'node:fs';
 import {privateTempDir} from './helpers/private-temp.js';
 import {decisionModels} from '../src/runtime/decision.js';
 import {sharedRuntime} from '../src/runtime/native.js';
+import {withInsightOwner} from '../src/runtime/insight-scope.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {AssistantInboxTriage} from '../src/service/assistant-inbox-triage.js';
 import {recentDirectChatsId,type DailyItem,type DailySource} from '../src/protocol/assistant-daily-types.js';
@@ -37,6 +38,8 @@ async function fixture(t:TestContext){
   change:undefined as (()=>void)|undefined,posts:[] as {path:string;raw:string}[]};
  let store=new TeamStore(root);
  const owner={botId:'bot',roomId:'room'};
+ const stats=()=>store.startInsights();
+ stats().change({...stats().read('all'),action:'enable',confirmed:true});
  store.configure({roomId:owner.roomId,kind:'assistant',mode:'auto',goal:'',paused:false,quiet:false,dailyCalls:8,maxRuns:3,revision:0},0);
  store.bind({botId:owner.botId,kind:'xiaok-hosted',modelId:'unused',model:'unused',revision:1,fingerprint:'unused'});
  const server=createServer(async(req,res)=>{
@@ -85,13 +88,13 @@ async function fixture(t:TestContext){
    return {current:()=>state.graph,revision:'1',read:()=>({exchanges:5,outgoing:2,meetings:1,inGroup:false,
     sharedTopic:false,senderFrequency:2,groupShare:0})};
   });
-  return triage.scan({source,roomId:owner.roomId,items,now,guard,verify,signal:AbortSignal.timeout(6000)});
+  return withInsightOwner(stats(),()=>triage.scan({source,roomId:owner.roomId,items,now,guard,verify,signal:AbortSignal.timeout(6000)}));
  };
- return {state,scan,configure,store,restart(){store.close();store=new TeamStore(root);}};
+ return {state,scan,configure,store,stats,restart(){store.close();store=new TeamStore(root);}};
 }
 
 test('K-IM V4 只收需要判断的消息及分桶特征，按批记账，未知项单独降级，重启不重放',async t=>{
- const {state,scan,restart,store}=await fixture(t);
+ const {state,scan,restart,store,stats}=await fixture(t);
  const status=await decisionModels(true);
  assert.equal(status.kim.health.variant,'v4');
  assert.doesNotMatch(JSON.stringify(status),/test-only|hidden/);
@@ -106,6 +109,12 @@ test('K-IM V4 只收需要判断的消息及分桶特征，按批记账，未知
  assert.equal(state.posts[0]?.path,'/decide_batch');
  const {texts,sigs}=JSON.parse(state.posts[0]!.raw);
  assert.equal(texts.length,2);
+ const snapshot=stats().read('all',{agent:[{id:'bot',name:'助手'}]});
+ assert.equal(snapshot.usage.requests,1);
+ assert.equal(snapshot.usage.reported,0);
+ assert.equal(snapshot.agents[0]?.name,'助手');
+ assert.equal(snapshot.purposes.find(row=>row.purpose==='proactive')?.requests,1);
+ assert.deepEqual(snapshot.work,[]);
  assert.equal(sigs.length,2);
  assert.equal(sigs[0].sender_freq_bucket,2);
  assert.equal(sigs[0].ctx_user_spoke,true);
@@ -113,6 +122,7 @@ test('K-IM V4 只收需要判断的消息及分桶特征，按批记账，未知
  assert.doesNotMatch(JSON.stringify(store.stateEntries('assistant-inbox-decisions:')),/松林|进度|private-|test-only|example/);
  restart();
  assert.deepEqual(await scan(rows),output);
+ assert.deepEqual(stats().read('all').usage,snapshot.usage);
  assert.equal(state.posts.length,1);
 });
 
@@ -145,16 +155,18 @@ test('单条收件分类超时后保留本地建议，切换模型和重启都�
 });
 
 test('错误服务仅有空探针，不转发消息给其他已配置模型；配置切换后重新验证',async t=>{
- const {state,scan,configure}=await fixture(t);
+ const {state,scan,configure,stats}=await fixture(t);
  state.healthy=false;
  assert.equal((await scan([item('ambiguous')]))[0]?.messageReview?.engine,'local');
  assert.equal(state.posts.length,0);
  assert.equal(state.probes,1);
+ assert.equal(stats().read('all').usage.requests,0);
  configure(false);
  const result=await scan([item('ambiguous')]);
  assert.equal(result[0]?.messageReview?.engine,'jev');
  assert.equal(state.posts.length,1);
  assert.match(state.posts[0]!.raw,/repeatedCollaboration/);
+ assert.equal(stats().read('all').purposes.find(row=>row.purpose==='proactive')?.requests,1);
  assert.doesNotMatch(state.posts[0]!.raw,/松林|帮忙|private-|test-only|2026-09/);
  configure(false,false);
  assert.equal((await scan([item('new')]))[0]?.messageReview?.engine,'local');

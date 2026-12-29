@@ -7,6 +7,7 @@ import {Avatar} from './avatar';
 import {CommandChart,category,type Sector} from './command-chart';
 import {useRoutes} from './use-command-routes';
 import './status-board.css';
+import {WorkInsights} from './insights/work-insights';
 
 interface Context {
  rooms:Room[];
@@ -261,6 +262,9 @@ export function StatusBoardPage({onClose,...context}:Context & {onClose:()=>void
  const [snapshot,setSnapshot]=useState<StatusBoardSnapshot>();
  const [loading,setLoading]=useState(true),[refreshing,setRefreshing]=useState(false),[error,setError]=useState('');
  const [expanded,setExpanded]=useState(false);
+ const [insights,showInsights]=useState(false);
+ const page=useRef<HTMLElement>(null);
+ const switchView=(value:boolean)=>{showInsights(value);page.current?.scrollTo(0,0);};
  const refreshPending=useRef(false);
  useEffect(()=>{
   let active=true;
@@ -284,17 +288,21 @@ export function StatusBoardPage({onClose,...context}:Context & {onClose:()=>void
    setRefreshing(false);
   }
  };
- return <section className="status-board-page" data-expanded={expanded} aria-label="团队指挥室"
+ return <section ref={page} className="status-board-page" data-expanded={expanded} aria-label="团队指挥室"
    onKeyDown={event=>{if(event.key==='Escape'&&expanded)setExpanded(false);}}>
   <header className="cr-top drag">
    <h1><Radar size={21}/>团队指挥室</h1>
-   {snapshot&&<span className="cr-meta">{snapshot.numbers.teams??'—'} 个团队 · {snapshot.numbers.workingMembers} 位成员工作中</span>}
-   {snapshot&&<span>快照 <time dateTime={snapshot.ranAt}>{new Date(snapshot.ranAt).toLocaleString('zh-CN')}</time></span>}
-   <button disabled={loading||refreshing} onClick={()=>void refresh()}><RefreshCw size={14} className={refreshing?'spinner':''}/>{refreshing?'正在刷新…':'手动刷新'}</button>
-   <button aria-label={expanded?'退出全屏地图':'全屏地图'} onClick={()=>setExpanded(!expanded)}>{expanded?<Minimize2 size={16}/>:<Expand size={16}/>}</button>
+   <nav className="wi-options wi-switch" aria-label="指挥室视图">
+    <button aria-pressed={!insights} onClick={()=>switchView(false)}>协作地图</button>
+    <button aria-pressed={insights} onClick={()=>switchView(true)}>工作回顾</button>
+   </nav>
+   {!insights&&snapshot&&<span className="cr-meta">{snapshot.numbers.teams??'—'} 个团队 · {snapshot.numbers.workingMembers} 位成员工作中</span>}
+   {!insights&&snapshot&&<span>快照 <time dateTime={snapshot.ranAt}>{new Date(snapshot.ranAt).toLocaleString('zh-CN')}</time></span>}
+   {!insights&&<button disabled={loading||refreshing} onClick={()=>void refresh()}><RefreshCw size={14} className={refreshing?'spinner':''}/>{refreshing?'正在刷新…':'手动刷新'}</button>}
+   <button aria-label={insights?(expanded?'退出全屏回顾':'全屏回顾'):expanded?'退出全屏地图':'全屏地图'} onClick={()=>setExpanded(!expanded)}>{expanded?<Minimize2 size={16}/>:<Expand size={16}/>}</button>
    <button aria-label="关闭团队指挥室" onClick={onClose}><X size={18}/></button>
   </header>
-  {loading?<p className="cr-note" role="status">正在读取上次结果…</p>:<>
+  {insights?<WorkInsights/>:loading?<p className="cr-note" role="status">正在读取上次结果…</p>:<>
    {!snapshot&&!error&&<p className="cr-warning" role="status">{refreshing?'正在生成快照…':'点击“手动刷新”生成第一份工作快照。'}</p>}
    <StatusBoardResults {...context} snapshot={snapshot} error={error}/>
   </>}

@@ -60,7 +60,7 @@ export class BusinessAdvice{
     return latest.settings;
    };
    const budget={id:'business-advice:'+randomUUID(),calls:0};
-   const result=await nativeTurn({modelId:binding.modelId,fingerprint:binding.fingerprint,signal,
+   const result=await nativeTurn({insightAgent:binding.botId,modelId:binding.modelId,fingerprint:binding.fingerprint,signal,
     tools:[],disallowToolCalls:true,maxIterations:1,requestKind:'routing',system,prompt:initial.prompt,
     onRequest:async witness=>{const settings=await guard();this.store.reserveCall(budget,settings,false,witness);}
    });

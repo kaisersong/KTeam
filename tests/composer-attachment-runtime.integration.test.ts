@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
 import {mkdirSync,writeFileSync,existsSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import {proofHost} from './helpers/proof-host.js';
 import {createServer} from 'node:http';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
@@ -10,11 +10,9 @@ import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {initConfig} from '../src/service/config.js';
-import {startHost} from '../src/service/server.js';
 import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 async function until<T>(read:()=>Promise<T|false|undefined>,timeoutMs=process.platform==='win32'?60000:20000){const end=Date.now()+timeoutMs;while(Date.now()<end){const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('attachment_fixture_timeout');}
-async function proofHost(root:string,configRoot:string,upstream:any){const app=process.env.KTEAM_PACKAGED_APP;if(!app)return startHost({root,upstream});const build=join(app,'Contents/Resources/app.asar.unpacked/build');let output='';const child=spawn(join(app,'Contents/MacOS/KTeam'),[join(build,'host.cjs')],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1',KTEAM_DATA_DIR:root,KTEAM_MODEL_CONFIG_DIR:configRoot,KTEAM_RUNTIME_ENTRY:join(build,'shared/kteam-runtime.mjs'),KTEAM_NATIVE_CHILD:join(build,'native-child.cjs')},stdio:['ignore','pipe','pipe']});child.stdout.on('data',data=>output=(output+data).slice(-8000));child.stderr.on('data',data=>output=(output+data).slice(-8000));const close=async()=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill('SIGTERM');await new Promise<void>(resolve=>{const timer=setTimeout(()=>child.kill('SIGKILL'),8000);child.once('exit',()=>{clearTimeout(timer);resolve();});});};try{await until(async()=>{if(child.exitCode!==null)throw Error('attachment_host_exited:'+output);try{await hostRequest(root,'kteam-main','/v1/handshake');return true;}catch{return false;}});return {close};}catch(error){await close();throw error;}}
 
 test('actual AgentRuntime reads the bound Room attachment through read_material, keeps file instructions outside tool approval, and does not replay after restart',async()=>{
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'config'),workspace=join(f.root,'workspace'),previous=process.env.KTEAM_MODEL_CONFIG_DIR;mkdirSync(root,{mode:0o700});mkdirSync(configRoot);mkdirSync(workspace);process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;const forbiddenPath=join(workspace,'must-not-write.txt');let requests=0,attachmentFileId='',sawFilename=false,sawRead=false;let host:{close:()=>Promise<void>}|undefined;

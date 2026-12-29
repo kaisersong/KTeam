@@ -487,6 +487,9 @@ test('显式创建关联检查项目，领取、报表提交、主端确认不�
    const {manifestHash}=await probe();
    return {ticket,receive:()=>remote.run({action:'artifact-receive',expectedManifestHash:manifestHash})};
   };
+  const stats=f.store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  await new Promise(done=>setTimeout(done,10));
   const {ticket,receive}=await assign();
   const child=async()=>(await f.upstream.projectCollaboration(ticket.projectId)).collaboration;
   assert.equal((await child()).claims[0].active,true);
@@ -498,8 +501,14 @@ test('显式创建关联检查项目，领取、报表提交、主端确认不�
   assert.equal((await child()).budget.spent.tools,1);
   const confirm={action:'artifact-confirm',attempt:checked.attempt,expectedRevision:checked.revision,expectedResult:checked.resultDigest};
   await assert.rejects(work.admin({...confirm,expectedResult:'0'.repeat(64)}),/shared_artifact_stale/);
+  assert.deepEqual(stats.read('all').work,[]);
   await work.admin(confirm);
   assert.equal((await work.admin(confirm)).projectConfirmed,true);
+  const accepted=stats.read('all').work;
+  assert.equal(accepted.length,1);
+  assert.equal(accepted[0]?.success,1);
+  assert.equal(accepted[0]?.origin,'collaboration');
+  assert.equal(accepted[0]?.subject,'files');
   assert.equal((await child()).accepted,true);
   assert.equal((await owner.view(roomId)).revision,parent.revision);
   const later=await assign();
@@ -508,6 +517,7 @@ test('显式创建关联检查项目，领取、报表提交、主端确认不�
   await assert.rejects(later.receive(),/shared_artifact_project_changed/);
   assert.equal((await routes()).transfers[0].retired,'shared_artifact_project_changed');
   assert.equal((await f.upstream.projectCollaboration(later.ticket.projectId)).collaboration.stopped,true);
+  assert.deepEqual(stats.read('all').work,accepted);
   assert.equal((await routes()).transfers[0].verifiedAt,undefined);
  }finally{remote.close();await f.close();}
 });

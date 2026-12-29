@@ -1,3 +1,5 @@
+import {usageMeter} from '../runtime/insight-scope.js';
+import {kteamInclusiveUsage,type KTeamUsage} from '../../runtime-core/src/ai/runtime/kteam-usage.js';
 import {outboundSnapshot} from './voice-diagnostics.js';
 import type {CheckedPicture} from './voice-frames.js';
 import WebSocket from 'ws';
@@ -10,7 +12,7 @@ type Route={model:string;url:string;key:string};
 
 // A live session can only reuse the selected member's own provider. A
 // transcript, page or renderer cannot specify a destination or credentials.
-export function liveRoute(config:Config,id:string,origin:string):Route|undefined{
+export function liveEndpoint(config:Config,id:string,origin:string):Omit<Route,'key'>|undefined{
  const owner=config.models[id]?.provider;
  const p=owner&&config.providers[owner];
  if(!p||!p.baseUrl||!URL.canParse(p.baseUrl)||!/^openai(?:_|$)/.test(p.protocol??''))return;
@@ -20,10 +22,17 @@ export function liveRoute(config:Config,id:string,origin:string):Route|undefined
     !['/','/v1','/v1/'].includes(url.pathname)||url.protocol!=='https:'&&!(loopback&&url.protocol==='http:'))return;
  const model=Object.values(config.models).find(m=>m.provider===owner&&/^gpt-realtime(?:-[a-z0-9.-]+)?$/.test(m.model??''))?.model??
   (origin==='https://api.openai.com'?'gpt-realtime':undefined);
- if(!model||!p.apiKey&&!loopback)return;
+ if(!model)return;
  url.protocol=url.protocol==='https:'?'wss:':'ws:';
  url.pathname='/v1/realtime';url.searchParams.set('model',model);
- return {model,url:url.href,key:p.apiKey??''};
+ return {model,url:url.href};
+}
+export function liveRoute(config:Config,id:string,origin:string):Route|undefined{
+ const endpoint=liveEndpoint(config,id,origin);
+ if(!endpoint)return;
+ const key=config.providers[config.models[id]!.provider!]?.apiKey;
+ if(!key&&!['localhost','127.0.0.1','[::1]'].includes(new URL(endpoint.url).hostname))return;
+ return {...endpoint,key:key??''};
 }
 
 const unavailable=()=>new KTeamError('assist_control_provider',502);
@@ -51,7 +60,9 @@ export class LiveVoiceSession{
  private previous?:{app:string;controls:unknown[];anchor:string};
  private timeout:NodeJS.Timeout;
  private count=0;
- constructor(route:Route,private lifetime:AbortSignal,instructions:string,private readonly root?:string){
+ private routeId:string;
+ constructor(route:Route,private lifetime:AbortSignal,instructions:string,private readonly root?:string,private readonly agent?:string){
+  this.routeId=JSON.stringify(['realtime',route.url,route.model]);
   lifetime.throwIfAborted();
   this.socket=new WebSocket(route.url,{headers:route.key?{Authorization:'Bearer '+route.key}:{},
    followRedirects:false,handshakeTimeout:5000,maxPayload:512*1024,perMessageDeflate:false});
@@ -167,18 +178,23 @@ export class LiveVoiceSession{
   admit?.();
   this.previous=scene.next;
   this.count++;
+  const begin=usageMeter({insightAgent:this.agent,insightPurpose:'voice'},()=>this.routeId);
+  let finish:((usage?:KTeamUsage)=>void)|undefined;
   return new Promise<Reply>((resolve,reject)=>{
    const cancel=()=>this.close();
    const timer=setTimeout(this.close,15000).unref();
    this.pending={id,finish:result=>{
     clearTimeout(timer);signal.removeEventListener('abort',cancel);
     this.pending=undefined;
+    finish?.(kteamInclusiveUsage(result?.usage,'responses'));
     if(result)resolve(result);else reject(unavailable());
    }};
    signal.addEventListener('abort',cancel,{once:true});
    const content=[{type:'input_image',image_url:'data:image/png;base64,'+png},{type:'input_text',text}];
    this.send({type:'conversation.item.create',item:{type:'message',role:'user',content}},()=>{
-    if(this.pending?.id===id)this.send({type:'response.create',response:{output_modalities:['text'],max_output_tokens:800,metadata:{turn:id}}});
+    if(this.pending?.id===id&&this.send({type:'response.create',response:{output_modalities:['text'],max_output_tokens:800,metadata:{turn:id}}})){
+     finish=begin?.({kind:'chat',adapter:'voice-live',retry:false});
+    }
    });
   });
  }

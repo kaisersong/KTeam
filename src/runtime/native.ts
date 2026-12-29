@@ -7,6 +7,8 @@ import {createHash} from 'node:crypto';
 import {KTeamError} from '../errors.js';
 import {calendarWindow} from './calendar.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {usageMeter,type InsightContext} from './insight-scope.js';
+import {modelRoute} from '../service/insights/identity.js';
 import {modelFingerprint} from './model-fingerprint.js';
 import type {HarnessRuntimeOwner} from './harness-session.js';
 
@@ -70,9 +72,9 @@ export async function loadModelContext(modelId:string){
  const adapter=core.createAdapter(frozen);
  const binding=core.resolveRuntimeModelBinding(frozen);
  const identity={core,adapter,origin:new URL(binding.baseUrl).origin,model:adapter.getModelName(),fingerprint:modelFingerprint(modelId,binding)};
- return {identity,config};
+ return {identity,config,route:modelRoute(binding)};
 }
-async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
+async function nativeTurnOwned(input:InsightContext&{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}},bindRoute:(route?:string)=>void):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
  // Isolated summaries and first-step candidate selection need no calendar.
  // A read-only answer still needs time context.
  const sequence=input.voiceVision==='sequence';
@@ -89,7 +91,8 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
   throw new KTeamError(evidence?'ontology_invalid_input':'assist_invalid',400);
  if((selecting||planning||evidence)&&(input.onInputReady||input.onInputCheckpoint||input.onInputClosed||input.onText||input.onThinking||input.onToolAdmission))
   throw new KTeamError(evidence?'ontology_invalid_input':'assist_invalid',400);
- const {core,adapter,model,fingerprint,origin}=await modelIdentity(input.modelId);
+ const {identity:{core,adapter,model,fingerprint,origin},route}=await loadModelContext(input.modelId);
+ bindRoute(route);
  if(input.fingerprint&&input.fingerprint!==fingerprint)throw new KTeamError('model_binding_changed',409);
  const tools=input.tools??[];
  const owner=await input.prepareRuntime?.(adapter,model,input.system,tools);
@@ -173,11 +176,12 @@ async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>voi
 
 export async function nativeTurn(input:Parameters<typeof nativeTurnOwned>[0]):ReturnType<typeof nativeTurnOwned>{
  const core=await sharedRuntime();accountingCore=core;
- return core.withKTeamRequestScope({kind:input.requestKind??'chat',observe:async(witness:any)=>{
+ let target:string|undefined;
+ return core.withKTeamRequestScope({kind:input.requestKind??'chat',beginUsage:usageMeter(input,()=>target),observe:async(witness:any)=>{
   await input.onRequestWitness?.(witness);
   if(input.requestAccountingMode==='shadow'||witness.phase!=='reserved'||['embedding','tool-web','observation'].includes(witness.kind))return;
   // A local refusal must stop the active stream before the SDK treats it as a transport failure.
   const admit=requestBudget.getStore()?.before??input.onRequest;
   await admit?.(witness);
- }},()=>nativeTurnOwned(input));
+ }},()=>nativeTurnOwned(input,value=>{target=value;}));
 }

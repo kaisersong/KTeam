@@ -4,7 +4,8 @@ import type {RequestWitness} from '../../runtime-core/src/ai/runtime/kteam-reque
 import {KTeamError} from '../errors.js';
 import type {AimpLetter} from '../protocol/aimp-network.js';
 import {unexecutedModelToolOutput} from '../protocol/model-tool-output.js';
-import {modelIdentity} from '../runtime/native.js';
+import {usageMeter} from '../runtime/insight-scope.js';
+import {loadModelContext} from '../runtime/native.js';
 import {planningInstruction,reviewInstruction,reviewScope} from './aimp-review.js';
 import type {TeamAssistant} from './assistant.js';
 import type {LocalAgents} from './local-agents.js';
@@ -80,7 +81,7 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
    const {binding,settings}=initial;
    // Go straight to the bound text adapter. The general chat runtime also
    // adds the user's local clock and time zone to tool-free turns.
-   const {adapter,core,fingerprint}=await modelIdentity(binding.modelId);
+   const {identity:{adapter,core,fingerprint},route}=await loadModelContext(binding.modelId);
    if(fingerprint!==binding.fingerprint)throw unavailable();
    const budget={id:'aimp-assistant:'+randomUUID(),roomId:settings.roomId,calls:0};
    let admitted=false;
@@ -95,7 +96,7 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
     }catch{stop.abort();throw unavailable();}
    };
    current();
-   await core.withKTeamRequestScope({kind:'routing',observe},async()=>{
+   await core.withKTeamRequestScope({kind:'routing',beginUsage:usageMeter({insightAgent:binding.botId,insightPurpose:'aimp'},()=>route),observe},async()=>{
     const input=[{role:'user',content:[{type:'text',text:JSON.stringify({proposal})}]}];
     for await(const chunk of adapter.stream(input,[],instruction,{signal,requireCompleteResponse:true,reasoningMode:'disabled',maxOutputTokens:2048,maxOutputTokensWithReasoning:8192})){
      signal.throwIfAborted();

@@ -7,7 +7,7 @@ import type {CheckedPicture} from './voice-frames.js';
 
 type Input={
  root:string;start:number;signal:AbortSignal;
- modelId:string;fingerprint:string;
+ modelId:string;fingerprint:string;agent?:string;
  local?:{target:Parameters<typeof localVoiceSummary>[0];settled:(ok:boolean)=>void};
  prepare:(bytes:Buffer,mime:string)=>Promise<{resized:boolean;image:unknown}>;
  admit:(budget:{id:string;calls:number},witness:unknown,valid:()=>boolean)=>Promise<void>;
@@ -93,7 +93,7 @@ export class VoiceObserver{
   const local=!tile&&!this.skipLocal?this.input.local:undefined;
   const signal=AbortSignal.any([this.input.signal,this.controller.signal,AbortSignal.timeout(local?15000:8000)]);
   let received=0,reported=0,calls=0,failed=0,input=0,output=0;
-  let localCalls=0,localInput=0,localOutput=0,localFallbacks=0;
+  let localStarted=false,localCalls=0,localInput=0,localOutput=0,localFallbacks=0;
   const admit=async(witness:unknown,inTime=()=>true)=>{
    signal.throwIfAborted();
    if(!this.open||!inTime())throw Error('assist_changed');
@@ -105,7 +105,7 @@ export class VoiceObserver{
    if(local){
     this.tryingLocal=true;
     const localStart=performance.now();
-    const result=await localVoiceSummary(local.target,image,signal,async(witness,inTime)=>{
+    const result=await localVoiceSummary({...local.target,entered:()=>{localStarted=true;}},image,signal,async(witness,inTime)=>{
      if(calls)throw Error('assist_changed');
      await admit(witness,inTime);
      localCalls++;
@@ -130,7 +130,7 @@ export class VoiceObserver{
     this.skipLocal=true;
     if(!this.open)throw Error('assist_changed');
    }
-   const result=await nativeTurn({modelId,fingerprint,signal,system,
+   const result=await nativeTurn({insightAgent:this.input.agent,insightPurpose:'voice',insightRetry:localStarted,modelId,fingerprint,signal,system,
     prompt:position+(tile?'上次布局仅供参考，按本次局部的实际变化更新。'+JSON.stringify({prior:this.last}):''),
     images:[image],tools:[],disallowToolCalls:true,maxIterations:1,requestKind:'routing',voiceVision:'summary',
     onRequest:async witness=>{

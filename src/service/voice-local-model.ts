@@ -1,3 +1,6 @@
+import {usageMeter} from '../runtime/insight-scope.js';
+import {kteamInclusiveUsage,type KTeamUsage} from '../../runtime-core/src/ai/runtime/kteam-usage.js';
+import {modelRoute} from './insights/identity.js';
 import {outboundTranscript,outboundSnapshot} from './voice-diagnostics.js';
 import {request as httpRequest} from 'node:http';
 import {request as httpsRequest} from 'node:https';
@@ -9,7 +12,7 @@ import type {ModelSettings} from './model-settings.js';
 
 type Provider={protocol?:unknown;baseUrl?:unknown};
 type Choice={id:number;label:string};
-type Target={url:string;model:string};
+type Target={url:string;model:string;route?:string;agent?:string;entered?:()=>void};
 type Reserve=(witness:unknown,inTime:()=>boolean)=>Promise<void>;
 type Catalog=Pick<ModelSettings,'view'>;
 type Usage={prompt_tokens?:number;completion_tokens?:number};
@@ -41,9 +44,10 @@ export async function localVoiceTarget(catalog:Catalog,modelId:string,revision?:
  const row=view.models.find(m=>m.id===modelId);
  return row&&resolveLocalVoiceTarget(row);
 }
-export function resolveLocalVoiceTarget(row:Provider&{model:unknown}):Target|undefined{
+export function resolveLocalVoiceTarget(row:Provider&{model:unknown;providerId?:string;agent?:string}):Target|undefined{
  const url=endpoint(row);
- return url&&typeof row.model==='string'&&row.model.length>0&&row.model.length<=4096?{url,model:row.model}:undefined;
+ return url&&typeof row.model==='string'&&row.model.length>0&&row.model.length<=4096?{url,model:row.model,
+  ...(row.providerId?{agent:row.agent,route:modelRoute({providerId:row.providerId,protocol:'openai_legacy',baseUrl:String(row.baseUrl),wireModel:row.model})}:{})}:undefined;
 }
 
 // No SDK retries, proxy, redirects, cookies, provider headers or inherited API keys.
@@ -122,13 +126,19 @@ async function requestLocalVoiceModel(target:Target,signal:AbortSignal,reserve:R
  const core=await sharedRuntime();
  let timeout:AbortSignal|undefined;
  let admitted=false;
+ let finish:((usage?:KTeamUsage)=>void)|undefined;
  const transport:typeof fetch=(input,init)=>{
   if(!admitted||timeout)throw unavailable();
   signal.throwIfAborted();
   const remaining=Math.ceil(deadline-performance.now());
   if(remaining<=0)return Promise.reject(unavailable());
   timeout=AbortSignal.timeout(remaining);
-  return post(input,{...init,signal:AbortSignal.any([signal,timeout])});
+  const pending=post(input,{...init,signal:AbortSignal.any([signal,timeout])});
+  if(task&&task.kind!=='startup'&&root){
+   target.entered?.();
+   finish=usageMeter({insightPurpose:'voice',insightAgent:target.agent},()=>target.route)?.({kind:'chat',adapter:'voice-local',retry:false});
+  }
+  return pending;
  };
  const body=JSON.stringify({model:target.model,stream:false,temperature:0,...completion(task,root)});
  let usage:Usage|undefined;
@@ -153,6 +163,7 @@ async function requestLocalVoiceModel(target:Target,signal:AbortSignal,reserve:R
    return {usage};
   }
   if(choice.finish_reason!=='stop')throw unavailable();
+  finish?.(kteamInclusiveUsage(usage));
   const text=message.content.trim();
   if(task.kind==='summary'){
    if(!text||text.length>160||/[\p{C}\p{Zl}\p{Zp}<>\[\]{}]/u.test(text))throw unavailable();
@@ -175,7 +186,7 @@ async function requestLocalVoiceModel(target:Target,signal:AbortSignal,reserve:R
   signal.throwIfAborted();
   if(!admitted)throw error; // Revocation, cancellation and budget denial must stop the turn.
   return {usage,error:timeout?.aborted||performance.now()>=deadline?'local_model_timeout':'local_model_unavailable'};
- }
+ }finally{finish?.();}
 }
 
 export async function testLocalVoiceModel(catalog:Catalog,input:unknown){

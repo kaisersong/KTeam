@@ -1,4 +1,5 @@
-import {kteamRequestFetch} from '../runtime/kteam-request-accounting.js';
+import {kteamInclusiveUsage} from '../runtime/kteam-usage.js';
+import {kteamRequestFetch,kteamLogicalStream,kteamTerminalUsage} from '../runtime/kteam-request-accounting.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import type { ModelAdapter, Message, StreamChunk, ToolDefinition } from '../../types.js';
 import type { ModelCapabilities, StreamOptions } from '../runtime/model-capabilities.js';
@@ -170,7 +171,10 @@ export class SystemOneAdapter implements ModelAdapter {
     return systemOneEndpointUrl(this.baseUrl);
   }
 
-  async *stream(
+  stream(...args:Parameters<SystemOneAdapter['streamOwned']>):AsyncIterable<StreamChunk>{
+    return kteamLogicalStream(()=>this.streamOwned(...args));
+  }
+  private async *streamOwned(
     messages: Message[],
     tools: ToolDefinition[],
     systemPrompt: string,
@@ -229,6 +233,7 @@ export class SystemOneAdapter implements ModelAdapter {
       yield { type: 'tool_use', id: `so-${Date.now()}`, name: chosen, input: {} };
     }
 
+    kteamTerminalUsage(kteamInclusiveUsage(result.usage,'decision'));
     if (result.usage) {
       yield {
         type: 'usage',

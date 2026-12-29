@@ -2,6 +2,7 @@ import type {Definition,Metric} from '../src/ontology/types.js';
 import type {HomeQuery} from '../src/ontology/home.js';
 import type {RelationQuery} from '../src/ontology/relation-types.js';
 import {randomBytes} from 'node:crypto';
+import {API_VERSION,SCHEMA_VERSION} from '../src/service/api-version.js';
 import {LINGEE_SESSION_AGENT,sessionAgentWaitInstruction,sessionAgentRenewAfter} from '../src/session-agent-sources.js';
 export {DESKTOP_METHODS} from './semantic-methods.js';
 export type OntologyScan={domain:string;from:string;to:string;groupIds:string[];meetings:boolean};
@@ -16,6 +17,24 @@ const text=(value:unknown)=>{if(typeof value!=='string'||!value||value.length>32
 const room=(value:unknown)=>encodeURIComponent(text(value));
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 const messageEnvelope=(input:any)=>({aimp:'1.0',id:input.id??'msg_'+randomBytes(16).toString('hex'),room_id:text(input.roomId),thread_id:'thread-'+text(input.roomId),from:'human://kteam.local/user.local',to:[],mentions:input.mentions??[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(input.replyToMessageId?{reply_to:text(input.replyToMessageId)}:{}),body:text(input.text)});
+// Only the native point session gets these send routes. They are absent from DESKTOP_METHODS.
+export function pointSubmissions(call:Call){
+ return {
+  send:(input:any)=>call('/v1/point/message',messageEnvelope(input)),
+  sendAttachments:(input:unknown)=>call('/v1/composer-attachments/point',input),
+ };
+}
+async function insightsRequest(call:Call,route:'read'|'change'|'lookup',value:unknown){
+ const h=await call('/v1/handshake');
+ if(h?.product!=='KTeam'||h.clientId!=='kteam-main'||h.access!=='read_write'||
+    h.apiVersion!==API_VERSION||h.schemaVersion!==SCHEMA_VERSION||
+    !h.instanceId||!Number.isSafeInteger(h.ownerEpoch))throw Error('client_upgrade_required');
+ const stamp={instanceId:h.instanceId,ownerEpoch:h.ownerEpoch};
+ if(route==='read')return call('/v1/work-insights/read',{...stamp,range:value});
+ const input=value as {instanceId:string;ownerEpoch:number};
+ if(input?.instanceId!==stamp.instanceId||input?.ownerEpoch!==stamp.ownerEpoch)throw Error('insight_host_changed');
+ return call('/v1/work-insights/'+route,input);
+}
 export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agentLauncherShell?:'powershell'|'electron-posix';nativeActions?:Record<string,(input?:any)=>Promise<any>>}={}){
  const powershell=options.agentLauncherShell==='powershell';
  const shellQuote=powershell?(value:string)=>"'"+value.replaceAll("'","''")+"'":quote;
@@ -173,7 +192,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  toolLifecycle:(input:unknown)=>call('/v1/app/tool-lifecycle',input),
  toolPermissions:()=>call('/v1/app/tool-permissions'),revokeToolPermission:(input:unknown)=>call('/v1/app/tool-permissions/revoke',input),
  discoverModels:(input:unknown)=>call('/v1/model-settings/discover',input),removeModel:(input:unknown)=>call('/v1/model-settings/remove',input),importMcpServers:(input:unknown)=>call('/v1/app/integrations/import-mcp',input),
- integrationSettings:()=>call('/v1/app/integrations'),saveIntegrationSettings:(input:unknown)=>call('/v1/app/integrations',input),testIntegration:(input:unknown)=>call('/v1/app/integrations/test',input),importProviderModels:(input:unknown)=>call('/v1/model-settings/import-provider',input),voiceDuplex:(input:unknown)=>call('/v1/app/voice/duplex',input),voiceStream:(input:unknown)=>call('/v1/app/voice/stream',input),transcribeAudio:(input:unknown)=>call('/v1/app/voice/transcribe',input),
+ integrationSettings:()=>call('/v1/app/integrations'),saveIntegrationSettings:(input:unknown)=>call('/v1/app/integrations',input),testIntegration:(input:unknown)=>call('/v1/app/integrations/test',input),importProviderModels:(input:unknown)=>call('/v1/model-settings/import-provider',input),voiceDuplex:(input:unknown)=>call('/v1/app/voice/duplex',input),voiceDictation:(input:unknown)=>call('/v1/app/voice/dictation',input),voiceStream:(input:unknown)=>call('/v1/app/voice/stream',input),transcribeAudio:(input:unknown)=>call('/v1/app/voice/transcribe',input),
  legacySharedNotice:()=>call('/v1/app/notices/legacy-shared-services'),dismissLegacySharedNotice:()=>call('/v1/app/notices/legacy-shared-services/dismiss',{}),
  plugins:()=>call('/v1/app/plugins'),previewPlugin:(input:unknown)=>call('/v1/app/plugins/preview',input),
  installPlugin:(input:unknown)=>call('/v1/app/plugins/install',input),changePlugin:(input:unknown)=>call('/v1/app/plugins/change',input),
@@ -199,6 +218,9 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  builtinAgent:(id?:unknown)=>call('/v1/builtin-agent'+(id?'?modelId='+room(id):'')),probeBuiltinAgent:(input:unknown)=>call('/v1/builtin-agent/probe',input),
  localAgents:()=>call('/v1/local-agents'),probeLocalAgent:(input:unknown)=>call('/v1/local-agents/probe',input),localAgentProbe:(id:unknown)=>call(`/v1/local-agents/${room(id)}/probe`),bindLocalAgent:(input:unknown)=>call('/v1/local-agents/bind',input),createLocalBot:(input:unknown)=>call('/v1/local-agents/create',input),saveBot:(input:unknown)=>call('/v1/bot-profile',input),ensureAssistant:()=>call('/v1/onboarding/ensure',{}),onboarding:()=>call('/v1/onboarding'),saveOnboarding:(input:unknown)=>call('/v1/onboarding',input),createFirstBot:(input:unknown)=>call('/v1/onboarding/create',input),finishOnboarding:(input:unknown)=>call('/v1/onboarding/finish',input),
  agentConnections:()=>call('/v1/agent-links'),inviteAgent:async(input:unknown)=>invitation(await call('/v1/agent-links',input)),agentInvitation:async(id:unknown)=>invitation(await call(`/v1/agent-links/${room(id)}/status`)),approveAgent:(input:any)=>call(`/v1/agent-links/${room(input.id)}/approve`,{expectedHash:input.expectedHash}),revokeAgent:(id:unknown)=>call(`/v1/agent-links/${room(id)}/revoke`,{}),useSystemAgent:(input:unknown)=>call('/v1/bot-source',input),editGroup:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/edit`,value);},
+ workInsights:(range:unknown)=>insightsRequest(call,'read',range),
+ changeWorkInsights:(input:unknown)=>insightsRequest(call,'change',input),
+ lookupWorkInsights:(input:unknown)=>insightsRequest(call,'lookup',input),
  resumeCreation:(input:any)=>call('/v1/creations/resume',{id:text(input.id)}),inbox:()=>call('/v1/inbox'),statusBoard:()=>call('/v1/status-board'),refreshStatusBoard:()=>call('/v1/status-board',{}),changeInbox:(input:unknown)=>call('/v1/inbox/change',input),bootstrap:()=>call('/v1/bootstrap',{}),direct:(input:any)=>call('/v1/direct',{botId:text(input.botId)}),proposals:(id:unknown)=>call(`/v1/teams/${room(id)}/proposals`),acceptProposal:(input:unknown)=>call('/v1/proposals/accept',input),
  reconnectServices:()=>call('/v1/services/ensure',{}),
  localDiscovery:()=>call('/v1/app/local-discovery'),

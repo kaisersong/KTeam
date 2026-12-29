@@ -79,6 +79,7 @@ function result(job:Delivery,i:number,body:string){
 
 // A device-local AIMP delivery journal, separate from team/project tasks. Only
 // a local owner action creates a row. Network events can only fill one slot.
+import type {WorkInsights} from './insights/collector.js';
 export class AimpCollaboration{
  private readonly db:DatabaseSync;
  private current?:Delivery;
@@ -86,7 +87,7 @@ export class AimpCollaboration{
  private controller?:AbortController;
  private closed=false;
  constructor(root:string,private network:Transport,private turn:Turn,private available:()=>boolean,
-   private changed:()=>void,private now:()=>number=Date.now){
+   private changed:()=>void,private now:()=>number=Date.now,private insights?:WorkInsights){
   this.db=new DatabaseSync(join(root,'aimp-collaboration.sqlite'));
   this.db.exec(`PRAGMA busy_timeout=3000;
    CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,
@@ -99,14 +100,22 @@ export class AimpCollaboration{
    if(job.inFlight)this.fail(job,'上次操作中断，结果待核对。未自动重发。');
   }
  }
- private persist(job:Delivery){
+ private persist(job:Delivery,definite=false){
   const active=!terminal.has(job.phase);
+  const unresolved=!!job.inFlight||job.members.some(member=>member.sent&&!member.revision);
+  const closing=!active&&this.insights?.running&&this.db.prepare('SELECT 1 FROM deliveries WHERE id=? AND scope=? AND active=1').get(job.id,job.scope);
   if(!active){
    job.envelopes=[];
    delete job.inFlight;
   }
   this.db.prepare('INSERT OR REPLACE INTO deliveries VALUES(?,?,?,?,?)')
    .run(job.id,job.scope,job.created,Number(active),JSON.stringify(job));
+  if(closing&&this.network.noticeScope()===job.scope){
+   const outcome=job.phase==='complete'?'jointSuccess':
+    job.phase==='cancelled'&&!unresolved?'jointCancelled':
+    definite?(job.members.some(m=>m.revision)?'jointPartial':'jointFailed'):'jointUnverified';
+   this.insights?.joint(outcome,job.created);
+  }
   if(!active&&this.current===job)this.current=undefined;
   this.changed();
  }
@@ -123,11 +132,11 @@ export class AimpCollaboration{
  private live(job:Delivery){
   return !this.closed&&this.current===job&&job.until>this.now()&&this.network.noticeScope()===job.scope&&this.available();
  }
- private fail(job:Delivery,reason:string){
+ private fail(job:Delivery,reason:string,definite=false){
   if(this.current!==job||this.closed)return;
   job.phase='failed';
   job.error=reason;
-  this.persist(job);
+  this.persist(job,definite);
  }
  async action(input:unknown):Promise<CollaborationView>{
   const args=record(input);
@@ -188,7 +197,7 @@ export class AimpCollaboration{
    const auth=await this.network.collaborationAuthority(peers(job),undefined,job.grants);
    if(!this.live(job)||auth.scope!==scope||job.envelopes[i]||this.now()>=verified.expiresAt)return;
    if(job.inFlight?.startsWith('send'))throw new KTeamError('aimp_busy',409);
-   return this.fail(job,from+' 在'+failure);
+   return this.fail(job,from+' 在'+failure,true);
   }
   Object.assign(job.members[i]!,content);
   job.envelopes[i]=outer;
@@ -204,7 +213,7 @@ export class AimpCollaboration{
     const reason=job.inFlight?.startsWith('send')?'外发结果不确定，请核对投递记录。未自动重发。'
      :job.inFlight==='plan'?planFailure(err)
      :job.inFlight==='summary'?'汇总未完成，已保留两份交付。':'授权、关联或设备发生变化，已停止协作。';
-    this.fail(job,reason);
+    this.fail(job,reason,job.inFlight==='plan'||job.inFlight==='summary');
    }).finally(()=>{this.pending=undefined;this.controller=undefined;});
   }
   return this.pending;
@@ -238,7 +247,7 @@ export class AimpCollaboration{
   if(job.phase==='dispatching'){
    // A journal created before this check may already have a partial dispatch.
    if(!validPlanSources(planSources(job.goal),job.members.map(m=>m.task!)))
-    return this.fail(job,'分工引用了目标中没有的资料段，已停止后续派发。');
+    return this.fail(job,'分工引用了目标中没有的资料段，已停止后续派发。',true);
    for(const [i,member] of job.members.entries()){
     if(member.sent)continue;
     const success=await this.network.sendCollaboration(job.scope,peers(job),job.grants,i,thread(job,i),assignment(job,i),()=>{

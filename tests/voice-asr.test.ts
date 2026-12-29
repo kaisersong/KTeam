@@ -1,3 +1,5 @@
+import {insightFixture} from './helpers/insight-fixture.js';
+import {VoiceDictation} from '../src/service/voice-dictation.js';
 import {createRequire} from 'node:module';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {test} from 'node:test';
@@ -20,13 +22,26 @@ async function fixture(){
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
  return {root,server,calls,settings:new IntegrationSettings(),baseUrl:'http://127.0.0.1:'+(server.address() as any).port,setResponse:(value:any,code='20000000',httpStatus=200)=>{response=value;providerCode=code;status=httpStatus;},close:async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));if(before===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=before;rmSync(root,{recursive:true,force:true});}};
 }
-test('豆包和千问 use their native protocols and only the selected protected credentials; edits and restart preserve them',async()=>{
+test('豆包和千问 use their native protocols and only the selected protected credentials; edits and restart preserve them',async t=>{
  const f=await fixture();try{
   let state=await f.settings.view();state=await f.settings.save({expectedRevision:state.revision,section:'voice',value:{...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'doubao',profiles:{doubao:{name:'豆包',provider:'volcengine',authMode:'app-access-key',appKey:'FICTIONAL_APP',accessKey:'FICTIONAL_ACCESS',baseUrl:f.baseUrl+'/flash',model:'bigmodel',resourceId:'volc.bigasr.auc_turbo'},qwen:{name:'千问',provider:'qwen',baseUrl:f.baseUrl+'/compatible-mode/v1',model:'qwen3-asr-flash',apiKey:'FICTIONAL_QWEN'}}}});
   assert(!JSON.stringify(state).includes('FICTIONAL_'));assert(!readFileSync(join(f.root,'config/integrations.json'),'utf8').includes('FICTIONAL_'));
   assert.equal(state.settings.voice.profiles.doubao.hasAppKey,true);assert.equal(state.settings.voice.profiles.doubao.hasAccessKey,true);assert.equal((await readIntegrations('voice')).voice.profiles.qwen.apiKey,undefined);
   const audio={audioBase64:wav,mimeType:'audio/wav',expectedRevision:state.revision};assert.equal((await transcribeAudio(audio)).text,'豆包测试');
   const first=f.calls[0]!;assert.equal(first.url,'/flash');assert.equal(first.headers['x-api-app-key'],'FICTIONAL_APP');assert.equal(first.headers['x-api-access-key'],'FICTIONAL_ACCESS');assert.equal(first.headers['x-api-key'],undefined);assert.equal(first.headers['x-api-resource-id'],'volc.bigasr.auc_turbo');assert.equal(first.headers['x-api-sequence'],'-1');assert.equal(first.body.audio.data,wav);assert.equal(first.body.request.model_name,'bigmodel');
+  const stats=insightFixture(t);
+  const {VoiceStream}=await import('../src/service/voice-stream.js');
+  const stream=new VoiceStream(),dictation=new VoiceDictation(stream,stats);
+  try{
+   const lease=await dictation.handle({action:'open'}) as {id:string};
+   const finish={action:'finish',id:lease.id,recording:audio};
+   const delivered=dictation.handle(finish);
+   await assert.rejects(dictation.handle(finish),/voice_stream_closed/);
+   await delivered;
+   await assert.rejects(new VoiceDictation(stream,stats).handle(finish),/voice_stream_closed/);
+   assert.equal(stats.read('all').activities.dictation,1);
+   assert.equal(stats.read('all').usage.requests,0);
+  }finally{stream.close();}
   const voice=clean(state.settings.voice);voice.profiles.doubao.name='改名';state=await f.settings.save({expectedRevision:state.revision,section:'voice',value:voice});
   const restarted=new IntegrationSettings();assert.equal((await restarted.view()).settings.voice.profiles.doubao.hasAccessKey,true);await transcribeAudio({...audio,expectedRevision:state.revision});assert.equal(f.calls.at(-1)!.headers['x-api-access-key'],'FICTIONAL_ACCESS');
   voice.defaultProfileId='qwen';state=await f.settings.save({expectedRevision:state.revision,section:'voice',value:voice});f.setResponse({choices:[{message:{content:'千问测试'}}]});
@@ -78,7 +93,7 @@ test('native ASR adapter is self-contained in a packaged CommonJS bundle outside
  try{await build({entryPoints:['src/service/voice-volcengine.ts'],outfile:file,bundle:true,platform:'node',format:'cjs'});const adapter=createRequire(import.meta.url)(file);assert.equal(typeof adapter.transcribeVolcengineSocket,'function');}finally{rmSync(root,{recursive:true,force:true});}
 });
 
-test('streaming uses one authenticated socket per utterance, enforces order and cancels on revision change',async()=>{
+test('streaming uses one authenticated socket per utterance, enforces order and cancels on revision change',async t=>{
  const {VoiceStream}=await import('../src/service/voice-stream.js');
  const {WebSocketServer}=createRequire(import.meta.url)('ws');
  const f=await fixture(),wss=new WebSocketServer({server:f.server}),stream=new VoiceStream();
@@ -130,6 +145,15 @@ test('streaming uses one authenticated socket per utterance, enforces order and 
    }
   }
   assert.equal(found,true);assert.equal(connections,1);
+  const stats=insightFixture(t),input=new VoiceDictation(stream,stats);
+  const dictation=await input.handle(start) as {id:string};
+  await input.handle({...chunk,id:dictation.id});
+  const done={...chunk,action:'finish',id:dictation.id,sequence:1};
+  assert.deepEqual(await input.handle(done),{ok:true,text:'测试完成'});
+  await assert.rejects(input.handle(done),/voice_stream_closed/);
+  const cancelled=await input.handle(start) as {id:string};
+  await input.handle({action:'cancel',id:cancelled.id});
+  assert.equal(stats.read('all').activities.dictation,1);
   const next=await stream.handle(start) as {id:string};
   const updated=await f.settings.save({section:'realtime',expectedRevision:state.revision,value:{apiKey:'TEST_DUPLEX'}});
   assert.equal(updated.settings.voice.hasRealtimeApiKey,true);

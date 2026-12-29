@@ -9,7 +9,7 @@ import {createVoiceAvailability} from './voice-availability';
 const availability=createVoiceAvailability(window,async()=>(await api.integrationSettings()).settings.voice.asrEnabled===true);
 const mac=clientPlatform()==='mac';
 export const voiceShortcut=mac?'⌘ ⇧ M':'Ctrl + Shift + M';
-type Handlers={onText:(text:string)=>void;onPreview?:(text:string|null)=>void;disabled:boolean;onConfigure?:()=>void};
+type Handlers={dictation?:boolean;onText:(text:string)=>void;onPreview?:(text:string|null)=>void;disabled:boolean;onConfigure?:()=>void};
 type Phase='idle'|'starting'|'listening'|'finishing'|'done';
 
 export function VoiceInput(props:Handlers){
@@ -77,7 +77,7 @@ export function VoiceInput(props:Handlers){
    if(controller.signal.aborted)return;
    if(!config.settings.voice.asrEnabled)throw Error('voice_asr_unconfigured');
    const detector=new PauseDetector();
-   turn=utterance(config,text=>callbacks.current.onPreview?.(text),fail);
+   turn=utterance(config,text=>callbacks.current.onPreview?.(text),fail,props.dictation);
    let count=0;
    await microphone(controller.signal,frame=>{
     turn!.feed(frame);

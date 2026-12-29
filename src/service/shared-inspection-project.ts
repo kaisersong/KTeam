@@ -31,6 +31,12 @@ const ref=(claim:any)=>({taskId:claim.taskId,runId:claim.runId,endpointId:claim.
 export class SharedInspectionProject{
  constructor(private store:TeamStore,private api:Upstreams){}
  child(id:string){return this.store.state<Attachment>(childKey(id));}
+ // The original probe precedes registration. Never use the confirmation time as the beginning of a project.
+ requestedAt(id:string,attempt:string){
+  const child=this.child(id);
+  if(child?.attempt!==attempt)return;
+  return this.store.state<{at:number}>(requestKey(attempt))?.at;
+ }
  private async snapshot(id:string){
   const c=(await this.api.projectCollaboration(id)).collaboration as any;
   checked(c?.schemaVersion===1&&Number.isSafeInteger(c.revision)&&!c.stale&&!c.stopped);

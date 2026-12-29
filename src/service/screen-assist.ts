@@ -262,7 +262,7 @@ export class ScreenAssistHost{
   const sampled=mode==='control'&&!!audioRoute?.streaming&&vision&&!realtime;
   const row=selected&&selected!==binding.modelId&&Object.hasOwn(catalog.models,selected)?catalog.models[selected]:undefined;
   const provider=row&&catalog.providers[row.provider];
-  const localTarget=provider?resolveLocalVoiceTarget({protocol:provider.protocol,baseUrl:provider.baseUrl,model:row.model}):undefined;
+  const localTarget=provider?resolveLocalVoiceTarget({providerId:row.provider,agent:binding.botId,protocol:provider.protocol,baseUrl:provider.baseUrl,model:row.model}):undefined;
   const stamp=createHash('sha256').update(JSON.stringify([roomId,botId,roomRevision,settings.revision,binding.revision,model.fingerprint,revision,vision,prefs.revision,mode,realtime,sampled,localTarget])).digest('hex');
   const liveReasons:AssistLiveReason[]=[];
   if(!prefs.continuous)liveReasons.push('continuous_disabled');
@@ -333,7 +333,7 @@ export class ScreenAssistHost{
    try{
     if(live){
      this.store.reserveVoiceCall({id:'assist:'+randomUUID(),calls:0},s.settings);
-     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem,this.store.root);
+     realtime=new LiveVoiceSession(live,controller.signal,voiceControlSystem,this.store.root,s.binding.botId);
     }
     if(options?.remember!==undefined)rememberWindow(this.store,input,options.remember?
      {hint:options.remember,brief:!!options.brief}:null);
@@ -373,6 +373,7 @@ export class ScreenAssistHost{
     input.action==='voiceSpelling'?control.claimSpelling(...args):
     input.action==='voiceConversation'?{name:control.claimConversation(...args)}:
     {name:control.claimApplication(...args,input.action==='voiceApplicationHint')};
+   this.store.insights?.activity('control');
    // A local answer can still be in transit when the next final speech
    // interrupts it. Retire exactly that sequence, as for controlStep.
    l.turn={kind:'controlStep',controller:new AbortController()};
@@ -529,7 +530,7 @@ export class ScreenAssistHost{
      l.observer?.close();
      const local=current.localVision&&current.localTarget&&
       (this.visionCooldown?.key!==key||this.visionCooldown.until<=this.now())?current.localTarget:undefined;
-     const observer:VoiceObserver=new VoiceObserver({root:this.store.root,start:visionStartMs,signal:l.controller.signal,
+     const observer:VoiceObserver=new VoiceObserver({agent:current.binding.botId,root:this.store.root,start:visionStartMs,signal:l.controller.signal,
       local:local&&{target:local,settled:ok=>{
        if(l.controller.signal.aborted||l.observer!==observer)return;
        if(!ok){this.visionCooldown={key,until:this.now()+15000};return;}
@@ -632,6 +633,7 @@ export class ScreenAssistHost{
   try{
    const s=await this.revalidate(l);
    signal.throwIfAborted();
+   if(input.action==='controlStep'&&input.step===1)this.store.insights?.activity('control');
    if(input.action==='controlStep'&&input.navigationOnly&&!step?.compose&&!step?.stream){
     // The host matched this final utterance and checked all prior receipts.
     // Finish synchronously after authorization, with no model or image access.
@@ -664,13 +666,15 @@ export class ScreenAssistHost{
     images=[image.image];
    }
    signal.throwIfAborted();
+   if(input.action==='voiceDraft')this.store.insights?.activity('draft');
+   if(input.action==='ask'||input.action==='followup'||input.action==='live'&&transcript)this.store.insights?.activity('screen');
    if(step?.stream&&input.action==='controlStep'){
     const {flow}=step.stream,started=this.now();
     if(input.step===1){
      if(images?.length!==1||input.navigationOnly)throw invalid();
      const budget=step.budget;
      flow.start(signal,async(live,onPlanDelta)=>{
-      const result=await nativeTurn({modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal:live,
+      const result=await nativeTurn({insightAgent:s.binding.botId,insightPurpose:'voice',modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal:live,
        system:flow.system,prompt:flow.prompt,images,voiceVision:'sequence',onPlanDelta,
        tools:[],disallowToolCalls:true,maxIterations:1,requestKind:'routing',onRequest:async witness=>{
         const fresh=await this.revalidate(l);live.throwIfAborted();
@@ -744,7 +748,7 @@ export class ScreenAssistHost{
      }):undefined;
      if(decision?.reserved)recordUsage(decision.usage?.inputTokens,decision.usage?.outputTokens);
      if(decision?.id)return JSON.stringify({action:'click',id:decision.id});
-     let pace:VoiceLocalPace|undefined;
+     let pace:VoiceLocalPace|undefined,localStarted=false;
      if(!decision&&!hint&&(step?.textChoice||step?.textRead)&&s.localTarget&&images?.length===1){
       const key=JSON.stringify(s.localTarget);
       const routes=l.localPace??={read:new VoiceLocalPace(),choice:new VoiceLocalPace()};
@@ -767,8 +771,9 @@ export class ScreenAssistHost{
         metrics.calls++;
        };
        const localStart=this.now();
-       const result=await (textRead?localVoiceRead(s.localTarget,textRead.question,signal,reserve,timeout,this.store.root):
-        localVoiceChoice(s.localTarget,textChoice!.question,textChoice!.controls,signal,reserve,timeout,this.store.root)).catch(error=>{
+       const target={...s.localTarget,entered:()=>{localStarted=true;}};
+       const result=await (textRead?localVoiceRead(target,textRead.question,signal,reserve,timeout,this.store.root):
+        localVoiceChoice(target,textChoice!.question,textChoice!.controls,signal,reserve,timeout,this.store.root)).catch(error=>{
         // Only an unbilled expiry may fall through. A denial or
         // revocation must propagate and stop the turn.
         if(error!==expired)throw error;
@@ -816,7 +821,8 @@ export class ScreenAssistHost{
      const system=selection?.system??instructions;
      const reading=step?.readOnly&&images?.length===1;
      const memberStart=this.now();
-     const result=await nativeTurn({modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal,
+     const result=await nativeTurn({insightAgent:s.binding.botId,insightPurpose:l.voice?'voice':'screen',insightRetry:localStarted,
+      modelId:s.binding.modelId,fingerprint:s.binding.fingerprint,signal,
       system:hint?system+'\n'+hint:system,
       prompt:selection?.prompt??(reading?compactVoiceReadPrompt(prompt):prompt),images,
       voiceVision:selection?.voiceVision??(reading?'answer':step&&images?.length===1?'plan':undefined),

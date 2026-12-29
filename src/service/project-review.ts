@@ -257,7 +257,7 @@ export class ProjectReview {
    const request=JSON.stringify(prompt);
    const pending=new Set<string>();
    const meter={id:'project-review:'+id,roomId:p.roomId,calls:0};
-   const result=await this.turn({modelId:binding.modelId,fingerprint:binding.fingerprint,signal:AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
+   const result=await this.turn({insightAgent:seat.agentId,insightPurpose:'other',modelId:binding.modelId,fingerprint:binding.fingerprint,signal:AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
     system,prompt:request,tools:[],disallowToolCalls:true,maxIterations:1,
     onRequest:async w=>{
      await this.verify(p);

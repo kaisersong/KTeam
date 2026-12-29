@@ -143,6 +143,9 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   const roomId=bot.roomId,botId=bot.bot.id,target={roomId,botId};
   const history=()=>f.upstream.messages(roomId,0,30);
   const before=await history();
+  const {version,generation,instanceId,ownerEpoch}=await api.workInsights('week');
+  await api.changeWorkInsights({version,generation,instanceId,ownerEpoch,action:'enable',confirmed:true});
+  const totals=()=>api.workInsights('all');
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/screen-assist',{action:'inspect',...target}),/user_action_required/);
   await assert.rejects(run({action:'list',...target,requestSource:'user'}),/assist_invalid/);
   await assert.rejects(run({action:'list',...target,botId:'other'}),/assist_unsupported/);
@@ -183,6 +186,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   const out=await run({...ask,expectedRevision:2});
   assert.deepEqual(out.answer,answer);
   assert.equal(calls.length,1);
+  const screenTotals=await totals();
+  assert.equal(screenTotals.activities.screen,1);
+  assert.equal(screenTotals.activities.draft,0);
+  assert.equal(screenTotals.purposes.find((r:any)=>r.purpose==='screen').requests,1);
   assert.equal(calls[0].tools?.length??0,0);
   assert.ok(JSON.stringify(calls[0]).includes(masked.preview!.png));
   assert.ok(!JSON.stringify(calls[0]).includes(s.preview!.png));
@@ -386,9 +393,15 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    const before=ordinary();
    const limit=policy.configure({...prior,maxRuns:1,dailyCalls:before+1},prior.revision);
    const voice=await launch();
+   const counters=await totals();
    try{
     await voice(draft);
     await voice({...draft,sequence:2});
+    const updated=await totals();
+    assert.equal(updated.activities.draft-counters.activities.draft,2);
+    assert.equal(updated.activities.control,counters.activities.control);
+    const count=(s:any)=>s.purposes.find((r:any)=>r.purpose==='voice').requests;
+    assert.equal(count(updated)-count(counters),2);
    }finally{await voice({action:'stop'});}
    assert.equal(ordinary(),before);
    assert.equal(charged(),2);
@@ -822,8 +835,13 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      controlReply=JSON.stringify({action:'unknown',id:8});
      const request={...frame,controlId:(await run(clip(1))).controlId,
       controls:[{id:8,role:'AXScrollArea',label:'列表',actions:['scroll']}]};
+     const counters=await totals();
      failedPlan(await run(request),1);
      await assert.rejects(run(request),/assist_stale/);
+     const updated=await totals();
+     assert.equal(updated.activities.control-counters.activities.control,1);
+     const voiceInput=(s:any)=>s.purposes.find((r:any)=>r.purpose==='voice').input;
+     assert.equal(voiceInput(updated)-voiceInput(counters),13);
      assert.equal(calls.length,initial+1);
      assert.equal(streams.mock.calls.length,1);
      const options=streams.mock.calls[0]!.arguments[3];

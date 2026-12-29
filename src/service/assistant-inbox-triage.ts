@@ -134,7 +134,7 @@ export class AssistantInboxTriage{
   try{
    if(queue.length&&engine==='kim'){
     const batch=queue.slice(0,8);
-    const result=await kimBatch({windows:batch.map(t=>({group:direct(t.item)?'单聊':'工作群',target:{sender:'peer',text:t.text}})),
+    const result=await kimBatch({insightAgent:owner.botId,insightPurpose:'proactive',windows:batch.map(t=>({group:direct(t.item)?'单聊':'工作群',target:{sender:'peer',text:t.text}})),
      signals:batch.map(signals),guard,signal,onRequest:reserve(batch)});
     if(result.state==='ready')for(const [index,t] of batch.entries()){
      const s=result.scores[index];
@@ -147,7 +147,7 @@ export class AssistantInboxTriage{
     for(const t of queue.slice(0,3)){
      short.throwIfAborted();
      const result=await systemOneChoice({
-      inbox:true,state:{task:'只判断这条消息对收件人的重要性和时效性。仅凭协作频率不能判为紧急。',signals:requestFacts(t.item.messageAttention!,clock),
+      inbox:true,insightAgent:owner.botId,insightPurpose:'proactive',state:{task:'只判断这条消息对收件人的重要性和时效性。仅凭协作频率不能判为紧急。',signals:requestFacts(t.item.messageAttention!,clock),
        broadcast:t.item.messageSignals?.broadcast===true,direct:direct(t.item),addressed:t.item.messageSignals?.addressed===true,subsequentSpeech:t.item.messageSignals?.laterOwn===true,
        repeatedCollaboration:repeatedCollaboration(t.context),relatedMeeting:t.context?.sharedTopic===true},
       choices,signal:short,guard,onRequest:reserve([t]),

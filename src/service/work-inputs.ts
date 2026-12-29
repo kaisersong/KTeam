@@ -1,3 +1,4 @@
+import {submittedFrom} from './insights/transitions.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {KTeamError,fields,record,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
@@ -47,7 +48,7 @@ export class WorkInputs {
   this.submitting.add(key);try{
   const envelope={aimp:'1.0',id,room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:review?[agentAddress(review.botId)]:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',classification:'internal',...(quote?{reply_to:quote.messageId}:{}),body};
   const result=await new CollaborationService(this.upstream).send(envelope,current=>{review?.beforeSend();this.store.prepareSubmission(id,roomId,intentHash(current),current);},async snapshot=>{review?.assertSnapshot(snapshot);await this.coordinator.guardConversation(roomId,snapshot);});
-  const messageId=String(result.messageId);op=this.save(this.entry(key),{messageId});this.store.completeSubmission(id,messageId,false);
+  const messageId=String(result.messageId);op=this.save(this.entry(key),{messageId});submittedFrom(id,false,()=>this.store.completeSubmission(id,messageId,false));
   const current=this.ports.get(jobId);if(mode==='append'&&current===port&&current&&!current.closed&&!current.signal.aborted){await current.guard();const message=(await this.upstream.conversationMessage(roomId,messageId)).message as any;if(message.sender?.kind!=='user'||hash(message.text)!==op.bodyHash)throw new KTeamError('work_input_source_changed',409);if(this.ports.get(jobId)===current&&!current.closed&&!current.signal.aborted){op=this.save(this.entry(key),{status:'waiting_boundary',botId:current.botId});current.pending.push({id:key,messageId,body:String(message.text),hash:op.bodyHash,...(quote?{quoted:{messageId:String(quote.messageId),text:String(quote.text??'').slice(0,2000),truncated:String(quote.text??'').length>2000}}:{})});return {ok:true,messageId,receipt:this.project(op)};}}
   op=this.queue(this.entry(key));return {ok:true,messageId,receipt:this.project(op)};
   }finally{this.submitting.delete(key);}

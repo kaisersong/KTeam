@@ -23,7 +23,7 @@ import {htmlPreviews} from './html-preview.js';
 import {nativeActions} from './native-actions.js';
 import {dataRoot,initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
-import {createDesktopAPI,dispatchDesktop,trustedFrame} from './semantic-api.js';
+import {createDesktopAPI,dispatchDesktop,pointSubmissions,trustedFrame} from './semantic-api.js';
 import {NotificationDelivery} from './notification-delivery.js';
 import {createNotificationActivationRouter,KTEAM_APP_ID,nativeNotificationOptions} from './notification-activation.js';
 import {hostConnection} from './host-connection.js';
@@ -212,7 +212,7 @@ if(locked){
    powerMonitor.on('shutdown',stopAssist);
    app.once('before-quit',stopAssist);
   }
-  const pointAsk=installPointAsk(()=>api,(roomId,member)=>{
+  const pointAsk=installPointAsk(()=>({...api,...pointSubmissions(connectedRequest)}),(roomId,member)=>{
    if(roomId&&member){
     if(!floating)throw Error('assist_unavailable');
     floating.open({roomId,...member});return;

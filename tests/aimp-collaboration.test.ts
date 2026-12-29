@@ -1,3 +1,4 @@
+import {insightFixture} from './helpers/insight-fixture.js';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -40,7 +41,8 @@ function fixture(t:TestContext,respond?:(body:string,signal:AbortSignal)=>Promis
   assert.ok(!input.includes('comments on b'));
   return JSON.stringify({A:[1],B:[1],decision:'Combined text'});
  }
- const open=()=>new AimpCollaboration(dir,transport,turn,()=>state.active,()=>{},()=>state.now);
+ const stats=insightFixture(t);
+ const open=()=>new AimpCollaboration(dir,transport,turn,()=>state.active,()=>{},()=>state.now,stats);
  let host=open();
  t.after(async()=>{await host.close();rmSync(dir,{recursive:true,force:true});});
  const current=async()=>(await host.action({action:'list'})).jobs[0]!;
@@ -49,7 +51,7 @@ function fixture(t:TestContext,respond?:(body:string,signal:AbortSignal)=>Promis
   const body=prefix+JSON.stringify({id:data.id,slot:data.slot,kind:'result',draft:'initial',review:'comments on '+data.slot,revision:i?'B2':'A2',...override});
   await host.receive(scope,from,sent[i]!.thread,{body,verified,thread:sent[i]!.thread});
  }
- return {dir,state,sent,calls,give,current,get host(){return host;},async restart(){await host.close();host=open();}};
+ return {stats,dir,state,sent,calls,give,current,get host(){return host;},async restart(){await host.close();host=open();}};
 }
 test('one user grant, two distinct tasks, verified results only and one synthesis after restart',async t=>{
  const f=fixture(t);
@@ -70,6 +72,8 @@ test('one user grant, two distinct tasks, verified results only and one synthesi
  await f.restart();await f.give(0);await f.host.drain();
  assert.equal(f.sent.length,2);
  assert.deepEqual(f.calls,['plan','summary']);
+ assert.equal(f.stats.read('all').activities.jointSuccess,1);
+ assert.equal(f.stats.read('all').work.length,0);
  f.state.scope='different';
  assert.equal(await f.current(),undefined);
 });
@@ -88,6 +92,8 @@ test('unknown outbound state is never repeated on reads or restart',async t=>{
  await f.host.action(start);await f.host.drain();await f.restart();await f.host.drain();
  assert.equal((await f.current()).phase,'failed');
  assert.equal(f.sent.length,1);
+ assert.equal(f.stats.read('all').activities.jointUnverified,1);
+ assert.equal(f.stats.read('all').activities.jointFailed,0);
 });
 for(const reason of ['cancel','revoke','expire']){
  test('collaboration stops before synthesis on '+reason,async t=>{

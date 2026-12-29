@@ -134,7 +134,7 @@ export async function prepareDailyDraft({binding,signal,context,channel,attentio
   JSON.stringify({subject:redact(context.subject).slice(0,256),body});
  await check();
  let requested=false;
- const result=await nativeTurn({modelId:binding.modelId,fingerprint:binding.fingerprint,signal,
+ const result=await nativeTurn({insightAgent:binding.botId,insightPurpose:automatic?'proactive':'dialog',modelId:binding.modelId,fingerprint:binding.fingerprint,signal,
   system:channel?(two?candidateRules:messageRules):mailRules,prompt,tools:[],maxIterations:1,disallowToolCalls:true,
   onRequest:async witness=>{
    await check();
