@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
-import {AimpNetwork} from '../src/service/aimp-network.js';
+import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {envelope} from '../src/service/aimp-message.js';
 import {privateTempDir} from './helpers/private-temp.js';
@@ -76,7 +76,8 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const addr=server.address();assert.ok(addr&&typeof addr!=='string');
  const session={room:'assistant-room' as string|undefined};
- const reopen=()=>new AimpNetwork(root,'http://127.0.0.1:'+addr.port,()=>session.room);
+ const hosts=aimpTestNetworks();
+ const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port,()=>session.room);
  const network=reopen(),box=new PeerInbox(root);
  const turn=async(body:string)=>{
   ctl.turns++;await ctl.during();if(ctl.fail)throw Error('private model detail');return 'reply to '+body;
@@ -85,7 +86,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  let worker=queue();
  const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
  let listener=notices();
- t.after(async()=>{await listener.close();network.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{await listener.close();hosts.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
  const policy=async(enabled:boolean,target=address)=>network.run({action:'autoReply',enabled,address:target,revision:network.conversation().revision});
  function add(id:string,act:'propose'|'chat'|'deliver'|'request'='propose',delta=0){
   const item={id,status:'waiting',envelope:envelope(sender,self,'test '+id,new Date(Date.now()+delta).toISOString(),'thread_'+id,act)};
@@ -412,7 +413,7 @@ test('two waits in one thread recover by signed reference in reverse order, even
  await f.scan();
  assert.ok(!f.ctl.acks.flat().includes('tampered'));
  const secondMail=f.box.listInboxItems(200,f.network.noticeScope()).find(m=>m.envelopeId==='second')!;
- const restored=f.reopen();t.after(()=>restored.close());
+ const restored=f.reopen();
  const read=(waitId:string)=>restored.message({action:'read',to:address,revision:restored.conversation().revision,waitId});
  assert.equal((await read(a)).reply?.state,'pending');
  assert.equal((await read(b)).reply?.mail,secondMail.id);

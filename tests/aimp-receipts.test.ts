@@ -6,7 +6,7 @@ import {existsSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
-import {AimpNetwork} from '../src/service/aimp-network.js';
+import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {type SentLetter} from '../src/service/aimp-receipts.js';
@@ -51,10 +51,11 @@ async function setup(t:TestContext,sent:SentLetter[]){
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const addr=server.address();assert.ok(addr&&typeof addr!=='string');
- const reopen=()=>new AimpNetwork(root,'http://127.0.0.1:'+addr.port);
+ const hosts=aimpTestNetworks();
+ const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port);
  const network=reopen(),conversation=()=>network.conversation();
  t.after(()=>{
-  server.closeAllConnections();server.close();rmSync(root,{recursive:true,force:true});
+  hosts.close();server.closeAllConnections();server.close();rmSync(root,{recursive:true,force:true});
   assert.equal(ctl.invalid,false);
  });
  return {network,reopen,conversation,root,ctl,calls,file};
