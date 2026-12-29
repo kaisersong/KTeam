@@ -18,7 +18,7 @@ import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 async function until<T>(read:()=>Promise<T|false|undefined>){const end=Date.now()+(20000*(process.platform==='win32'?3:1));while(Date.now()<end){const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('artifact_fixture_timeout');}
 async function proofHost(root:string,configRoot:string,upstream:any){const app=process.env.KTEAM_PACKAGED_APP;const build=app?join(app,'Contents/Resources/app.asar.unpacked/build'):resolve('dist/src');let output='';const child=spawn(app?join(app,'Contents/MacOS/KTeam'):process.execPath,app?[join(build,'host.cjs')]:[resolve('dist/src/cli.js'),'start'],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1',KTEAM_DATA_DIR:root,KTEAM_MODEL_CONFIG_DIR:configRoot,KTEAM_RUNTIME_ENTRY:app?join(build,'shared/kteam-runtime.mjs'):resolve('build/shared/kteam-runtime.mjs'),KTEAM_NATIVE_CHILD:app?join(build,'native-child.cjs'):resolve('dist/src/runtime/native-child.js')},stdio:['ignore','pipe','pipe']});child.stdout.on('data',data=>output=(output+data).slice(-8000));child.stderr.on('data',data=>output=(output+data).slice(-8000));const close=async()=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill('SIGTERM');await new Promise<void>(resolve=>{const timer=setTimeout(()=>child.kill('SIGKILL'),8000);child.once('exit',()=>{clearTimeout(timer);resolve();});});};try{await until(async()=>{if(child.exitCode!==null)throw Error('artifact_host_exited:'+output);try{await hostRequest(root,'kteam-main','/v1/handshake');return true;}catch{return false;}});return {close,crash:async()=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill('SIGKILL');await new Promise<void>(resolve=>child.once('exit',()=>resolve()));}};}catch(error){await close();throw error;}}
-for(const scenario of ['allow_once','deny','allow_always','allow_directory','directory-routine','new-deny','profile','pause','expiry','model','target','crash'])test(`independent original host verifies durable ${scenario} after restart without replaying a completed file tool or permission hook`,async()=>{
+for(const scenario of ['allow_once','deny','allow_always','allow_directory','directory-routine','new-deny','profile','pause','expiry','model','context-window','target','crash'])test(`independent original host verifies durable ${scenario} after restart without replaying a completed file tool or permission hook`,async()=>{
  const decision=scenario==='directory-routine'?'allow_directory_routine':['allow_once','deny','allow_always','allow_directory'].includes(scenario)?scenario:'allow_once';
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'config'),workspace=join(f.root,'workspace');
@@ -85,6 +85,11 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
    await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision:'allow_always'}),/tool_approval_changed|tool_approval_expired|handoff_scope_changed|model_binding_changed/);
    await host.close();host=await proofHost(root,configRoot,f.upstream.options);
    assert.equal(requests,1);assert.equal(readFileSync(first,'utf8'),'ACTUAL_FIRST');if(scenario==='target')assert.equal(readFileSync(second,'utf8'),'MANUAL_CHANGE_BEFORE_DECISION');else assert.equal(existsSync(second),false);assert.equal(readFileSync(hooks,'utf8'),'P');assert.equal((await api.toolPermissions()).permissions.length,0);return;
+  }
+  if(scenario==='context-window'){
+   config.models.fixture.runtimeOptions={contextLimit:524288};
+   writeFileSync(join(configRoot,'config.json'),JSON.stringify(config));
+   assert.equal(core.resolveRuntimeModelBinding(await core.loadConfig()).runtimeOptions.contextLimit,524288);
   }
   await api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision});assert.equal((await api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision})).reused,true);
   if(scenario==='crash'){

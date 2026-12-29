@@ -49,3 +49,88 @@ for(const automatic of [false,true])test(automatic?'ordinary send is automatical
  host=await startProofHost(root,configRoot,f.upstream.options);assert.equal((await api.workInputs(roomId)).items[0].status,'completed');if(automatic){await api.send({roomId,id:input.id,text:input.text});assert.equal(decisionRequests,1);}else assert.equal((await api.appendWorkInput(input)).reused,true);assert.equal(((await work()).jobs as any[]).length,1);assert.equal(requests,3);
  }finally{first.release();second.release();await host?.close();provider.closeAllConnections();await new Promise<void>(resolve=>provider.close(()=>resolve()));if(before===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=before;await f.close();}
 });
+
+test('an upgraded assistant keeps the verified binding and releases a timed-out send through the original main-client receipt only',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {CollaborationService,LOCAL_HUMAN}=await import('../src/service/collaboration.js');
+ const {intentHash}=await import('../src/protocol/aimp.js');
+ const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'profile'),before=process.env.KTEAM_MODEL_CONFIG_DIR;
+ mkdirSync(configRoot,{mode:0o700});process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;
+ let host:{close:()=>Promise<void>}|undefined;
+ const calls:string[]=[];
+ const provider=createServer(async(req,res)=>{
+  let raw='';for await(const chunk of req)raw+=chunk;
+  calls.push(raw.includes('message_handling_decision')?'decision':'answer');
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  for(const choice of [{index:0,delta:{role:'assistant',content:'核验完成。'},finish_reason:null},{index:0,delta:{},finish_reason:'stop'}]){
+   res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',choices:[choice]})+'\n\n');
+  }
+  res.end('data: [DONE]\n\n');
+ });
+ await new Promise<void>(done=>provider.listen(0,'127.0.0.1',done));
+ try{
+  const core=await sharedRuntime(),config=await core.loadConfig(),file=join(configRoot,'config.json');
+  config.providers.fixture={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as any).port+'/v1'};
+  config.models.fixture={provider:'fixture',model:'fixture',runtimeOptions:{contextLimit:131072}};
+  config.defaultModelId='fixture';writeFileSync(file,JSON.stringify(config),{mode:0o600});
+  const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  const {modelId,providerId,protocol,baseUrl,wireModel,runtimeOptions}=core.resolveRuntimeModelBinding(config);
+  const fingerprint=hash({modelId,providerId,protocol,baseUrl,wireModel,runtimeOptions});
+  const upstream=f.upstream.options;
+  initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl,brokerTokenFile:join(root,'broker-token'),kswarmTokenFile:join(root,'kswarm-token')});
+  writeFileSync(join(root,'broker-token'),upstream.brokerToken,{mode:0o600});writeFileSync(join(root,'kswarm-token'),upstream.kswarmToken,{mode:0o600});
+  const store=new TeamStore(root);
+  const seed=async()=>{
+   const coordinator=new TeamCoordinator(f.upstream,store,1,{catalog:async()=>({defaultModelId:modelId}),identity:async()=>({model:wireModel,fingerprint})});
+   const {botId,roomId}=await coordinator.bootstrap({requestSource:'user'});
+   store.setState('assistant-proactivity',{enabled:false});
+   const send=(id:string,body:string)=>new CollaborationService(f.upstream).send({aimp:'1.0',id,room_id:roomId,thread_id:'thread-'+roomId,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body},
+    e=>store.prepareSubmission(e.id,roomId,intentHash(e),e));
+   const prior=await send('msg_'+'a'.repeat(32),'先处理上一项。');
+   store.completeSubmission('msg_'+'a'.repeat(32),String(prior.messageId));
+   const job=store.claim();job.state='blocked';job.reason='handoff_scope_changed';job.activeBotId=botId;store.save(job);
+   const envelopeId='msg_'+'b'.repeat(32),body='只核对当前结果。',sent=await send(envelopeId,body);
+   const id='message-handling:'+envelopeId,binding=store.binding(botId)!;
+   const revision=await coordinator.guardConversation(roomId);
+   store.completeSubmission(envelopeId,String(sent.messageId),false,{id,roomId,envelopeId,messageId:sent.messageId,sequence:sent.roomSequence,
+    bodyHash:hash(body),roomRevision:revision,settingsRevision:store.settings(roomId)!.revision,bindings:[{botId,revision:binding.revision,fingerprint}],
+    targets:[{jobId:job.id,originId:job.originId,botId,state:job.state}],status:'needs_review',reason:'message_handling_failed',createdAt:Date.now()});
+   return {roomId,id,binding,messageId:sent.messageId,jobId:job.id};
+  };
+  const {roomId,id,binding,messageId,jobId}=await seed().finally(()=>store.close());
+  const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+  host=await startProofHost(root,configRoot,upstream);
+  config.models.fixture.runtimeOptions.contextLimit=524288;writeFileSync(file,JSON.stringify(config));
+  assert.equal((await modelIdentity(modelId)).adapter.getCapabilities().contextLimit,524288);
+  assert.ok((await api.workInputs(roomId)).ok);
+  await host.close();host=await startProofHost(root,configRoot,upstream);
+  const view=await api.conversationUpdates({roomId,tail:true,force:true});
+  const receipt=view.work.inputReceipts.find((r:any)=>r.id===id);
+  assert.ok(receipt?.canRelease);assert.equal(receipt.messageId,messageId);
+  const action={id,roomId,expectedRevision:receipt.revision};
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/work-inputs/release',action),/work_input_forbidden/);
+  await assert.rejects(api.releaseWorkInput({...action,expectedRevision:0}),/work_input_changed/);
+  assert.equal(calls.length,0);
+  await dispatchDesktop(api,'releaseWorkInput',[action]);
+  await until(async()=>{
+   const jobs=(await api.work(roomId)).jobs;
+   assert.equal(jobs.find((j:any)=>j.id===jobId).state,'blocked');
+   const next=jobs.find((j:any)=>j.originId===messageId);
+   if(next?.state==='blocked'||next?.state==='unknown')throw Error(next.reason);
+   return next?.state==='delivered';
+  });
+  await host.close();host=await startProofHost(root,configRoot,upstream);
+  assert.equal((await api.releaseWorkInput(action)).reused,true);
+  assert.deepEqual(calls,['answer']);
+  const messages=(await f.upstream.messages(roomId,0,100)).messages;
+  assert.equal(messages.filter((m:any)=>m.sender.kind==='user').length,2);
+  assert.equal(messages.filter((m:any)=>m.sender.kind==='agent'&&m.text==='核验完成。').length,1);
+  await host.close();host=undefined;
+  const saved=new TeamStore(root);
+  try{assert.deepEqual(saved.binding(binding.botId),binding);}finally{saved.close();}
+ }finally{
+  await host?.close();provider.closeAllConnections();await new Promise<void>(done=>provider.close(()=>done()));
+  if(before===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=before;
+  await f.close();
+ }
+});

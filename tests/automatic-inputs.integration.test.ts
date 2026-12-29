@@ -7,6 +7,7 @@ import {saveCallBudgets} from '../src/service/call-budgets.js';
 import {unlimitedCallBudgets} from '../src/protocol/call-budgets.js';
 import {calendarWindow} from '../src/runtime/calendar.js';
 import {chargeWork,rootBudgetView,verifiedAssistantRecovery} from '../src/service/root-budget.js';
+import {WorkRecovery} from '../src/service/work-recovery.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {WorkInputs} from '../src/service/work-inputs.js';import {AutomaticInputs,type InputDecision} from '../src/service/automatic-inputs.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {intentHash} from '../src/protocol/aimp.js';import {KTeamError} from '../src/errors.js';
 const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(r=>resolve=r),resolve:()=>resolve()};};
@@ -218,5 +219,158 @@ test('startup reclassifies only an untouched automatic input with verified sourc
  const savedHash=receipt.bodyHash;f.store.saveOperation({...receipt,bodyHash:'corrupted'},receipt.revision);await f.automatic.recover();assert.equal(f.store.job(id).afterJobId,q.dependent.id);
  let current=f.store.operation(receipt.id);f.store.saveOperation({...current,bodyHash:savedHash},current.revision);q.head.state='unknown';f.store.save(q.head);await f.automatic.recover();assert.equal(f.store.job(id).afterJobId,q.dependent.id);
  q.head.state='delivered';f.store.save(q.head);await f.automatic.recover();const queued=f.store.job(id);assert.equal(queued.afterJobId,undefined);assert.equal(queued.groupPlanPending,true);assert.equal(JSON.stringify(f.store.job(q.parent.id)),oldSnapshot);const count=f.store.jobs().length;await f.automatic.recover();assert.equal(f.store.jobs().length,count);assert.equal(f.store.claim([f.a.roomId])?.id,id);
+ }finally{await f.close();}
+});
+
+async function undecidedFixture(){
+ const f=await fixture(async()=>{throw Error('must not repeat the decision');});
+ try{
+  f.context.close(false);f.job.state='blocked';f.job.reason='handoff_scope_changed';f.store.save(f.job);
+  const message=await f.send('2','只读核对本轮结果。'),roomId=message.roomId;
+  // A persisted decision timeout predates this host. Only the authenticated send is complete.
+  f.store.setState('all-work-paused',true);
+  await f.automatic.accept(roomId,message.id,message.messageId);
+  const id='message-handling:'+message.id,op=f.store.operation(id);
+  const pending=f.store.saveOperation({...op,status:'deciding'},op.revision);
+  const receipt=f.store.saveOperation({...pending,status:'needs_review',reason:'message_handling_failed'},pending.revision);
+  f.store.setState('all-work-paused',false);
+  return {...f,message,receipt,input:{id,roomId,expectedRevision:receipt.revision}};
+ }catch(error){await f.close();throw error;}
+}
+
+test('a decision failure can release the original assistant message once, without a second send, decision or old job',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId,id}=f.input;
+  await f.automatic.recover();await f.automatic.settle();
+  assert.equal(f.store.jobs(roomId).length,1);
+  assert.deepEqual(f.automatic.receipts(roomId),[{id,messageId:f.message.messageId,status:'needs_review',canRelease:true,revision:f.receipt.revision}]);
+  const results=await Promise.all([f.automatic.release(f.input),f.automatic.release(f.input)]);
+  assert.deepEqual(results.map(x=>!!x.reused).sort(),[false,true]);
+  assert.equal((await f.automatic.release(f.input)).reused,true);
+  await f.automatic.accept(roomId,f.message.id,f.message.messageId);await f.automatic.recover();await f.automatic.settle();
+  assert.deepEqual(f.automatic.receipts(roomId),[]);
+  assert.equal(f.store.jobs(roomId).length,2);
+  assert.equal(f.store.claim()?.originId,f.message.messageId);
+  assert.equal(f.store.job(f.job.id).state,'blocked');
+  assert.equal(f.store.operation(id).chosen,'new');
+  const transcript=(await f.upstream.messages(roomId,0,100)).messages;
+  assert.equal(transcript.filter((m:any)=>m.messageId===f.message.messageId).length,1);
+  assert.equal(transcript.filter((m:any)=>m.sender.kind==='user').length,2);
+ }finally{await f.close();}
+});
+test('a manual continuation fences independent release until every linked attempt has settled',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId}=f.input;
+  const recovery=new WorkRecovery(f.upstream,f.store,f.coordinator);
+  const resume=(jobId:string)=>recovery.continue(roomId,{jobId,requestId:'continue-'+jobId});
+  const denied=async()=>{
+   assert.equal(f.automatic.receipts(roomId)[0]?.canRelease,undefined);
+   await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+   assert.equal(f.store.job('job-'+f.message.messageId),null);
+  };
+  const first=await resume(f.job.id);
+  await denied();
+  const current=f.store.claim();
+  assert.equal(current.id,first.jobId);
+  for(const state of ['running','waiting','unknown']){
+   f.store.save({...current,state});await denied();
+  }
+  f.store.save({...current,state:'blocked'});
+  const second=await resume(first.jobId);
+  await denied();
+  const last=f.store.claim();
+  assert.equal(last.id,second.jobId);
+  f.store.save({...last,state:'delivered',stopResultUnknown:true});await denied();
+  f.store.save({...last,state:'delivered'});
+  const receipt=f.automatic.receipts(roomId)[0]!;
+  assert.ok(receipt.canRelease&&receipt.priorDelivered);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  await f.automatic.release(f.input);
+  assert.equal(f.store.claim()?.originId,f.message.messageId);
+  assert.ok((await f.automatic.release(f.input)).reused);
+ }finally{await f.close();}
+});
+
+test('a continuation settled during release invalidates the in-flight check, and an unlinked successor is never accepted',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId}=f.input;
+  const releasing=f.automatic.release(f.input);
+  // Persist the other action while release is awaiting the authenticated source.
+  const jobId='job-recovery-between-reads',sourceJobId=f.job.id;
+  f.store.transaction(()=>{
+   f.store.saveOperation({id:'work-recovery:'+sourceJobId,jobId,sourceJobId,requestId:'other',status:'queued'},0);
+   f.store.enqueueFollowup({id:jobId,roomId,originId:f.job.originId,trigger:'recovery',recoveryOf:sourceJobId,
+    recoveryContext:{sourceJobId},recoveryAutomatic:false});
+   f.store.save({...f.store.job(jobId),state:'delivered'});
+  });
+  await assert.rejects(releasing,/work_input_target_changed/);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  assert.ok(f.automatic.receipts(roomId)[0]?.priorDelivered);
+  const job=f.store.job(jobId);
+  for(const change of [{recoveryOf:'different'},{originId:'different'},{recoveryContext:{sourceJobId:'different'}}]){
+   f.store.save({...job,...change});
+   await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+  }
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  assert.equal(f.store.operation(f.input.id).status,'needs_review');
+ }finally{await f.close();}
+});
+
+test('independent release rejects another room, changed binding, stale revision, pauses, unsettled work and a prior execution',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId,id}=f.input;
+  const release=(extra:Record<string,unknown>={})=>f.automatic.release({...f.input,...extra});
+  await assert.rejects(release({roomId:f.b.roomId}),/work_input_not_found/);
+  await assert.rejects(release({expectedRevision:1}),/work_input_changed/);
+  await assert.rejects(release({text:'替代原消息'}));
+  f.store.setState('all-work-paused',true);await assert.rejects(release(),/work_input_changed/);f.store.setState('all-work-paused',false);
+  const binding=f.store.binding(f.a.botId)!;
+  f.store.bind({...binding,revision:binding.revision+1});
+  await assert.rejects(release(),/work_input_changed/);f.store.bind(binding);
+  for(const state of ['waiting','unknown','running','held']){
+   f.store.save({...f.job,state});await assert.rejects(release(),/work_input_changed/);
+  }
+  f.store.save({...f.job,stopResultUnknown:true});await assert.rejects(release(),/work_input_changed/);
+  f.store.save({...f.job,needsReview:true});await assert.rejects(release(),/work_input_changed/);
+  f.store.save(f.job);
+  const ledger='root-work-budget:'+f.job.id;
+  for(const evidence of [{unknown:1},{pending:1}]){
+   f.store.setState(ledger,evidence);await assert.rejects(release(),/work_input_changed/);
+  }
+  f.store.setState(ledger,null);
+  f.store.saveOperation({id:'harness-process:'+f.job.id+':child',state:'running'},0);
+  await assert.rejects(release(),/work_input_changed/);
+  f.store.saveOperation({id:'harness-process:'+f.job.id+':child',state:'stopped',stopConfirmed:true},1);
+  assert.ok(f.automatic.receipts(roomId)[0]?.canRelease);
+  f.store.saveOperation({id:'tool-approval:unconfirmed',roomId,jobId:f.job.id,status:'executing'},0);
+  await assert.rejects(release(),/work_input_changed/);
+  f.store.saveOperation({id:'tool-approval:unconfirmed',roomId,jobId:f.job.id,status:'completed'},1);
+  assert.ok(f.automatic.receipts(roomId)[0]?.canRelease);
+  assert.equal(f.store.jobs(roomId).length,1);
+  f.store.enqueue('noncanonical-prior-execution',roomId,f.message.messageId);
+  await assert.rejects(release(),/work_input_changed/);
+  assert.equal(f.store.operation(id).status,'needs_review');
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+ }finally{await f.close();}
+});
+test('failed classification never reactivates an edited, already decided or superseded source',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const update=(changes:Record<string,unknown>)=>{
+   const op=f.store.saveOperation({...f.receipt,...changes},f.input.expectedRevision);
+   f.input.expectedRevision=op.revision;
+  };
+  for(const change of [{bodyHash:'changed'},{sequence:0},{roomRevision:-1},{settingsRevision:-1},{chosen:'append_0'},{reason:'work_input_target_changed'}]){
+   update(change);await assert.rejects(f.automatic.release(f.input));
+  }
+  update({});
+  await f.send('3','先不要处理。');
+  await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+  assert.equal(f.store.jobs(f.input.roomId).length,1);
+  assert.equal(f.store.operation(f.input.id).status,'needs_review');
  }finally{await f.close();}
 });

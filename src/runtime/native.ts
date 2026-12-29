@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {KTeamError} from '../errors.js';
 import {calendarWindow} from './calendar.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {modelFingerprint} from './model-fingerprint.js';
 import type {HarnessRuntimeOwner} from './harness-session.js';
 
 const requestBudget=new AsyncLocalStorage<{origin:string;mode?:'shadow'|'enforce';before:(witness?:any)=>void|Promise<void>}>();
@@ -31,7 +32,21 @@ const finalAnswerRecovery=(toolsEnabled:boolean)=>({
  errorForText:(text:string)=>unexecutedModelToolOutput(text,{toolsEnabled})
   ?new KTeamError('model_response_protocol_invalid',502,{causeCode:'final_answer_tool_markup'}):undefined,
 });
-const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** Capture verified pre-upgrade bindings before a settings edit, without opening the vault. */
+export async function rememberModelWindows(modelIds:string[]){
+ if(!modelIds.length)return;
+ let core:any,config:any;
+ try{
+  core=await sharedRuntime();
+  config=new core.ProtectedJsonFile(resolve(core.getConfigDir(),'config.json')).readPublic().value;
+ }catch{return;} // The normal binding check can retry when the configuration becomes available.
+ if(!config)return;
+ for(const modelId of modelIds){
+  let binding;
+  try{binding=core.resolveRuntimeModelBinding(config,modelId,false);}catch{continue;}
+  modelFingerprint(modelId,binding);
+ }
+}
 
 export async function modelCatalog(){
  const core=await sharedRuntime(),config=await core.loadConfig();accountingCore=core;
@@ -52,7 +67,7 @@ export async function loadModelContext(modelId:string){
  if(provider&&!provider.apiKey&&provider.baseUrl){const url=new URL(provider.baseUrl);if(['http:','https:'].includes(url.protocol)&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))frozen.providers[model.provider]={...provider,apiKey:'kteam-local-unauthenticated'};}
  const adapter=core.createAdapter(frozen);
  const binding=core.resolveRuntimeModelBinding(frozen);
- const identity={core,adapter,origin:new URL(binding.baseUrl).origin,model:adapter.getModelName(),fingerprint:hash({modelId,providerId:binding.providerId,protocol:binding.protocol,baseUrl:binding.baseUrl,wireModel:binding.wireModel,runtimeOptions:binding.runtimeOptions})};
+ const identity={core,adapter,origin:new URL(binding.baseUrl).origin,model:adapter.getModelName(),fingerprint:modelFingerprint(modelId,binding)};
  return {identity,config};
 }
 async function nativeTurnOwned(input:{memoryContent?:string;onChildJoin?:()=>void;onToolAdmission?:()=>void;modelId:string;fingerprint?:string;system:string;prompt:string;images?:any[];ontologyAnswer?:true;voiceVision?:'summary'|'answer'|'selection'|'plan'|'sequence';onPlanDelta?:(delta:string)=>void;signal:AbortSignal;onText?:(text:string)=>void;onThinking?:(delta:string)=>void;onRequest?:(witness?:any)=>void|Promise<void>;requestAccountingMode?:'shadow'|'enforce';onRequestWitness?:(witness:any)=>void|Promise<void>;requestKind?:'chat'|'routing'|'distill';tools?:any[];maxIterations?:number;finalAnswerOnLimit?:boolean;disallowToolCalls?:boolean;takePendingInput?:()=>string|undefined;onInputReady?:()=>void|Promise<void>;onInputCheckpoint?:(messages:any[],onInjected?:(text:string)=>void)=>boolean;onInputClosed?:(ok:boolean)=>void;contextRecovery?:()=>Promise<string>;prepareRuntime?:(adapter:any,model:string,system:string,tools:any[])=>Promise<HarnessRuntimeOwner>;registryOptions?:{permissionManager:any;onPrompt?:(name:string,input:Record<string,unknown>,meta?:any)=>Promise<boolean|{approved:true;assertCurrent:()=>void;prepareInput:(input:Record<string,unknown>)=>Record<string,unknown>}>}}):Promise<{text:string;usage:{inputTokens:number;outputTokens:number};usageReported?:boolean;model:any;fingerprint:string}>{
