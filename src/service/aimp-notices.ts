@@ -84,8 +84,8 @@ export class AimpNotices{
    const {row,created}=this.inbox.claim(event,batch.scope);
    if(row.sessionId!==batch.scope)continue;
    if(created){
-    if(!row.replay&&mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from&&row.toAgent===batch.address&&
-       ['chat','propose','deliver','request'].includes(row.act))this.insights?.incoming(mail.insightPeer);
+    if(!row.replay&&mail.countable&&row.envelopeId===mail.id&&row.fromAgent===mail.from&&row.toAgent===batch.address)
+     this.insights?.incoming(mail.insightPeer);
     this.changed();
    }
    if(row.attentionCreatedAt===null){

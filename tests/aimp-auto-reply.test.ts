@@ -100,7 +100,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask,stats?:Re
  };
  const queue=()=>new AimpAutoReply(root,network,turn,()=>ctl.available,()=>{},()=>ctl.now,dispatch);
  let worker=queue();
- const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
+ const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker,undefined,undefined,stats);
  let listener=notices();
  t.after(async()=>{await listener.close();hosts.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
  const policy=async(enabled:boolean,target=address)=>network.run({action:'autoReply',enabled,address:target,revision:network.conversation().revision});
@@ -314,6 +314,56 @@ test('desktop signs both ends of explicit pairing, never caches the pairing code
  await assert.rejects(f.network.run({action:'rule',address,config:{target:'codex'},revision:unlinked.revision,expectedOwnerId:id}),/aimp_stale/);
  assert.ok((await f.view()).rules?.[0]?.blocked);
  f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
+});
+
+test('only a first live business letter from an exposed agent counts, even if the inbox normalizes the act',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ const fresh=f.add('visible','chat');
+ f.ctl.messages.push(fresh);
+ Object.assign(f.add('retry','chat').envelope.payload,{act:'receipt'});
+ Object.assign(f.add('historical','chat'),{replay:true});
+ const other=device('hidden@sender.aimp.space');
+ f.ctl.messages.push({id:'hidden',status:'waiting',envelope:envelope(other,self,'fixture',new Date().toISOString())});
+ f.ctl.messages.push({id:'control',status:'waiting',envelope:envelope(f.sender,self,'AIMP-FILE/1\nfixture',new Date().toISOString(),'file_control','deliver')});
+ await f.scan();await f.restart();await f.scan();
+ assert.equal(stats.read('all').activities.received,1);
+ assert.equal(stats.read('all').peers[0]?.kind,'unknown');
+ assert.equal(f.ctl.send+f.ctl.turns,0);
+});
+
+test('an unsolicited proposal and its automatic answer cannot claim a named peer slot',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ f.ctl.owner={id:'7'.repeat(32),status:'active',requester:'sender',expires_at:null};
+ f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ f.add('unsolicited');
+ await f.scan();
+ assert.equal(f.status('unsolicited'),'sent');
+ const read=()=>stats.read('all',{peer:f.network.insightDirectory()});
+ assert.deepEqual(read().peers.map(row=>[row.kind,row.received,row.sent]),[['unknown',1,1]]);
+ await f.network.message({action:'send',to:address,body:'fixture',revision:f.network.conversation().revision});
+ f.add('followup','chat');await f.scan();
+ assert.deepEqual(read().peers.map(row=>[row.kind,row.received,row.sent]).sort(),[['named',1,1],['unknown',1,1]]);
+});
+
+test('an aggregate write failure after inbox commit never reclaims or recounts the letter',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ const db=stats.totals.db;
+ db.exec("CREATE TRIGGER full BEFORE INSERT ON peer_totals BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+ f.add('once','chat');
+ await f.scan();
+ assert.equal(f.box.listInboxItems(200,f.network.noticeScope()).length,1);
+ assert.deepEqual(f.ctl.acks,[['once']]);
+ assert.equal(stats.read('all').state,'frozen');
+ db.exec('DROP TRIGGER full');
+ stats.change({...stats.read('all'),action:'resume',confirmed:true});
+ await f.restart();await f.scan();
+ assert.equal(stats.read('all').activities.received,0);
+ assert.equal(f.ctl.wakes,1);
+ f.add('next','chat');
+ await f.scan();
+ assert.equal(stats.read('all').activities.received,1);
+ assert.equal(f.ctl.send+f.ctl.turns,0);
 });
 
 test('work insights never fetch contacts and require recent bilateral authority before naming a peer',async t=>{

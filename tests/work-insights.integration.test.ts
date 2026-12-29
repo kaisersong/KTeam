@@ -64,7 +64,8 @@ test('private host reports actual model transport, actor, results, originals and
   initProofHost(root,f.upstream.options);
   const store=new TeamStore(root);
   const coordinator=new TeamCoordinator(f.upstream,store,1,{catalog:async()=>({defaultModelId:'fixture'}),identity:modelIdentity});
-  const {botId,roomId}=await coordinator.createMember({name:'计量验收员',modelId:'fixture',requestId:'insights-member'},{requestSource:'user'});
+  const {bot:{id:botId},roomId}=await coordinator.createMember({name:'计量验收员',modelId:'fixture',requestId:'insights-member'},{requestSource:'user'});
+  assert.ok(typeof botId==='string'&&botId.length>0);
   store.setState('assistant-proactivity',{enabled:false});
   store.close();
   host=await proofHost(root,configRoot);

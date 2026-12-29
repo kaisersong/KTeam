@@ -26,6 +26,11 @@ type Session={key:string; fingerprint:string} & (
 );
 type Connected=Extract<Session,{status:'connected'}>;
 type Friends={raw:Record<string,unknown>;view:NetworkDirectory};
+// Validate the wire act before the inbox maps unfamiliar acts to ordinary chat.
+function businessLetter(act:unknown,body:string,thread?:string){
+  return (act==='chat'||act==='inform'||act==='propose'||act==='deliver'||act==='request')&&
+    !/^(attach|file)_/.test(thread??'')&&!/^AIMP-(ATTACH|FILE)\//.test(body.trimStart());
+}
 function signature(key:string,domain:string,payload:string){
   return sign(null,Buffer.from('AIMP-RELAY/1/'+domain+'\0'+payload),key).toString('base64');
 }
@@ -390,7 +395,7 @@ export class AimpNetwork{
       let settle:ReturnType<WorkInsights['outgoing']>;
       try{
         const receipt=await this.request('/aimp/v1/messages',message,s,()=>{
-          settle=this.insights?.outgoing(this.labels.peer(s,to),!automatic);
+          if(businessLetter(act,send,thread))settle=this.insights?.outgoing(this.labels.peer(s,to),!automatic);
         });
         last={at,id:checked(receipt.id,/^[a-zA-Z0-9_-]{1,128}$/),status:delivery(receipt.status)};
       }catch(error){
@@ -546,7 +551,7 @@ export class AimpNetwork{
       // Reuse the normal signed send and conversation history. A lost response
       // after this point is uncertain and must never cause an automatic replay.
       const {last}=await this.progress(current.session,source.from,peers,answer,proposal.thread,'deliver',
-        trackedId.test(proposal.eventId)?{replyTo:proposal.eventId,automatic:true}:{});
+        {automatic:true,...(trackedId.test(proposal.eventId)?{replyTo:proposal.eventId}:{})});
       if(last?.status==='waiting'||last?.status==='delivered')return 'sent';
       if(last?.status==='unknown'||last?.status==='held_for_review')return 'uncertain';
       return 'failed';
@@ -569,6 +574,7 @@ export class AimpNetwork{
     if(!messages.length)return reconfirm.length?{scope,address:s.address,items:[],reconfirm}:undefined;
     const friends=(await this.friends(s)).view;
     const owners=new Set(friends.contacts.map(c=>c.handle));
+    const exposed=new Set(friends.contacts.flatMap(c=>c.agents));
     // Resolve once per sender. An unavailable key must defer this envelope,
     // without delaying unrelated mail or handing ACK to a status reader.
     const proofs=new Map<unknown,IncomingReference>();
@@ -622,7 +628,9 @@ export class AimpNetwork{
         const collaboration=mail.act==='deliver'&&complete&&mail.thread?.startsWith('collab_')
           ?row.envelope as unknown:undefined;
         const reference=proofs.get(row);
-        return {...mail,from,complete,automatic,insightPeer:this.labels.peer(s,from),...(reference?{reference}:{}),...(collaboration?{collaboration}: {})};
+        const countable=complete&&exposed.has(from)&&businessLetter(p.act,mail.body,mail.thread)&&
+          [row.replay,row.envelope.replay,p.replay].every(flag=>flag===undefined||flag===false);
+        return {...mail,from,complete,automatic,countable,insightPeer:this.labels.peer(s,from),...(reference?{reference}:{}),...(collaboration?{collaboration}: {})};
       });
     });
     return {scope,address:s.address,items,reconfirm,...(attachmentJobs.size?{attachmentJobs:[...attachmentJobs]}:{})};

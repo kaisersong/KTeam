@@ -15,6 +15,7 @@ import {independentAdvice,reviewExcerpt} from '../src/vendor/aimp-attachments/ev
 import {author,composeSample,SampleError,sampleReadout} from '../src/vendor/aimp-attachments/materials.js';
 import {newGrid} from '../src/vendor/aimp-attachments/session.js';
 import {AimpNetwork,collaborationBinding} from '../src/service/aimp-network.js';
+import {insightFixture} from './helpers/insight-fixture.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {privateTempDir} from './helpers/private-temp.js';
@@ -168,7 +169,8 @@ test('Late signed controls reach the sealed inbox on the ordinary scan without r
  const [k,a,b]=[identity('one'),identity('two'),identity('three')] as const;
  const autoReply=[a,b].map((p,i)=>({id:'rule'+i,address:p.address,ownerId:'owner'+i,since:Date.now()-1000}));
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...k,autoReply}),{mode:0o600});
- network=new AimpNetwork(root,k.relay);
+ const stats=insightFixture(t);
+ network=new AimpNetwork(root,k.relay,undefined,stats);
  const scope=network.noticeScope()!;
  const peers={k:localPeer(k),a:localPeer(a),b:localPeer(b)};
  const g=newGrid(peers,['lan'],'all',[],'auto');
@@ -211,7 +213,7 @@ test('Late signed controls reach the sealed inbox on the ordinary scan without r
  const unexpected=()=>{activity++;throw Error('unexpected action');};
  const ctl=new AimpAttachments(root,network,{action:unexpected},unexpected,okay,unexpected,{content:unexpected},unexpected);
  const peer=new PeerInbox(root);
- const notices=new AimpNotices(network,peer,unexpected,undefined,undefined,ctl);
+ const notices=new AimpNotices(network,peer,unexpected,undefined,undefined,ctl,stats);
  try{
   await notices.scan();
   assert.equal(delivered,0);assert.ok(!existsSync(inbox));
@@ -227,6 +229,9 @@ test('Late signed controls reach the sealed inbox on the ordinary scan without r
   assert.equal(readFileSync(join(dir,'exchange.json'),'utf8'),record);
   assert.ok(!existsSync(join(dir,'private.pem')));
   assert.equal(activity,0);
+  const summary=stats.read('all');
+  assert.deepEqual(summary.peers,[]);
+  assert.equal(summary.activities.received+summary.activities.sent+summary.usage.requests,0);
  }finally{await notices.close();peer.close();}
 });
 
