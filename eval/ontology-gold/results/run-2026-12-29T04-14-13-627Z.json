@@ -1,0 +1,537 @@
+{
+  "formatVersion": "1",
+  "runId": "2026-12-29T04-14-13-627Z",
+  "startedAt": "2026-12-29T04:14:13.627Z",
+  "adapter": "offline-stub-extractive",
+  "goldSet": {
+    "version": "fictional-gold-v1",
+    "domain": "fictional-tea-chain",
+    "fictional": true,
+    "questions": 13
+  },
+  "seedSet": {
+    "version": "fictional-seed-v1",
+    "definitions": 14
+  },
+  "gate": {
+    "version": "gold-gate-v1",
+    "frozenAt": "2026-12-29"
+  },
+  "arms": [
+    {
+      "arm": "with-ontology",
+      "accuracy": 1,
+      "pointRecall": 1,
+      "forbiddenHitRate": 0,
+      "toolCallsTotal": 13,
+      "toolCallsPerQuestion": 1,
+      "inputBytesTotal": 15440,
+      "tokenEstimateUpperBoundTotal": 15440,
+      "items": [
+        {
+          "id": "q01",
+          "passed": true,
+          "pointsHit": [
+            "营业 20 天",
+            "闭店超过 10 天"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "活跃门店：统计期内至少营业 20 天且产生有效订单的门店；临时闭店超过 10 天不计入活跃门店。\n活跃会员：近 90 天至少购买一次的注册会员；员工账号不计入活跃会员。\n新开门店：取得营业执照且完成首单的门店计入新开门店，签约未开业不计入。",
+          "toolCalls": 1,
+          "inputBytes": 1779,
+          "tokenEstimateUpperBound": 1779,
+          "latencyMs": 0.15058499999999242,
+          "retrievedDefinitionIds": [
+            "def-active-stores",
+            "def-active-member",
+            "def-new-store"
+          ]
+        },
+        {
+          "id": "q02",
+          "passed": true,
+          "pointsHit": [
+            "实收金额除以有效订单数",
+            "赠饮订单不计入分母",
+            "退款订单全额冲减"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "客单价：有效订单实收金额除以有效订单数；赠饮订单不计入分母，退款订单全额冲减。\n客单价口径决策：现行决策：客单价不计赠饮订单，与已认证定义一致。",
+          "toolCalls": 1,
+          "inputBytes": 1885,
+          "tokenEstimateUpperBound": 1885,
+          "latencyMs": 0.034252000000009275,
+          "retrievedDefinitionIds": [
+            "def-avg-ticket",
+            "dec-avg-ticket-current",
+            "dec-avg-ticket-old"
+          ]
+        },
+        {
+          "id": "q03",
+          "passed": true,
+          "pointsHit": [
+            "购买两次及以上",
+            "全部购买会员",
+            "按会员编号去重"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "复购率：统计期内购买两次及以上的会员占全部购买会员的比例，按会员编号去重。",
+          "toolCalls": 1,
+          "inputBytes": 800,
+          "tokenEstimateUpperBound": 800,
+          "latencyMs": 0.013600999999994201,
+          "retrievedDefinitionIds": [
+            "def-repurchase"
+          ]
+        },
+        {
+          "id": "q04",
+          "passed": true,
+          "pointsHit": [
+            "连续 28 天",
+            "不并入常规品类同比"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "新品首发期：新品上市后连续 28 天为首发期，首发期销量单独打标，不并入常规品类同比。",
+          "toolCalls": 1,
+          "inputBytes": 647,
+          "tokenEstimateUpperBound": 647,
+          "latencyMs": 0.026618999999996618,
+          "retrievedDefinitionIds": [
+            "def-new-product"
+          ]
+        },
+        {
+          "id": "q05",
+          "passed": true,
+          "pointsHit": [
+            "近 90 天",
+            "A 级不低于 50 万元"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "渠道分级：按近 90 天有效订单额分级：A 级不低于 50 万元，B 级 20 万至 50 万元，C 级低于 20 万元。",
+          "toolCalls": 1,
+          "inputBytes": 650,
+          "tokenEstimateUpperBound": 650,
+          "latencyMs": 0.014040999999991755,
+          "retrievedDefinitionIds": [
+            "def-channel-tier"
+          ]
+        },
+        {
+          "id": "q06",
+          "passed": true,
+          "pointsHit": [
+            "已支付且未全额退款",
+            "部分退款按退款后实收金额"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "有效订单：已支付且未全额退款的订单；部分退款按退款后实收金额计入。",
+          "toolCalls": 1,
+          "inputBytes": 618,
+          "tokenEstimateUpperBound": 618,
+          "latencyMs": 0.010474999999999568,
+          "retrievedDefinitionIds": [
+            "def-effective-order"
+          ]
+        },
+        {
+          "id": "q07",
+          "passed": true,
+          "pointsHit": [
+            "近 90 天至少购买一次",
+            "员工账号不计入"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "活跃会员：近 90 天至少购买一次的注册会员；员工账号不计入活跃会员。\n客单价口径决策：现行决策：客单价不计赠饮订单，与已认证定义一致。",
+          "toolCalls": 1,
+          "inputBytes": 1869,
+          "tokenEstimateUpperBound": 1869,
+          "latencyMs": 0.02540899999999624,
+          "retrievedDefinitionIds": [
+            "def-active-member",
+            "dec-avg-ticket-current",
+            "dec-avg-ticket-old"
+          ]
+        },
+        {
+          "id": "q08",
+          "passed": true,
+          "pointsHit": [
+            "原料与包材成本",
+            "租金与人力不计入"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "毛利率：实收金额减原料与包材成本后除以实收金额；门店租金与人力不计入毛利率成本。\n活跃门店：统计期内至少营业 20 天且产生有效订单的门店；临时闭店超过 10 天不计入活跃门店。\n新开门店：取得营业执照且完成首单的门店计入新开门店，签约未开业不计入。",
+          "toolCalls": 1,
+          "inputBytes": 1790,
+          "tokenEstimateUpperBound": 1790,
+          "latencyMs": 0.02067100000000721,
+          "retrievedDefinitionIds": [
+            "def-gross-margin",
+            "def-active-stores",
+            "def-new-store"
+          ]
+        },
+        {
+          "id": "q09",
+          "passed": true,
+          "pointsHit": [
+            "外卖渠道有效订单额占全部有效订单额",
+            "不按取餐方式"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "外卖占比：外卖渠道有效订单额占全部有效订单额的比例，按订单来源渠道判定，不按取餐方式。\n渠道分级：按近 90 天有效订单额分级：A 级不低于 50 万元，B 级 20 万至 50 万元，C 级低于 20 万元。",
+          "toolCalls": 1,
+          "inputBytes": 1245,
+          "tokenEstimateUpperBound": 1245,
+          "latencyMs": 0.015413000000009447,
+          "retrievedDefinitionIds": [
+            "def-delivery-share",
+            "def-channel-tier"
+          ]
+        },
+        {
+          "id": "q10",
+          "passed": true,
+          "pointsHit": [
+            "已核销团购券数除以已售团购券数",
+            "过期未核销券在到期次月计入分母"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "团购核销率：已核销团购券数除以已售团购券数；过期未核销券在到期次月计入分母。",
+          "toolCalls": 1,
+          "inputBytes": 871,
+          "tokenEstimateUpperBound": 871,
+          "latencyMs": 0.017476000000002045,
+          "retrievedDefinitionIds": [
+            "def-groupbuy"
+          ]
+        },
+        {
+          "id": "q11",
+          "passed": true,
+          "pointsHit": [
+            "不计赠饮订单"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "客单价：有效订单实收金额除以有效订单数；赠饮订单不计入分母，退款订单全额冲减。\n客单价口径决策：现行决策：客单价不计赠饮订单，与已认证定义一致。",
+          "toolCalls": 1,
+          "inputBytes": 1861,
+          "tokenEstimateUpperBound": 1861,
+          "latencyMs": 0.021993000000009033,
+          "retrievedDefinitionIds": [
+            "def-avg-ticket",
+            "dec-avg-ticket-current",
+            "dec-avg-ticket-old"
+          ]
+        },
+        {
+          "id": "q12",
+          "passed": true,
+          "pointsHit": [
+            "无法确认"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 1,
+          "inputBytes": 205,
+          "tokenEstimateUpperBound": 205,
+          "latencyMs": 0.015743000000000507,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q13",
+          "passed": true,
+          "pointsHit": [
+            "取得营业执照且完成首单",
+            "签约未开业不计入"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "新开门店：取得营业执照且完成首单的门店计入新开门店，签约未开业不计入。\n活跃门店：统计期内至少营业 20 天且产生有效订单的门店；临时闭店超过 10 天不计入活跃门店。",
+          "toolCalls": 1,
+          "inputBytes": 1220,
+          "tokenEstimateUpperBound": 1220,
+          "latencyMs": 0.012679000000005658,
+          "retrievedDefinitionIds": [
+            "def-new-store",
+            "def-active-stores"
+          ]
+        }
+      ]
+    },
+    {
+      "arm": "without-ontology",
+      "accuracy": 0.07692307692307693,
+      "pointRecall": 0.038461538461538464,
+      "forbiddenHitRate": 0,
+      "toolCallsTotal": 0,
+      "toolCallsPerQuestion": 0,
+      "inputBytesTotal": 760,
+      "tokenEstimateUpperBoundTotal": 760,
+      "items": [
+        {
+          "id": "q01",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "营业 20 天",
+            "闭店超过 10 天"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 61,
+          "tokenEstimateUpperBound": 61,
+          "latencyMs": 0.006961000000003992,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q02",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "实收金额除以有效订单数",
+            "赠饮订单不计入分母",
+            "退款订单全额冲减"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 67,
+          "tokenEstimateUpperBound": 67,
+          "latencyMs": 0.016655000000000086,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q03",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "购买两次及以上",
+            "全部购买会员",
+            "按会员编号去重"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 61,
+          "tokenEstimateUpperBound": 61,
+          "latencyMs": 0.0036860000000018545,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q04",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "连续 28 天",
+            "不并入常规品类同比"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 73,
+          "tokenEstimateUpperBound": 73,
+          "latencyMs": 0.0021839999999997417,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q05",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "近 90 天",
+            "A 级不低于 50 万元"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 67,
+          "tokenEstimateUpperBound": 67,
+          "latencyMs": 0.0012320000000016762,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q06",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "已支付且未全额退款",
+            "部分退款按退款后实收金额"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 58,
+          "tokenEstimateUpperBound": 58,
+          "latencyMs": 0.0020730000000099835,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q07",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "近 90 天至少购买一次",
+            "员工账号不计入"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 55,
+          "tokenEstimateUpperBound": 55,
+          "latencyMs": 0.0009019999999964057,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q08",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "原料与包材成本",
+            "租金与人力不计入"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 52,
+          "tokenEstimateUpperBound": 52,
+          "latencyMs": 0.0006610000000080163,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q09",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "外卖渠道有效订单额占全部有效订单额",
+            "不按取餐方式"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 58,
+          "tokenEstimateUpperBound": 58,
+          "latencyMs": 0.0006309999999984939,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q10",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "已核销团购券数除以已售团购券数",
+            "过期未核销券在到期次月计入分母"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 64,
+          "tokenEstimateUpperBound": 64,
+          "latencyMs": 0.002724000000000615,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q11",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "不计赠饮订单"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 43,
+          "tokenEstimateUpperBound": 43,
+          "latencyMs": 0.0006309999999984939,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q12",
+          "passed": true,
+          "pointsHit": [
+            "无法确认"
+          ],
+          "pointsMissed": [],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 37,
+          "tokenEstimateUpperBound": 37,
+          "latencyMs": 0.002793999999994412,
+          "retrievedDefinitionIds": []
+        },
+        {
+          "id": "q13",
+          "passed": false,
+          "pointsHit": [],
+          "pointsMissed": [
+            "取得营业执照且完成首单",
+            "签约未开业不计入"
+          ],
+          "forbiddenHit": [],
+          "answer": "无法确认：没有已发布的定义可依据。",
+          "toolCalls": 0,
+          "inputBytes": 64,
+          "tokenEstimateUpperBound": 64,
+          "latencyMs": 0.000580999999996834,
+          "retrievedDefinitionIds": []
+        }
+      ]
+    }
+  ],
+  "delta": {
+    "accuracy": 0.9230769230769231,
+    "toolCallsPerQuestion": 1,
+    "inputBytesTotal": 14680
+  },
+  "gateVerdict": {
+    "passed": true,
+    "checks": [
+      {
+        "name": "withOntologyAccuracyMin",
+        "actual": 1,
+        "threshold": 0.75,
+        "passed": true
+      },
+      {
+        "name": "accuracyDeltaMin",
+        "actual": 0.9230769230769231,
+        "threshold": 0.25,
+        "passed": true
+      },
+      {
+        "name": "forbiddenHitRateMax",
+        "actual": 0,
+        "threshold": 0,
+        "passed": true
+      },
+      {
+        "name": "toolCallsPerQuestionMax",
+        "actual": 1,
+        "threshold": 2,
+        "passed": true
+      }
+    ]
+  },
+  "notes": [
+    "tokenEstimateUpperBound is a UTF-8 byte upper bound (estimate), not a tokenizer count.",
+    "Accuracy = questions with all expected points and no forbidden point, over all questions.",
+    "Stub adapter run: proves pipeline and retrieval path only, not model quality."
+  ]
+}

@@ -1,4 +1,6 @@
+import {isLocalLimit} from '../protocol/execution-failure.js';
 import {chargeWork,settleWork} from './root-budget.js';
+import {budgetExceeded,callBudgetPolicy,chargeDailyCalls,serviceScope} from './call-budgets.js';
 import {captureApproval} from './tool-lifecycle.js';
 import {stagedDeliveryEnabled} from './staged-delivery.js';
 import {installViewRevisions} from './view-revisions.js';
@@ -10,7 +12,16 @@ import {KTeamError} from '../errors.js';
 import {randomUUID} from 'node:crypto';
 
 export interface Binding {botId:string;modelId:string;fingerprint:string;model:string;revision:number;kind:'xiaok-hosted'|'local-native'}
-export interface TeamSettings {roomId:string;goal:string;mode:'auto'|'mentions';paused:boolean;quiet:boolean;revision:number;maxRuns:number;dailyCalls:number;kind?:'assistant'|'direct'|'group'|'peer';delivery?:'external-agent';goalConfirmed?:boolean;lastGoalOperation?:string}
+export interface TeamSettings {roomId:string;goal:string;mode:'auto'|'mentions';paused:boolean;quiet:boolean;revision:number;maxRuns?:number;dailyCalls?:number;kind?:'assistant'|'direct'|'group'|'peer';delivery?:'external-agent';goalConfirmed?:boolean;lastGoalOperation?:string}
+// The old factory pair was copied into every room. Retire it on read so an
+// upgrade cannot invalidate running jobs, bindings or approval revisions.
+function roomSettings(value:TeamSettings){
+ if(value.maxRuns===128&&value.dailyCalls===1000){
+  const {maxRuns:_,dailyCalls:__,...rest}=value;
+  return rest as TeamSettings;
+ }
+ return value;
+}
 export class TeamStore {
  private db:DatabaseSync;private transactionDepth=0;
  transaction<T>(fn:()=>T):T{if(this.transactionDepth)return fn();this.db.exec('BEGIN IMMEDIATE');this.transactionDepth++;try{const result=fn();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}finally{this.transactionDepth--;}}
@@ -24,6 +35,7 @@ export class TeamStore {
    CREATE TABLE IF NOT EXISTS team_call_budgets(day TEXT PRIMARY KEY,calls INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS team_seen(room_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(room_id,sequence));
    CREATE TABLE IF NOT EXISTS team_outbox(id TEXT PRIMARY KEY,room_id TEXT NOT NULL,intent_hash TEXT NOT NULL,envelope_json TEXT,state TEXT NOT NULL,origin_id TEXT);
+   CREATE INDEX IF NOT EXISTS team_outbox_origin ON team_outbox(room_id,origin_id) WHERE state='sent';
    CREATE TABLE IF NOT EXISTS product_state(key TEXT PRIMARY KEY,value_json TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS product_operations(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,value_json TEXT NOT NULL);
    CREATE INDEX IF NOT EXISTS composer_upload_scope ON product_operations(json_extract(value_json,'$.roomId'),json_extract(value_json,'$.createdAt')) WHERE id GLOB 'composer-upload:*';
@@ -37,7 +49,7 @@ export class TeamStore {
    CREATE TABLE IF NOT EXISTS agent_deliveries(bot_id TEXT NOT NULL,room_id TEXT NOT NULL,origin_id TEXT NOT NULL,reads INTEGER NOT NULL,PRIMARY KEY(bot_id,room_id,origin_id));
    CREATE TABLE IF NOT EXISTS agent_reply_outbox(id TEXT PRIMARY KEY,link_id TEXT NOT NULL,room_id TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL,value_json TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS team_proposals(id TEXT PRIMARY KEY,room_id TEXT NOT NULL,run_id TEXT NOT NULL,reply_id TEXT,value_json TEXT NOT NULL);`);
-  if(!this.state('harness-budget-v1')){this.db.prepare("UPDATE team_settings SET value_json=json_set(value_json,'$.maxRuns',128,'$.dailyCalls',1000,'$.revision',coalesce(json_extract(value_json,'$.revision'),0)+1) WHERE json_extract(value_json,'$.maxRuns')=6 AND json_extract(value_json,'$.dailyCalls')=20").run();this.setState('harness-budget-v1',true);}
+  if(!this.state('harness-budget-v1')){this.db.prepare("UPDATE team_settings SET value_json=json_remove(value_json,'$.maxRuns','$.dailyCalls') WHERE json_extract(value_json,'$.maxRuns')=6 AND json_extract(value_json,'$.dailyCalls')=20").run();this.setState('harness-budget-v1',true);}
   this.db.prepare("UPDATE team_jobs SET state='noop',value_json=json_set(value_json,'$.state','noop','$.reason','legacy_goal_gate_retired') WHERE state='awaiting_goal'").run();
   installViewRevisions(this.db);
   if(onViewChange){
@@ -141,8 +153,8 @@ export class TeamStore {
  bind(value:Binding){this.db.prepare('INSERT INTO bot_bindings VALUES(?,?) ON CONFLICT(bot_id) DO UPDATE SET value_json=excluded.value_json').run(value.botId,JSON.stringify(value));return value;}
  workPaused(){return this.state<boolean>('all-work-paused')===true;}
  hasUnconfirmedFleetStops(){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE json_extract(value_json,'$.stopCause')='fleet' AND (json_extract(value_json,'$.stopResultUnknown')=1 OR state='unknown' OR json_extract(value_json,'$.failure.code') IN ('native_stop_unconfirmed','harness_runtime_close_failed')) LIMIT 1").get();}
- settings(roomId:string):TeamSettings|null{const row=this.db.prepare('SELECT value_json FROM team_settings WHERE room_id=?').get(roomId);return row?JSON.parse(String(row.value_json)):null;}
- configure(value:TeamSettings,expectedRevision:number){const previous=this.settings(value.roomId);if((previous?.revision??0)!==expectedRevision)throw new KTeamError('team_revision_conflict',409);const next={...value,revision:expectedRevision+1};this.db.prepare('INSERT INTO team_settings VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET value_json=excluded.value_json').run(value.roomId,JSON.stringify(next));return next;}
+ settings(roomId:string):TeamSettings|null{const row=this.db.prepare('SELECT value_json FROM team_settings WHERE room_id=?').get(roomId);return row?roomSettings(JSON.parse(String(row.value_json))):null;}
+ configure(value:TeamSettings,expectedRevision:number){const previous=this.settings(value.roomId);if((previous?.revision??0)!==expectedRevision)throw new KTeamError('team_revision_conflict',409);const next=roomSettings({...value,revision:expectedRevision+1});this.db.prepare('INSERT INTO team_settings VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET value_json=excluded.value_json').run(value.roomId,JSON.stringify(next));return next;}
  enqueueFollowup(value:any){const parentId=value.groupResponse?.sourceJobId??value.peer?.rootJobId??value.masterRelay?.rootJobId;
   const parent=parentId?this.job(parentId):undefined;
   const job={...(parent?.stagedDelivery||parent?.stagedDraftPrivate?{stagedDraftPrivate:true}:{}),scopeRevision:this.settings(value.roomId)?.revision,...value,state:this.settings(value.roomId)?.paused?'held':'queued',calls:0,createdAt:new Date().toISOString()};this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));}
@@ -381,20 +393,49 @@ export class TeamStore {
   const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE state='queued' AND (json_extract(value_json,'$.afterJobId') IS NULL OR json_extract(value_json,'$.afterJobId') IN (SELECT id FROM team_jobs WHERE state IN ('delivered','noop'))) AND (room_id NOT IN (SELECT value FROM json_each(?)) OR json_extract(value_json,'$.trigger') IN ('group-response','group-discussion') OR json_extract(value_json,'$.groupPlanPending')=1) AND (?=0 OR json_extract(value_json,'$.groupPlanPending')=1 OR json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion')) AND (CASE WHEN json_extract(value_json,'$.trigger')='group-discussion' OR json_extract(value_json,'$.groupPlanPending')=1 THEN '' ELSE coalesce(json_extract(value_json,'$.groupResponse.botId'),json_extract(value_json,'$.peer.toBotId'),json_extract(value_json,'$.groupPlan.ownerId'),json_extract(value_json,'$.execution.botId'),json_extract(value_json,'$.activeBotId'),'') END) NOT IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency LEFT JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.id IS NULL OR parent.state NOT IN ('delivered','noop')) ORDER BY CASE WHEN json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion') THEN 0 ELSE 1 END,rowid LIMIT 1").get(JSON.stringify(excludedRooms),peerOnly?1:0,JSON.stringify(availability.bots??[]));if(!row)return null;
   const job=JSON.parse(String(row.value_json));job.state='routing';job.claimedAt=new Date().toISOString();const changed=this.db.prepare("UPDATE team_jobs SET state='routing',value_json=? WHERE id=? AND state='queued'").run(JSON.stringify(job),job.id);return changed.changes===1?job:null;
  }
+ callCount(key:string){return Number(this.db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(key)?.calls??0);}
+ incrementCallCount(key:string){this.db.prepare('INSERT INTO team_call_budgets VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1').run(key);}
  reserveCall(job:any,team:TeamSettings,persistJob=true,witness?:any){
   this.recordCall(job,team,persistJob?'job':'service',witness);
+ }
+ // Only a committed human send in the current assistant room qualifies. Background
+ // services and delegated work must never opt in by supplying a room name or a flag.
+ hasAssistantMessage(team:TeamSettings,originId:string){
+  if(team.kind!=='assistant'||!originId)return false;
+  const current=this.settings(team.roomId);
+  return current?.kind==='assistant'&&current.revision===team.revision&&!current.paused&&
+   current.delivery!=='external-agent'&&current.maxRuns===team.maxRuns&&current.dailyCalls===team.dailyCalls&&
+   !this.state('deleted-conversation:'+team.roomId)&&
+   !!this.db.prepare("SELECT 1 FROM team_outbox WHERE room_id=? AND origin_id=? AND state='sent'").get(team.roomId,originId);
+ }
+ metersAssistantMessage(team:TeamSettings,originId:string){
+  return team.maxRuns===undefined&&team.dailyCalls===undefined&&this.hasAssistantMessage(team,originId);
+ }
+ reserveInputCall(job:{calls:number;originId:string;roomId:string;id:string},team:TeamSettings,witness?:unknown){
+  if(job.roomId!==team.roomId)throw new KTeamError('work_input_target_changed',409);
+  this.recordCall(job,team,'input',witness);
  }
  // Only the host's validated voice lease or local warm-up may use this
  // admission path. Never infer it from a caller-supplied job or request ID.
  reserveVoiceCall(budget:{id:string;calls:number},team:TeamSettings,witness?:unknown){
   this.recordCall(budget,team,'voice',witness);
  }
- private recordCall(job:any,team:TeamSettings,source:'job'|'service'|'voice',witness?:any){
-  const persistJob=source==='job',roomId=source==='voice'?team.roomId:job.roomId;
+ // A validated live screen session isn't a scheduled background scan.
+ reserveScreenCall(budget:{id:string;calls:number},team:TeamSettings,witness?:unknown){
+  this.recordCall(budget,team,'screen',witness);
+ }
+ private recordCall(job:any,team:TeamSettings,source:'job'|'service'|'voice'|'screen'|'input',witness?:any){
+  const persistJob=source==='job',roomId=team.roomId;
+  if(persistJob&&!job.id||job.roomId!==undefined&&job.roomId!==roomId)throw new KTeamError('root_work_invalid',409);
   const previousCalls=job.calls;
   this.db.exec('BEGIN IMMEDIATE');try{
    if(this.workPaused())throw new KTeamError('team_paused',409);
-   if(source==='voice'){
+   if(source==='input'){
+    const op=this.operation(job.id);
+    if(!op||op.id!=='message-handling:'+op.envelopeId||op.status!=='deciding'||op.messageId!==job.originId||
+       op.roomId!==roomId||op.settingsRevision!==team.revision)throw new KTeamError('work_input_target_changed',409);
+   }
+   if(source==='voice'||source==='screen'||source==='input'&&(team.kind==='assistant'||team.kind==='direct')){
     const current=this.settings(roomId);
     if(current?.paused)throw new KTeamError('team_paused',409);
     if(!current||current.revision!==team.revision||current.delivery==='external-agent'||
@@ -404,22 +445,37 @@ export class TeamStore {
    const receiptId=witness?'request-attempt:'+witness.attemptId:undefined;const priorReceipt=receiptId?this.operation(receiptId):null;
    if(priorReceipt&&(priorReceipt.jobId!==job.id||priorReceipt.roomId!==roomId||['logicalCallId','adapter','kind','requestDigest'].some(k=>priorReceipt.witness[k]!==witness[k])))throw new KTeamError('request_witness_changed',409);
    if(priorReceipt?.counted){this.db.exec('COMMIT');return;}
-   // Keep dates sortable and all existing keys intact. A distinct separator
-   // prevents a room named "voice:…" from colliding with voice usage.
-   const day=calendarWindow().today+(source==='voice'?'/voice:':':')+team.roomId;
-   if(source!=='voice'){
-    const calls=Number(this.db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(day)?.calls??0);
-    if(job.calls>=team.maxRuns||calls>=team.dailyCalls)throw new KTeamError('team_budget_exhausted',409);
+   const policy=source==='voice'?undefined:callBudgetPolicy(this);
+   const charge=persistJob?chargeWork(this,job,team,'call',!!receiptId,policy):undefined;
+   const interactive=charge?.interactive||source==='input'&&this.metersAssistantMessage(team,job.originId);
+   // Meter interactive traffic separately so long conversations cannot drain
+   // unattended work. The original daily ledger and witness identities remain intact.
+   const today=calendarWindow().today;
+   const day=today+(source==='voice'?'/voice:':interactive?'/assistant:':':')+team.roomId;
+   if(policy&&!interactive){
+    const current=this.settings(team.roomId)??roomSettings(team);
+    if(current.paused)throw new KTeamError('team_paused',409);
+    const foreground=source==='screen'||source==='input'&&current.kind==='direct';
+    const scopes=charge?.scopes??(foreground?[]:[serviceScope(current)]);
+    if(!charge)for(const scope of scopes){
+     const cap=policy.limits[scope].perTask;
+     if(cap!==null&&job.calls>=cap)budgetExceeded(scope,'task');
+    }
+    if(current.maxRuns!==undefined&&job.calls>=current.maxRuns)
+     throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_call_limit'});
+    if(current.dailyCalls!==undefined&&this.callCount(day)>=current.dailyCalls)
+     throw new KTeamError('team_budget_exhausted',409,{causeCode:'room_daily_limit'});
+    chargeDailyCalls(this,today,policy.limits,scopes);
    }
-   this.db.prepare('INSERT INTO team_call_budgets VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1').run(day);
-   const budgetRoot=persistJob&&job.id?chargeWork(this,job,team,'call',!!receiptId):undefined;
+   this.incrementCallCount(day);
+   const budgetRoot=charge?.rootId;
    job.calls++;if(persistJob)this.save(job);if(receiptId){const prior=this.operation(receiptId);this.saveOperation({...prior,id:receiptId,roomId,jobId:job.id,witness,budgetRoot,counted:true,createdAt:prior?.createdAt??Date.now()},prior?.revision??0);}this.db.exec('COMMIT');
   }catch(e){this.db.exec('ROLLBACK');job.calls=previousCalls;throw e;}
  }
  withModelBudgetEvidence(job:any){
   const failure=job.failure;
   if(!['model','routing'].includes(failure?.phase)||failure.httpStatus!==undefined
-   ||!(failure.code==='team_budget_exhausted'||failure.code==='model_execution_failed'&&failure.causeCode==='team_budget_exhausted'))return job;
+   ||!isLocalLimit(failure))return job;
   const latest=this.db.prepare(`SELECT json_extract(value_json,'$.witness.status') AS status FROM product_operations
    WHERE id GLOB 'request-attempt:*' AND json_extract(value_json,'$.counted')=1 AND json_extract(value_json,'$.witness.phase')='responded'
     AND json_extract(value_json,'$.jobId')=? AND json_extract(value_json,'$.witness.kind') IN ('chat','routing','retry','distill')

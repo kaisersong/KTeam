@@ -112,8 +112,8 @@ function App(){
   const queried=new Set([...new Set(originIds)].slice(-100));if(!queried.size)return;
   const generation=navigation.current,sequence=++peerRequests.current.sequence,key=(origin:string)=>target+'\0'+origin;
   for(const origin of queried)peerRequests.current.latest.set(key(origin),sequence);const retained=new Set([...(roomCache.current.get(target)?.messages??[]).map(message=>message.messageId),...queried]);for(const id of peerRequests.current.latest.keys())if(id.startsWith(target+'\0')&&!retained.has(id.slice(target.length+1)))peerRequests.current.latest.delete(id);
-  const merge=(exchanges:PeerExchange[])=>{if(navigation.current!==generation||activeRoom.current!==target)return;const current=new Set([...queried].filter(origin=>peerRequests.current.latest.get(key(origin))===sequence));if(!current.size)return;const previous=peerCache.current.get(target)??new Map<string,PeerExchange>(),map=new Map(previous);for(const [id,exchange] of map)if(!retained.has(exchange.originId)||current.has(exchange.originId))map.delete(id);for(const exchange of exchanges)if(current.has(exchange.originId))map.set(exchange.id,exchange);peerCache.current.set(target,map);observeActivityPeers(target,generation,activity?.epoch??0,activity?.at??0,activity?.live===true,current,map);setPeerExchanges(previous=>{const next=[...map.values()];return JSON.stringify(previous)===JSON.stringify(next)?previous:next;});};
-  try{const result=await api.peerExchanges({roomId:target,originIds:[...queried]});merge(result.exchanges);}catch(error){merge([]);throw error;}
+  const merge=(exchanges:PeerExchange[],failed=false)=>{if(navigation.current!==generation||activeRoom.current!==target)return;const current=new Set([...queried].filter(origin=>peerRequests.current.latest.get(key(origin))===sequence));if(!current.size)return;const previous=peerCache.current.get(target)??new Map<string,PeerExchange>(),map=new Map(previous);for(const [id,exchange] of map)if(!retained.has(exchange.originId)||current.has(exchange.originId))map.delete(id);for(const exchange of exchanges)if(current.has(exchange.originId))map.set(exchange.id,exchange);peerCache.current.set(target,map);observeActivityPeers(target,generation,activity?.epoch??0,failed?0:activity?.at??0,!failed&&activity?.live===true,current,map);setPeerExchanges(previous=>{const next=[...map.values()];return JSON.stringify(previous)===JSON.stringify(next)?previous:next;});};
+  try{const result=await api.peerExchanges({roomId:target,originIds:[...queried]});merge(result.exchanges);}catch(error){merge([],true);throw error;}
  },[observeActivityPeers]);
  const [bots,setBots]=useState<Bot[]>([]),[rooms,setRooms]=useState<Room[]>([]),[roomId,setRoomId]=useState<string>();
  const [messages,setMessages]=useState<Message[]>([]),[settings,setSettings]=useState<any>(),[jobs,setJobs]=useState<any[]>([]),[tasks,setTasks]=useState<any[]>([]),[proposals,setProposals]=useState<any[]>([]),[inbox,setInbox]=useState<any>({proposals:[],jobs:[],creations:[]});
@@ -235,6 +235,7 @@ function App(){
   const cache:RoomCache=roomCache.current.get(roomId)??{...conversationWindow<Message>(roomId),members:[]};
   roomCache.current.delete(roomId);roomCache.current.set(roomId,cache);
   while(roomCache.current.size>6){const oldest=roomCache.current.keys().next().value!;roomCache.current.delete(oldest);peerCache.current.delete(oldest);for(const key of peerRequests.current.latest.keys())if(key.startsWith(oldest+'\0'))peerRequests.current.latest.delete(key);}
+  const sentTail=latestAfterSend.current&&!options?.latest&&!!cache.feedCursor&&!cache.hasNewer;
   const latest=options?.latest||latestAfterSend.current;latestAfterSend.current=false;
   if(latest){readingRecords.current.clear();cache.feedCursor=undefined;cache.generation++;follow.current=true;}
   const windowGeneration=cache.generation,requestedCursor=cache.feedCursor,after=cache.cursor;
@@ -271,7 +272,7 @@ function App(){
    setError(previous=>clearAfterConversationRead(previous,explain));
    const group=roomsRef.current.find(candidate=>candidate.roomId===roomId)?.kind==='group';
    const live=group&&updateActivity({roomId,generation,members:cache.members,after,work,
-    messages:result.messages.messages,reset:result.reset||!requestedCursor,history:!!latest||result.messages.hasMoreAfter===true,
+    messages:result.messages.messages,reset:result.reset||!requestedCursor,sentTail,history:result.messages.hasMoreAfter===true,
     workFailed:result.errors?.some((error:{section:string})=>error.section==='work')===true,startedAt,focusEpoch});
    if(result.messages.messages.length||result.work){
     const origins=cache.messages.filter(message=>message.sender.kind==='user').slice(-100).map(message=>message.messageId);

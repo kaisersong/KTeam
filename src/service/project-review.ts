@@ -4,6 +4,7 @@ import {modelIdentity,nativeTurn} from '../runtime/native.js';
 import type {BusinessFollowups} from './business-followup.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
+import {budgetExceeded,callBudgetView} from './call-budgets.js';
 import {applyCommit,frozenPatch,freezeTree,inspectCommit,prepareCommit,recheckTree,stagedTreeMatches,testFrozenTree,type ReviewTree} from './reviewed-commit.js';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -255,16 +256,35 @@ export class ProjectReview {
    if(hash(await this.seat(seat.agentId))!==hash(seat))return fail('binding_changed');
    const request=JSON.stringify(prompt);
    const pending=new Set<string>();
+   const meter={id:'project-review:'+id,roomId:p.roomId,calls:0};
    const result=await this.turn({modelId:binding.modelId,fingerprint:binding.fingerprint,signal:AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
     system,prompt:request,tools:[],disallowToolCalls:true,maxIterations:1,
     onRequest:async w=>{
      await this.verify(p);
      if(!w?.attemptId)fail('meter_required');
+     // The project owns the durable per-project total, including reservations
+     // from other rounds. Don't open a reservation for a known local limit.
+     const {limits,used}=callBudgetView(this.store);
+     meter.calls=s.budget.spent.calls+s.budget.pending.calls+s.budget.frozen.calls;
+     if(limits.group.perTask!==null&&meter.calls>=limits.group.perTask)budgetExceeded('group','task');
+     if(limits.group.daily!==null&&used.group>=limits.group.daily)budgetExceeded('group','day');
      await change('reserve',{reservationId:w.attemptId,amount:{calls:1},purpose:final?'final':'work'});
+     try{
+      // A different room can spend the last local call while reserve is
+      // pending. Recheck and debit atomically before any provider request.
+      signal.throwIfAborted();
+      const team=this.store.settings(p.roomId);
+      if(team?.kind!=='group')return fail('scope_changed');
+      this.store.reserveCall(meter,team,false,w);
+     }catch(error){
+      await change('settle',{reservationId:w.attemptId,status:'absent',evidenceDigest:hash([w.attemptId,'not-dispatched'])});
+      throw error;
+     }
      pending.add(w.attemptId);
     },
     onRequestWitness:async w=>{
      if(!pending.has(w.attemptId)||w.phase==='reserved')return;
+     this.store.observeRequest(meter,w);
      await change('settle',{reservationId:w.attemptId,status:w.phase==='responded'?'spent':'unknown',actual:{calls:1},evidenceDigest:hash(w)});
      pending.delete(w.attemptId);
     }});

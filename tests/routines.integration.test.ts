@@ -9,6 +9,7 @@ import {TeamCoordinator} from '../src/service/coordination.js';
 import {ConversationService} from '../src/service/conversation.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {Routines} from '../src/service/routines.js';
+import {callBudgetView,saveCallBudgets} from '../src/service/call-budgets.js';
 import {AgentLinks} from '../src/service/agent-links.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {KTeamError} from '../src/errors.js';
@@ -65,6 +66,55 @@ test('read-only trial summarizes aggregate state without exposing the routine pr
   await automation?.close();
   server.closeAllConnections();
   await new Promise<void>(done=>server.close(()=>done()));
+  await f.end();
+ }
+});
+test('automatic call limits stop before HTTP, and removing the limits never replays a stopped trial',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const f=await setup();
+ let count=0,lookup=true,automation:TeamAutomation|undefined;
+ const server=createServer(async(req,res)=>{
+  let body='';for await(const chunk of req)body+=chunk;
+  count++;
+  const search=lookup;lookup=false;
+  if(search)assert.ok(JSON.parse(body).tools.some((t:any)=>t.function.name==='tool_search'));
+  const delta=search?{role:'assistant',tool_calls:[{index:0,id:'lookup-'+count,type:'function',
+   function:{name:'tool_search',arguments:JSON.stringify({query:'select:read'})}}]}:{role:'assistant',content:'合成任务已完成。'};
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  for(const choice of [{index:0,delta,finish_reason:null},{index:0,delta:{},finish_reason:search?'tool_calls':'stop'}]){
+   res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',choices:[choice]})+'\n\n');
+  }
+  res.end('data: [DONE]\n\n');
+ });
+ try{
+  await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+  const runtime=await sharedRuntime(),config=await runtime.loadConfig();
+  config.providers.fixture={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(server.address() as any).port+'/v1'};
+  config.models.fixture={provider:'fixture',model:'fixture',capabilities:['tools']};config.defaultModelId='fixture';
+  writeFileSync(join(process.env.KTEAM_MODEL_CONFIG_DIR!,'config.json'),JSON.stringify(config));
+  const coordinator=new TeamCoordinator(f.upstream,f.store,1,{catalog:models.catalog,identity:modelIdentity});
+  const member=await coordinator.createMember({name:'合成验收员',modelId:'fixture',requestId:'budget-trial-member'},{requestSource:'user'});
+  const runner=automation=new TeamAutomation(f.upstream,f.store,1,nativeTurn,coordinator);
+  async function trial(requestId:string,perTask:number|null,daily:number|null){
+   const {limits,revision}=callBudgetView(f.store);
+   limits.background={perTask,daily};
+   saveCallBudgets(f.store,{expectedRevision:revision,limits});
+   const {routine}=await runner.routines.save({...input({member},Date.now(),'def-'+requestId),name:requestId,enabled:false});
+   const {jobId}=await runner.routines.trial({roomId:member.roomId,id:routine.id,expectedRevision:routine.revision,requestId});
+   await runner.tick();
+   assert.equal(callBudgetView(f.store).used.background,count);
+   return f.store.job(jobId);
+  }
+  const first=await trial('budget-first',1,null);
+  assert.equal(first.failure.causeCode,'background_task_call_limit');assert.equal(count,1);
+  const second=await trial('budget-second',null,1);
+  assert.equal(second.failure.causeCode,'background_day_call_limit');assert.equal(count,1);
+  lookup=true;
+  assert.equal((await trial('budget-third',null,null)).state,'delivered');assert.equal(count,3);
+  assert.equal(f.store.job(first.id).calls,1);assert.equal(f.store.job(second.id).calls,0);
+ }finally{
+  await automation?.close();
+  server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));
   await f.end();
  }
 });
@@ -221,6 +271,7 @@ test('a group routine can consult a real member, requires an explicit write appr
   await automation.routines.save({...input(f,now),roomId:group.room.roomId,maxRuns:1,schedule:{kind:'once',at:now+60000}});now+=61000;const work=automation.tick();
   const deadline=Date.now()+(process.platform==='win32'?60000:10000);while(!approvals.list().length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));const pending=approvals.list()[0];assert.ok(pending,JSON.stringify(f.store.jobs()));assert.equal(pending.toolName,'write');assert.equal(pending.sourceRoomId,group.room.roomId);assert.equal(pending.roomId,group.room.roomId);assert.equal(approvals.permissions.list().length,0);
   await approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});await work;assert.equal(turns,2);const job=f.store.jobs(group.room.roomId)[0];assert.equal(job.state,'delivered',JSON.stringify(job));assert.match(readFileSync(report,'utf8'),/合成项目周报/);assert.ok(job.results[0].messageId);assert.equal(approvals.permissions.list().length,0);
+  assert.deepEqual(callBudgetView(f.store).used,{background:2,group:0,delegation:1});
  }finally{approvals.close();await automation?.close();await f.end();}
 });
 test('routine semantic routes require the KTeam user client and real Room membership',async()=>{

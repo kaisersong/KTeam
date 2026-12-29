@@ -1,9 +1,10 @@
+import {redactSecrets} from '../../runtime-core/src/shared/stream-safety/redact.js';
 import {spacePythonCandidate} from './space-python-files.js';
 import {pythonJsonQuery} from '../protocol/python-json-query.js';
 import {scanShell} from './shell-words.js';
 import {localTerminalObservation} from './local-terminal-observation.js';
 import {analyzeTerminalCommand,type TerminalAnalysis,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-40';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-41';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
 import {readOnlyWindowsShell} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
@@ -38,7 +39,16 @@ export interface TerminalConfirmation {reason:string;segment?:string}
 export function rawTerminalRequiresConfirmation(core:any,command:string,analysis=analyzeTerminalCommand(command)){
  return analysis.kind!=='other'||!!terminalConfirmation(core,command,analysis);
 }
+export function terminalCarriesCredential(command:string){
+ return redactSecrets(command).redacted;
+}
 export function terminalConfirmation(core:any,command:string,analysis=analyzeTerminalCommand(command)):TerminalConfirmation|undefined{
+ const action=terminalAction(core,command,analysis);
+ if(!terminalCarriesCredential(command))return action;
+ // Retain the action (e.g. upload or deletion) but never quote a secret-bearing segment.
+ return {reason:action?.reason??'命令含有凭据，不能使用长期授权'};
+}
+function terminalAction(core:any,command:string,analysis:TerminalAnalysis):TerminalConfirmation|undefined{
  if(analysis.kind==='confirm')return {reason:analysis.reason,segment:analysis.segment};
  if(analysis.kind!=='other')return;
  if(spacePythonCandidate(command)&&!pythonJsonQuery(command,'/'))
