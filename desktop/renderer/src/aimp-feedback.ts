@@ -11,6 +11,13 @@ const autoLabels:Record<NonNullable<AimpLetter['autoStatus']>,string>={
  queued:'排队中',running:'正在处理',ready:'待交付',sent:'已回传',blocked:'已停止',failed:'处理失败',uncertain:'处理或交付结果待核对，请勿重复发送',
 };
 
+const failureLabels:Record<NonNullable<AimpLetter['autoFailure']>,string>={
+ reasoning_only:'模型只返回了推理，没有生成答复',
+ incomplete:'模型回复不完整，未回传',
+ empty:'模型返回空答复',
+ timeout:'模型处理超时，未回传',
+};
+
 export function autoReplyRefreshMs(incoming:AimpLetter[],now=Date.now()){
  let recent=false;
  for(const m of incoming){
@@ -63,6 +70,8 @@ export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt
   if(letter.act==='deliver')return '已收到对方交付';
   if(letter.act==='propose'&&letter.autoStatus){
    const target=letter.autoTarget&&letter.autoTarget!=='assistant'?' → '+ruleLabels[letter.autoTarget]:'';
+   if(letter.autoTarget==='assistant'&&letter.autoStatus==='failed'&&letter.autoFailure&&Object.hasOwn(failureLabels,letter.autoFailure))
+    return '小K · 处理失败 · '+failureLabels[letter.autoFailure]+'。可在小K设置中切换模型。';
    return '小K'+target+' · '+autoLabels[letter.autoStatus];
   }
   if(letter.act==='propose'||letter.act==='request')return '外部来信 · 本机未执行';

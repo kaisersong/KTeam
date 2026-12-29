@@ -87,6 +87,14 @@ test('unattended statuses update the incoming proposal only and never claim succ
  assert.match(aimpMailLabel(mail,false),/本机未执行/);
  assert.ok(autoReplyRefreshMs([mail])>0);
  assert.equal(autoReplyRefreshMs([mail],Date.parse(mail.at)+60001),0);
+ const failed={...mail,autoTarget:'assistant',autoStatus:'failed'} as const;
+ for(const [autoFailure,hint] of [['reasoning_only','没有生成答复'],['incomplete','不完整'],['empty','空答复'],['timeout','超时']] as const){
+  const item={...failed,autoFailure};
+  assert.ok(aimpMailLabel(item,false).includes(hint));
+  assert.match(aimpMailLabel(item,false),/切换模型/);
+  assert.doesNotMatch(aimpMailLabel({...item,autoStatus:'sent'},false),/切换模型/);
+  assert.doesNotMatch(aimpMailLabel({...item,autoTarget:'webhook'},false),/切换模型/);
+ }
  const labels={queued:'排队中',running:'正在处理',ready:'待交付',sent:'已回传',blocked:'已停止',failed:'处理失败',uncertain:'待核对'};
  for(const autoStatus of Object.keys(labels) as Array<keyof typeof labels>){
   const proposal={...mail,autoStatus};

@@ -25,6 +25,16 @@ function isCatalogEndpoint(baseUrl: string, officialUrl: string): boolean {
   }
 }
 
+// Custom display names can point at the official preview. Never infer support
+// from a name alone or add catalog controls to a third-party gateway.
+export function supportsLowGlmReasoning(baseUrl: string, wireModel: string): boolean {
+  const official = getProviderProfile('glm');
+  if (!official?.baseUrl || !isCatalogEndpoint(baseUrl, official.baseUrl)) return false;
+  if (/^glm-x-preview(?:-[0-9]{4,8})?$/i.test(wireModel)) return true;
+  const model = findCatalogModel(official, wireModel, wireModel);
+  return model?.runtimeConstraints?.reasoningEfforts?.includes('low') === true;
+}
+
 /** Only expose controls that the actual completion transport can send. */
 export function getSupportedModelReasoningEfforts(identity: ModelReasoningIdentity): ModelReasoningEffort[] {
   if (identity.providerType !== 'first_party' || identity.protocol !== 'openai_legacy') return [];

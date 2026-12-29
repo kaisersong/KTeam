@@ -77,6 +77,7 @@ export type AimpLetter={
  thread?:string;
  body:string;
  autoTarget?:RuleTarget;
+ autoFailure?:'reasoning_only'|'incomplete'|'empty'|'timeout';
  autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };

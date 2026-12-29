@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
+import {AimpAnswerError} from '../src/service/aimp-assistant-turn.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
@@ -165,6 +166,23 @@ test('offline during the turn retains the result across restart without re-runni
  await f.scan();assert.equal(f.status('recover'),'ready');assert.equal(f.ctl.send,0);
  await f.restart();f.ctl.messages=[];f.ctl.offline=false;f.ctl.now+=61000;
  await f.scan();assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,1);assert.equal(f.status('recover'),'sent');
+});
+
+test('incomplete answers retain a bounded local diagnosis across restart and never dispatch or re-run',async t=>{
+ const f=await fixture(t);
+ await f.policy(true);
+ f.ctl.during=async()=>{throw new AimpAnswerError('reasoning_only')};
+ f.add('incomplete');
+ await f.scan();
+ const expected={autoStatus:'failed',autoTarget:'assistant',autoFailure:'reasoning_only'};
+ assert.deepEqual(f.projection('incomplete'),expected);
+ await f.restart();await f.scan();
+ assert.deepEqual(f.projection('incomplete'),expected);
+ assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,0);
+ f.ctl.during=async()=>{throw Error('private provider diagnostic')};
+ f.add('unknown');await f.scan();
+ assert.deepEqual(f.projection('unknown'),{autoStatus:'failed',autoTarget:'assistant'});
+ assert.equal(f.ctl.send,0);
 });
 
 test('unknown submission and interrupted execution require review, never automatic replay',async t=>{
