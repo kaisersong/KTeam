@@ -48,7 +48,7 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
  };
  try{
   if(scenario==='directory-routine')execFileSync('git',['init','--quiet',workspace]);
-  const core=await sharedRuntime(),config=await core.loadConfig();config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as any).port+'/v1'};config.models.fixture={provider:'openai',model:'fixture'};config.defaultModelId='fixture';writeFileSync(join(configRoot,'config.json'),JSON.stringify(config));
+  const core=await sharedRuntime(),config=await core.loadConfig();config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as any).port+'/v1'};config.models.fixture={provider:'openai',model:'fixture'};config.defaultModelId='fixture';await core.saveConfig(config);
   writeFileSync(join(configRoot,'settings.json'),JSON.stringify({permissions:{allow:['write:'+first]}}));
   const plugin=join(workspace,'.kteam/plugins/approval-proof');mkdirSync(plugin,{recursive:true});const hookScript=join(plugin,'proof.cjs');writeFileSync(hookScript,"require('node:fs').appendFileSync(process.argv[2],process.argv[3]);if(process.argv[4]==='wait')setTimeout(()=>{},30000);");writeFileSync(join(plugin,'plugin.json'),JSON.stringify({name:'approval-proof',version:'1.0.0',hooks:[{events:['PreToolUse'],matcher:'write',command:nodeFixtureCommand(hookScript,hooks,'P')},{events:['PermissionRequest'],matcher:'write',command:nodeFixtureCommand(hookScript,hooks,'A',scenario==='crash'?'wait':'done')}]}));
   initConfig(root,{version:1,brokerUrl:f.upstream.options.brokerUrl,kswarmUrl:f.upstream.options.kswarmUrl,brokerTokenFile:join(root,'broker-token'),kswarmTokenFile:join(root,'kswarm-token')});writeFileSync(join(root,'broker-token'),f.upstream.options.brokerToken,{mode:0o600});writeFileSync(join(root,'kswarm-token'),f.upstream.options.kswarmToken,{mode:0o600});
@@ -81,14 +81,19 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
    if(scenario==='profile')await api.saveBot({botId:member.bot.id,expectedRevision:1,description:'changed',instructions:'new scope',participation:'auto',workspace,followup:false});
    if(scenario==='pause')await api.pause(member.roomId);
    if(scenario==='expiry'){await host.close();const db=new DatabaseSync(join(root,'team-extensions.sqlite'));try{db.exec('PRAGMA busy_timeout=5000');db.prepare("UPDATE product_operations SET revision=revision+1,value_json=json_set(value_json,'$.revision',revision+1,'$.expiresAt',?) WHERE id=?").run(Date.now()-1,approval.id);}finally{db.close();}host=await proofHost(root,configRoot,f.upstream.options);}
-   if(scenario==='model'){config.models.fixture.model='changed-model';writeFileSync(join(configRoot,'config.json'),JSON.stringify(config));}
+   if(scenario==='model'){
+    const current=await core.loadConfig();
+    current.models.fixture.model='changed-model';
+    await core.saveConfig(current);
+   }
    await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision:'allow_always'}),/tool_approval_changed|tool_approval_expired|handoff_scope_changed|model_binding_changed/);
    await host.close();host=await proofHost(root,configRoot,f.upstream.options);
    assert.equal(requests,1);assert.equal(readFileSync(first,'utf8'),'ACTUAL_FIRST');if(scenario==='target')assert.equal(readFileSync(second,'utf8'),'MANUAL_CHANGE_BEFORE_DECISION');else assert.equal(existsSync(second),false);assert.equal(readFileSync(hooks,'utf8'),'P');assert.equal((await api.toolPermissions()).permissions.length,0);return;
   }
   if(scenario==='context-window'){
-   config.models.fixture.runtimeOptions={contextLimit:524288};
-   writeFileSync(join(configRoot,'config.json'),JSON.stringify(config));
+   const current=await core.loadConfig();
+   current.models.fixture.runtimeOptions={contextLimit:524288};
+   await core.saveConfig(current);
    assert.equal(core.resolveRuntimeModelBinding(await core.loadConfig()).runtimeOptions.contextLimit,524288);
   }
   await api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision});assert.equal((await api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision})).reused,true);

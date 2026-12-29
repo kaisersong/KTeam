@@ -374,3 +374,72 @@ test('failed classification never reactivates an edited, already decided or supe
   assert.equal(f.store.operation(f.input.id).status,'needs_review');
  }finally{await f.close();}
 });
+
+async function stalledGroupInput(){
+ const f=await fixture(async()=>{throw Error('unexpected classification');});
+ try{
+  const roomId=(await f.coordinator.createGroup({title:'Synthetic routing timeout',memberAgentIds:[f.a.botId,f.b.bot.id],requestId:'timeout-group'},{requestSource:'user'})).room.roomId;
+  f.store.stateOnce('team-role-policy:'+roomId,{status:'ready',coordinatorBotId:f.a.botId,revision:1});
+  const prior=await f.send('6','核对合成样例。',roomId);
+  f.store.completeSubmission(prior.id,prior.messageId,true);
+  const root=f.store.job('job-'+prior.messageId);
+  Object.assign(root,{state:'blocked',groupPlanPending:true,reason:'execution_timeout',failure:{phase:'routing',code:'execution_timeout',evidence:'captured'}});
+  f.store.save(root);
+  const base={roomId,originId:prior.messageId};
+  f.store.enqueueFollowup({...base,id:'route',trigger:'group-discussion',groupInput:{sourceJobId:root.id,reason:'routing_timeout'}});
+  f.store.save({...f.store.job('route'),state:'noop'});
+  f.store.enqueueFollowup({...base,id:'reply',trigger:'group-response',groupResponse:{botId:f.a.botId,sourceJobId:'route',routingTimeoutFollowup:true}});
+  f.store.save({...f.store.job('reply'),state:'blocked',reason:'team_paused',calls:0});
+  const message=await f.send('7','继续核对。',roomId);
+  f.store.setState('all-work-paused',true);
+  await f.automatic.accept(roomId,message.id,message.messageId);
+  const id='message-handling:'+message.id,op=f.store.operation(id);
+  const receipt=f.store.saveOperation({...op,status:'needs_review',reason:'message_handling_failed'},op.revision);
+  f.store.setState('all-work-paused',false);
+  return {...f,root,message,input:{roomId,id,expectedRevision:receipt.revision}};
+ }catch(error){await f.close();throw error;}
+}
+test('group routing timeout permits one explicit release of the untouched message with normal planning',async()=>{
+ const f=await stalledGroupInput();
+ try{
+  const {roomId}=f.input;
+  await f.automatic.recover();
+  assert.equal(f.automatic.receipts(roomId)[0]?.canRelease,true);
+  await assert.rejects(f.automatic.release({...f.input,roomId:f.a.roomId}),/work_input_not_found/);
+  await assert.rejects(f.automatic.release({...f.input,expectedRevision:0}),/work_input_changed/);
+  const results=await Promise.all([f.automatic.release(f.input),f.automatic.release(f.input)]);
+  assert.deepEqual(results.map(x=>!!x.reused).sort(),[false,true]);
+  await f.automatic.accept(roomId,f.message.id,f.message.messageId);
+  const jobs=f.store.jobsByOrigin(roomId,f.message.messageId);
+  assert.equal(jobs.length,1);assert.equal(jobs[0].state,'queued');assert.equal(jobs[0].groupPlanPending,true);
+  assert.equal(f.store.job(f.root.id).state,'blocked');assert.equal(f.store.job('reply').calls,0);
+  assert.deepEqual(f.automatic.receipts(roomId),[]);
+ }finally{await f.close();}
+});
+test('group release fences outstanding replies, unknown effects and recovery',async()=>{
+ const f=await stalledGroupInput();
+ try{
+  const {roomId}=f.input,reply=f.store.job('reply');
+  for(const change of [{state:'running'},{groupResponse:{...reply.groupResponse,sourceJobId:'foreign'}},{stopResultUnknown:true},{calls:1},{toolTrace:[{type:'tool_started'}]},{state:'delivered'}]){
+   f.store.save({...reply,...change});
+   await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+  }
+  f.store.save(reply);
+  f.store.save({...reply,task:{taskRef:'missing-task'}});
+  await assert.rejects(f.automatic.release(f.input),/recovery_waiting_stop/);
+  f.store.save(reply);
+  f.store.enqueueFollowup({id:'another',roomId,originId:f.root.originId,trigger:'recovery',recoveryOf:f.root.id});
+  await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+ }finally{await f.close();}
+});
+test('group membership changes invalidate a pending release',async()=>{
+ const f=await stalledGroupInput();
+ try{
+  const {roomId}=f.input;
+  const owner={sessionId:'automatic-input-test',issuedAt:new Date().toISOString(),requestSource:'user',actor:{kind:'user',userId:'user.local',displayName:'You'}};
+  assert.equal(f.broker.room.updateRoomMembers({roomId,addUserIds:['observer']},owner).ok,true);
+  await assert.rejects(f.automatic.release(f.input),/work_input_target_changed/);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+ }finally{await f.close();}
+});

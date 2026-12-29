@@ -386,6 +386,10 @@ export class TeamStore {
   const links=new Map(rows.map(row=>[row.id,{id:String(row.recoveryId),state:String(row.state)}]));
   return {...page,jobs:page.jobs.map(job=>links.has(job.id)?{...job,continued:links.get(job.id)}:job)};
  }
+ jobsByOrigin(roomId:string,originId:string){
+  return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? AND origin_id=? ORDER BY rowid')
+   .all(roomId,originId).map(row=>JSON.parse(String(row.value_json)));
+ }
  workRecordVersion(id:string){return Number(this.db.prepare('SELECT revision FROM job_view_revisions WHERE job_id=?').get(id)?.revision??0);}
  memoryBusy(roomId:string){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE room_id=? AND state IN ('routing','running','stopping','waiting') LIMIT 1").get(roomId);}
  submissionIntent(id:string){return this.db.prepare('SELECT intent_hash AS intentHash FROM team_outbox WHERE id=?').get(id)?.intentHash;}
