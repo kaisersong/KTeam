@@ -131,6 +131,20 @@ type ApprovalRecord = Parameters<typeof mobileApprovalCard>[0] & {
   fileMutation?: {path?:unknown;operation?:unknown};
 };
 
+// Older hosts use the revocation code for a missing grant. A revoked device
+// cannot read its own receipts. Never infer a denial from a failed read.
+export async function confirmApprovalNotGranted(
+  code: string,
+  advertised: boolean | undefined,
+  operationId: string,
+  readReceipt: (id: string) => Promise<{ok?: boolean; status?: string}>,
+) {
+  if (code !== "mobile_approval_not_granted" &&
+    !(code === "mobile_device_revoked" && advertised === undefined)) return false;
+  const receipt = await readReceipt(operationId).catch(() => undefined);
+  return receipt?.ok === true && receipt.status === "not_received";
+}
+
 // A not_received reply refers to this phone's operation, not to the approval.
 // A fresh, scoped decision from another client can close the latter independently.
 export function missingDecisionState(item: PendingOperation, snapshot: {

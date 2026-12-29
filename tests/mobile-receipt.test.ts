@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  isAttachmentEdit, reconcileDraftUploads, stageNotice, pendingTitle, checkDraftUploads, uploadIssue,
+  isAttachmentEdit, reconcileDraftUploads, stageNotice, pendingTitle, checkDraftUploads, confirmApprovalNotGranted, uploadIssue,
   pendingReference, pendingSummary, receiptText, canRetryWithOriginalId, missingDecisionState, mobileWorkPrompt, pendingApprovalSummary, retryDescription, type PendingOperation,
 } from "../src/protocol/mobile-receipt.js";
 import {directoryNotice, mobileReadSchedule} from "../src/protocol/mobile-sync.js";
@@ -92,6 +92,23 @@ test("a visible unread list shares inbox polling without increasing the request 
   assert.equal(mobileReadSchedule(false,1000,idle,false).roster,15000);
   assert.equal(mobileReadSchedule(true,1000,idle,true).roster,15000);
   assert.equal(mobileReadSchedule(false,1000,{...idle,decision:3000},true).roster,5000);
+});
+test("an old host must still authenticate this phone and confirm the original approval never arrived", async () => {
+  const calls: string[] = [];
+  const read = async (id: string) => {
+    calls.push(id);
+    return {ok:true, status:"not_received"};
+  };
+  const revoked = "mobile_device_revoked";
+  assert.equal(await confirmApprovalNotGranted(revoked, undefined, "decision", read), true);
+  assert.equal(await confirmApprovalNotGranted("mobile_approval_not_granted", true, "new", read), true);
+  assert.equal(await confirmApprovalNotGranted(revoked, true, "current", read), false);
+  assert.equal(await confirmApprovalNotGranted("mobile_operation_unknown", undefined, "lost", read), false);
+  assert.deepEqual(calls, ["decision","new"]);
+  for (const status of ["pending", "completed", "rejected", "unknown"])
+    assert.equal(await confirmApprovalNotGranted(revoked, undefined, "decision", async () => ({ok:true,status})),false);
+  assert.equal(await confirmApprovalNotGranted(revoked, undefined, "decision", async () => ({status:"not_received"})),false);
+  assert.equal(await confirmApprovalNotGranted(revoked, undefined, "decision", async () => { throw Error(revoked); }),false);
 });
 test("a missing phone request is distinct from a decision recorded elsewhere",()=>{
   const item = {...approval,sourceRoomId:"one"};

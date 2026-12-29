@@ -174,7 +174,7 @@ import { readMobileRoomWindow, type MobileRoomWindow } from "../src/protocol/mob
 import { latestMobileInbox } from "../src/protocol/mobile-inbox";
 import {
   canRetryWithOriginalId, isAttachmentEdit, isCreationOperation, isMessageOperation, isWorkspaceChange, missingDecisionState, mobileWorkPrompt,
-  checkDraftUploads, reconcileDraftUploads, stageNotice, uploadIssue, type DraftUpload,
+  checkDraftUploads, confirmApprovalNotGranted, reconcileDraftUploads, stageNotice, uploadIssue, type DraftUpload,
   pendingApprovalSummary, pendingDecision, pendingReference, pendingSummary, pendingTitle, receiptText,
   retryDescription, type PendingOperation,
 } from "../src/protocol/mobile-receipt";
@@ -2104,7 +2104,13 @@ function AppBody() {
     const snapshot = await call("inbox.read");
     if (!current() || !updateInbox(snapshot)) return false;
     const state = missingDecisionState(item,snapshot);
-    if (state === "retry") return snapshot.approvals.find((row:{id:string}) => row.id === item.input?.id);
+    if (state === "retry") {
+      if (computerRef.current?.allowApprovals === false) {
+        if (!automatic) setReceiptNotice(names.mobile_approval_not_granted);
+        return false;
+      }
+      return snapshot.approvals.find((row:{id:string}) => row.id === item.input?.id);
+    }
     if (state === "unverified") {
       if (!automatic) setReceiptNotice("原审批已变化或暂时无法核实。请在电脑上核对，未重新提交。");
       return false;
@@ -2515,6 +2521,10 @@ function AppBody() {
   }, [offline, computer?.credentialId, prefetchKey, loadArtifactIndex, readAsset]);
   const decide = async (a: any, decision: string) => {
     if (!computer || busy || deciding.current || computer.allowApprovals === false) return;
+    const transport = connection.current;
+    const cycle = connectionCycle.current;
+    const sameSession = () => connection.current === transport && transport?.isReady &&
+      connectionCycle.current === cycle && computerRef.current === computer && !writeGate.current.locked;
     const current = () => computerRef.current?.secret === computer.secret;
     if (writeGate.current.locked) {
       setError("撤销状态未核实，暂不能发送或确认");
@@ -2562,6 +2572,17 @@ function AppBody() {
       updateInbox(next);
       if (!next.approvals?.some((item:any) => item.id === a.id) && !next.recentApprovals?.some((item:any) => item.id === a.id)) finishAttention(a.id);
     } catch (e) {
+      if (saved && sameSession() && await confirmApprovalNotGranted(
+        errorText(e), computer.allowApprovals, operationId, id => call("operations.get", {operationId:id}),
+      ) && sameSession()) {
+        const restricted = { ...computer, allowApprovals: false };
+        computerRef.current = restricted;
+        setComputer(restricted);
+        setError("");
+        void saveComputer(restricted).catch(() => {});
+        await clearPending(computer, operationId).catch(tell);
+        return;
+      }
       if (e instanceof MobileWriteRefused && !e.sent && saved)
         await clearPending(computer, operationId).catch(() => {});
       if (current() && !["连接中断，操作结果待核对","请求超时，操作结果待核对","mobile_operation_unknown"].includes(errorText(e))) tell(e);
