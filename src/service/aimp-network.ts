@@ -4,7 +4,8 @@ import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules
 import {AimpReplyBook,noWait,ordinaryText,replyBinding,replyHash,verifyReference,type ReplyOptions,type IncomingReference} from './aimp-replies.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
 import {trackedId,verifyDelivery,verifyProposal} from './aimp-verify-proposal.js';
-import {grants,permissionChange} from './aimp-permissions.js';
+import {taskAccess} from '../protocol/aimp-task-access.js';
+import {grants,permissionChange,bilateralRequests} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -40,7 +41,7 @@ function invitation(input:unknown){
 }
 function directory(data:Record<string,unknown>,self:string,address:string):NetworkDirectory{
   if(!Array.isArray(data.friends))throw new KTeamError('aimp_invalid_directory');
-  const result:NetworkDirectory={contacts:[],pending:[]};
+  const result:NetworkDirectory={contacts:[],pending:[],...(data.bilateral_v1===true?{bilateral:true}:{})};
   const seen=new Set<string>();
   for(const row of data.friends){
     const {handle,status,peer_exposed_agents:agents,inviter_handle,acceptor_handle}=record(row);
@@ -59,7 +60,9 @@ function directory(data:Record<string,unknown>,self:string,address:string):Netwo
       const access=grants(row,self,handle);
       const link=ownerLink(row.owner_link,self,handle);
       if(link?.status==='active')for(const grant of access)delete grant.request;
-      result.contacts.push({handle,agents:[...addresses].sort(),...(access.length?{grants:access}:{}),...(link?{ownerLink:link}:{})});
+      if(new Set(access.map(g=>g.address)).size!==access.length)throw new KTeamError('aimp_invalid_directory');
+      const bilateral=result.bilateral&&link?.status!=='active'?bilateralRequests(row,self,handle,access):[];
+      result.contacts.push({handle,agents:[...addresses].sort(),...(bilateral.length?{bilateral}:{}),...(access.length?{grants:access}:{}),...(link?{ownerLink:link}:{})});
       seen.add(handle);
     }
   }
@@ -303,7 +306,8 @@ export class AimpNetwork{
     }
     if(!contact)throw new KTeamError('aimp_contact_changed',409);
     const peer=(friends.friends as Record<string,unknown>[]).find(row=>row.handle===contact.handle);
-    const canReply=contact.own===true||Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
+    const route=taskAccess(contact,s.address,to);
+    const canReply=act==='propose'?route.allowed:contact.own===true||Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
     const {waitId,replyTo,automatic}=options,scope=this.replyScope(s);
     const prior=waitId?this.book.get(scope,waitId):undefined;
     const letter=s.sent?.slice().reverse().find(item=>item.to===to&&(!waitId||item.waitId===waitId));
@@ -322,6 +326,7 @@ export class AimpNetwork{
     if(send!==undefined){
       const at=new Date().toISOString();
       const tier=contact.grants?.find(g=>!g.mine&&g.address===to)?.tier??'L1';
+      if(act==='propose'&&!route.allowed)throw new KTeamError('aimp_permission_required',403,{direction:route.code});
       if((act==='request'&&tier!=='L3')||(act!=='chat'&&tier==='L1'))throw new KTeamError('aimp_permission_required',403);
       const room=waitId?this.book.origin():undefined;
       let binding:string|undefined;
@@ -648,6 +653,8 @@ export class AimpNetwork{
           if(payload.action==='request')pairCode=pairedCode(result,payload.peer);
         }else if(action==='permission'&&s?.status==='connected'){
           const payload=permissionChange(args.change);
+          if(payload.action==='request_both'&&(payload.peer===s.handle||payload.return_agent!==s.address.split('@')[0]))
+            throw new KTeamError('aimp_invalid_permission');
           this.revision=randomUUID();
           await this.request('/aimp/v1/permission-requests',payload,s);
         }else if(action==='forget'){

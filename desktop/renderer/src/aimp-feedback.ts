@@ -1,9 +1,8 @@
+import {taskAccess} from '../../../src/protocol/aimp-task-access.js';
 import type {AimpConversationView,AimpLetter,NetworkContact} from '../../../src/protocol/aimp-network.js';
 
 export function canAutoReply(contact:NetworkContact,self:string,address:string){
- const granted=(mine:boolean,target:string)=>contact.grants?.some(g=>g.mine===mine&&g.peer===contact.handle&&
-  g.address===target&&(g.tier==='L2'||g.tier==='L3'));
- return contact.agents.includes(address)&&!!granted(true,self)&&!!granted(false,address);
+ return taskAccess(contact,self,address).allowed;
 }
 
 export const ruleLabels={assistant:'小K',codex:'Codex',xiaok:'xiaok',webhook:'Webhook'};

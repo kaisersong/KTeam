@@ -142,3 +142,60 @@ test('pairing requires confirmation and does not switch routing until a separate
  const label=aimpMailLabel({id:'x',at:'',address:first,act:'propose',body:'proposal',autoStatus:'sent',autoTarget:'codex'},false);
  assert.equal(label,'小K → Codex · 已回传');
 });
+
+test('show both grants and require separate confirmation before accepting a pair',async t=>{
+ const {api,AimpNetworkSettings}=await settings(t);
+ const id='b'.repeat(32);
+ const incoming={...contact,grants:[
+  {...contact.grants![0]!,tier:'L1' as const},contact.grants![1]!,
+ ],agents:[first]};
+ const pair={id,requester:'peer',recipient:'me',from:first,to:self,outbound:'L1',inbound:'L3',
+  tier:'L2',status:'pending',expires:Date.now()+86400000,reason:'review'} as const;
+ const view:NetworkView={status:'connected',address:self,handle:'me',revision:'r1',
+  directory:{bilateral:true,contacts:[{...incoming,bilateral:[pair]}],pending:[]}};
+ const changes:NetworkAction[]=[];
+ api.aimpNetwork=async()=>view;
+ api.changeAimpNetwork=async(input:NetworkAction)=>{
+  changes.push(input);
+  return {...view,directory:{pending:[],bilateral:true,contacts:[{...contact,agents:[first]}]}};
+ };
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(AimpNetworkSettings));
+  assert.match(dom.markup(),/发任务 .*L3.*收结果 .*L1.*对方回传结果需要你授权至少 L2/);
+  assert.match(dom.markup(),/L3 保持/);
+  assert.match(dom.markup(),/L1 → L2/);
+  await dom.click('同意双向授权');
+  assert.equal(changes.length,0);
+  await dom.click('返回');
+  assert.equal(changes.length,0);
+  await dom.click('同意双向授权');
+  await dom.click('确认同意双向授权');
+  assert.deepEqual(changes,[{action:'permission',change:{action:'accept_both',id},revision:'r1'}]);
+  assert.match(dom.markup(),/往返权限满足/);
+  assert.doesNotMatch(dom.markup(),/确认同意双向授权/);
+ });
+});
+
+test('only the exact pair controls the return path, including stale snapshots and missing shares',async()=>{
+ const {taskAccess}=await import('../src/protocol/aimp-task-access.js');
+ const {bilateralRequests,permissionChange}=await import('../src/service/aimp-permissions.js');
+ const access=taskAccess(contact,self,first,true);
+ assert.equal(access.allowed,true);
+ assert.equal(access.canPair,true);
+ assert.equal(taskAccess(contact,'other@me.aimp.space',first,true).code,'missing_return');
+ assert.equal(taskAccess(contact,self,second,true).code,'outbound_low');
+ assert.equal(taskAccess({...contact,ownerLink:{status:'active',id:'b'.repeat(32),requester:'me'}},self,first,true).allowed,false);
+ assert.equal(taskAccess(contact,self,first,false).canPair,false);
+ const item={id:'e'.repeat(32),requester_handle:'me',recipient_handle:'peer',requester_agent:'desk',recipient_agent:'alpha',
+  tier:'L3',outbound_tier:'L3',return_tier:'L2',reason:'review',status:'pending',expires_at:Date.now()+60000};
+ const read=(change:object)=>bilateralRequests({bilateral_requests:[{...item,...change}]},'me','peer',contact.grants!);
+ assert.deepEqual(read({requester_handle:'stranger'}),[]);
+ assert.throws(()=>read({return_tier:'L1'}),/invalid_directory/);
+ const pending=taskAccess({...contact,bilateral:read({})},self,first,true);
+ assert.notEqual(access.signature,pending.signature);
+ assert.equal(pending.canPair,false);
+ const request={action:'request_both',agent:'alpha',peer:'peer',tier:'L3',reason:'review',
+  outbound_tier:'L3',return_tier:'L2',return_agent:'desk'};
+ assert.deepEqual(permissionChange(request),request);
+ assert.throws(()=>permissionChange({...request,return_tier:'L3'}),/invalid_permission/);
+});

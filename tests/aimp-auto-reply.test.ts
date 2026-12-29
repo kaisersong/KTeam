@@ -470,3 +470,32 @@ test('a missing reply cannot hide revocation and a redelivery under a different 
  assert.equal(f.box.listInboxItems(100,f.network.noticeScope()).length,1);
  assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
 });
+
+test('both proposal paths recheck the return agent while chat remains available',async t=>{
+ const f=await fixture(t);
+ const send=(act:string,track=false)=>f.network.message({revision:f.network.conversation().revision,
+  action:'send',to:address,body:'review',act,...(track?{waitId:'w_'+'4'.repeat(32)}:{})});
+ f.ctl.theirs='L3';f.ctl.mine='L1';
+ await assert.rejects(send('propose'),/aimp_permission_required/);
+ await assert.rejects(send('propose',true),/aimp_permission_required/);
+ assert.equal(f.ctl.outbound.length,0);
+ await send('chat');
+ f.ctl.mine='L2';
+ const out=await send('propose',true);
+ assert.equal(out.canReply,true);
+ assert.equal(out.reply?.state,'pending');
+ assert.deepEqual(f.ctl.outbound.map(r=>r.payload.act),['chat','propose']);
+});
+
+test('host rejects a bilateral grant for a different device or a forged direction before POST',async t=>{
+ const f=await fixture(t);
+ const change={action:'request_both',agent:'bot',peer:'sender',tier:'L3',reason:'Review',outbound_tier:'L2',return_tier:'L2',return_agent:'desk'};
+ const run=(input:object)=>f.network.run({action:'permission',revision:f.network.conversation().revision,change:input});
+ await assert.rejects(run({...change,return_agent:'another'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,peer:'receiver'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,owner_handle:'other'}),/unknown_field/);
+ await assert.rejects(run({...change,return_tier:'L4'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,reason:'bad\u202e'}),/aimp_invalid_permission/);
+ await assert.rejects(run({action:'accept_both',id:'a'.repeat(32),tier:'L3'}),/unknown_field/);
+ assert.equal(f.ctl.outbound.length,0);
+});
