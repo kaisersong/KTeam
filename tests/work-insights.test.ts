@@ -219,6 +219,21 @@ test('provider counts remain unknown for incompatible, partial, conflicting, est
  ambiguous.observe('x',full,true,false);
  ambiguous.observe('x',{...base,prompt_tokens:32},false,true);
  assert.equal(ambiguous.final(),undefined);
+ const duplicate=new KTeamChatUsage();
+ duplicate.observe('r',base,true,false);
+ duplicate.observe('r',{...full,cache_creation_input_tokens:1},false,true);
+ duplicate.observe('r',{...base,cached_tokens:9,cache_creation_input_tokens:1},false,true);
+ duplicate.observe('r',{...full,cache_creation_input_tokens:1},false,true);
+ assert.deepEqual(duplicate.final(),{...usage,written:1});
+ const disagreement=new KTeamChatUsage();
+ disagreement.observe('s',{...full,prompt_cache_hit_tokens:9},true,false);
+ disagreement.observe('s',full,false,true);
+ assert.deepEqual(disagreement.final(),usage);
+ const repeat=new KTeamChatUsage();
+ repeat.observe('t',base,true,false);
+ repeat.observe('t',full,false,true);
+ repeat.observe('t',full,false,true);
+ assert.deepEqual(repeat.final(),{...usage,cached:10});
 });
 test('group evidence is transactional and a resumed researcher changes one result, not the number of goals',async()=>{
  const root=privateTempDir(join(tmpdir(),'work-results-'));

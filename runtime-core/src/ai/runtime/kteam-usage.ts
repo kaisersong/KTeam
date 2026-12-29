@@ -50,6 +50,8 @@ export class KTeamChatUsage {
  private stopped=false;
  private invalid=false;
  private usage?:KTeamUsage;
+ private readConflict=false;
+ private writeConflict=false;
  observe(id:unknown,raw:unknown,finished:boolean,metadata:boolean){
   if(typeof id!=='string'||!id||this.id!==undefined&&id!==this.id){this.invalid=true;return;}
   this.id=id;
@@ -61,10 +63,16 @@ export class KTeamChatUsage {
   if(this.usage){
    const previous=this.usage;
    if(last.input!==previous.input||last.output!==previous.output){this.invalid=true;return;}
-   for(const key of ['cached','written'] as const){
-    if(previous[key]!==undefined&&previous[key]!==last[key])delete last[key];
-   }
+   if(previous.cached!==undefined&&previous.cached!==last.cached)this.readConflict=true;
+   if(previous.written!==undefined&&previous.written!==last.written)this.writeConflict=true;
   }
+  // A repeated terminal packet must not restore a counter invalidated by a conflicting packet.
+  const row=record(raw),details=record(row.prompt_tokens_details);
+  if(last.cached===undefined&&[details.cached_tokens,row.prompt_cache_hit_tokens,row.cached_tokens,
+   row.cache_read_input_tokens].some(n=>n!==undefined))this.readConflict=true;
+  if(last.written===undefined&&[details.cache_creation_tokens,row.cache_creation_input_tokens].some(n=>n!==undefined))this.writeConflict=true;
+  if(this.readConflict)delete last.cached;
+  if(this.writeConflict)delete last.written;
   this.usage=last;
  }
  final(){return this.stopped&&!this.invalid?this.usage:undefined;}
