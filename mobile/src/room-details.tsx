@@ -3,7 +3,7 @@ import {KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput,
 import * as Clipboard from "expo-clipboard";
 import {deliveryReviewText,messageDisplayText} from "../../src/protocol/message-attachments";
 import {matchesQuery} from "../../src/protocol/mobile-navigation";
-import {combineNoteDraft,messageReactions,taskLabel,type RoomDetails,type MessageMark,type NoteDraft} from "../../src/protocol/mobile-room-details";
+import {acceptedReview,combineNoteDraft,messageReactions,taskLabel,type RoomDetails,type MessageMark,type NoteDraft} from "../../src/protocol/mobile-room-details";
 import {useDialog} from "./action-dialog";
 import {ToolButton,type ToolProps} from "./conversation-tools";
 import {Choices,QueryField} from "./search-controls";
@@ -126,6 +126,7 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
  const {view,reading,error,refresh}=useDetails(roomId,call,disabled);
  const [notice,tell]=useState(""),[saving,write]=useState(false);
  const [confirm,setConfirm]=useState<string>(),[taskMessage,setTaskMessage]=useState("");
+ const [reviews,setReviews]=useState(()=>new Map<string,ReturnType<typeof acceptedReview>>());
  const [searching,search]=useState(false),[query,changeQuery]=useState(""),[onlyReview,filterReview]=useState(false);
  const guard=useRef(false),live=useRef(true);
  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
@@ -145,7 +146,9 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
   else close();
  };
  const pins=view?.messageState.filter(item=>item.pinned)??[];
- const tasks=(work?.tasks??[]).map(task=>{
+ const tasks=(work?.tasks??[]).map(row=>{
+  const receipt=acceptedReview(row,reviews.get(row.headId));
+  const task=receipt?{...row,...receipt}:row;
   const job=work?.jobs?.find(row=>row.task?.taskRef===task.taskRef||row.results?.some(r=>r.taskRef===task.taskRef));
   const origin=(job?.originId&&originText(job.originId))||task.terms?.description;
   return {task,job,origin};
@@ -160,7 +163,11 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
   try{
    const receipt=await mutate("tasks.review",{roomId,taskRef:task.taskRef,expectedRevision:task.revision,
     expectedHead:task.headId,expectedHash:task.headHash});
-   if(live.current&&receipt.state==="accepted")setTaskMessage("任务 "+task.taskRef.slice(-8).toUpperCase()+" 已验收");
+   if(!live.current)return;
+   const accepted=acceptedReview(task,receipt);
+   if(!accepted)throw Error("mobile_operation_unknown");
+   setReviews(previous=>new Map(previous).set(task.headId,accepted));
+   setTaskMessage("任务 "+task.taskRef.slice(-8).toUpperCase()+" 已验收");
   }catch(reason){if(live.current)setTaskMessage(explain(reason));}
   finally{
    guard.current=false;

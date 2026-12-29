@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {beginRoomVisit,inboxNotices,inRoomFilter,isSendShortcut,matchesQuery,memberLabels,workCategory} from "../src/protocol/mobile-navigation.js";
 import {mobileMilestones} from "../src/protocol/activity-records.js";
-import {combineNoteDraft,roomMessageMarks,sameNoteDraft,taskLabel,validNoteDraft} from "../src/protocol/mobile-room-details.js";
+import {acceptedReview,combineNoteDraft,roomMessageMarks,sameNoteDraft,taskLabel,validNoteDraft} from "../src/protocol/mobile-room-details.js";
 import {canRetryWithOriginalId, pendingTitle, retryDescription, type PendingOperation} from "../src/protocol/mobile-receipt.js";
 import {isMobileWrite} from "../src/protocol/mobile-write-entry.js";
 import {deliveryReviewText} from "../src/protocol/message-attachments.js";
@@ -132,6 +132,20 @@ test("marks and drafts retain only allowed reactions, and combining a note never
   assert.equal(combineNoteDraft("甲","甲乙"),"甲乙");
   assert.equal(combineNoteDraft("甲乙","乙"),"甲乙");
   assert.equal(combineNoteDraft("甲".repeat(8192),"乙").length,8195);
+});
+
+test("the exact review receipt retires a stale review button before the next work refresh",()=>{
+  const task={taskRef:"task-a",revision:4,state:"delivered",canReview:true};
+  const receipt={ok:true,taskRef:task.taskRef,revision:5,state:"accepted"};
+  const confirmed=acceptedReview(task,receipt);
+  assert.deepEqual(confirmed,{...receipt,canReview:false});
+  assert.deepEqual(acceptedReview(task,confirmed),confirmed);
+  assert.equal(task.state,"delivered");
+  for(const change of [{ok:false},{taskRef:"other"},{state:"unknown"},{revision:4},{revision:6}])
+    assert.equal(acceptedReview(task,{...receipt,...change}),undefined);
+  for(const row of [{...task,revision:6},{...task,state:"cancelled"},{...task,state:"accepted"}])
+    assert.equal(acceptedReview(row,receipt),undefined);
+  assert.equal(acceptedReview(task,undefined),undefined);
 });
 
 test("a manual retry requires an unchanged, scoped original including review version, head and hash",()=>{

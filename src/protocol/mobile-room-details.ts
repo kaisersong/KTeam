@@ -38,6 +38,16 @@ export function taskLabel(state:string) {
   return Object.hasOwn(taskLabels,state)?taskLabels[state]:"请核对状态";
 }
 
+// A review can finish before the work feed catches up. Only its own receipt
+// can supersede the displayed delivery, never a different or newer version.
+export function acceptedReview(task:{taskRef:string;revision:number;state:string},value:unknown) {
+  if(task.state!=="delivered"||!value||typeof value!=="object")return;
+  const result=value as Record<string,unknown>;
+  if(result.ok!==true||result.taskRef!==task.taskRef||result.state!=="accepted"||
+    result.revision!==task.revision+1||!Number.isSafeInteger(result.revision))return;
+  return {ok:true,taskRef:task.taskRef,revision:result.revision,state:result.state,canReview:false} as const;
+}
+
 // Preparing a comparison is not a write. Leave both texts intact until the
 // person has checked and explicitly saved the new draft.
 export function combineNoteDraft(latest:string,draft:string) {
