@@ -456,6 +456,7 @@ jobs:
     uses: ./.github/workflows/check.yml
     with:
       revision: ${{ needs.create-release.outputs.sha }}
+      mode: full
 
   finalize-release:
     needs: [create-release, build-mac, build-windows, release-checks]

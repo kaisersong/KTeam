@@ -27,10 +27,11 @@ test('CI aggregation rejects missing, duplicate and changed shard inventories an
  assert.equal(verifyReports(reports,revision,[group])[0].tests,800);assert.throws(()=>verifyReports(reports.slice(0,1),revision,[group]));assert.throws(()=>verifyReports([reports[0],reports[0]],revision,[group]));assert.throws(()=>verifyReports([reports[0],{...reports[1],arch:'arm64'}],revision,[group]));assert.throws(()=>verifyReports([reports[0],{...reports[1],files:['a','d']}],revision,[group]));assert.throws(()=>verifyReports(reports,'c'.repeat(40),[group]));
 });
 
-test('Windows x64 Node 24 covers all four configured jobs and refuses stale two-way reports',()=>{
- const workflow=readFileSync('.github/workflows/check.yml','utf8');
- const shards=[...workflow.matchAll(/os: windows-2022, arch: x64, node: '24\.24\.0', shard: '([^']+)'/g)].map(match=>match[1]);
+test('Windows x64 Node 24 covers all four configured jobs and refuses stale two-way reports',async()=>{
+ const {FULL_CORE_MATRIX}=await import(new URL('../../scripts/ci-matrix.mjs',import.meta.url).href);
+ const shards=FULL_CORE_MATRIX.filter((entry:{os:string;arch:string;node:string;suite:string})=>entry.os==='windows-2022'&&entry.arch==='x64'&&entry.node==='24.24.0'&&entry.suite==='full').map((entry:{shard:string})=>entry.shard);
  assert.deepEqual(shards.sort(),['1/4','2/4','3/4','4/4']);
+ assert.match(readFileSync('.github/workflows/check.yml','utf8'),/fromJSON\(needs\.plan\.outputs\.matrix\)/);
  const group=GROUPS.find((g:{platform:string;arch:string;node:string})=>g.platform==='win32'&&g.arch==='x64'&&g.node==='24.24.0');
  assert.equal(group.count,4);
  const revision='b'.repeat(40),names=Array.from({length:11},(_,i)=>'test-'+i);
@@ -42,7 +43,7 @@ test('Windows x64 Node 24 covers all four configured jobs and refuses stale two-
  assert.equal(verifyReports(reports,revision,[group])[0].tests,800);
  assert.deepEqual(reports.flatMap(r=>r.files).sort(),[...names].sort());
  const firstThree=reports.slice(0,3);
- assert.throws(()=>verifyReports(firstThree,revision,[group]),/test_report_set_incomplete/);
+ assert.throws(()=>verifyReports(firstThree,revision,[group]),/test_report_set_incomplete missing=win32\/x64\/node-24\.24\.0 4\/4/);
  assert.throws(()=>verifyReports([...firstThree,reports[0]],revision,[group]),/test_shards_missing_or_duplicated/);
  const stale={...reports[3],shard:{index:4,count:2}};
  assert.throws(()=>verifyReports([...firstThree,stale],revision,[group]),/test_shard_coverage_mismatch/);

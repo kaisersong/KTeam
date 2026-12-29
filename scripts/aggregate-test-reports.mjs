@@ -1,8 +1,10 @@
-import {readdirSync,readFileSync} from 'node:fs';
+import {existsSync,readdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {verifyReports} from './test-report.mjs';
+import {groupsForMode,verifyReports} from './test-report.mjs';
 const directory=process.argv[2];if(!directory)throw Error('test_report_directory_required');
+if(!existsSync(directory))throw Error('test_report_directory_missing');
+const mode=process.env.KTEAM_CI_MODE||'full';
 const reports=readdirSync(directory).filter(name=>name.endsWith('.json')).map(name=>JSON.parse(readFileSync(join(directory,name),'utf8')));
 const revision=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-console.log(JSON.stringify(verifyReports(reports,revision),null,2));
+console.log(JSON.stringify({mode,summaries:verifyReports(reports,revision,groupsForMode(mode))},null,2));
