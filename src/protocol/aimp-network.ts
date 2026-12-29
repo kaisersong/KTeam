@@ -3,7 +3,14 @@ export type AimpAct='chat'|'propose'|'deliver'|'request';
 export type Grant={mine:boolean;peer:string;agent:string;address:string;tier:Tier;request?:{
  id:string;tier:'L2'|'L3';reason:string;expires:number;status:'pending'|'accepted'|'declined'|'withdrawn'|'expired'|'lowered'
 }};
+export type BilateralRequest={
+ id:string;requester:string;from:string;recipient:string;to:string;outbound:Tier;inbound:Tier;
+ tier:'L2'|'L3';reason:string;expires:number;
+ status:'pending'|'accepted'|'withdrawn'|'declined'|'expired'|'invalidated';
+};
 export type PermissionChange=
+ | {action:'request_both';peer:string;agent:string;return_agent:string;outbound_tier:Tier;return_tier:Tier;tier:'L2'|'L3';reason:string}
+ | {action:'accept_both'|'decline_both'|'withdraw_both';id:string}
  | {action:'request';peer:string;agent:string;tier:'L2'|'L3';reason:string}
  | {action:'lower';peer:string;agent:string;tier:'L1'|'L2'}
  | {action:'accept'|'decline'|'withdraw';id:string};
@@ -19,8 +26,9 @@ export type RuleConfig={keyword?:string}&(
  | {target:'webhook';url:string;secret:string}
 );
 export type RuleView={address:string;target:RuleTarget;keyword?:string;origin?:string;blocked?:boolean;ownerBound?:boolean};
-export type NetworkContact = {handle:string; agents:string[];grants?:Grant[];own?:boolean;ownerLink?:OwnerLink};
+export type NetworkContact = {handle:string; agents:string[];grants?:Grant[];bilateral?:BilateralRequest[];own?:boolean;ownerLink?:OwnerLink};
 export type NetworkDirectory = {
+  bilateral?:boolean;
   contacts:NetworkContact[];
   pending:{handle:string; canConfirm:boolean}[];
 };
@@ -69,6 +77,7 @@ export type AimpLetter={
  thread?:string;
  body:string;
  autoTarget?:RuleTarget;
+ autoFailure?:'reasoning_only'|'incomplete'|'empty'|'timeout';
  autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };

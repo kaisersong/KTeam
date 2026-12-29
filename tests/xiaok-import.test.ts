@@ -3,7 +3,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs,{mkdirSync,realpathSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import {fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
+import {fsPathArguments} from './helpers/fs-path-arguments.js';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
@@ -27,7 +28,10 @@ const READ_ONLY=new Set(['existsSync','lstatSync','statSync','realpathSync','rea
 /** Records every node:fs (and fs.promises) call with its path-like arguments, ESM named imports included. */
 function watchFs(){
  const calls:{fn:string;path:string;flag?:string}[]=[],originals=new Map<string,Function>(),promiseOriginals=new Map<string,Function>();
- const recordCall=(fn:string,args:unknown[])=>{const flag=args.find((a:any)=>typeof a==='object'&&a&&typeof a.flag==='string') as any;for(const arg of args){const value=arg instanceof URL?fileURLToPath(arg):Buffer.isBuffer(arg)?arg.toString():arg;if(typeof value==='string'&&(value.includes('/')||value.includes('\\')))calls.push({fn,path:value,...(flag?{flag:flag.flag}:{})});}};
+ const recordCall=(fn:string,args:unknown[])=>{
+  const flag=args.find((a:any)=>typeof a==='object'&&a&&typeof a.flag==='string') as any;
+  for(const path of fsPathArguments(fn,args))calls.push({fn,path,...(flag?{flag:flag.flag}:{})});
+ };
  const wrap=(name:string,value:Function)=>Object.assign(function(this:unknown,...args:unknown[]){recordCall(name,args);return value.apply(this,args);},value);
  for(const [name,value] of Object.entries(fs))if(typeof value==='function'&&!/^[A-Z]/.test(name)){originals.set(name,value);(fs as any)[name]=wrap(name,value);}
  const promises=fs.promises as any;
@@ -36,6 +40,28 @@ function watchFs(){
  return {calls,paths:()=>calls.map(c=>c.path),restore(){for(const [name,value] of originals)(fs as any)[name]=value;for(const [name,value] of promiseOriginals)promises[name]=value;syncBuiltinESMExports();}};
 }
 const xiaokPaths=<T extends {path:string}>(calls:T[])=>calls.filter(c=>/[/\\]\.xiaok(?:[/\\]|$)/.test(c.path));
+
+test('导入路径监测只记录路径参数，并同时检查改名和复制的两端',async()=>{
+ const root=temp('kteam-fs-positions-'),folder=join(root,'.xiaok');
+ const src=join(root,'input.txt'),moved=join(folder,'moved.txt'),copy=join(folder,'copy.txt');
+ try{
+  mkdirSync(folder,{mode:0o700});writeFileSync(src,'x');
+  const data=Buffer.from('x'+join(folder,'payload.txt'));
+  const fd=fs.openSync(src,'r');
+  const probe=watchFs();
+  try{
+   try{fs.readSync(fd,data,0,1,0);}finally{fs.closeSync(fd);}
+   writeFileSync(src,data);
+   fs.renameSync(Buffer.from(src),pathToFileURL(moved));
+   await fs.promises.copyFile(moved,Buffer.from(copy));
+  }finally{probe.restore();}
+  const touched=xiaokPaths(probe.calls);
+  assert.deepEqual(touched.map(c=>c.fn),['renameSync','promises.copyFile','promises.copyFile']);
+  assert.deepEqual(touched.map(c=>c.path),[moved,moved,copy]);
+  assert.ok(probe.calls.some(c=>c.fn==='renameSync'&&c.path===src));
+  assert.ok(probe.calls.some(c=>c.fn==='writeFileSync'&&c.path===src));
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
 
 /** Snapshot of every file under a tree: content, mode and mtime, so any write, chmod, rename or create shows up. */
 function snapshot(dir:string):Record<string,string>{const out:Record<string,string>={};const walk=(d:string)=>{for(const name of readdirSync(d)){const p=join(d,name),s=statSync(p);if(s.isDirectory()){out[p+'/']=String(s.mode)+':'+s.mtimeMs;walk(p);}else out[p]=String(s.mode)+':'+s.mtimeMs+':'+createHash('sha256').update(readFileSync(p)).digest('hex');}};walk(dir);return out;}

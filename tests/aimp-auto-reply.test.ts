@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
+import {AimpAnswerError} from '../src/service/aimp-assistant-turn.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
@@ -165,6 +166,23 @@ test('offline during the turn retains the result across restart without re-runni
  await f.scan();assert.equal(f.status('recover'),'ready');assert.equal(f.ctl.send,0);
  await f.restart();f.ctl.messages=[];f.ctl.offline=false;f.ctl.now+=61000;
  await f.scan();assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,1);assert.equal(f.status('recover'),'sent');
+});
+
+test('incomplete answers retain a bounded local diagnosis across restart and never dispatch or re-run',async t=>{
+ const f=await fixture(t);
+ await f.policy(true);
+ f.ctl.during=async()=>{throw new AimpAnswerError('reasoning_only')};
+ f.add('incomplete');
+ await f.scan();
+ const expected={autoStatus:'failed',autoTarget:'assistant',autoFailure:'reasoning_only'};
+ assert.deepEqual(f.projection('incomplete'),expected);
+ await f.restart();await f.scan();
+ assert.deepEqual(f.projection('incomplete'),expected);
+ assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,0);
+ f.ctl.during=async()=>{throw Error('private provider diagnostic')};
+ f.add('unknown');await f.scan();
+ assert.deepEqual(f.projection('unknown'),{autoStatus:'failed',autoTarget:'assistant'});
+ assert.equal(f.ctl.send,0);
 });
 
 test('unknown submission and interrupted execution require review, never automatic replay',async t=>{
@@ -469,4 +487,38 @@ test('a missing reply cannot hide revocation and a redelivery under a different 
  assert.deepEqual(f.ctl.acks.flat(),['real']);
  assert.equal(f.box.listInboxItems(100,f.network.noticeScope()).length,1);
  assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
+});
+
+test('both proposal paths recheck the return agent while chat remains available',async t=>{
+ const f=await fixture(t);
+ const send=(act:string,track=false)=>f.network.message({revision:f.network.conversation().revision,
+  action:'send',to:address,body:'review',act,...(track?{waitId:'w_'+'4'.repeat(32)}:{})});
+ f.ctl.theirs='L3';f.ctl.mine='L1';
+ const basic=await f.network.awareness(address);
+ assert.equal(basic.progress?.canReply,true);
+ assert.deepEqual(basic.progress?.proposal,{outbound:'L3',inbound:'L1',roundTrip:false,
+  reason:'对方回传结果需要你授权至少 L2',canRequestBoth:false,pending:false});
+ await assert.rejects(send('propose'),/aimp_permission_required/);
+ await assert.rejects(send('propose',true),/aimp_permission_required/);
+ assert.equal(f.ctl.outbound.length,0);
+ await send('chat');
+ f.ctl.mine='L2';
+ assert.equal((await f.network.awareness(address)).progress?.proposal.roundTrip,true);
+ const out=await send('propose',true);
+ assert.equal(out.canReply,true);
+ assert.equal(out.reply?.state,'pending');
+ assert.deepEqual(f.ctl.outbound.map(r=>r.payload.act),['chat','propose']);
+});
+
+test('host rejects a bilateral grant for a different device or a forged direction before POST',async t=>{
+ const f=await fixture(t);
+ const change={action:'request_both',agent:'bot',peer:'sender',tier:'L3',reason:'Review',outbound_tier:'L2',return_tier:'L2',return_agent:'desk'};
+ const run=(input:object)=>f.network.run({action:'permission',revision:f.network.conversation().revision,change:input});
+ await assert.rejects(run({...change,return_agent:'another'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,peer:'receiver'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,owner_handle:'other'}),/unknown_field/);
+ await assert.rejects(run({...change,return_tier:'L4'}),/aimp_invalid_permission/);
+ await assert.rejects(run({...change,reason:'bad\u202e'}),/aimp_invalid_permission/);
+ await assert.rejects(run({action:'accept_both',id:'a'.repeat(32),tier:'L3'}),/unknown_field/);
+ assert.equal(f.ctl.outbound.length,0);
 });

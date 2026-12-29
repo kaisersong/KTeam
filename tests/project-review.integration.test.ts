@@ -11,6 +11,7 @@ import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js'
 import {WorkFacts} from '../src/service/work-facts.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ProjectReview} from '../src/service/project-review.js';
+import {callBudgetView,saveCallBudgets} from '../src/service/call-budgets.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
@@ -79,10 +80,36 @@ test('项目四种协作模式在真实服务重启读回、拒绝伪造及旧�
     await assert.rejects(change('review'),/crash_after_seal/);
     service=new ProjectReview(f.upstream,store);v=await service.view(room);
     assert.equal(v.submitted,1);assert.equal(v.opinions,undefined);
+    const settings=(perTask:number|null,daily:number|null)=>{
+     const {revision,limits}=callBudgetView(store);
+     saveCallBudgets(store,{expectedRevision:revision,limits:{...limits,group:{perTask,daily}}});
+    };
+    // Both independent opinions were read before the interrupted first seal.
+    assert.equal(callBudgetView(store).used.group,2);
+    settings(2,null);
+    await assert.rejects(change('review'),(e:any)=>e.details?.causeCode==='group_task_call_limit');
+    v=await service.view(room);
+    settings(null,2);
+    await assert.rejects(change('review'),(e:any)=>e.details?.causeCode==='group_day_call_limit');
+    v=await service.view(room);
+    settings(null,null);
+    // Another caller can lower the local limit during the project reservation.
+    f.upstream.changeCollaboration=async(...args:any[])=>{
+     const reply=await mutate(...args);
+     if(args[3]==='reserve')settings(null,2);
+     return reply;
+    };
+    await assert.rejects(change('review'),(e:any)=>e.details?.causeCode==='group_day_call_limit');
+    f.upstream.changeCollaboration=mutate;
+    v=await service.view(room);
+    assert.equal(v.budget.pending.calls,0);assert.equal(v.budget.spent.calls,2);
+    assert.equal(observed.flat().length,2);assert.equal(callBudgetView(store).used.group,2);
+    settings(null,null);
    }
    await change('review');
    assert.equal(v.revealed,true);assert.equal(v.independentCount,2);
    assert.equal(v.budget.spent.calls,['competition','adversarial'].includes(mode)?4:2);
+   assert.equal(callBudgetView(store).used.group,observed.flat().length);
    if(mode==='adversarial'){
     assert.equal(v.challenges.length,2);
     assert(!observed[0]![0]!.includes(markers[1]!)&&!observed[1]![0]!.includes(markers[0]!));

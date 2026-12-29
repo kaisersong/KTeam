@@ -1,9 +1,29 @@
+import {budgetLabels,budgetScopes} from './call-budgets.js';
 export type ExecutionPhase='routing'|'preparing'|'model'|'tool'|'delivery'|'unknown';
 export interface ExecutionFailure{code:string;phase:ExecutionPhase;at:string;botId?:string;model?:string;toolName?:string;httpStatus?:number;exception?:string;message?:string;causeCode?:string;evidence:'captured'|'legacy-inferred'|'legacy-unavailable'}
 export function unsupportedCodexModel(code:string,causeCode?:string){
  return code==='native_model_unsupported'||code==='native_result_unknown'&&causeCode==='native_model_unsupported';
 }
+type LimitFailure={code?:string;causeCode?:string};
+export function isLocalLimit(failure?:LimitFailure){
+ return failure?.code==='team_budget_exhausted'||
+  failure?.code==='model_execution_failed'&&failure.causeCode==='team_budget_exhausted';
+}
+export function localLimitMessage(failure?:LimitFailure){
+ if(!isLocalLimit(failure))return;
+ for(const scope of budgetScopes){
+  if(failure?.causeCode===scope+'_task_call_limit')return budgetLabels[scope]+'已达到单次调用上限，可在「设置 → 调用预算」调整后继续';
+  if(failure?.causeCode===scope+'_day_call_limit')return budgetLabels[scope]+'已达到每日调用上限，可在「设置 → 调用预算」调整，或明天继续';
+ }
+ switch(failure?.causeCode){
+  case 'work_call_limit':return '已达到这项工作的本地模型调用上限，请先核对已完成的步骤';
+  case 'work_tool_limit':return '已达到这项工作的本地工具调用上限，请先核对执行记录';
+  case 'room_daily_limit':return '已达到这个会话的本地每日调用上限，次日可继续';
+  default:return 'KTeam 已按本地调用限制暂停这项工作，请先核对进度';
+ }
+}
 const diagnosticCodes=new Set([
+ 'team_budget_exhausted',
  'native_model_unsupported','native_result_unknown',
  'builtin_runtime_unavailable','native_probe_required','native_probe_response_invalid','native_probe_interrupted','native_installation_changed','native_installation_refresh_required',
  'model_binding_changed','model_tool_approval_unavailable','model_authentication_failed','model_endpoint_unavailable','model_connection_failed',
@@ -18,14 +38,14 @@ export function executionDiagnostic(job:any){
  const phase=diagnosticPhases.has(failure.phase)?failure.phase:'unknown';
  const code=diagnosticCodes.has(failure.code)?failure.code:'unclassified';
  const mode=job.routine?.mode==='read-only'||job.harness?.permissionMode==='read-only'?'read-only':job.harness?.permissionMode==='default'?'host-policy':'unknown';
- const next=unsupportedCodexModel(code,failure.causeCode)?
+ const next=localLimitMessage(failure)??(unsupportedCodexModel(code,failure.causeCode)?
   (code==='native_result_unknown'?'先核对上次执行结果，再为该成员选择账号支持的 Codex 模型':'为该成员选择账号支持的 Codex 模型并测试连接'):
   code==='model_authentication_failed'||code==='credential_store_unavailable'?'检查模型连接和安全凭据':
   ['model_http_429','model_rate_limited','model_provider_quota_exhausted','model_provider_balance_insufficient','model_quota_exhausted'].includes(code)?'检查供应商额度或限流状态，也可更换模型':
   code==='native_probe_required'||code==='native_probe_response_invalid'||code==='native_installation_changed'||code==='native_installation_refresh_required'?'在 Agent 设置中重新验证当前安装':
    code==='tool_approval_changed'?'返回原工作查看当前审批':
     code==='routine_readonly_tool_refused'?'本次只读试运行已拒绝工具操作':
-    '先核对原工作的回执和执行状态';
+    '先核对原工作的回执和执行状态');
  const at=typeof failure.at==='string'?Date.parse(failure.at):NaN;
  return {
   version:1,phase,code,mode,

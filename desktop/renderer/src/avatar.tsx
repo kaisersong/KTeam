@@ -47,7 +47,7 @@ function BotAvatar({name,id,description,isAssistant,front,working,pose}:AvatarPr
  const angle=animated?workingBotAngle(base,motion.step,isAssistant||family==='k'):base;
  return <span ref={attach} className="avatar bot-avatar" role="img" aria-label={name+'的头像'+(working?'，正在工作':'')}
   data-family={family} data-angle={angle} data-working={working?'true':undefined} data-animated={animated?'true':undefined}>
-  <img src={botAvatarSource(family,{angle,animated})} loading="lazy" decoding="async" alt="" draggable={false}/>
+  <img src={botAvatarSource(family,{angle,animated})} loading={pose?'eager':'lazy'} decoding={pose?'sync':'async'} alt="" draggable={false}/>
   {Face&&<Face family={family}/>}
  </span>;
 }

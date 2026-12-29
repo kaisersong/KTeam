@@ -2,6 +2,8 @@ type HandoffLine = { at?: string; from: string; to: string; messageId: string; k
 
 export interface PeerExchange {
   handoffs?: HandoffLine[];
+  /** Last two confirmed consultation receipts. No transcript, private room or broker message identifiers. */
+  deliveries?: {id: string; at: string; from: string; to: string; kind: "consult" | "reply"}[];
   sentTo?: { botId?: string; groupName?: string };
   id: string;
   originId: string;

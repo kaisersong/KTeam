@@ -8,6 +8,7 @@ import {act,createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {withClickDom} from './helpers/react-act-dom.js';
 import {privateTempDir} from './helpers/private-temp.js';
+import {unlimitedCallBudgets} from '../src/protocol/call-budgets.js';
 
 const deepseek={id:'deepseek-chat',providerId:'deepseek',providerLabel:'DeepSeek',label:'日常对话',model:'deepseek-chat',protocol:'openai_legacy',baseUrl:'https://api.deepseek.com/v1',local:false,hasKey:true};
 const kimi={id:'kimi-k2',providerId:'kimi',providerLabel:'Kimi Code',label:'Kimi K2',model:'kimi-k2',protocol:'openai_legacy',baseUrl:'https://api.kimi.com/coding/v1',local:false,hasKey:true};
@@ -17,6 +18,7 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
  const result=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:[
    "export {ProviderModelSettings,DefaultModelSummary,currentDefaultModel} from './model-manager';",
+   "export {CallBudgetSettings} from './call-budget-settings';",
    "export {api} from './api';",
   ].join('\n')},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
@@ -31,6 +33,34 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
 }
 
 async function flush(){await act(async()=>{await Promise.resolve();await Promise.resolve();});}
+
+test('调用预算显示六项不限、今日用量和限额状态，刷新时保留草稿，重置不直接写入',async t=>{
+ const ui=await loadUi(t);
+ const limits=unlimitedCallBudgets();
+ let revision=0,group=5,writes=0;
+ ui.api.callBudgets=async()=>({budgets:{limits,revision,day:'2026-03-01',used:{group,background:0,delegation:0}}});
+ ui.api.saveCallBudgets=async()=>{writes++;};
+ const focus=()=>act(async()=>{ui.modelTestWindow.dispatchEvent(new Event('focus'));});
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ui.CallBudgetSettings));
+  const html=dom.markup();
+  assert.equal(html.match(/placeholder="不限"/g)?.length,6);
+  for(const section of ['后台自动任务','群协作','委派'])for(const name of ['单次上限','每日上限']){
+   assert.ok(html.includes('aria-label="'+section+name+'"'));
+  }
+  assert.doesNotMatch(html,/已达上限/);
+  limits.group.daily=5;revision++;
+  await focus();
+  assert.match(dom.markup(),/已达上限/);
+  await dom.click('全部设为不限');
+  assert.match(dom.markup(),/下一次调用起生效/);
+  group=6;
+  await focus();
+  assert.match(dom.markup(),/6 次/);
+  assert.match(dom.markup(),/下一次调用起生效/);
+  assert.equal(writes,0);
+ });
+});
 
 test('模型设置展示当前默认模型，未设置时提示选择，切换后立即更新',async t=>{
  const ui=await loadUi(t);

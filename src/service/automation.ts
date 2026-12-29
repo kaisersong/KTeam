@@ -1,4 +1,5 @@
-import {chargeWork,noteUsage} from './root-budget.js';
+import {isLocalLimit} from '../protocol/execution-failure.js';
+import {chargeWork,noteUsage,verifiedAssistantRecovery} from './root-budget.js';
 import {publishGroupAnswer} from './group-answer.js';
 import {reconcileDeliveryStatus} from '../protocol/delivery-status.js';
 import {parseConversationReviewCommand} from '../protocol/skill-command.js';
@@ -725,11 +726,13 @@ export class TeamAutomation {
     const evidenceTools=harness?[{permission:'prompt',definition:{name:'export_redacted_evidence',description:'将文本或 JSON 配置导出为脱敏证据副本，按凭据字段和已知密钥格式清除，不覆盖原文件和已有证据；使用专用测试配置，分享前核对业务敏感内容。',inputSchema:{type:'object',additionalProperties:false,required:['source','destination'],properties:{source:{type:'string'},destination:{type:'string'}}}},execute:async(input:unknown)=>{const core=await sharedRuntime();return JSON.stringify(await exportEvidence(input,profile(bot).workspace||process.env.HOME||process.cwd(),assertBotCurrent,toolScopePolicy(core,toolScope,this.store.root).assertFile,core.redactSecrets));}}]:[];
     const backupTools=harness?[{permission:'prompt',definition:{name:'backup_database',description:'为运行中的 SQLite 数据库创建一致性私有快照，校验完整性和每张表行数；不覆盖旧快照，不切换写入位置。不能用 WAL 为零作为热复制安全依据。',inputSchema:{type:'object',additionalProperties:false,required:['source','destination'],properties:{source:{type:'string'},destination:{type:'string'}}}},execute:async(input:unknown)=>JSON.stringify(await snapshotDatabase(input,profile(bot).workspace||process.env.HOME||process.cwd(),assertBotCurrent,toolScopePolicy(await sharedRuntime(),toolScope,this.store.root).assertFile))}]:[];
     const assistantModelQuery=harness&&this.coordinator&&team.kind==='assistant'&&origin.sender?.kind==='user'&&
-     origin.sender.userId==='user.local'&&!job.trigger&&!sourceConversation&&!continuation?.readonly&&!job.groupResponse
+     origin.sender.userId==='user.local'&&!sourceConversation&&!continuation?.readonly&&!job.groupResponse&&
+     (!job.trigger||verifiedAssistantRecovery(this.store,team,job))
      ?{modelId:binding.modelId,assertCurrent:async()=>{
        await this.assistant.verifyDailyScope();
        const assistant=this.assistant.identity();
-       if(!assistant||assistant.botId!==botId||assistant.roomId!==job.roomId)throw new KTeamError('assistant_scope_required',403);
+       if(!assistant||assistant.botId!==botId||assistant.roomId!==job.roomId||
+          job.trigger&&!verifiedAssistantRecovery(this.store,team,job))throw new KTeamError('assistant_scope_required',403);
        this.assertBinding(botId,binding);
       }}:undefined;
     const stateTools=collaborationTurn(job.trigger)?[executionStateTool(
@@ -1112,7 +1115,7 @@ export class TeamAutomation {
    job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','native_stop_unconfirmed','tool_batch_execution_unknown','tool_approval_result_unknown','codex_workspace_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
-   if(job.failure.code==='team_budget_exhausted'||job.failure.code==='model_execution_failed'&&job.failure.causeCode==='team_budget_exhausted'){
+   if(isLocalLimit(job.failure)){
     job.stopCause='budget';
     job.failure=this.store.withModelBudgetEvidence(job).failure;
    }
