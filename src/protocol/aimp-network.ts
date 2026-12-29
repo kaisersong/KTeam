@@ -27,7 +27,7 @@ export type NetworkDirectory = {
 export type NetworkView = {revision:string; invite?:string; attachmentStorage?:boolean} & (
   | {status:'disconnected'}
   | {status:'pending'; code:string; fingerprint:string; expires:number; paused:boolean}
-  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'}
+  | {status:'connected'; address:string; handle:string; directory?:NetworkDirectory; ownDirectoryAvailable?:boolean; autoReply?:string[]; rules?:RuleView[]; pairCode?:PairCode; issue?:'offline'|'unauthorized'}
 );
 export type NetworkAction =
   | {action:'permission';change:PermissionChange}
@@ -39,7 +39,14 @@ export type NetworkAction =
   | {action:'accept'; invite:string; share:boolean}
   | {action:'confirm'; handle:string; share:boolean};
 
+export type ReplyStatus={
+ waitId:string;
+ state:'pending'|'replied'|'blocked'|'closed';
+ deadline:number;
+ mail?:string;
+};
 export type AimpProgress={
+  reply?:ReplyStatus;
   to:string;
   canReply:boolean;
   last?:{id?:string;at:string;status:'waiting'|'delivered'|'held_for_review'|'expired'|'unknown'|'rejected'};
@@ -47,11 +54,14 @@ export type AimpProgress={
   limited?:boolean;
 };
 export type AimpMessageRequest={revision:string;to:string}&(
- | {action:'read'}
- | {action:'send';act?:AimpAct;body:string;thread?:string}
+ | {action:'read';waitId?:string}
+ | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string}
 );
 
 export type AimpLetter={
+ innerId?:string;
+ replyTo?:string;
+ reply?:ReplyStatus;
  id:string;
  address:string;
  act?:AimpAct;

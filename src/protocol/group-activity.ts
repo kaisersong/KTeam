@@ -93,7 +93,7 @@ export function groupMessageImpulses(roomId:string,members:ReadonlySet<string>,m
   if(live&&message.roomSequence>after&&recentActivity(at,now))
    impulses.push({id:'message/'+message.messageId,kind:'group',at,bots:[id]});
  }
- return impulses.slice(-2);
+ return impulses.slice(-3);
 }
 
 export function peerActivity(previous:Exchange|undefined,next:Exchange,members:ReadonlySet<string>,now:number):ActivityImpulse|undefined {
@@ -106,7 +106,7 @@ export function peerActivity(previous:Exchange|undefined,next:Exchange,members:R
  return {id:'exchange/'+next.id+'/'+next.messageCount,exchangeId:next.id,kind:'peer',at:now,bots:[first,second]};
 }
 
-export function activityForBot(frame:GroupActivity,id:string,connection:'online'|'offline'|'unknown',now:number):ActivityCue {
+export function activityForBot<T extends Pick<GroupActivity,'work'|'ready'|'complete'>>(frame:T,id:string,connection:'online'|'offline'|'unknown',now:number):ActivityCue {
  const activity=frame.work.get(id);
  if(activity?.kind==='attention'&&(activity.until===undefined||now<activity.until))return 'attention';
  if(connection==='offline')return 'offline';

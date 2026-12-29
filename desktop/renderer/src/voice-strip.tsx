@@ -55,7 +55,7 @@ export function IconButton({hint,children,...props}:ButtonHTMLAttributes<HTMLBut
 type Notice={message:string;page?:AssistSettingsPage};
 function problem(error:unknown,control=false,acting=false):Notice{
  const code=String(error);
- if(/team_budget_exhausted/.test(code))return {message:'模型调用额度已用完。请切换成员或稍后重试。'};
+ if(/team_budget_exhausted/.test(code))return {message:'KTeam 本地调用额度已用完。请核对工作进度。'};
  if(/team_paused/.test(code))return {message:'团队已暂停工作，请先恢复团队。'};
  if(/assist_unsupported/.test(code))return {message:'当前成员不支持语音协作，请换一位内置成员。'};
  if(/voice_quota_exceeded/.test(code))return {message:'语音识别服务暂时限制了请求，请稍后重试或检查服务额度。',page:'voice'};

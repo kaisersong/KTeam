@@ -195,6 +195,12 @@ test('peer summary counts broker receipts without disclosing text; clicking reso
   const second=await admission(f,f.a.bot.id,'source-job-two');await chats.contact(second,{botId:f.b.bot.id,message:'PRIVATE_REQUEST_TWO',wait:true});
   const result=await reader.list(f.roomId,{originIds:[first.originId]});assert.equal(result.exchanges.length,1);const summary=result.exchanges[0]!;assert.equal(summary.messageCount,2);assert.equal(summary.state,'complete');assert.doesNotMatch(JSON.stringify(result),/PRIVATE_/);assert.deepEqual(new Set(summary.participantIds),new Set([f.a.bot.id,f.b.bot.id]));
   const detail=await reader.messages(f.roomId,summary.id);assert.deepEqual(detail.messages.map(m=>m.text),['PRIVATE_REQUEST_ONE','PRIVATE_REPLY_1']);assert.doesNotMatch(JSON.stringify(detail),/PRIVATE_REQUEST_TWO|PRIVATE_REPLY_2/);await assert.rejects(reader.messages(f.a.roomId,summary.id),/peer_exchange_not_found/);await assert.rejects(reader.list(f.roomId,{originIds:[first.originId],roomId:'foreign'}),/unknown_field/);
+  assert.deepEqual(summary.deliveries?.map(row=>[row.kind,row.from,row.to]),[['consult',f.a.bot.id,f.b.bot.id],['reply',f.b.bot.id,f.a.bot.id]]);
+  for(const row of summary.deliveries!){
+   assert.ok(Number.isFinite(Date.parse(row.at)));
+   assert.match(row.id,/^[a-f0-9]{24}$/);
+   assert.ok(!detail.messages.some(message=>message.messageId===row.id));
+  }
  }finally{chats.close();await automation?.close();await f.close();}
 });
 test('expanding peer membership while opening details rejects the whole response and removes the summary',async()=>{
@@ -388,5 +394,5 @@ test('AIMP questions reach the master turn but unrelated turns and other rooms c
   f.store.enqueue('master-network',f.master.roomId,message.message.messageId);
   await automation.tick();
   assert.equal(checked,true);
- }finally{await automation.close();await f.close();}
+ }finally{await automation.close();network.close();await f.close();}
 });

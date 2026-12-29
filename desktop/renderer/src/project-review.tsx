@@ -14,6 +14,7 @@ const errors:Record<string,string>={
  review_git_unavailable:'无法核实本机仓库或目标引用，未确认提交。请先核对仓库。',
  collaboration_issue_pending:'关键反例尚未解决，不能通过验收。',
  collaboration_budget_insufficient:'项目可用额度不足。终审额度单独保留。',
+ team_budget_exhausted:'群协作已达到调用上限，请在「设置 → 调用预算」查看或调整。',
  collaboration_challenge_required:'仍需完成交叉质疑。请继续评审。',
  project_review_commit_unconfirmed:'没有核实预期提交，请先检查本地引用。此操作不会重做提交。',
 };

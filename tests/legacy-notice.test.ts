@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs,{mkdirSync,realpathSync,rmSync,writeFileSync,readFileSync,statSync,existsSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import {fileURLToPath} from 'node:url';
+import {fsPathArguments} from './helpers/fs-path-arguments.js';
 import {join,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createElement,isValidElement,type ReactElement} from 'react';
@@ -93,7 +93,12 @@ test('banner text is exact, 去设置 opens services within General settings, an
 /** Records every path-like argument passed to any node:fs function (ESM named imports included). */
 function watchFs(){
  const seen:string[]=[],data:string[]=[],originals=new Map<string,Function>();
- const record=(name:string,args:unknown[])=>{for(const arg of args){const value=arg instanceof URL?fileURLToPath(arg):Buffer.isBuffer(arg)?arg.toString():arg;if(typeof value==='string'&&(value.includes('/')||value.includes('\\'))){seen.push(value);if(!/^(?:lstat|stat|exists|realpath)(?:Sync)?$/.test(name))data.push(value);}}};
+ const record=(name:string,args:unknown[])=>{
+  for(const path of fsPathArguments(name,args)){
+   seen.push(path);
+   if(!/^(?:lstat|stat|exists|realpath)(?:Sync)?$/.test(name))data.push(path);
+  }
+ };
  for(const [name,value] of Object.entries(fs))if(typeof value==='function'&&!/^[A-Z]/.test(name)){originals.set(name,value);(fs as any)[name]=function(this:unknown,...args:unknown[]){record(name,args);return (value as Function).apply(this,args);};}
  const promises=fs.promises as any,promiseOriginals=new Map<string,Function>();
  for(const [name,value] of Object.entries(promises))if(typeof value==='function'){promiseOriginals.set(name,value);promises[name]=function(this:unknown,...args:unknown[]){record(name,args);return (value as Function).apply(this,args);};}

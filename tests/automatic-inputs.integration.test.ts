@@ -1,5 +1,12 @@
 import {ComposerAttachments} from '../src/service/composer-attachments.js';import {ConversationService} from '../src/service/conversation.js';
 import {attachmentMessageView} from '../src/protocol/message-attachments.js';
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {saveCallBudgets} from '../src/service/call-budgets.js';
+import {unlimitedCallBudgets} from '../src/protocol/call-budgets.js';
+import {calendarWindow} from '../src/runtime/calendar.js';
+import {chargeWork,rootBudgetView,verifiedAssistantRecovery} from '../src/service/root-budget.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {WorkInputs} from '../src/service/work-inputs.js';import {AutomaticInputs,type InputDecision} from '../src/service/automatic-inputs.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {intentHash} from '../src/protocol/aimp.js';import {KTeamError} from '../src/errors.js';
 const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(r=>resolve=r),resolve:()=>resolve()};};
@@ -8,6 +15,117 @@ async function fixture(decide:InputDecision){const f=await realUpstreams(),store
  const original=await send('1','整理这份合成销售表。');store.completeSubmission(original.id,original.messageId);const job=store.claim();job.state='running';job.activeBotId=a.botId;store.save(job);const context=inputs.context(job,a.botId,new AbortController().signal,()=>coordinator.guardConversation(a.roomId).then(()=>{}));await context.ready();
  return {...f,store,coordinator,inputs,automatic,a,b,job,context,send,async close(){await automatic.close();store.close();await f.close();}};
 }
+const formerWorkCap=128,formerDayCap=1000;
+function exhaustedAutomaticCalls(store:TeamStore,db:DatabaseSync){
+ const limits=unlimitedCallBudgets();
+ for(const scope of ['background','delegation'] as const){
+  limits[scope].daily=formerDayCap;
+  const key=calendarWindow().today+'/budget:'+scope;
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(key,formerDayCap);
+ }
+ saveCallBudgets(store,{expectedRevision:0,limits});
+}
+test('a foreground assistant request and its verified continuations meter past both defaults without draining other work',async()=>{
+ const f=await fixture(async()=>null),{store,job}=f,team=store.settings(job.roomId)!;
+ const db=new DatabaseSync(join(f.root,'team-extensions.sqlite'));
+ try{
+  exhaustedAutomaticCalls(store,db);
+  const day=calendarWindow().today,background=day+':'+job.roomId,interactive=day+'/assistant:'+job.roomId;
+  const count=(key:string)=>db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(key)?.calls;
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(background,formerDayCap);
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(interactive,formerDayCap);
+  const recover=(prior:any,automatic:boolean)=>{
+   const id='job-recovery-'+randomUUID();
+   store.saveOperation({id:'work-recovery:'+prior.id,sourceJobId:prior.id,jobId:id,status:'queued'},0);
+   store.enqueueFollowup({id,roomId:job.roomId,originId:job.originId,trigger:'recovery',recoveryOf:prior.id,
+    recoveryAutomatic:automatic,recoveryContext:{sourceJobId:prior.id}});
+   return store.job(id);
+  };
+  for(let i=0;i<17;i++)store.reserveCall(job,team);
+  const first=recover(job,true);
+  for(let i=0;i<111;i++)store.reserveCall(first,team);
+  const next=recover(first,false);
+  assert.equal(verifiedAssistantRecovery(store,team,first),true);
+  assert.equal(verifiedAssistantRecovery(store,team,next),true);
+  assert.equal(verifiedAssistantRecovery(store,team,{...next,originId:'unverified'}),false);
+  const w={phase:'reserved',version:1,attemptId:randomUUID(),logicalCallId:randomUUID(),adapter:'test',kind:'chat'};
+  for(let i=0;i<3;i++)store.reserveCall(next,team,true,w);
+  assert.equal(next.calls,1);
+  assert.equal(rootBudgetView(store,job)?.pending,1);
+  store.observeRequest(next,{...w,phase:'responded',status:200});
+  assert.throws(()=>store.reserveCall(first,team,true,w),/request_witness_changed/);
+  for(let i=0;i<formerWorkCap;i++)store.reserveCall(next,team);
+  const ledger=store.state<any>('root-work-budget:'+job.id);
+  store.setState('root-work-budget:'+job.id,{...ledger,tools:formerWorkCap*8});
+  store.transaction(()=>chargeWork(store,next,team,'tool'));
+  const view=rootBudgetView(store,next)!;
+  assert.equal(view.calls,129+formerWorkCap);
+  assert.equal(view.tools,formerWorkCap*8+1);
+  assert.equal(view.pending,0);
+  assert.equal(view.metered,true);
+  assert.equal(view.limit,undefined);
+  assert.equal(count(interactive),formerDayCap+view.calls);
+  assert.equal(count(background),formerDayCap);
+  assert.throws(()=>store.reserveCall({calls:0,roomId:team.roomId},team,false),
+   (e:any)=>e.code==='team_budget_exhausted'&&e.details.causeCode==='background_day_call_limit');
+  const forged={...next,id:'not-verified',calls:0};
+  store.enqueueFollowup(forged);
+  assert.equal(verifiedAssistantRecovery(store,team,forged),false);
+  assert.throws(()=>store.reserveCall(forged,team),/team_budget_exhausted/);
+  assert.throws(()=>store.reserveCall({...next,task:{terms:{deadline:'2001-01-01'}}},team),/execution_deadline_expired/);
+  store.save({...next,state:'stopped',stopCause:'manual'});
+  assert.throws(()=>store.reserveCall(next,team),/team_paused/);
+  assert.equal(rootBudgetView(store,first)?.calls,view.calls);
+  const limited=store.configure({...team,maxRuns:2},team.revision);
+  assert.equal(verifiedAssistantRecovery(store,team,first),false);
+  assert.equal(verifiedAssistantRecovery(store,limited,first),true);
+  assert.throws(()=>store.reserveCall(job,limited),/team_budget_exhausted/);
+  assert.equal(count(interactive),formerDayCap+view.calls);
+ }finally{db.close();await f.close();}
+});
+test('a new assistant input bypasses only a confirmed legacy budget stop and never retries the original work',async()=>{
+ for(const unknown of [false,true]){
+  let decisions=0;
+  const f=await fixture(async input=>{decisions++;input.onRequest();return 'queue_0';});
+  try{
+   const {store,job}=f,team=store.settings(job.roomId)!;
+   f.context.close(true);
+   const w={phase:'reserved',version:1,attemptId:randomUUID(),logicalCallId:randomUUID(),adapter:'test',kind:'chat'};
+   store.reserveCall(job,team,true,w);
+   store.observeRequest(job,{...w,phase:unknown?'unknown':'responded'});
+   store.save({...job,state:'blocked',failure:{code:'team_budget_exhausted'},stopCause:'budget'});
+   const message=await f.send('c','请核对已完成的部分，不要重复执行。');
+   for(let i=0;i<2;i++){await f.automatic.accept(message.roomId,message.id,message.messageId);await f.automatic.settle();}
+   assert.equal(decisions,unknown?1:0);
+   assert.equal(store.job('job-'+message.messageId).afterJobId,unknown?job.id:undefined);
+   assert.equal(store.job(job.id).state,'blocked');
+   assert.equal(store.job(job.id).calls,1);
+   assert.equal(store.jobs(job.roomId).length,2);
+  }finally{await f.close();}
+ }
+});
+test('assistant classification has its own metering while unverified, background and explicitly limited sends remain bounded',async()=>{
+ const f=await fixture(async input=>{input.onRequest();return 'new';});
+ const db=new DatabaseSync(join(f.root,'team-extensions.sqlite'));
+ try{
+  const {store,job}=f,team=store.settings(job.roomId)!;
+  exhaustedAutomaticCalls(store,db);
+  db.prepare('INSERT INTO team_call_budgets VALUES(?,?)').run(calendarWindow().today+':'+job.roomId,formerDayCap);
+  const message=await f.send('b','独立处理新的事项。');
+  await f.automatic.accept(message.roomId,message.id,message.messageId);await f.automatic.settle();
+  assert.equal(store.job('job-'+message.messageId).afterJobId,undefined);
+  assert.throws(()=>store.reserveInputCall({calls:0,id:'message-handling:'+message.id,roomId:job.roomId,originId:message.messageId},team),/work_input_target_changed/);
+  for(const row of [{originId:'fabricated',id:'job-fabricated'},{originId:job.originId,id:'routine',trigger:'routine'},
+    {originId:job.originId,id:'peer',trigger:'peer',peer:{rootJobId:job.id}}]){
+   store.enqueueFollowup({...row,roomId:job.roomId});
+   assert.throws(()=>store.reserveCall(store.job(row.id),team),/team_budget_exhausted/);
+   assert.equal(rootBudgetView(store,store.job(row.id)),undefined);
+  }
+  const limited=store.configure({...team,dailyCalls:1},team.revision);
+  assert.throws(()=>store.reserveCall(job,limited),/team_budget_exhausted/);
+  assert.equal(store.job(job.id).calls,0);
+ }finally{db.close();await f.close();}
+});
 test('ordinary user correction is decided once, enters the original boundary and never sends another transcript message',async()=>{let calls=0;const f=await fixture(async input=>{calls++;await input.guard();assert.equal(input.facts.message.text,'补充：只分析华东。');assert.ok(input.choices.some(c=>c.id==='append_0'));return 'append_0';});try{const m=await f.send('a','补充：只分析华东。');await f.automatic.accept(m.roomId,m.id,m.messageId);await f.automatic.settle();assert.equal(f.inputs.receipts(m.roomId)[0]!.status,'waiting_boundary');const offered=JSON.parse(f.context.take()!);assert.equal(offered.instructions[0].text,'补充：只分析华东。');f.context.checkpoint([{role:'user',content:JSON.stringify(offered)}]);await f.automatic.accept(m.roomId,m.id,m.messageId);await f.automatic.settle();assert.equal(calls,1);assert.equal(f.store.jobs().length,1);assert.equal((await f.upstream.messages(m.roomId,0,100)).messages.length,3);const op=f.store.operation('message-handling:'+m.id);assert.equal(op.status,'applied');assert.ok(!JSON.stringify(op).includes('整理这份合成销售表'));}finally{await f.close();}});
 test('assistant chooses independent work or a dependent followup without user mode fields',async()=>{for(const chosen of ['new','queue_0']){const f=await fixture(async()=>chosen);try{const m=await f.send('b',chosen==='new'?'另外介绍一下月球。':'这件完成后再生成清单。');await f.automatic.accept(m.roomId,m.id,m.messageId);await f.automatic.settle();const next=f.store.jobs().find(job=>job.originId===m.messageId);assert.ok(next);assert.equal(next.afterJobId,chosen==='new'?undefined:f.job.id);assert.equal(f.context.take(),undefined);assert.equal((await f.upstream.messages(m.roomId,0,100)).messages.length,3);}finally{await f.close();}}});
 test('late classification falls back to the original dependent queue',async()=>{const started=gate(),finish=gate(),f=await fixture(async()=>{started.resolve();await finish.promise;return 'append_0';});try{const m=await f.send('c','修正上一项要求。');await f.automatic.accept(m.roomId,m.id,m.messageId);await started.promise;f.context.close(true);f.job.state='delivered';f.store.save(f.job);finish.resolve();await f.automatic.settle();const receipt=f.inputs.receipts(m.roomId)[0]!;assert.equal(receipt.status,'queued');assert.equal(f.store.job(receipt.queuedJobId).afterJobId,f.job.id);assert.equal(f.context.take(),undefined);}finally{finish.resolve();await f.close();}});

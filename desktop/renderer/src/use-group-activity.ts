@@ -1,46 +1,21 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {
- activityAge,emptyGroupActivity,groupMessageImpulses,groupWorkActivity,peerActivity,recentActivity,
- type ActivityImpulse,type GroupActivity,type GroupWork,
+ emptyGroupActivity,groupMessageImpulses,groupWorkActivity,recentActivity,
+ type GroupActivity,type GroupWork,
 } from '../../../src/protocol/group-activity';
 import type {Message} from './api';
 import type {PeerExchange} from '../../../src/service/peer-exchanges';
 
-type GestureImpulse=ActivityImpulse&{handoff?:'request'|'result'};
-type ScheduledImpulse=GestureImpulse&{start:number;end:number};
+import {PeerActivityReader,schedule,type ScheduledImpulse,type GestureImpulse} from './group-activity-events';
+
 export type ActivityFrame=Omit<GroupActivity,'impulses'>&{roomId?:string;generation?:number;foreground?:boolean;impulses:ScheduledImpulse[]};
 type AcceptedUpdate={
  roomId:string;generation:number;members:string[];after:number;work?:GroupWork;messages:Message[];
- reset:boolean;history:boolean;workFailed:boolean;startedAt:number;focusEpoch:number;
+ reset:boolean;history:boolean;sentTail?:boolean;workFailed:boolean;startedAt:number;focusEpoch:number;
 };
 const emptyFrame:ActivityFrame={...emptyGroupActivity,impulses:[]};
 const sameMembers=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((id,i)=>id===b[i]);
 const canPlay=()=>document.visibilityState==='visible'&&document.hasFocus();
-const impulseDuration={done:640,group:980,peer:1120};
-
-// Counts establish a new exchange but not who sent it. Use direction only for one new dated receipt.
-export function peerGesture(previous:PeerExchange|undefined,next:PeerExchange,members:Set<string>,now:number):GestureImpulse|undefined{
- const event=peerActivity(previous,next,members,now);
- if(!event||!previous||next.rootJobId!==previous.rootJobId||next.messageCount!==previous.messageCount+1||!next.handoffs?.length)return event;
- const seen=new Set(previous.handoffs?.map(line=>line.messageId));
- const fresh=next.handoffs.filter(line=>!seen.has(line.messageId));
- const line=fresh[0];
- if(fresh.length!==1||!line?.messageId||line.from===line.to||!event.bots.includes(line.from)||!event.bots.includes(line.to)||
-    !recentActivity(Date.parse(line.at??''),now))return event;
- return {...event,bots:[line.from,line.to],handoff:line.kind};
-}
-
-function schedule(queued:ScheduledImpulse[],events:GestureImpulse[],now:number){
- const next=queued.filter(event=>event.end>now&&recentActivity(event.at,now));
- if(!events.length)return next.length===queued.length?queued:next;
- for(const event of events){
-  if(next.length===2||next.some(previous=>previous.id===event.id))continue;
-  const start=next.at(-1)?.end??now,duration=impulseDuration[event.kind];
-  if(start<event.at+activityAge)next.push({...event,start,end:Math.min(start+duration,event.at+activityAge)});
- }
- return next;
-}
-
 // Keep the room identity in the app shell. Only the header subscribes to its changing cues.
 export function activityFeed(initial:ActivityFrame){
  let frame=initial;
@@ -69,7 +44,8 @@ export function activityFeed(initial:ActivityFrame){
 export function useGroupActivity(){
  const [frame,setFrame]=useState(()=>activityFeed(emptyFrame));
  const source=useRef(frame),epoch=useRef(0),synced=useRef(false);
- const peerBaseline=useRef(new Map<string,PeerExchange>());
+ const [peerReader]=useState(()=>new PeerActivityReader());
+ const lastWorkRead=useRef(0);
  const seen=useRef(new Set<string>()),seenReceipts=useRef(new Set<string>());
  const publish=useCallback((next:ActivityFrame)=>{
   if(source.current.roomId!==next.roomId||source.current.generation!==next.generation){
@@ -80,10 +56,10 @@ export function useGroupActivity(){
  const suspend=useCallback(()=>{
   epoch.current++;
   synced.current=false;
-  peerBaseline.current.clear();
+  peerReader.reset();
   const foreground=canPlay(),prior=source.current.getSnapshot();
   if(prior.foreground!==foreground||prior.impulses.length)publish({...prior,foreground,impulses:[]});
- },[publish]);
+ },[publish,peerReader]);
  useEffect(()=>{
   window.addEventListener('blur',suspend);
   window.addEventListener('focus',suspend);
@@ -98,14 +74,14 @@ export function useGroupActivity(){
   const prior=source.current.getSnapshot();
   if(prior.roomId!==roomId||prior.generation!==generation)return;
   synced.current=false;
-  peerBaseline.current.clear();
+  peerReader.reset();
   publish({...emptyFrame,roomId,generation,members:revoked?[]:prior.members});
- },[publish]);
+ },[publish,peerReader]);
  const update=useCallback((input:AcceptedUpdate)=>{
   const {roomId,generation,work,workFailed}=input;
   let prior=source.current.getSnapshot();
   if(prior.roomId!==roomId||prior.generation!==generation){
-   peerBaseline.current.clear();
+   peerReader.reset();
    prior=emptyFrame;
    synced.current=false;
    seen.current.clear();
@@ -113,12 +89,20 @@ export function useGroupActivity(){
   }
   const now=Date.now(),members=[...new Set(input.members)],memberIds=new Set(members);
   const stable=sameMembers(members,prior.members);
-  if(!stable||input.reset||input.history||workFailed)peerBaseline.current.clear();
+  if(!stable||input.reset||input.history||workFailed)peerReader.reset();
   const ready=!workFailed&&(work?true:prior.ready);
   const complete=ready&&(work?!work.activeLimited:prior.complete);
-  const live=ready&&synced.current&&stable&&!input.reset&&!input.history&&input.focusEpoch===epoch.current&&canPlay();
+  const current=ready&&stable&&!input.history&&input.focusEpoch===epoch.current&&canPlay();
+  // A complete tail read is already a baseline. A locally submitted message
+  // within it can anchor replies committed after that message in the same read.
+  const own=current&&synced.current&&(!input.reset||input.sentTail)?input.messages.slice().reverse().find(message=>
+   message.roomId===roomId&&message.sender.kind==='user'&&message.sender.userId==='user.local'&&
+   message.roomSequence>input.after&&recentActivity(Date.parse(message.createdAt??''),now)):undefined;
+  const live=current&&synced.current&&(!input.reset||!!own);
   const activity=workFailed?emptyFrame.work:work?groupWorkActivity(roomId,memberIds,work,now):prior.work;
-  const replacements=groupMessageImpulses(roomId,memberIds,input.messages,input.after,now,seen.current,live);
+  const after=input.reset&&own?own.roomSequence:input.after;
+  const replacements:GestureImpulse[]=groupMessageImpulses(roomId,memberIds,input.messages,after,now,seen.current,live);
+  if(own&&!replacements.length)replacements.push({kind:'wake',at:Date.parse(own.createdAt!),id:'wake/'+own.messageId,bots:[]});
   const eligible=live?prior.impulses.filter(event=>event.bots.every(id=>memberIds.has(id)&&activity.get(id)?.kind!=='attention')):emptyFrame.impulses;
   const queue=eligible.length===prior.impulses.length?prior.impulses:eligible;
   if(work&&!input.reset){
@@ -128,35 +112,25 @@ export function useGroupActivity(){
     if(seenReceipts.current.size>=256)seenReceipts.current.delete(seenReceipts.current.values().next().value!);
     seenReceipts.current.add(receipt.id);
     if(live&&!replacements.length&&recentActivity(receipt.at,now)&&
-       (prior.work.get(id)?.until!==undefined||receipt.at>=input.startedAt))
+       (prior.work.get(id)?.until!==undefined||receipt.at>=(lastWorkRead.current||input.startedAt)))
      replacements.push({...receipt,kind:'done',bots:[id]});
    }
   }
+  if(work||!current)lastWorkRead.current=work?input.startedAt:0;
   synced.current=ready&&!input.history&&input.focusEpoch===epoch.current&&canPlay();
-  publish({roomId,generation,members:stable?prior.members:members,work:activity,complete,ready,foreground:canPlay(),impulses:schedule(queue,replacements,now)});
+  publish({roomId,generation,members:stable?prior.members:members,work:activity,complete,ready,foreground:canPlay(),impulses:schedule(queue,replacements.filter(e=>e.bots.every(id=>activity.get(id)?.kind!=='attention')),now)});
   return live;
- },[publish]);
+ },[publish,peerReader]);
  const peers=useCallback((roomId:string,generation:number,readEpoch:number,observedSince:number,live:boolean,
   origins:ReadonlySet<string>,next:ReadonlyMap<string,PeerExchange>)=>{
   const prior=source.current.getSnapshot();
   if(prior.roomId!==roomId||prior.generation!==generation)return;
-  const retained=prior.impulses.filter(event=>!event.exchangeId||next.has(event.exchangeId));
+  const retained=prior.impulses.filter(event=>peerReader.retains(event,next));
   const queue=retained.length===prior.impulses.length?prior.impulses:retained;
-  const now=Date.now(),events:GestureImpulse[]=[];
-  if(readEpoch===epoch.current){
-   const play=live&&prior.ready&&synced.current&&recentActivity(observedSince,now)&&canPlay();
-   const members=new Set(prior.members),baseline=peerBaseline.current;
-   for(const id of baseline.keys())if(!next.has(id))baseline.delete(id);
-   for(const exchange of next.values()){
-    if(!origins.has(exchange.originId))continue;
-    if(play&&events.length<2){
-     const event=peerGesture(baseline.get(exchange.id),exchange,members,now);
-     if(event)events.push(event);
-    }
-    baseline.set(exchange.id,exchange);
-   }
-  }
+  const now=Date.now();
+  const events=readEpoch===epoch.current?peerReader.read(origins,next,new Set(prior.members),observedSince,now,
+   live&&prior.ready&&synced.current&&canPlay()).filter(event=>event.bots.every(id=>prior.work.get(id)?.kind!=='attention')):[];
   if(queue!==prior.impulses||events.length)publish({...prior,impulses:schedule(queue,events,now)});
- },[publish]);
+ },[publish,peerReader]);
  return {frame,epoch,update,fail,peers,suspend};
 }

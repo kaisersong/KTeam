@@ -162,12 +162,14 @@ test('Attachment failures identify a single responsible participant, including o
 
 test('Late signed controls reach the sealed inbox on the ordinary scan without restarting an ended exchange',async t=>{
  const root=privateTempDir(join(tmpdir(),'aimp-late-'));
- t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let network:AimpNetwork;
+ t.after(()=>{network?.close();rmSync(root,{recursive:true,force:true});});
  const identity=(name:string)=>({...account(name),relay:'http://127.0.0.1:10359',address:'desk@'+name+'.aimp.space'});
  const [k,a,b]=[identity('one'),identity('two'),identity('three')] as const;
  const autoReply=[a,b].map((p,i)=>({id:'rule'+i,address:p.address,ownerId:'owner'+i,since:Date.now()-1000}));
  writeFileSync(join(root,'aimp-network.json'),JSON.stringify({...k,autoReply}),{mode:0o600});
- const network=new AimpNetwork(root,k.relay),scope=network.noticeScope()!;
+ network=new AimpNetwork(root,k.relay);
+ const scope=network.noticeScope()!;
  const peers={k:localPeer(k),a:localPeer(a),b:localPeer(b)};
  const g=newGrid(peers,['lan'],'all',[],'auto');
  const local=join(root,'aimp-attachments',digest(scope)),dir=join(local,'jobs',g.id);

@@ -17,10 +17,11 @@ function grantsOf(network?:NetworkView){
 
 export function useAimpMessages(active:boolean,inboxVersion:string,unread:string[],read:(id:string)=>Promise<void>){
  const [view,setView]=useState<AimpConversationView>();
- const [target,jump]=useState<{id:string}>();
+ const [target,jump]=useState<{id:string;outgoing?:boolean}>();
  const [focus,setFocus]=useState('');
  const [draft,setDraft]=useState<Draft>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [review,setReview]=useState<{draft:Draft;revision:string;tier:Tier}>();
+ const submission=useRef<{draft:Draft;waitId:string}|undefined>(undefined);
  const [cancelled,setCancelled]=useState<Draft>();
  const [checking,setChecking]=useState(false),[offline,setOffline]=useState(false);
  const [network,setNetwork]=useState<NetworkView>();
@@ -33,6 +34,8 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   !recipient?'对方没有共享这个 Agent，请核对地址。':
   draft.reply&&view&&!view.incoming.some(m=>m.id===draft.reply?.id&&m.address===draft.address&&m.thread===draft.reply.thread)?'原消息已不可用。':
   draft.body.length>4000?'消息超过 4000 字，请缩短后再发送。':'';
+ const reference=draft?.reply?.innerId&&!draft.reply.replyTo&&/^evt_r1_[a-f0-9]{32}$/.test(draft.reply.innerId)&&
+  (draft.reply.act==='propose'?draft.act==='deliver':draft.reply.act==='chat'&&draft.act==='chat')?draft.reply.innerId:undefined;
  const blocked=!view||!draft||!!issue||!recipient||recipient.tier<needs[draft.act];
  const permissionBusy=useRef(false);
  async function loadAccess(change?:PermissionChange){
@@ -98,7 +101,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  useEffect(()=>{
   if(!active||!target||!view)return;
   const frame=requestAnimationFrame(()=>{
-   const row=document.getElementById('aimp-in-'+target.id);
+   const row=document.getElementById((target.outgoing?'aimp-out-':'aimp-in-')+target.id);
    if(row){row.scrollIntoView({block:'center'});setFocus(target.id);}
    else setError('原消息已不可用，请刷新后重试。');
    jump(undefined);
@@ -109,7 +112,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   if(!view||lock.current)return;
   lock.current=true;setBusy(true);setError('');
   try{
-   const {last}=await api.aimpMessage({action:'read',revision:view.revision,to:letter.address});
+   const {last}=await api.aimpMessage({action:'read',revision:view.revision,to:letter.address,...(letter.reply?{waitId:letter.reply.waitId}:{})});
    // The host persists verified receipts by ID. Its latest row may have
    // changed during this request, so never overlay it on the clicked card.
    await refresh();
@@ -138,7 +141,14 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   const to=draft.address;
   lock.current=true;setBusy(true);setError('');
   try{
-   const result=await api.aimpMessage({action:'send',act:draft.act,revision:review.revision,to,body:draft.body,thread:draft.reply?.thread});
+   // Allocate once per reviewed draft. An uncertain response can only
+   // reopen that wait. Re-rendering or querying progress never sends.
+   const canReturn=network?.status==='connected'&&grants.some(g=>g.mine&&g.address===network.address&&
+    g.peer===recipient?.peer&&g.tier>=needs[draft.act]);
+   const track=!reference&&(draft.act==='propose'||draft.act==='chat'&&canReturn);
+   if(track&&submission.current?.draft!==draft)submission.current={draft,waitId:'w_'+crypto.randomUUID().replaceAll('-','')};
+   const result=await api.aimpMessage({action:'send',act:draft.act,revision:review.revision,to,body:draft.body,thread:draft.reply?.thread,
+    ...(reference?{replyTo:reference}:track?{waitId:submission.current!.waitId}:{})});
    if(result.last?.status==='rejected')setError('发送被拒绝，请核对地址和共享权限。');
    else{
     setDraft(undefined);
@@ -147,6 +157,8 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
     else if(!result.canReply)setError('对方可能无法回信，请在设置中核对共享权限。');
    }
   }catch(reason){
+   if(String(reason).includes('aimp_reply_unsupported')){setError('原消息已失效或不支持精确回信，未发送。');return;}
+   if(String(reason).includes('aimp_permission_required')){setError('未发送，请核对对方的收件权限，以及我向对方共享的回信权限。');return;}
    const known=/aimp_stale|aimp_contact_changed|aimp_permission_required|aimp_disconnected|invalid_address/.test(String(reason));
    setError(known?'未发送，连接或权限已变化，请重新核对。':'发送结果未确认，请先核对，勿重复发送。');
   }finally{setReview(undefined);await refresh();lock.current=false;setBusy(false);void loadAccess();}
@@ -155,15 +167,15 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
  function start(address:string,body:string,revision:string,reply?:AimpLetter){
   if(!active||draft||busy)return false;
   if(network&&revision!==network.revision){setError('连接已变化，正在重新核对，请稍后再选。');void loadAccess();return false;}
-  setCancelled(undefined);setError('');setDraft({act:'chat',address,body,reply});edit();
+  setCancelled(undefined);setError('');setDraft({act:reply?.act==='propose'&&reply.innerId?'deliver':'chat',address,body,reply});edit();
   return true;
  }
  function rows(items:{message:{createdAt?:string}}[]){
   const slots=Array.from({length:items.length+1},()=>[] as React.ReactNode[]);
   if(!active||!view)return slots;
-  for(const {index,id,m,receivedDelivery} of aimpTimeline(items,view)){
+  for(const {index,id,m,receivedDelivery,note,parent} of aimpTimeline(items,view)){
    const preview=collaborationPreview(m);
-   slots[index].push(<article key={id} id={id} className={'message-row aimp-message '+(m.status?'from-user':'from-bot')} data-origin={!m.status&&focus===m.id||undefined}>
+   slots[index].push(<article key={id} id={id} className={'message-row aimp-message '+(m.status?'from-user':'from-bot')} data-origin={focus===m.id||undefined}>
     <Avatar name={m.status?'我':m.address} human={!!m.status}/>
     <div className="message-content">
      <div className="message-byline"><strong>{m.status?'我 → ':''}{m.address}</strong>{m.act&&m.act!=='chat'&&<span>{{deliver:'交付 · L2',propose:'任务提案 · L2',request:'执行请求 · 需审批'}[m.act]}</span>}<time>{new Date(m.at).toLocaleString()}</time></div>
@@ -172,9 +184,13 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
       <details className="ac-envelope"><summary>查看原始消息</summary><div className="ac-text" dir="auto">{m.body}</div></details>
      </>:m.body}</div>
      <div className="aimp-actions">
-      <span>AIMP · {aimpMailLabel(m,receivedDelivery)}</span>
+      <span>AIMP · {aimpMailLabel(m,receivedDelivery)}{note?' · '+note:''}</span>
+      {parent&&<button className="text-button" onClick={()=>jump({id:parent.id,outgoing:true})}>查看原消息</button>}
+      {m.reply?.mail&&view.incoming.some(row=>row.id===m.reply?.mail)&&
+       <button className="text-button" onClick={()=>jump({id:m.reply!.mail!})}>查看回信</button>}
       {m.status?<>
-       {latest.get(m.address)===m.id&&m.status!=='rejected'&&<button className="text-button" disabled={busy} onClick={()=>void check(m)}>查看进展</button>}</>
+       {(m.reply?m.reply.state==='pending'||m.status==='waiting':latest.get(m.address)===m.id)&&m.status!=='rejected'&&
+        <button className="text-button" disabled={busy} onClick={()=>void check(m)}>{m.reply?.state==='pending'?'继续查询':'查看进展'}</button>}</>
       :<>
        {unread.includes(m.id)&&<button className="text-button" disabled={busy} onClick={async()=>{
         try{await read(m.id);}catch{setError('未能更新已读状态，请重试。');}

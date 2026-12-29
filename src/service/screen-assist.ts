@@ -824,7 +824,7 @@ export class ScreenAssistHost{
        await this.revalidate(l);signal.throwIfAborted();
        if(budget.calls!==priorCalls)throw step?new KTeamError('assist_control_provider',502):new KTeamError('assist_sent',409);
        if(l.voice)this.store.reserveVoiceCall(budget,s.settings,witness);
-       else this.store.reserveCall(budget,s.settings,false,witness);
+       else this.store.reserveScreenCall(budget,s.settings,witness);
        metrics.calls++;
        if(hint)metrics.corrected=true;
       }});

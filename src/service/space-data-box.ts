@@ -76,12 +76,13 @@ function compile(command:string,base:string,root:string){
 }
 
 export function boxedInvocation(app:NonNullable<ReturnType<typeof runtime>>,language:string,cwd:string,script:string,
- reads:{path:string;version:string[]}[],segments:string[]){
+ reads:{path:string;version:string[]}[],segments:string[],metadata:string[]=[]){
   const dir=lstatSync(cwd,{bigint:true});
   if(!dir.isDirectory())return;
   const profile=['(version 1)','(deny default)','(allow sysctl-read)',
    '(allow process-exec '+literal(app.exe)+')',
    '(allow file-read-metadata '+literal(cwd)+' (literal "/dev/null"))',
+   ...(metadata.length?['(allow file-read-metadata '+metadata.map(literal).join(' ')+')']:[]),
    ...(language==='node'?['(allow file-read-metadata (subpath "/opt/homebrew")) (allow file-read* (literal "/opt/homebrew/opt"))']:[]),
    '(allow file-read* (literal "/") (subpath "/System/Library") (subpath "/usr/lib") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random")',
    literal(app.exe),...app.libs,...reads.map(f=>literal(f.path)),')'].join('\n');
@@ -92,9 +93,9 @@ export function boxedInvocation(app:NonNullable<ReturnType<typeof runtime>>,lang
    segments,reads,writes:[]};
 }
 
-// Full mode can accept additional *isolated* computations. Never turn a
+// Accept isolated computations with no ambient access. Never turn a
 // rejected plan back into an approved raw shell. Bind both argv and input files.
-export function fullModeBox(command:string,cwd:string,root:string){
+export function readOnlyComputation(command:string,cwd:string,root:string){
  if(process.platform!=='darwin'||!existsSync(launcher)||command.length>8192||/[\r\n\0]/.test(command))return;
  try{
   const words:string[]=[];

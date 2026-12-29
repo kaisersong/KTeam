@@ -28,7 +28,8 @@ export function autoReplyRefreshMs(incoming:AimpLetter[],now=Date.now()){
 export function aimpConversationRefreshMs(view:AimpConversationView,now=Date.now()){
  let delay=autoReplyRefreshMs(view.incoming,now);
  for(const m of view.outgoing){
-  if(!m.id||m.id.startsWith('local-')||!(m.status==='waiting'||m.status==='held_for_review'||m.status==='unknown'))continue;
+  const waiting=m.reply?.state==='pending'&&m.reply.deadline>now;
+  if(!waiting&&(!m.id||m.id.startsWith('local-')||!(m.status==='waiting'||m.status==='held_for_review'||m.status==='unknown')))continue;
   const interval=Math.abs(now-Date.parse(m.at))<120000?3000:15000;
   delay=delay?Math.min(delay,interval):interval;
  }
@@ -69,6 +70,12 @@ export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt
   return '外部来信';
  }
  const status=letter.status==='delivered'?'delivered':receipt??letter.status;
+ if(letter.reply){
+  const state=letter.reply.state;
+  const reply=state==='replied'?'已回信':state==='blocked'?'授权或身份已变化，已停止等待':
+   state==='closed'?'已结束等待':Date.now()-Date.parse(letter.at)>=10000?'短等已超时，后台仍在收信':'等待回信';
+  return (status==='unknown'?'未确认投递':labels[status])+' · '+reply;
+ }
  if(receivedDelivery&&status==='delivered')return '已投递 · 同一会话已收到交付';
  if(receivedDelivery&&status==='waiting')return '同一会话已收到交付';
  return labels[status];
