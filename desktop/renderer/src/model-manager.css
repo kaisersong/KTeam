@@ -65,3 +65,5 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.decision-health{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:10px;background:var(--surface-hover,rgba(120,140,120,.09));font-size:13px;line-height:1.5}
+.decision-health .text-link{flex-shrink:0;font-size:13px}

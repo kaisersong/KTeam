@@ -81,7 +81,11 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onUpdate
   return ()=>{active=false;};
  },[messageId,card.restoreReplies]);
  const restored=recovery?.messageId===messageId?recovery.replies:undefined;
- const attention=(brief?.attention??[]).map(row=>!row.reply&&restored?.[row.id]?{...row,reply:restored[row.id]}:row);
+ const attention=(brief?.attention??[]).map(row=>{
+  const reply=row.reply??(!row.continued?restored?.[row.id]:undefined);
+  if(reply?.prepared?.state==='continued')return {...row,reply,label:row.label.replace(/待回复$/u,'已接话')};
+  return reply===row.reply?row:{...row,reply};
+ });
  const remaining=attention.filter(row=>!completedAttentionLabel(row)).length;
  const complete=!!brief&&attention.length>0&&remaining===0&&!brief.agenda.length&&!brief.notes.length;
  const onReceipt=(key:string,receipt:DailyReplyReceipt)=>{

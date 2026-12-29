@@ -33,6 +33,7 @@ export class OntologyHost {
     private readonly answer?:Answer, private readonly shared:PostgreSQLKnowledge|undefined=configuredKnowledge(),paused?:()=>boolean) {
     if(!shared)this.relations=new RelationService(root,connector,paused);
   }
+  communication(account:string){return this.relations?.communication(account);}
   start(){this.relations?.start();}
   private get knowledge() {
     this.lifetime.signal.throwIfAborted();

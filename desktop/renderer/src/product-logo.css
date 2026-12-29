@@ -1,0 +1,106 @@
+.product-logo {
+  display: inline-block;
+  flex: none;
+  max-width: none;
+  object-fit: contain;
+  vertical-align: middle;
+  margin-inline-end: .45em;
+  user-select: none;
+  pointer-events: none;
+}
+.product-initial {
+  display:inline-grid;
+  place-items:center;
+  border-radius:28%;
+  font-weight:750;
+  line-height:1;
+  color:white;
+}
+.product-initial[data-product=kim] {background:#06745f}
+.product-initial[data-product=kim]::before {content:'K'}
+.product-initial[data-product=jev] {background:#6845bd}
+.product-initial[data-product=jev]::before {content:'J'}
+.product-logo.product-generic {color:var(--text-secondary,#697772)}
+[data-app-theme=dark] .product-logo.product-mono {filter:brightness(0) invert(.95)}
+[data-app-theme=dark] .product-logo:is([data-product=kimi],[data-product=aws]) {filter:invert(1) hue-rotate(180deg)}
+[data-app-theme=dark] .product-logo:is([data-product=zhipu],[data-product=qwen],[data-product=deepseek]) {filter:saturate(.65) brightness(1.55)}
+.product-logo[data-product=imessage]{filter:brightness(0) saturate(100%) invert(58%) sepia(68%) saturate(465%) hue-rotate(80deg)}
+.conversation-controls button.icon-button {flex:none}
+.conversation-controls .model-pill {min-width:0;align-items:center;gap:7px}
+.conversation-controls .model-pill > svg {flex:none}
+.conversation-controls .model-pill > .product-logo {margin:0}
+.conversation-controls .model-pill > span {white-space:nowrap}
+.conversation-controls .model-pill:enabled:hover {background:var(--hover,var(--surface-hover,#eaf0ec))}
+.settings-provider-list button > .product-logo,.settings-connection-icon > .product-logo {margin:0}
+@media (max-width:500px) {
+  .conversation-header:has(.model-pill) .conversation-title {padding:6px;gap:5px;min-width:0}
+  .conversation-header:has(.model-pill) .conversation-title .avatar {width:26px;height:26px}
+  .conversation-controls .model-pill {min-width:31px;max-width:31px;padding:6px;justify-content:center;gap:0}
+  .conversation-controls .model-pill > :not(.product-logo) {display:none}
+}
+.settings-provider-detail h3 .product-logo,.settings-block h2 .product-logo {vertical-align:-.24em}
+.product-discovered {display:inline-flex;align-items:center;max-width:100%;overflow-wrap:anywhere;margin-inline-end:10px}
+.product-discovered .product-logo {margin-inline-end:4px}
+
+@media (forced-colors:none) {
+@supports (appearance:base-select) {
+  select.product-select,select.product-select::picker(select) {appearance:base-select}
+  select.product-select {
+    align-items:center;
+    min-width:0;
+    gap:7px;
+    cursor:pointer;
+  }
+  select.product-select:disabled {cursor:default}
+  select.product-select > button.product-current {
+    display:flex;
+    align-items:center;
+    min-width:0;
+    width:100%;
+    color:inherit;
+    background:none;
+    border:0;
+    padding:0;
+    text-align:start;
+    font:inherit;
+    overflow:hidden;
+  }
+  .product-current selectedcontent {
+    display:block;
+    width:100%;
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  select.product-select::picker(select) {
+    color:var(--text-primary,#22332e);
+    background:var(--surface-panel,#fff);
+    border-radius:12px;
+    border:1px solid var(--line);
+    box-shadow:0 8px 28px #0002;
+    padding:4px;
+    margin-block:4px;
+    max-width:calc(100vw - 16px);
+    max-height:min(55vh,420px);
+    overflow-y:auto;
+  }
+  select.product-select option {
+    display:flex;
+    align-items:center;
+    gap:8px;
+    padding:8px 10px;
+    min-height:34px;
+    font:inherit;
+    line-height:1.4;
+    border-radius:7px;
+    overflow-wrap:anywhere;
+    white-space:normal;
+  }
+  select.product-select option .product-logo {margin:0}
+  select.product-select option::checkmark {order:1;margin-inline-start:auto;color:var(--accent,#158565)}
+  select.product-select option:checked {background:color-mix(in srgb,var(--accent,#158565) 10%,transparent)}
+  select.product-select option:enabled:is(:focus,:hover) {background:color-mix(in srgb,currentColor 10%,transparent)}
+  select.product-select option:disabled {opacity:.55}
+}
+}

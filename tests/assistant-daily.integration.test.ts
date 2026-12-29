@@ -359,9 +359,21 @@ test('private meeting reminders reach the transcript and confirmed replies survi
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
  let store:TeamStore|undefined;
  let daily:AssistantDaily|undefined;
+ const drafts:string[]=[];
+ const local=createServer(async(req,res)=>{
+  let body='';for await(const chunk of req)body+=chunk;
+  drafts.push(body);
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  const content=drafts.length===1?'我先看下评审时间。':drafts.length===3?'':drafts.length===4?'评审预计要留多久？\n有要提前看的材料吗？':'没问题，我会准时参加。';
+  for(const [delta,finish] of [[{role:'assistant',content},null],[{},'stop']]){
+   res.write('data: '+JSON.stringify({id:'only-draft',object:'chat.completion.chunk',model:'calendar-fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
+  }
+  res.end('data: [DONE]\n\n');
+ });
+ await new Promise<void>(done=>local.listen(0,'127.0.0.1',done));
  try{
   const core=await sharedRuntime(),config=await core.loadConfig();
-  config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:1/v1'};
+  config.providers.openai={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(local.address() as {port:number}).port+'/v1'};
   config.models.fixture={provider:'openai',model:'calendar-fixture'};
   config.defaultModelId='fixture';
   writeFileSync(join(modelRoot,'config.json'),JSON.stringify(config),{mode:0o600});
@@ -391,7 +403,11 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   assert.doesNotMatch(reminders[0]!.text,/私有备注/);
   if(process.platform!=='win32'){
    await daily.close();
-   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish});
+   const retryPath='/v1/assistant/daily/reply-draft/retry';
+   await assert.rejects(hostRequest(root,'kteam-companion',retryPath,{}),/assistant_scope_required/);
+   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts,
+    retryDraft:value=>hostRequest(root,'kteam-main',retryPath,value)});
+   assert.equal(drafts.length,4);
    await host.close();
    host=await startHost({root,upstream:options});
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
@@ -409,6 +425,8 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   }
  }finally{
   await daily?.close();
+  local.closeAllConnections();
+  await new Promise<void>(done=>local.close(()=>done()));
   store?.close();
   await host?.close();
   await upstream.close();

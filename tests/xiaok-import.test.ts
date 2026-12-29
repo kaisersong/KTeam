@@ -176,6 +176,7 @@ test('xiaok keychain is asked only by the import, once per click, and a denial s
   const imported=await settings.importXiaok({expectedRevision:edited.revision});
   assert.equal(asks.length,5);assert.deepEqual([...new Set(asks.map(a=>a.service))],[XIAOK_SERVICE],'only xiaok\'s service is asked, by the import');
   assert.deepEqual(imported.models.map((m:any)=>m.label).sort(),['小K模型','自有模型'].sort());assert.equal(imported.systemOne.model,'decider');assert.equal(imported.systemOne.hasKey,true);
+  assert.equal(imported.systemOne.enabled,false,'the import respects an explicit opt-out');
   const core=await sharedRuntime(),config=await core.loadConfig();assert.equal(config.providers[config.models['old-model'].provider].apiKey,f.secrets[0]);assert.equal(config.systemOne.apiKey,f.secrets[1]);
   assert.deepEqual(snapshot(f.xiaok),tree,'xiaok files unchanged');
   assert.equal(asks.length,5,'nothing after the import asks the keychain');

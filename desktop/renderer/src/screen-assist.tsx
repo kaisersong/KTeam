@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ArrowRight,Copy,Monitor,PhoneOff,RefreshCw,ScanText,ShieldCheck,Square} from 'lucide-react';
 import {assistErrorMessage,type AssistBox,type AssistView} from '../../../src/protocol/screen-assist';
@@ -281,7 +282,7 @@ export function ScreenAssist(props:Props){
   </div>}
   {id&&preview&&!edit&&!sent&&!liveBusy&&<AssistVoice assistId={id} revision={view.revision!} busy={setVoiceBusy} disabled={!!pending||noteBusy}
    onTranscribed={next=>{merge(next);setQuestion(previous=>[previous.trim(),next.transcript].filter(Boolean).join(' '));}}/>}
-  {!!recipient&&<p className="assist-privacy"><ShieldCheck size={16}/><span>{view.local?'本机处理':'由已配置服务处理'} · {recipient}
+  {!!recipient&&<p className="assist-privacy"><ShieldCheck size={16}/><span>{view.local?'本机处理':'由已配置服务处理'} · <ProductLogo product={view.model} provider={view.provider} size={15}/>{recipient}
    <small>{id?'只提供你确认的内容，不写入聊天记录。':'先在本机预览 30 秒，确认提问前不会发送画面。'}</small></span></p>}
   {view.canWrite===false&&<small>{fillLimit[view.writeReason??'']??'此窗口仅可查看'}，草稿请手动填入。</small>}
   {view.vision===false&&!textOnly&&<p className="assist-warning">当前模型无法读图，请先在本机识别文字。</p>}

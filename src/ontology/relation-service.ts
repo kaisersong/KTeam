@@ -1,3 +1,4 @@
+import {communicationReader,ownerProfile} from './communication.js';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fields,KTeamError,record,text} from '../errors.js';
@@ -171,6 +172,18 @@ export class RelationService{
     const feeds=status.feeds.filter(f=>f.enabled&&f.provider!=='mcp'&&f.issue!=='account').map(f=>store.byId(f.id));
     return reviewSources(store,feeds,term,this.connector,signal,this.paused);
   }
+  // The daily scanner has just authenticated the source. Bind its capability
+  // to this exact visible generation and discard it on pause, change or logout.
+  communication(account:string){
+    if(this.paused()||this.stopped)return;
+    const db=this.existing(),feed=db?.feeds().find(f=>f.enabled&&f.provider==='yzj'&&f.account===account&&!f.issue);
+    if(!db||!feed)return;
+    const read=communicationReader(db.db,feed,this.now());
+    const current=()=>!this.paused()&&!this.stopped&&db.feeds().some(f=>f.id===feed.id&&f.enabled&&!f.issue&&
+      f.account===account&&f.generation===feed.generation&&f.revision===feed.revision);
+    return {read:(query:Parameters<typeof read>[0])=>current()?read(query):undefined,current,
+      revision:digest([feed.id,feed.revision,feed.generation])};
+  }
   async request(value:unknown):Promise<RelationResponse>{
     const input=record(value);
     const {operation='read'}=input;
@@ -192,6 +205,7 @@ export class RelationService{
         if(f.provider==='yzj')owner=permissions[i]!.owner;
         available.push(f);
         const status=db.status(f,this.active.has(f.id));
+        if(f.provider==='yzj'&&f.enabled&&!this.paused()&&!f.issue)status.communication=ownerProfile(db.db,f,this.now());
         if(this.paused()&&status.enabled&&f.provider!=='mcp')status.issue='paused';
         feeds.push(status);
       }else{

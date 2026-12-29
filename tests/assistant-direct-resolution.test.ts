@@ -9,7 +9,8 @@ const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).d
 const request={msgId:'request',fromOpenId:'peer',sendTime:at('10:00'),content:'明天上午有时间吗？想请你帮忙接待一下来访同事。'};
 const answer={msgId:'answer',fromOpenId:'me',sendTime:at('10:06'),content:'一早去外地出差'};
 const ack={msgId:'ack',fromOpenId:'peer',sendTime:at('11:01'),content:'好的'};
-type Message=typeof request & {replyMsgId?:string;atOpenIds?:string[]};
+type Message=typeof request & {replyMsgId?:string;replyOpenId?:string;atOpenIds?:string[];notifyToAll?:boolean;
+ param?:{replyMsgId?:string;replyOpenId?:string;atOpenIds?:string[]};extFields?:{mentionOpenIds?:string[]}};
 
 function conversation(direct=true){
  const groupId=direct?'me-peer':'team';
@@ -83,6 +84,23 @@ test('an explicit reply still resolves only its referenced request',async()=>{
  const quoted={...answer,content:'交付范围已确认',replyMsgId:other.msgId};
  const {items}=await conversation().scan([request,other,quoted,ack]);
  assert.equal(items[0]?.originalId,request.msgId);
+});
+
+test('群内提及和引用要有一致的指向，全员通知、大批提及和冲突的引用不会单独点名',async()=>{
+ const read=async(row:Partial<Message>)=>(await conversation(false).scan([{...request,...row}])).items[0];
+ for(const row of [{param:{atOpenIds:['me']}},{extFields:{mentionOpenIds:['me']}},
+  {param:{replyMsgId:'previous',replyOpenId:'me'}}]){
+  const item=await read(row);
+  assert.equal(item?.messageSignals?.addressed,true);
+  assert.equal(item?.urgent,true);
+ }
+ for(const row of [{notifyToAll:true,atOpenIds:['me']},{atOpenIds:['me',...Array(32).fill('another')]},
+   {replyMsgId:request.msgId,replyOpenId:'me'},{replyMsgId:'previous',replyOpenId:'other',param:{replyOpenId:'me'}},
+   {replyMsgId:'different',param:{replyMsgId:'previous',replyOpenId:'me'}}]){
+  const item=await read(row);
+  assert.equal(item?.urgent,false);
+  assert.equal(item?.messageAttention,undefined);
+ }
 });
 
 test('a group member answering a request addressed to the user cannot clear the user’s reminder',async()=>{

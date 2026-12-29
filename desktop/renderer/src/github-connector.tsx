@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWrite} from '../../../src/service/github/contract';
 import {api, type Bot} from './api';
@@ -166,7 +167,7 @@ export function GitHubConnectorSettings({bots}: {bots: Bot[]}) {
   }
 
   return <section className="settings-block">
-    <h2>GitHub</h2>
+    <h2><ProductLogo product="github" size={21}/>GitHub</h2>
     <p className="settings-description">用 GitHub 授权连接 KTeam，选择要访问的仓库。评论、提交文件和创建 PR 须逐次审批。</p>
     {error && <p className="settings-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}

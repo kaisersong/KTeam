@@ -107,7 +107,8 @@ export interface KTeamAPI {
  refreshDailyWork():Promise<any>;
  dailyWorkNews(input:{topic:string}):Promise<any>;
  snoozeDailyWork(input:{id:string}):Promise<any>;
- dailyWorkReplyDraft(input:{id:string;allowModel:true}):Promise<{text:string}>;
+ dailyWorkReplyDraft(input:{id:string;messageId?:string;allowModel:true}):Promise<{text:string;localFallback?:boolean}>;
+ dailyReplyStyle(input?:{enabled:boolean;expectedRevision:string}):Promise<import('../../../src/protocol/assistant-daily-card').DailyReplyStyle>;
  setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
  restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
  sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
@@ -356,6 +357,9 @@ Object.assign(reasons,{
  ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
  ontology_source_unavailable:'暂时无法读取原始来源，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
+ daily_reply_draft_timeout:'模型请求超时，结果未知，未重试。可直接改写本机建议。',
+ daily_reply_needs_review:'草稿可能含有未确认的内容，请改写本机建议。',
+ daily_reply_already_requested:'当前消息正在起草，请稍后核对。',
  daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
  daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',
  daily_no_previous_plan:'还没有可恢复的上一份方案。',

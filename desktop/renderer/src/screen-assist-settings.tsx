@@ -1,3 +1,4 @@
+import {ProductLogo,ProductSelect} from './product-logo';
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {SettingsFeedback,SettingsLoading,SettingToggle} from './settings-shared';
@@ -69,13 +70,13 @@ export function AssistLocalModel({preference,catalog,pending,change,test,openMod
    {catalog&&options.length>0&&<>
     <div className="assist-model-picker">
      <label>本地模型
-      <select aria-label="本地模型" value={selected?.id??''} disabled={!!pending} onChange={e=>{
+      <ProductSelect aria-label="本地模型" value={selected?.id??''} disabled={!!pending} onChange={e=>{
        const modelId=e.currentTarget.value;
        if(options.some(m=>m.id===modelId))change({enabled,modelId});
       }}>
        {!selected&&<option value="" disabled>请先选择本地模型</option>}
-       {options.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
-      </select>
+       {options.map(m=><option key={m.id} value={m.id}><ProductLogo product={m}/>{m.label}</option>)}
+      </ProductSelect>
      </label>
      <button type="button" className="secondary" disabled={!!pending||!selected}
       onClick={()=>{if(selected)test({modelId:selected.id,expectedRevision:catalog.revision});}}>

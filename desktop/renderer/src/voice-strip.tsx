@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type ButtonHTMLAttributes,type Ref} from 'react';
 import {flushSync} from 'react-dom';
 import {ArrowLeft,Check,ChevronDown,ChevronUp,Copy,FilePenLine,Hand,LoaderCircle,Mic,Monitor,MousePointerClick,Phone,Settings2,Square,X} from 'lucide-react';
@@ -117,7 +118,7 @@ function Confirm({to,select,start}:{to:Destination;select:(id:string)=>void;star
    {preview==='failed'&&<p role="alert">预览加载失败，请重新选择窗口。</p>}
   </>}
   <div><strong>语音识别</strong><span>{to.asr}</span></div>
-  <div><strong>{operate?'理解画面':'起草'}</strong><span>{to.model} · {to.provider}</span></div>
+  <div><strong>{operate?'理解画面':'起草'}</strong><span><ProductLogo product={to.model} provider={to.provider} size={15}/>{to.model} · {to.provider}</span></div>
   <div className="strip-sound">
    <div><label htmlFor={soundSwitch}>听取电脑声音</label>
     <p id={soundHint}>仅本次。只用麦克风，开启后外放可能{operate?'触发操作':'写入草稿'}。</p>

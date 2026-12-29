@@ -78,7 +78,7 @@ export function resolveSystemOneConfig(
     model: typeof stored?.model === 'string' && stored.model.trim()
       ? stored.model.trim()
       : SYSTEM_ONE_DEFAULT_MODEL,
-    configured: Boolean(apiKey),
+    configured: stored?.enabled !== false && Boolean(apiKey),
   };
 }
 
