@@ -643,11 +643,17 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const action=url.pathname.slice('/v1/assistant/daily'.length);
         if(req.method==='GET'){
           if(action==='/plan')return send(res,200,await dailyWork.clientPlan());
+          if(action==='/reply-style')return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!));
           if(action==='/watches')return send(res,200,await dailyWork.watches.view());
           if(action==='/today')return send(res,200,await dailyWork.view());
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/reply-style'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!,input));
+          }
           if(action==='/restore-replies')return send(res,200,await dailyWork.restoreCardReplies(await body(req),automation.assistant.identity()!));
           if(action==='/reply-address')return send(res,200,await dailyWork.setReplyAddress(await body(req),automation.assistant.identity()!));
           if(action==='/send-reply')return send(res,200,await dailyWork.sendCardReply(await body(req),automation.assistant.identity()!));

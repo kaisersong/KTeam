@@ -364,7 +364,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   let body='';for await(const chunk of req)body+=chunk;
   drafts.push(body);
   res.writeHead(200,{'content-type':'text/event-stream'});
-  const content=drafts.length===1?'我先看下评审时间。':'没问题，我会准时参加。';
+  const content=drafts.length===1?'我先看下评审时间。':drafts.length===3?'评审预计要留多久？\n有要提前看的材料吗？':'没问题，我会准时参加。';
   for(const [delta,finish] of [[{role:'assistant',content},null],[{},'stop']]){
    res.write('data: '+JSON.stringify({id:'only-draft',object:'chat.completion.chunk',model:'calendar-fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
   }
@@ -404,7 +404,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   if(process.platform!=='win32'){
    await daily.close();
    const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts});
-   assert.equal(drafts.length,2);
+   assert.equal(drafts.length,3);
    await host.close();
    host=await startHost({root,upstream:options});
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');

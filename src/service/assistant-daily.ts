@@ -2,6 +2,7 @@ import type {AssistantInboxTriage} from './assistant-inbox-triage.js';
 import {comparePriority} from './assistant-priority.js';
 import {suggestedReplies} from './assistant-reply-guidance.js';
 import {prepareDailyDraft} from './assistant-reply-draft.js';
+import {AutomaticReplies,preparedReplies,replyStyle} from './assistant-auto-replies.js';
 import {hasPending,publishOnce,type PublishBrief} from './assistant-reminder-receipts.js';
 import {identityFor,meetingKeys,recordDecision,reviewDaily,sameSource,sourceRef} from './assistant-daily-review.js';
 import {decideReminder,reminderKey,reminderMode} from './assistant-reminder-policy.js';
@@ -20,7 +21,7 @@ import {dailyKinds,dailyCoverageState,dailyPresets,dailySlots,dailySlotLabels,is
 import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
-import {dailyQuickReply,dailyReplyReceipt,dispatchDailyReply,type PublishedDailyReply} from './assistant-daily-replies.js';
+import {dailyQuickReply,dailyReplyKey,dailyReplyReceipt,dispatchDailyReply,type PublishedDailyReply} from './assistant-daily-replies.js';
 import {attentionState,dailyAttentionHandled,dailyAttentionId,legacyReplyCard,messageOrigin,rememberMessageOrigin,publishedMessageOrigin,publishedDailyReply,restoreLegacyDailyReplies} from './assistant-daily-card-receipts.js';
 import {AssistantWatch,type ReminderReview} from './assistant-watch.js';
 import {assessWatchCalendar,watchText} from './assistant-watch-calendar.js';
@@ -106,8 +107,23 @@ export class AssistantDaily {
  private active?:Promise<void>;
  private linkBudget=2;
  private controller=new AbortController();
+ private readonly automatic:AutomaticReplies;
  readonly watches:AssistantWatch;
  constructor(private store:TeamStore,private sources:Pick<AssistantDailySources,"catalog"|"current"|"newsSource"|"scan"|"original">&Partial<Pick<AssistantDailySources,"connectorSetup"|"checkYzjSources"|"legacyDirectPeer"|"fullMessage"|"sendReply"|"verifyReply">>,private assistantRoom:()=>string|undefined,private now=Date.now,private verifyScope?:()=>Promise<void>,private publishBrief?:PublishBrief,private linker:EvidenceLinker=linkEvidence,private triage?:AssistantInboxTriage){
+  this.automatic=new AutomaticReplies(store,now,(item,room)=>{
+   const plan=this.plan();
+   if(!plan||plan.config.paused||this.controller.signal.aborted||this.assistantRoom()!==room||this.blocked()||
+      this.isSnoozed(item,this.now())||dailyAttentionHandled(store,item,room)||!plan.config.sources.some(s=>sameSource(s,item.source)))return false;
+   const scan=store.state<Scan>(this.scanKey(item.source));
+   return !!scan&&scan.coverage.state!=='unavailable'&&scan.items.some(current=>
+    current.id===item.id&&current.source.revision===item.source.revision&&current.messageAttention?.text===item.messageAttention?.text&&
+    current.messageAttention?.at===item.messageAttention?.at&&dailyReplyKey(current)===dailyReplyKey(item));
+  },async(id,botId,check,claim)=>{
+   if(this.drafting.has(id))throw new KTeamError('daily_reply_already_requested',409);
+   this.drafting.add(id);
+   try{return await this.prepareReply(id,botId,undefined,check,claim);}
+   finally{this.drafting.delete(id);}
+  });
   this.watches=new AssistantWatch(store,async()=>{await this.verifyScope?.();},(id,scans,signal)=>this.watchEvidence(id,scans,signal),assistantRoom,now,
    async(draft,digest)=>{
     const current=await this.reviewWatch(draft);
@@ -427,7 +443,12 @@ export class AssistantDaily {
    const latest=scans.find(scan=>dailySourceKey(scan.coverage.source)===dailySourceKey(source)&&scan.coverage.source.revision===source.revision)?.coverage;
    return eligible(source)&&latest?{...latest,state:dailyCoverageState(latest)}:{source,checkedAt:latest?.checkedAt??0,from:latest?.from??0,state:'unavailable' as const};
   });
-  const publicItem=({replyTarget,reminderFact,messageSignals,...item}:DailyItem&{reminderFact?:unknown})=>item;
+  const read=preparedReplies(this.store,this.assistantRoom()??'',now);
+  const publicItem=(original:DailyItem&{reminderFact?:unknown})=>{
+   const {replyTarget,reminderFact,messageSignals,...item}=original;
+   const key=dailyReplyKey(original),prepared=key&&read({key,itemId:item.id});
+   return prepared&&'choices' in prepared?{...item,suggestedReplies:prepared.choices}:item;
+  };
   const briefs=this.store.operationsWithPrefix(briefPrefix).slice(0,20).map(brief=>({
    id:brief.id,slot:brief.slot,day:brief.day,at:brief.at,
    missed:brief.missed===true,delivery:brief.delivery,items:(brief.items as DailyItem[]).filter(item=>eligible(item.source)).map(publicItem),
@@ -606,6 +627,17 @@ export class AssistantDaily {
   const destination=target.kind==='organizer'?{openId:target.id}:{groupId:target.id,replyTo:item.originalId!};
   return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(destination,text,this.controller.signal));
  }
+ replyStyle(identity:{roomId:string;botId:string},raw?:unknown){
+  if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
+  const change=raw===undefined?undefined:this.parse(z.object({enabled:z.boolean(),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),raw);
+  const result=replyStyle(this.store,identity,change);
+  if(change){
+   this.automatic.cancel();
+   const plan=this.plan();
+   if(result.enabled&&plan)this.automatic.enqueue(identity.roomId,this.retained(plan).flatMap(row=>row.items).sort(comparePriority));
+  }
+  return result;
+ }
  private readonly drafting=new Set<string>();
  async replyDraft(raw:unknown,botId:string,assertCurrent?:()=>void) {
   const {id,messageId}=this.parse(actionId.extend({allowModel:z.literal(true),messageId:z.string().min(1).max(128).optional()}),raw);
@@ -614,7 +646,7 @@ export class AssistantDaily {
   try{return await this.prepareReply(id,botId,messageId,assertCurrent);}
   finally{this.drafting.delete(id);}
  }
- private async prepareReply(id:string,botId:string,messageId?:string,assertCurrent?:()=>void){
+ private async prepareReply(id:string,botId:string,messageId?:string,assertCurrent?:()=>void,claim?:()=>void){
   const {item,verify}=await this.accessibleItem(id);
   const binding=this.store.binding(botId);
   if(binding?.kind!=='xiaok-hosted')throw new KTeamError('daily_reply_model_unavailable',409);
@@ -654,10 +686,10 @@ export class AssistantDaily {
    if(lease&&!lease.current())throw new KTeamError('daily_source_changed',409);
   };
   const budget={roomId,calls:0};
-  return prepareDailyDraft({binding,context,check,style,attention:item.messageAttention,
-   alternative:yzj?suggestedReplies(item,style)?.[0]:undefined,channel:yzj?(item.replyTarget?.kind==='group'?'工作群':'单聊'):undefined,
+  return prepareDailyDraft({binding,context,check,style,attention:item.messageAttention,automatic:!!claim,
+   alternatives:yzj?suggestedReplies(item,style):undefined,channel:yzj?(item.replyTarget?.kind==='group'?'工作群':'单聊'):undefined,
    signal,
-   reserve:witness=>{if(team)this.store.reserveCall(budget,team,false,witness);}});
+   reserve:witness=>{if(team){this.store.reserveCall(budget,team,false,witness);claim?.();}}});
 
  }
  start(){if(this.timer)return;this.timer=setInterval(()=>void this.run(false),30000);this.timer.unref();void this.run(false);}
@@ -832,6 +864,7 @@ export class AssistantDaily {
     for(const address of addresses??[])rememberObservedAddress(this.store,scanRoom,source.account,address.peerId,address.nickname);
    this.store.setState(key,{...(source.kind==='yzj-message'?{replyFormat:1}:{}),...(canIncludeDirect(source)?{directVersion:directTriageVersion}:{}),
     at:now,waterline:state==='ok'?now:same?.waterline,coverage:{source,state,checkedAt:now,from},items,recentCursors,cancelled,priorCalendar,context});
+   if(scanRoom&&source.kind==='yzj-message'&&state!=='unavailable')this.automatic.enqueue(scanRoom,items.slice().sort(comparePriority));
   }
   if(due.length) {
    await this.verifyScope?.();
@@ -1197,5 +1230,5 @@ export class AssistantDaily {
    });
   }
  }
- async close(){if(this.timer)clearInterval(this.timer);this.controller.abort();await this.active?.catch(()=>{});}
+ async close(){if(this.timer)clearInterval(this.timer);this.controller.abort();this.automatic.cancel();await this.active?.catch(()=>{});await this.automatic.idle();}
 }

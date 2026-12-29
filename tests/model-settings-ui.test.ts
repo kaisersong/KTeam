@@ -43,7 +43,7 @@ function provideSelectOptions(){
 
 async function flush(){await act(async()=>{await Promise.resolve();await Promise.resolve();});}
 
-test('决策配置给出真实服务状态，消息卡片只在明确点击后起草，失败保留本机建议',async t=>{
+test('决策配置展示服务状态，卡片直接显示风格候选，重绘不请求模型也不发送',async t=>{
  const ui=await loadUi(t);
  ui.api.modelSettings=async()=>({...catalog(''),systemOne:{enabled:false},kim:{enabled:true,baseUrl:'http://127.0.0.1:12345'}});
  let checks=0;
@@ -55,30 +55,32 @@ test('决策配置给出真实服务状态，消息卡片只在明确点击后�
   assert.match(dom.markup(),/不传原文/);
   await dom.click('重新检测');await flush();
   assert.match(dom.markup(),/K-IM V4.*6 毫秒/);
-  const calls:unknown[]=[];
-  ui.api.dailyWorkReplyDraft=async(value:unknown)=>{
-   calls.push(value);
-   if(calls.length===1)throw Error('daily_reply_model_unavailable');
-   return {text:'先核对下时间',localFallback:true};
-  };
-  ui.api.sendDailyReply=async()=>assert.fail('drafting must never send');
+  const sends:unknown[]=[];
+  ui.api.dailyWorkReplyDraft=async()=>assert.fail('render cannot request generation');
+  ui.api.sendDailyReply=async(value:unknown)=>{sends.push(value);return {status:'sent',text:'核对后确认'};};
   const props={messageId:'message',reply:{version:'v',key:'key',itemId:'item',recipient:'会话',
    choices:['时间待核实','方便说下议题吗？'],address:{nickname:'林同学',revision:2}}};
   await dom.mount(createElement(ui.AssistantQuickReply,props));
   assert.doesNotMatch(dom.markup(),/按我的风格起草/);
-  await dom.mount(createElement(ui.AssistantQuickReply,{...props,allowDraft:true}));
-  assert.match(dom.markup(),/按我的风格起草.*绑定模型/);
-  assert.equal(calls.length,0);
-  await dom.click('按我的风格起草');await flush();
-  assert.match(dom.markup(),/当前绑定的模型无法起草/);
   assert.match(dom.markup(),/时间待核实/);
-  assert.deepEqual(calls,[{messageId:'message',id:'item',allowModel:true}]);
-  await dom.click('按我的风格起草');await flush();
-  assert.match(dom.markup(),/已换成本机建议/);
-  assert.match(dom.markup(),/textarea/);
+  const show=(prepared:unknown)=>dom.mount(createElement(ui.AssistantQuickReply,{...props,reply:{...props.reply,prepared}}));
+  await show({state:'drafting'});
+  assert.match(dom.markup(),/正在起草回复/);
+  await show({state:'unknown'});
+  assert.match(dom.markup(),/未重试/);
+  await show({state:'ready',choices:['需要保留多久？']});
+  assert.match(dom.markup(),/个人风格样本不足/);
+  assert.doesNotMatch(dom.markup(),/已按你的风格起草/);
+  await show({state:'ready',styleApplied:true,choices:['具体要看哪些资料？','需要保留多久？']});
+  assert.match(dom.markup(),/已按你的风格起草/);
+  assert.match(dom.markup(),/林同学，具体要看哪些资料？/);
+  assert.doesNotMatch(dom.markup(),/时间待核实|按我的风格起草|textarea/);
+  await dom.click('改写：林同学，具体要看哪些资料？');
   assert.match(dom.markup(),/发送改写后的回复/);
   await dom.click('取消改写');
-  assert.equal(calls.length,2);
+  assert.deepEqual(sends,[]);
+  await dom.click('发送给会话：林同学，需要保留多久？');
+  assert.deepEqual(sends,[{messageId:'message',itemId:'item',choice:1,editedText:'林同学，需要保留多久？',addressRevision:2,editedSalutation:undefined}]);
  });
 });
 

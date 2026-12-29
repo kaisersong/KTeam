@@ -100,3 +100,30 @@ function InstalledModelImport({busy,testId,editing,data,run}:{busy:boolean;testI
  const importXiaokButton=<button type="button" className="secondary" disabled={busy||!!testId||!!editing||!data} onClick={()=>void run(()=>api.importXiaokModels({expectedRevision:data.revision}))}><ProductLogo product="xiaok" size={16}/>{busy?'正在导入…':'从小K导入'}</button>;
  return importXiaokButton;
 }
+
+export function ReplyStyleSettings(){
+ const [data,setData]=useState<Awaited<ReturnType<typeof api.dailyReplyStyle>>>();
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ useEffect(()=>{
+  let live=true;
+  void api.dailyReplyStyle().then(value=>{if(live)setData(value);},()=>{if(live)setError('小 K 尚未就绪，暂时无法读取起草设置。');});
+  return()=>{live=false;};
+ },[]);
+ async function update(enabled:boolean){
+  if(busy||!data)return;
+  setBusy(true);setError('');
+  try{setData(await api.dailyReplyStyle({enabled,expectedRevision:data.revision}));}
+  catch{
+   setError('起草设置已变化，请核对账号和模型后重新选择。');
+   setData(await api.dailyReplyStyle().catch(()=>undefined));
+  }finally{setBusy(false);}
+ }
+ return <div className="reply-style-settings">
+  <label className="model-default"><input type="checkbox" checked={!!data?.enabled} disabled={!data?.available||busy}
+   onChange={event=>void update(event.target.checked)}/>自动按我的风格起草</label>
+  <p className="form-note">{data?.model?<>复杂的待回复消息会交给小 K 绑定的 <ProductLogo product={data.model} size={15}/>{data.model}。
+   仅提供当前消息和措辞偏好。简单确认在本机处理。更换云之家账号或绑定模型后需重新开启。</>:
+   '请先给小 K 绑定模型，并在简报中开启云之家消息来源。'}</p>
+  {error&&<p role="alert">{error}</p>}
+ </div>;
+}

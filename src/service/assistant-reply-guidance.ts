@@ -2,13 +2,14 @@ import type {CommunicationProfile,WorkHabit} from '../ontology/relation-types.js
 import type {DailyItem} from '../protocol/assistant-daily-types.js';
 import {requestFacts,type ModelAdvice} from './assistant-priority.js';
 import {replyFacts} from './assistant-reply-facts.js';
+import {accessReplies,simpleReply} from './assistant-reply-intent.js';
 
 const habits:Record<WorkHabit,string>={
  evidence:'核对依据和实际结果',options:'比较方案和建议',timing:'明确交付时间',owner:'明确由谁负责',progress:'跟进卡点和下一步',
 };
 
 // These are communication preferences, never new facts about the request.
-// Only bounded, host-generated guidance can enter an explicitly requested draft.
+// Only bounded, host-generated guidance can enter a draft.
 export function draftingStyle(profile?:CommunicationProfile){
  if(!profile)return;
  return {
@@ -47,11 +48,14 @@ export function suggestedReplies(item:DailyItem,profile?:CommunicationProfile,ad
  const evidence=ask(topic==='数据'?'数据来源和统计口径':'判断依据和验证结果');
  const timing=dated?'有什么前置条件要一起确认？':brief?'最晚要什么时候定？':please+'说下最晚要什么时候定。';
  const next=often('owner')?'现在谁在跟进，卡在哪一步？':'现在卡在哪一步，需要我协调什么？';
+ const access=accessReplies(text,brief,please);
  let drafts:string[];
  if(/^(?:在[吗么]|有空吗|忙吗|忙不忙|方便吗|在不在)[呀呢哈啊？?！!。 ]*$/u.test(text.trim())){
   drafts=[brief?'你说，什么事？':'你说，需要我帮忙看什么？','可以先把事情发我看看。'];
- }else if(f.passive){
-  drafts=['收到。',profile&&!profile.polite?'看到了。':'收到，谢谢。'];
+ }else if(access){
+  drafts=access;
+ }else if(f.passive||kind!=='schedule'&&simpleReply(a)){
+  drafts=/^(?:谢谢|辛苦)/u.test(text.trim())?['不客气。','应该的。']:['收到。',profile&&!profile.polite?'看到了。':'收到，谢谢。'];
  }else if(kind==='schedule'){
   drafts=/取消/u.test(text)?['收到，后面有新安排再同步下。','原来的议题还需要单独沟通吗？']:
    ['收到，以最新通知为准。',/会议室|地点/u.test(text)?'线上参会方式有变化吗？':'其他安排有变化吗？'];

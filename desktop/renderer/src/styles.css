@@ -638,14 +638,13 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .brief-attention li:has(.assistant-quick-reply){flex-wrap:wrap}
 .assistant-quick-reply{display:grid;gap:5px;min-width:0;flex-basis:100%;margin:6px 0 10px;font-size:13px;overflow-wrap:anywhere}
 .assistant-quick-reply p{margin:0}
-.quick-reply-recipient{font-weight:600;color:var(--text-secondary,#58665b)}
+.quick-reply-title{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 12px;min-width:0}
+.quick-reply-recipient{font-weight:600;color:var(--text-secondary,#58665b);min-width:0}
 .assistant-quick-reply button{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:8px 10px;text-align:left;white-space:normal;line-height:1.5;border:1px solid var(--line);border-radius:8px;background:var(--surface-panel,#fff);color:inherit}
 .assistant-quick-reply button:hover:not(:disabled),.assistant-quick-reply button:focus-visible{border-color:var(--green)}
 .daily-local-replies{display:flex;align-items:flex-start;flex-direction:column;gap:6px;margin:10px 0}
 .daily-local-replies .secondary{height:auto;text-align:left;white-space:normal}
-.quick-reply-drafting{padding:5px 9px;font-size:12px;line-height:1.55;color:var(--muted)}
-.quick-reply-drafting .text-link{margin-right:10px;font-size:13px;font-weight:600;min-height:26px}
-.quick-reply-drafting p{margin:0 0 6px;line-height:1.55}
+.assistant-quick-reply .quick-reply-drafting[role=status]{padding:0;border:0;background:transparent;font-size:12px;line-height:1.55;color:var(--muted)}
 .quick-reply-choice{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--surface-panel,#fff)}
 .quick-reply-choice .quick-reply-text{min-width:0;padding:3px 5px;white-space:pre-wrap;overflow-wrap:anywhere}
 .assistant-quick-reply button.quick-reply-icon{position:relative;justify-content:center;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent}

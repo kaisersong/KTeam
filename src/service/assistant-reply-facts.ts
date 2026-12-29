@@ -27,7 +27,7 @@ export function replyFacts(body:string){
 export function repeatsKnownDetail(reply:string,body:string){
  const q=reply.replace(/\s+/gu,'');
  const facts=replyFacts(body);
- if(facts.versioned&&/哪(?:个|一)?版|什么版本/u.test(q))return true;
+ if(facts.versioned&&/哪(?:个|一)?版|什么版本|(?:稿|版).{0,5}还是.{0,12}(?:稿|版)|是否(?:需要|要|用).{0,5}(?:版|稿)/u.test(q))return true;
  if(facts.format&&/文件还是|还是(?:发)?链接|什么格式|什么方式发/u.test(q))return true;
  if(!facts.scheduled&&!/开(?:个|次)?会|短会|会议|通话|视频聊/u.test(body))return false;
  return facts.day&&/哪天|几号|周几|星期几/u.test(q)||

@@ -107,6 +107,7 @@ export interface KTeamAPI {
  dailyWorkNews(input:{topic:string}):Promise<any>;
  snoozeDailyWork(input:{id:string}):Promise<any>;
  dailyWorkReplyDraft(input:{id:string;messageId?:string;allowModel:true}):Promise<{text:string;localFallback?:boolean}>;
+ dailyReplyStyle(input?:{enabled:boolean;expectedRevision:string}):Promise<import('../../../src/protocol/assistant-daily-card').DailyReplyStyle>;
  setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
  restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
  sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;

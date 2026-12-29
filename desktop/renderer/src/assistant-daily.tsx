@@ -192,7 +192,7 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
     <p>{item.detail}</p></div>
    <div className="assistant-daily-actions">
     {(item.url||item.source.kind==='mail')&&<button className="secondary" disabled={busy} onClick={()=>loadOriginal(item.id)}>看原文</button>}
-    {(item.source.kind==='mail'||item.source.kind==='yzj-message'&&item.originalId)&&<button className="secondary daily-reply-action" disabled={busy} onClick={()=>setReply({item,text:null})}><Reply size={14} aria-hidden="true"/>准备回复</button>}
+    {(item.source.kind==='mail'||item.source.kind==='yzj-message'&&item.originalId)&&<button className="secondary daily-reply-action" disabled={busy} onClick={()=>setReply({item,text:item.source.kind==='yzj-message'&&!item.suggestedReplies?.length?'':null})}><Reply size={14} aria-hidden="true"/>准备回复</button>}
     {item.source.kind==='yzj-message'&&item.originalId&&<button className="secondary" disabled={busy} onClick={()=>setWatchReference(item.id)}>请小 K 盯这件事</button>}
     {destinations.length>0&&<button className="secondary" disabled={busy} onClick={()=>prepareTask(item)}>转任务</button>}
     {view?.items.some(row=>row.id===item.id)&&<button className="secondary" disabled={busy} onClick={()=>void act(async()=>setView(await api.snoozeDailyWork({id:item.id})))}>一小时后再看</button>}
@@ -211,12 +211,12 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
    <h3>回复草稿</h3><p>{reply.item.title} · <SourceLogo source={reply.item.source}/>{reply.item.source.label}</p>
    {reply.localFallback&&<p role="status">模型草稿有待核实的内容，已换成本机建议。</p>}
    {reply.text===null&&reply.item.suggestedReplies?.length?<div className="daily-local-replies">
-    <strong>本机建议</strong>{reply.item.suggestedReplies.map(text=><button type="button" key={text} className="secondary" disabled={busy} onClick={()=>setReply({...reply,text})}>{text}</button>)}
+    <strong>可选回复</strong>{reply.item.suggestedReplies.map(text=><button type="button" key={text} className="secondary" disabled={busy} onClick={()=>setReply({...reply,text})}>{text}</button>)}
    </div>:null}
-   {reply.text===null?<p>生成草稿时，小 K 会将裁剪后的当前消息{reply.item.source.kind==='yzj-message'?'和可用的沟通习惯摘要':''}交给绑定的模型。草稿由你核对，不会自动发送。</p>:<textarea aria-label="编辑回复草稿" value={reply.text} onChange={event=>setReply({...reply,text:event.target.value})}/>}
+   {reply.text===null?<p>{reply.item.source.kind==='mail'?'生成草稿时，小 K 会把裁剪后的邮件主题和正文交给绑定模型。':'可选择建议改写，也可以直接输入回复。'}</p>:<textarea aria-label="编辑回复草稿" value={reply.text} onChange={event=>setReply({...reply,text:event.target.value})}/>}
    <div className="assistant-daily-actions">
     <button className="secondary" disabled={busy} onClick={()=>setReply(undefined)}>关闭</button>
-    {reply.text===null?<button className="primary" disabled={busy} onClick={()=>void act(async()=>setReply({...reply,...await api.dailyWorkReplyDraft({id:reply.item.id,allowModel:true})}))}>{reply.item.source.kind==='yzj-message'?'按我的风格起草':'允许并生成草稿'}</button>:<button className="primary" disabled={!reply.text.trim()||busy} onClick={()=>void act(async()=>{await navigator.clipboard.writeText(reply.text!);})}>复制草稿</button>}
+    {reply.text===null?reply.item.source.kind==='yzj-message'?<button className="secondary" onClick={()=>setReply({...reply,text:''})}>自己写</button>:<button className="primary" disabled={busy} onClick={()=>void act(async()=>setReply({...reply,...await api.dailyWorkReplyDraft({id:reply.item.id,allowModel:true})}))}>允许并生成草稿</button>:<button className="primary" disabled={!reply.text.trim()||busy} onClick={()=>void act(async()=>{await navigator.clipboard.writeText(reply.text!);})}>复制草稿</button>}
    </div>
   </section>}
   {task&&<section className="proposal-card">

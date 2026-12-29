@@ -2,34 +2,24 @@ import {useRef,useState} from 'react';
 import {LoaderCircle,Pencil,Send,X} from 'lucide-react';
 import {dailyReplyTextLimit,replacedReplySalutation,type DailyQuickReply,type DailyReplyReceipt} from '../../../src/protocol/assistant-daily-card';
 import {api} from './api';
+import {ProductLogo} from './product-logo';
 
-type Draft={choice:number;text:string;addressRevision:number;editedSalutation?:string;localFallback?:boolean};
+type Draft={choice:number;text:string;addressRevision:number;editedSalutation?:string};
 
-export function AssistantQuickReply({messageId,reply,onReceipt,allowDraft}:{allowDraft?:boolean;onReceipt?:(key:string,receipt:DailyReplyReceipt)=>void;messageId:string;reply:DailyQuickReply}){
+export function AssistantQuickReply({messageId,reply,onReceipt}:{onReceipt?:(key:string,receipt:DailyReplyReceipt)=>void;messageId:string;reply:DailyQuickReply}){
  const locked=useRef(false);
  const [pending,setPending]=useState<number>();
  const [result,setResult]=useState<DailyReplyReceipt>();
  const [error,setError]=useState('');
  const [draft,setDraft]=useState<Draft>();
- const [draftError,setDraftError]=useState('');
  const address=reply.address;
  const receipt=reply.receipt?.status==='sent'?reply.receipt:result??reply.receipt;
  const busy=pending!==undefined;
- async function prepare(){
-  if(locked.current||receipt||!allowDraft)return;
-  locked.current=true;setPending(-1);setDraftError('');
-  try{
-   const result=await api.dailyWorkReplyDraft({messageId,id:reply.itemId,allowModel:true});
-   const prefix=address?.nickname&&!result.text.startsWith(address.nickname)?address.nickname+'，':'';
-   setDraft({choice:0,localFallback:result.localFallback,text:(prefix+result.text).slice(0,dailyReplyTextLimit),addressRevision:address?.revision??0});
-  }catch(e){
-   const code=String(e);
-   setDraftError(code.includes('daily_reply_model_unavailable')?'当前绑定的模型无法起草，可直接改写。':
-    code.includes('daily_reply_draft_timeout')?'模型请求超时，结果未知，未重试。可直接改写上方建议。':
-    code.includes('daily_reply_needs_review')?'草稿可能含有未确认的内容，请改写上方建议。':
-    /daily_reply_changed|daily_source/.test(code)?'消息状态变了，请先核对原会话。':'未能生成草稿，可以直接改写。');
-  }finally{locked.current=false;setPending(undefined);}
- }
+ const prepared=reply.prepared;
+ const candidates=prepared&&'choices' in prepared?prepared.choices.map((text,index)=>({
+  text:address?.nickname&&!text.startsWith(address.nickname+'，')?address.nickname+'，'+text:text,
+  choice:reply.choices[index]===undefined?0:index,personal:true,
+ })):reply.choices.map((text,choice)=>({text,choice,personal:false}));
  async function send(choice:number,edit?:Draft){
   if(locked.current||receipt)return;
   locked.current=true;setPending(choice);setError('');
@@ -48,11 +38,16 @@ export function AssistantQuickReply({messageId,reply,onReceipt,allowDraft}:{allo
   }finally{locked.current=false;setPending(undefined);}
  }
  return <div className="assistant-quick-reply" role="group" aria-label={'快捷回复 · '+reply.recipient}>
-  <p className="quick-reply-recipient">{reply.recipient}</p>
+  <div className="quick-reply-title">
+   <p className="quick-reply-recipient">{reply.recipient.startsWith('云之家')&&<ProductLogo product="yzj" kind="connector" size={15}/>}{reply.recipient}</p>
+   {!draft&&!receipt&&!error&&prepared&&<span className="quick-reply-drafting" role="status">
+    {prepared.state==='ready'?(prepared.styleApplied?'已按你的风格起草':'已起草，个人风格样本不足'):prepared.state==='drafting'?'正在起草回复…':
+     prepared.state==='unknown'?'起草结果待核实，未重试。可改写本机建议。':'模型草稿未通过核对，已显示本机建议。'}
+   </span>}
+  </div>
   {receipt?<div role="status"><strong>{receipt.status==='sent'?'已发送':'发送结果待核对'}</strong><p>{receipt.text}</p>
    {receipt.status==='unconfirmed'&&<p>请到云之家查看这条消息。</p>}</div>:
    draft?<form className="quick-reply-editor" onSubmit={e=>{e.preventDefault();if(draft.text.trim()&&!error)void send(draft.choice,draft);}}>
-    {draft.localFallback&&<p role="status">模型草稿有待核实的内容，已换成本机建议。</p>}
     <label>改写回复<textarea autoFocus rows={3} maxLength={dailyReplyTextLimit} value={draft.text} disabled={busy}
      onChange={e=>{
       const text=e.target.value;
@@ -64,20 +59,15 @@ export function AssistantQuickReply({messageId,reply,onReceipt,allowDraft}:{allo
      <button type="submit" className="quick-reply-icon quick-reply-submit" data-hint="发送改写后的回复" aria-label="发送改写后的回复"
       aria-busy={pending!==undefined} disabled={busy||!draft.text.trim()||!!error}>{pending!==undefined?<LoaderCircle size={16} aria-hidden="true"/>:<Send size={16} aria-hidden="true"/>}</button>
     </div>
-   </form>:reply.choices.map((text,index)=><div key={index} className="quick-reply-choice">
+   </form>:candidates.map(({text,choice,personal})=><div key={text} className="quick-reply-choice">
     <p className="quick-reply-text">{text}</p>
-    <button type="button" className="quick-reply-icon quick-reply-submit" data-hint="发送" disabled={busy||!!error} aria-busy={pending===index}
-     aria-label={'发送给'+reply.recipient+'：'+text} onClick={()=>void send(index)}>
-     {pending===index?<LoaderCircle size={16} aria-hidden="true"/>:<Send size={16} aria-hidden="true"/>}
+    <button type="button" className="quick-reply-icon quick-reply-submit" data-hint="发送" disabled={busy||!!error} aria-busy={pending===choice}
+     aria-label={'发送给'+reply.recipient+'：'+text} onClick={()=>void send(choice,personal?{text,choice,addressRevision:address?.revision??0}:undefined)}>
+     {pending===choice?<LoaderCircle size={16} aria-hidden="true"/>:<Send size={16} aria-hidden="true"/>}
     </button>
     <button className="quick-reply-icon" type="button" data-hint="改写" disabled={busy||!!error} aria-label={'改写：'+text}
-     onClick={()=>setDraft({choice:index,text,addressRevision:address?.revision??0})}><Pencil size={16} aria-hidden="true"/></button>
+     onClick={()=>setDraft({choice,text,addressRevision:address?.revision??0})}><Pencil size={16} aria-hidden="true"/></button>
    </div>)}
-  {!draft&&!receipt&&!error&&allowDraft&&<div className="quick-reply-drafting">
-   <button type="button" className="text-link" disabled={busy} onClick={()=>void prepare()}>{pending===-1?'正在起草…':'按我的风格起草'}</button>
-   <span>仅点击后向绑定模型提供当前消息和风格摘要，发送前由你确认。</span>
-   {draftError&&<p role="alert">{draftError}</p>}
-  </div>}
   {error&&!receipt&&<p role="alert">{error}</p>}
  </div>;
 }
