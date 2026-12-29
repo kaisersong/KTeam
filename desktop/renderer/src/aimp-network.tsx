@@ -1,4 +1,6 @@
 import {OwnerControl,RuleControl,ownerError} from './aimp-owner-settings';
+import {taskAccess} from '../../../src/protocol/aimp-task-access';
+import {TaskRoute,PairDecision} from './aimp-bilateral';
 import {PermissionRow} from './aimp-permission';
 import {loadAimpDirectory} from './aimp-directory';
 import {canAutoReply,permissionError,ruleLabels} from './aimp-feedback';
@@ -164,7 +166,7 @@ export function AimpNetworkSettings(){
      finally{lock.current=false;setBusy(false);}
     }}>导入 R2 配置</button>}
    </div>
-   {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
+   {view.issue&&<p role="alert" className="settings-error">{view.issue==='unauthorized'?'设备授权已失效，请断开后重新连接。':view.issue==='invalid'?'联系人目录不可用，请核对连接后刷新。':'暂时无法获取联系人，请检查网络后刷新。'}</p>}
    {unavailable.map(address=><article className="aimp-person" key={address}>
     <div className="aimp-address"><Bot size={16}/>{address}</div>
     {control(address,false)}
@@ -189,7 +191,7 @@ export function AimpNetworkSettings(){
        <Check size={14}/>{grant?'连接并共享 '+view.address.split('@')[0]:'仅连接'}</button>)}</>:<span>等待对方确认</span>}
      </div>)}
     </div>}
-    {contacts.some(c=>c.grants?.some(g=>g.mine&&g.request?.status==='pending'))&&<p role="status">有新的权限申请，请核对下方申请人和用途。</p>}
+    {contacts.some(c=>c.bilateral?.some(r=>r.recipient===view.handle&&r.status==='pending')||c.grants?.some(g=>g.mine&&g.request?.status==='pending'))&&<p role="status">有新的权限申请，请核对下方申请人和用途。</p>}
     {contacts.length>0&&<input className="aimp-search" type="search" aria-label="搜索用户或 Agent" placeholder="搜索用户或 Agent" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {!filtered.length&&<p className="aimp-empty">{contacts.length?'没有匹配的用户或 Agent':'还没有已连接的用户。通过「添加用户」创建或接受邀请。'}</p>}
     {filtered.map(person=><article className="aimp-person" key={person.handle}>
@@ -198,11 +200,13 @@ export function AimpNetworkSettings(){
       apply={change=>void run({action:'ownerLink',change})}/>
      {person.agents.length?person.agents.map(address=><div key={address}>
       <div className="aimp-address"><Bot size={16}/>{address}<CopyButton value={address}/></div>
+      <TaskRoute route={taskAccess(person,view.address,address,directory.bilateral)}/>
       {control(address,canAutoReply(person,view.address,address))}
      </div>):<p>对方暂未共享 Agent</p>}
+     {person.bilateral?.map(p=><PairDecision key={p.id} pair={p} self={view.handle} busy={busy} change={change=>void run({action:'permission',change})}/>)}
      {person.own||person.ownerLink?.status==='active'?person.grants?.map(g=><div className="aimp-owner-line" key={g.address}>
       {g.mine?'@'+person.handle:'我'} → {g.address} · {g.tier}
-     </div>):person.grants?.map(g=><PermissionRow key={g.address+g.request?.id+g.request?.status+g.tier} grant={g} busy={busy} change={change=>void run({action:'permission',change})}/>)}
+     </div>):person.grants?.map(g=><PermissionRow key={g.address+g.request?.id+g.request?.status+g.tier+(!g.mine?taskAccess(person,view.address,g.address,directory.bilateral).signature:'')} route={g.mine?undefined:taskAccess(person,view.address,g.address,directory.bilateral)} grant={g} busy={busy} change={change=>void run({action:'permission',change})}/>)}
     </article>)}
    </>}
   </>}

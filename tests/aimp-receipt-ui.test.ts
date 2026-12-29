@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {watchAimpUpdates} from '../desktop/aimp-updates.js';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -51,12 +51,24 @@ test('delivery of an earlier proposal is not a response to a later one on the sa
  assert.deepEqual(labels,['已投递 · 同一会话已收到交付','已收到对方交付','等待投递']);
 });
 
-test('active assistant refreshes local receipts without a new inbox id, an external query or a draft reset',async t=>{
+async function assistantUI(t:TestContext){
  const output=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),loader:'tsx',contents:`
    import {useAimpMessages} from './aimp-conversation';
+   import {useAimpMentions} from './use-aimp-mentions';
+   import {useState} from 'react';
    export {api} from './api';
-   export const controls={ticks,page};
+   export const controls={ticks,page,testWindow};
+   export function Picker(){
+    const [settings,toggle]=useState(false),[mail,arrive]=useState('same');
+    const messages=useAimpMessages(true,mail,[],async()=>{},settings);
+    const [query,edit]=useState(null);
+    const menu=useAimpMentions(query===null?undefined:'assistant:0',query??'',messages.mentions);
+    return <><button onClick={()=>edit('')}>打开</button><button onClick={()=>edit('PEER')}>筛选</button>
+     <button onClick={()=>edit(null)}>关闭</button><button onClick={()=>toggle(!settings)}>设置</button>
+     <button onClick={()=>arrive('new')}>来信</button><div>{menu?.hint}</div>
+     <div>{menu?.choices.map(x=>x.address).join(',')}</div></>;
+   }
    export function Messages(){
     const messages=useAimpMessages(true,'unchanged',[],async()=>{});
     const draft=messages.composer()?.props.children[0].props.value;
@@ -64,8 +76,9 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
      <div>{draft}</div>{messages.rows([])}</>;
    }`},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
-  loader:{'.css':'empty'},define:{window:'testWindow',document:'page',setInterval:'schedule',clearInterval:'cancel',requestAnimationFrame:'queueMicrotask'},
-  banner:{js:`const testWindow={kteam:{}},page=Object.assign(new EventTarget(),{visibilityState:'visible',querySelector:()=>null});
+  loader:{'.css':'empty'},define:{window:'testWindow',document:'page',setInterval:'schedule',clearInterval:'cancel',
+   setTimeout:'schedule',clearTimeout:'cancel',requestAnimationFrame:'queueMicrotask'},
+  banner:{js:`const testWindow=Object.assign(new EventTarget(),{kteam:{}}),page=Object.assign(new EventTarget(),{visibilityState:'visible',querySelector:()=>null});
    const ticks=new Map(),schedule=(fn,ms)=>{ticks.set(ms,fn);return ms;},cancel=ms=>ticks.delete(ms);`},
   plugins:[{name:'omit-avatar-and-composer',setup(b){
    b.onResolve({filter:/^\.\/components$/},()=>({path:'components',namespace:'isolated'}));
@@ -76,7 +89,68 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const file=join(dir,'receipts.mjs');
  writeFileSync(file,output.outputFiles[0]!.text);
- const {Messages,api,controls:{ticks,page}}=await import(pathToFileURL(file).href);
+ return import(pathToFileURL(file).href);
+}
+
+test('open @ picker follows the assistant directory, retries once and never replays a message',async t=>{
+ const {Picker,api,controls:{ticks,testWindow}}=await assistantUI(t);
+ const account={status:'connected',address:'desk@home.aimp.space',handle:'home',revision:'r'};
+ const connected={...account,directory:{contacts:[{handle:'peer',agents:[address]}],pending:[]}};
+ let reads=0,writes=0,state='reject';
+ api.aimpNetwork=async()=>{
+  reads++;
+  if(state==='reject')throw Error('host_timeout');
+  return state==='ready'?connected:{...account,issue:state};
+ };
+ api.aimpConversation=async()=>({revision:'r',incoming:[],outgoing:[]});
+ api.aimpMessage=api.changeAimpNetwork=async()=>{writes++;};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Picker));
+  assert.equal(reads,1);
+  await dom.click('打开');
+  assert.match(dom.markup(),/暂时无法更新联系人/);
+  await dom.click('筛选');
+  assert.equal(reads,2);
+  await act(async()=>{ticks.get(1200)();});
+  assert.equal(reads,3);
+  assert.equal(ticks.has(1200),false);
+  state='ready';
+  await act(async()=>{testWindow.dispatchEvent(new Event('online'));});
+  assert.ok(dom.markup().includes(address));
+  state='offline';
+  await act(async()=>{ticks.get(30000)();});
+  assert.match(dom.markup(),/最近的联系人/);
+  assert.ok(dom.markup().includes(address));
+  await dom.click('来信');
+  assert.ok(dom.markup().includes(address));
+  await dom.click('设置');
+  assert.ok(!dom.markup().includes(address));
+  state='ready';
+  await dom.click('设置');
+  assert.ok(dom.markup().includes(address));
+  state='unauthorized';
+  await act(async()=>{ticks.get(30000)();});
+  assert.ok(!dom.markup().includes(address));
+  assert.match(dom.markup(),/授权已失效/);
+  state='ready';
+  await act(async()=>{ticks.get(30000)();});
+  assert.ok(dom.markup().includes(address));
+  await dom.click('关闭');
+  state='reject';
+  await dom.click('打开');
+  assert.equal(ticks.has(1200),true);
+  await dom.click('关闭');
+  assert.equal(ticks.has(1200),false);
+  const closedReads=reads;
+  await act(async()=>{testWindow.dispatchEvent(new Event('online'));});
+  assert.equal(reads,closedReads);
+ });
+ assert.equal(ticks.size,0);
+ assert.equal(writes,0);
+});
+
+test('active assistant refreshes local receipts without a new inbox id, an external query or a draft reset',async t=>{
+ const {Messages,api,controls:{ticks,page}}=await assistantUI(t);
  let notify:(()=>void)|undefined;
  api.onAimpChanged=(fn:()=>void)=>{notify=fn;return ()=>{notify=undefined;};};
  let current=snapshot(old,{...recent,at:new Date().toISOString()}),reads=0,queries=0;

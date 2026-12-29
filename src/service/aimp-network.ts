@@ -4,7 +4,8 @@ import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules
 import {AimpReplyBook,noWait,ordinaryText,replyBinding,replyHash,verifyReference,type ReplyOptions,type IncomingReference} from './aimp-replies.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
 import {trackedId,verifyDelivery,verifyProposal} from './aimp-verify-proposal.js';
-import {grants,permissionChange} from './aimp-permissions.js';
+import {taskAccess,outcome} from '../protocol/aimp-task-access.js';
+import {grants,permissionChange,bilateralRequests} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -40,7 +41,7 @@ function invitation(input:unknown){
 }
 function directory(data:Record<string,unknown>,self:string,address:string):NetworkDirectory{
   if(!Array.isArray(data.friends))throw new KTeamError('aimp_invalid_directory');
-  const result:NetworkDirectory={contacts:[],pending:[]};
+  const result:NetworkDirectory={contacts:[],pending:[],...(data.bilateral_v1===true?{bilateral:true}:{})};
   const seen=new Set<string>();
   for(const row of data.friends){
     const {handle,status,peer_exposed_agents:agents,inviter_handle,acceptor_handle}=record(row);
@@ -59,7 +60,9 @@ function directory(data:Record<string,unknown>,self:string,address:string):Netwo
       const access=grants(row,self,handle);
       const link=ownerLink(row.owner_link,self,handle);
       if(link?.status==='active')for(const grant of access)delete grant.request;
-      result.contacts.push({handle,agents:[...addresses].sort(),...(access.length?{grants:access}:{}),...(link?{ownerLink:link}:{})});
+      if(new Set(access.map(g=>g.address)).size!==access.length)throw new KTeamError('aimp_invalid_directory');
+      const bilateral=result.bilateral&&link?.status!=='active'?bilateralRequests(row,self,handle,access):[];
+      result.contacts.push({handle,agents:[...addresses].sort(),...(bilateral.length?{bilateral}:{}),...(access.length?{grants:access}:{}),...(link?{ownerLink:link}:{})});
       seen.add(handle);
     }
   }
@@ -161,7 +164,8 @@ export class AimpNetwork{
       return record(JSON.parse(Buffer.concat(chunks).toString()));
     }catch(error){
       if(error instanceof KTeamError)throw error;
-      throw new KTeamError('aimp_unreachable',503);
+      // A truncated read is still retryable for a later permission preflight.
+      throw new KTeamError('aimp_unreachable',503,error instanceof SyntaxError?{invalidBody:true}:undefined);
     }
   }
   private async link(agent:unknown):Promise<Session>{
@@ -303,7 +307,8 @@ export class AimpNetwork{
     }
     if(!contact)throw new KTeamError('aimp_contact_changed',409);
     const peer=(friends.friends as Record<string,unknown>[]).find(row=>row.handle===contact.handle);
-    const canReply=contact.own===true||Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
+    const route=taskAccess(contact,s.address,to);
+    const canReply=act==='propose'?route.allowed:contact.own===true||Array.isArray(peer?.my_exposed_agents)&&peer.my_exposed_agents.some(a=>a?.address===s.address);
     const {waitId,replyTo,automatic}=options,scope=this.replyScope(s);
     const prior=waitId?this.book.get(scope,waitId):undefined;
     const letter=s.sent?.slice().reverse().find(item=>item.to===to&&(!waitId||item.waitId===waitId));
@@ -322,6 +327,7 @@ export class AimpNetwork{
     if(send!==undefined){
       const at=new Date().toISOString();
       const tier=contact.grants?.find(g=>!g.mine&&g.address===to)?.tier??'L1';
+      if(act==='propose'&&!route.allowed)throw new KTeamError('aimp_permission_required',403,{direction:route.code});
       if((act==='request'&&tier!=='L3')||(act!=='chat'&&tier==='L1'))throw new KTeamError('aimp_permission_required',403);
       const room=waitId?this.book.origin():undefined;
       let binding:string|undefined;
@@ -587,7 +593,7 @@ export class AimpNetwork{
     if(s?.status!=='connected')return {status:s?.status??'disconnected',guidance:'在设置的 AIMP Network 页面核对或连接账号。'};
     const revision=this.revision;
     const friends=await this.request('/aimp/v1/friends',undefined,s);
-    const {contacts,pending}=directory(friends,s.handle,s.address);
+    const {contacts,pending,bilateral}=directory(friends,s.handle,s.address);
     const terms=query.toLowerCase().split(/[^a-z0-9_-]+/);
     const matches=contacts.filter(c=>terms.includes(c.handle)||c.agents.some(a=>terms.includes(a.split('@')[0]!)));
     const handles=Array.from(query.toLowerCase().matchAll(/@([a-z0-9][a-z0-9-]*)/g),hit=>hit[1]);
@@ -597,11 +603,15 @@ export class AimpNetwork{
     let progress;
     if(selected){
       const data=await this.progress(s,selected,friends);
-      progress={to:selected,canReply:data.canReply,last:data.last,visibleIncoming:data.incoming?.length,limited:data.limited};
+      const target=list.find(c=>c.agents.includes(selected))!;
+      const route=taskAccess(target,s.address,selected,bilateral);
+      progress={to:selected,canReply:data.canReply,last:data.last,visibleIncoming:data.incoming?.length,limited:data.limited,
+        proposal:{outbound:route.outbound?.tier??null,inbound:route.inbound?.tier??null,
+          roundTrip:route.allowed,reason:outcome[route.code],canRequestBoth:route.canPair,pending:route.pending}};
     }
     if(this.revision!==revision)throw new KTeamError('aimp_stale',409);
     return {status:'connected',address:s.address,total:contacts.length,contacts:list.slice(0,20).map(c=>({handle:c.handle,agents:c.agents.slice(0,12)})),pending:pending.filter(p=>!handles.length||handles.includes(p.handle)).slice(0,10),progress,
-      guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K会话中回复原消息，或在输入框输入 @ 选择对方 Agent 后填写正文并确认发送。canReply 为 false 时本机未向对方共享此地址，需先检查回信权限。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
+      guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K会话中回复原消息，或在输入框输入 @ 选择对方 Agent 后填写正文并确认发送。canReply 只表示可回普通消息。任务看 proposal 的去程 outbound 和回程 inbound。roundTrip 为 false 时说明缺少的方向，不能声称能回传。双向申请需双方确认，授权不能证明已开通自动处理。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
   }
   async run(input?:unknown):Promise<NetworkView>{
     if(input!==undefined){
@@ -648,6 +658,8 @@ export class AimpNetwork{
           if(payload.action==='request')pairCode=pairedCode(result,payload.peer);
         }else if(action==='permission'&&s?.status==='connected'){
           const payload=permissionChange(args.change);
+          if(payload.action==='request_both'&&(payload.peer===s.handle||payload.return_agent!==s.address.split('@')[0]))
+            throw new KTeamError('aimp_invalid_permission');
           this.revision=randomUUID();
           await this.request('/aimp/v1/permission-requests',payload,s);
         }else if(action==='forget'){
@@ -678,14 +690,22 @@ export class AimpNetwork{
       if(s.status==='pending')return {revision,status:s.status,expires:s.expires,code:s.code,fingerprint:s.fingerprint,paused:s.paused};
       const view={revision,status:s.status,address:s.address,handle:s.handle,invite,...(pairCode?{pairCode}:{}),...(s.autoReply?.length?{autoReply:s.autoReply.map(a=>a.address)}:{})};
       let contacts:NetworkDirectory|undefined;
-      let issue:'unauthorized'|'offline'|undefined;
+      let issue:Extract<NetworkView,{status:'connected'}>['issue'];
       let ownDirectoryAvailable=false;
       try{
         const snapshot=await this.request('/aimp/v1/friends',undefined,s);
         ownDirectoryAvailable=Array.isArray(snapshot.own_agents);
         contacts=directory(snapshot,s.handle,s.address);
       }
-      catch(error){issue=error instanceof KTeamError&&error.code==='aimp_unauthorized'?'unauthorized':'offline';}
+      catch(error){
+        // Only transient failures may keep recent recipient suggestions visible.
+        issue='invalid';
+        if(error instanceof KTeamError){
+          if(error.code==='aimp_unauthorized')issue='unauthorized';
+          else if(error.code==='aimp_unreachable'&&error.details===undefined||
+            error.code==='aimp_request_failed'&&(error.status>=500||error.status===408||error.status===429))issue='offline';
+        }
+      }
       return {...view,...(contacts?{directory:contacts,ownDirectoryAvailable}:{issue}),...(s.autoReply?.length?{rules:ruleViews(s.autoReply,s.address,contacts)}:{})};
   }
 }
