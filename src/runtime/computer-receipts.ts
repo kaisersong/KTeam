@@ -62,6 +62,7 @@ function pageTree(tree:Data,initial:Data) {
   const structuredContent:Data={
    pid:tree.pid,window_id:tree.window_id,snapshot_id:tree.snapshot_id,tree_format:tree.tree_format,
    element_count:tree.element_count,total_element_count:tree.total_element_count,
+   ...(tree.filtered_element_count!==undefined?{filtered_element_count:tree.filtered_element_count}:{}),
    returned_element_count:elements.length?rows.length:lines.slice(start,end).length,
    elements_complete:false,truncated:!!cursor,pageOffset:start,cursor,
    ...(Array.isArray(tree.elements)?{elements:rows}:{}),
@@ -195,15 +196,27 @@ export function computerReceipts(owner:string=randomUUID()){
   if(pointer&&record(result)&&result.error)return JSON.stringify({...reply,captureAfter:{...blocked('ax_snapshot_incomplete'),error:result.error}});
   if(!tree||!record(result)||!tree.snapshot_id||(!tree.tree_markdown&&!Array.isArray(tree.elements)))return JSON.stringify(reply);
   const size=Buffer.byteLength(JSON.stringify(tree));
+  // A query reports the number of matches separately from the window size.
+  // Only a complete set of matching rows is a successful filtered read.
+  const query=action==='capture'&&typeof input.query==='string'&&input.query.trim().length>0;
+  const filtered=query&&tree.filtered_element_count!==undefined;
+  const matches=tree.filtered_element_count,total=tree.total_element_count;
+  const countMismatch=filtered?
+   tree.truncated!==false||typeof total!=='number'||!Number.isSafeInteger(total)||
+   typeof matches!=='number'||!Number.isSafeInteger(matches)||matches<0||matches>total||
+   tree.returned_element_count!==matches||!Array.isArray(tree.elements)||tree.elements.length!==matches:
+   tree.returned_element_count!==undefined&&total!==undefined&&tree.returned_element_count!==total;
   const incomplete=tree.truncated===true||tree.truncation_reason||tree.observations_truncated===true||tree.degraded===true||
-   tree.returned_element_count!==undefined&&tree.total_element_count!==undefined&&tree.returned_element_count!==tree.total_element_count;
+   countMismatch;
   const paged=!incomplete&&size<=4*1024*1024?pageTree(tree,result):undefined;
   if(!paged){
    const issue=blocked('ax_snapshot_incomplete');
    return JSON.stringify(pointer?{...reply,captureAfter:{...issue,result}}:{...issue,action,result});
   }
   const cursorValue=(paged.first.structuredContent as Data).cursor;
-  keep(owner,{tree,expires:Date.now()+lifetime,pages:paged.pages,size});
+  // Some drivers omit the query in their response. Never use a filtered view as
+  // full-window evidence for a subsequent pointer action, even if all rows match.
+  keep(owner,{tree:query?{...tree,query:true}:tree,expires:Date.now()+lifetime,pages:paged.pages,size});
   return JSON.stringify({cursor:cursorValue,...reply,[field]:paged.first});
  };
 }
