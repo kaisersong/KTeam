@@ -1,6 +1,20 @@
 import { messageLengthError } from "../../src/protocol/message-limits";
 import { mentionQuery, rebaseMentions, type MentionMember, type MentionToken } from "../../src/protocol/mentions";
 
+// Only an explicit method refusal limits the current panel. A lost connection
+// or a device access error still needs its normal recovery path.
+export function mobileMethodUnavailable(reason: unknown) {
+  return reason instanceof Error && reason.message === "mobile_method_forbidden";
+}
+
+const detailSections = ["任务", "共享纪要", "置顶", "成员"] as const;
+export type DetailSection = typeof detailSections[number];
+export function availableDetailSections(unavailable: boolean, hasDraft: boolean, pending: boolean): readonly DetailSection[] {
+  if (!unavailable) return detailSections;
+  // A local edit or an unresolved save must still be reachable after switching computers.
+  return hasDraft || pending ? ["任务", "共享纪要"] : ["任务"];
+}
+
 // Size the scrolling editor in whole lines, including its vertical padding.
 export const composerLineHeight = 22;
 export function composerMaxHeight(height: number, fontScale: number) {

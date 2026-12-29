@@ -3,6 +3,7 @@ import {FlatList, Keyboard, Platform, StyleSheet, Text, TextInput, View} from "r
 import {Search, X} from "lucide-react-native";
 import {messageDisplayText,attachmentMessageView} from "../../src/protocol/message-attachments";
 import {matchesQuery} from "../../src/protocol/mobile-navigation";
+import {mobileMethodUnavailable} from "./chat-interaction";
 import {TouchButton} from "./touch";
 import type {ToolProps} from "./conversation-tools";
 
@@ -48,7 +49,9 @@ export function MessageSearch({colors,messages,author,onReply,onOpen,offline,loa
  const [query,setQuery]=useState("");
  const [expanded,expand]=useState<string>();
  const [mode,setMode]=useState<"已加载"|"全部正文">("已加载");
- const remote=mode==="全部正文"&&!offline;
+ const [limitedRoom,setLimitedRoom]=useState<string>();
+ const localOnly=limitedRoom===roomId;
+ const remote=mode==="全部正文"&&!offline&&!localOnly;
  const keyword=query.trim();
  const [page,setPage]=useState<{keyword:string;messages:any[];nextBefore?:number}>();
  const [reading,setReading]=useState(false),[error,setError]=useState("");
@@ -62,8 +65,11 @@ export function MessageSearch({colors,messages,author,onReply,onOpen,offline,loa
    setPage(previous=>({keyword,nextBefore:response.nextBefore,
     messages:before&&previous?.keyword===keyword?[...previous.messages,...response.messages]:response.messages}));
   }catch(reason){
-   if(current===generation.current)setError(reason instanceof Error&&reason.message==="mobile_method_forbidden"?
-    "当前电脑不支持全文搜索，请先搜索已加载的消息。":"无法读取历史记录，请重试或切换到已加载的消息。");
+   if(current!==generation.current)return;
+   if(mobileMethodUnavailable(reason)){
+    setLimitedRoom(roomId);
+    setMode("已加载");
+   }else setError("无法读取历史记录，请重试或切换到已加载的消息。");
   }finally{if(current===generation.current)setReading(false);}
  };
  useEffect(()=>{
@@ -83,11 +89,11 @@ export function MessageSearch({colors,messages,author,onReply,onOpen,offline,loa
  const toggle=(id:string)=>expand(expanded===id?undefined:id);
  return <View style={{flex:1}}>
   <View style={{paddingHorizontal:16,paddingVertical:10,gap:10}}>
-   {!offline&&<Choices colors={colors} options={["已加载","全部正文"] as const} value={mode} onChange={setMode}/>}
+   {!offline&&!localOnly&&<Choices colors={colors} options={["已加载","全部正文"] as const} value={mode} onChange={setMode}/>}
    <QueryField colors={colors} label="搜索聊天记录" placeholder={remote?"搜索当前会话全部正文":"输入关键词、成员或附件名"} value={query} onChange={setQuery} autoFocus/>
    <Text accessibilityLiveRegion="polite" style={{color:colors.muted,fontSize:13}}>
     {remote?(keyword.length>256?"关键词请控制在 256 个字符内":reading?"正在搜索…":error||(!keyword?"按完整关键词搜索消息正文":"已找到 "+filtered.length+" 条"+(page?.nextBefore?"，还可读取更早结果":""))):
-     (offline?"离线 · 仅搜索本机记录":"已加载 "+rows.length+" 条")+(keyword?" · 匹配 "+filtered.length+" 条":"")}
+     (offline?"离线 · 仅搜索本机记录":(localOnly?"当前电脑不支持全文搜索，仅查已加载的消息。\n":"")+"已加载 "+rows.length+" 条")+(keyword?" · 匹配 "+filtered.length+" 条":"")}
    </Text>
   </View>
   <FlatList key={query.trim()} data={filtered} keyExtractor={row=>row.message.messageId}

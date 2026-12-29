@@ -5,9 +5,25 @@ import { build } from "esbuild";
 const bundle = await build({
   entryPoints: ["mobile/src/chat-interaction.ts"], bundle: true, platform: "node", format: "esm", write: false,
 });
-const { canSubmitMessage, composerLineHeight, composerMaxHeight, DraftQueue, edgeSwipe, incomingCount, insertMention, matchesSentDraft, memberQuery } = await import(
+const { availableDetailSections, canSubmitMessage, composerLineHeight, composerMaxHeight, DraftQueue, edgeSwipe, incomingCount, insertMention, matchesSentDraft, memberQuery, mobileMethodUnavailable } = await import(
   "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0]!.contents).toString("base64")
 ) as typeof import("../mobile/src/chat-interaction.js");
+
+test("only an explicit method refusal limits search or details, not a failed read or an access change", () => {
+  assert.equal(mobileMethodUnavailable(new Error("mobile_method_forbidden")), true);
+  for (const reason of ["mobile_device_revoked", "team_scope_changed", "mobile_disconnected", "mobile_operation_unknown", "timeout"]) {
+    assert.equal(mobileMethodUnavailable(new Error(reason)), false);
+  }
+  assert.equal(mobileMethodUnavailable({message:"mobile_method_forbidden"}), false);
+});
+
+test("an older host keeps tasks, local note drafts and unconfirmed saves reachable", () => {
+  assert.deepEqual(availableDetailSections(true, false, false), ["任务"]);
+  for (const [draft,pending] of [[true,false],[false,true],[true,true]] as const) {
+    assert.deepEqual(availableDetailSections(true, draft, pending), ["任务","共享纪要"]);
+  }
+  assert.deepEqual(availableDetailSections(false, false, false), ["任务","共享纪要","置顶","成员"]);
+});
 
 test("a short composer can show four complete lines with the keyboard open and respects font scale", () => {
   assert.equal(composerMaxHeight(372, 1), 16 + 4 * composerLineHeight);

@@ -7,10 +7,11 @@ import {acceptedReview,combineNoteDraft,messageReactions,taskLabel,type RoomDeta
 import {useDialog} from "./action-dialog";
 import {ToolButton,type ToolProps} from "./conversation-tools";
 import {Choices,QueryField} from "./search-controls";
+import {availableDetailSections,mobileMethodUnavailable,type DetailSection} from "./chat-interaction";
 import {TouchButton} from "./touch";
 
 const errors:Record<string,string>={
- mobile_method_forbidden:"电脑端暂不支持此功能，请先更新电脑上的 KTeam。",
+ mobile_method_forbidden:"当前电脑未开放此操作，请在电脑上处理。",
  notes_pending_approval:"群里有正在等待的审批。请先处理审批，再保存纪要。",
  notes_source_invalid:"只能引用当前会话中自己发出的消息。",
  notes_source_limit:"纪要已有 20 条来源，请移除本次新增的来源或在电脑上整理。",
@@ -26,24 +27,26 @@ const errors:Record<string,string>={
 const explain=(error:unknown)=>errors[error instanceof Error?error.message:""]??"暂时无法核对，请刷新重试。";
 
 function useDetails(roomId:string,call:ToolProps["call"],disabled:boolean){
- const [view,setView]=useState<RoomDetails>(),[error,setError]=useState(""),[reading,setReading]=useState(false);
+ const [view,setView]=useState<RoomDetails>(),[failure,setFailure]=useState<{error:string;unavailable:boolean}>(),[reading,setReading]=useState(false);
  const sequence=useRef(0);
  const refresh=useCallback(async()=>{
   const token=++sequence.current;
   if(disabled)return;
-  setReading(true);setError("");
+  setReading(true);setFailure(undefined);
   try{
    const data=await call("rooms.details",{roomId});
    if(sequence.current===token&&data.roomId===roomId)setView(data);
-  }catch(reason){if(sequence.current===token)setError(explain(reason));}
+  }catch(reason){
+   if(sequence.current!==token)return;
+   const unavailable=mobileMethodUnavailable(reason);
+   if(unavailable)setView(undefined);
+   setFailure({error:explain(reason),unavailable});
+  }
   finally{if(sequence.current===token)setReading(false);}
  },[call,roomId,disabled]);
  useEffect(()=>{void refresh();return ()=>{sequence.current++;};},[refresh]);
- return {view,error,reading,refresh};
+ return {view,error:failure?.error,unavailable:failure?.unavailable===true,reading,refresh};
 }
-
-const sections=["任务","共享纪要","置顶","成员"] as const;
-type Section=typeof sections[number];
 
 type Task = {
  taskRef:string;revision:number;headId:string;headHash:string;state:string;
@@ -120,10 +123,12 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
  draft?:NoteDraft;setDraft:(draft?:NoteDraft)=>void;draftReady:boolean;draftStatus?:"stored"|"saving"|"failed";pending:boolean;
  canReview:boolean;onRefresh:()=>void;checkingTasks:(string|undefined)[];onPending:()=>void;
 }){
- const [section,choose]=useState<Section>(draft?"共享纪要":"任务");
+ const [selected,choose]=useState<DetailSection>(draft?"共享纪要":"任务");
  const dialog=useDialog();
  const scroll=useRef<ComponentRef<typeof ScrollView>>(null);
- const {view,reading,error,refresh}=useDetails(roomId,call,disabled);
+ const {view,reading,error,unavailable,refresh}=useDetails(roomId,call,disabled);
+ const sections=availableDetailSections(unavailable,!!draft,pending);
+ const section=sections.includes(selected)?selected:"任务";
  const [notice,tell]=useState(""),[saving,write]=useState(false);
  const [confirm,setConfirm]=useState<string>(),[taskMessage,setTaskMessage]=useState("");
  const [reviews,setReviews]=useState(()=>new Map<string,ReturnType<typeof acceptedReview>>());
@@ -175,7 +180,7 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
   }
  };
  const save=async()=>{
-  if(!draft||!draft.text.trim()||guard.current||disabled||conflict||pending)return;
+  if(!draft||!draft.text.trim()||guard.current||disabled||conflict||pending||!notes||error)return;
   guard.current=true;write(true);tell("");
   try{
    const receipt=await mutate("notes.save",{roomId,text:draft.text,expectedRevision:draft.revision,
@@ -192,10 +197,11 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
  const card=[s.card,{borderColor:colors.line,backgroundColor:colors.panel}];
  const text=[s.body,{color:colors.text}],muted=[s.hint,{color:colors.muted}];
  return <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==="ios"?"padding":"height"}>
-  <View style={{paddingHorizontal:14}}><Choices colors={colors} options={sections} value={section}
-    onChange={value=>{setConfirm(undefined);choose(value);}}/></View>
+  {sections.length>1&&<View style={{paddingHorizontal:14}}><Choices colors={colors} options={sections} value={section}
+    onChange={value=>{setConfirm(undefined);choose(value);}}/></View>}
   <ScrollView key={section} ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
-   {(disabled||error||reading&&!view)&&<Text accessibilityLiveRegion="polite" style={muted}>
+   {sections.length===1&&<Text style={[s.title,{color:colors.text}]}>任务</Text>}
+   {(disabled||error&&!unavailable||reading&&!view)&&<Text accessibilityLiveRegion="polite" style={muted}>
     {disabled?"已离线 · 当前内容可能不是最新":error||"正在同步会话…"}
    </Text>}
    {section==="任务"&&<>
@@ -252,7 +258,7 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
     {draftStatus==="failed"&&<Text accessibilityRole="alert" style={text}>本机草稿存储异常，请先复制保留并核对最新版本。</Text>}
     {draft&&<View style={card}>
      <Text style={muted}>{conflict?"上方是最新版，下方是你的草稿。可合并两版，核对后再保存。":
-       pending?"上次保存待核对，新编辑的内容只保存在本机。":"点击保存纪要后，成员可在后续协作中读取。"}</Text>
+       pending?"上次保存待核对，新编辑的内容只保存在本机。":unavailable?"当前电脑无法同步纪要，可复制本机草稿到电脑。":"点击保存纪要后，成员可在后续协作中读取。"}</Text>
      {!!draft.sourceMessageId&&<>
       <Text style={muted} numberOfLines={2}>新增来源 · {originText(draft.sourceMessageId)||draft.sourceMessageId.slice(-8).toUpperCase()}</Text>
       <ToolButton colors={colors} disabled={saving} onPress={()=>setDraft({...draft,sourceMessageId:undefined})}>移除新增来源</ToolButton>
@@ -296,7 +302,10 @@ export function DetailsPanel({colors,roomId,disabled,mutate,call,work,stale,onMe
      <Text style={text}>{file.name}</Text><Text style={muted}>{(file.bytes/1024).toFixed(1)} KB</Text>
     </View>)}
    </>}
-   <ToolButton colors={colors} onPress={()=>{onRefresh();void refresh();}} disabled={saving||reading||disabled}>刷新会话详情</ToolButton>
+   {(!unavailable||section==="任务")&&<ToolButton colors={colors} onPress={()=>{onRefresh();if(!unavailable)void refresh();}} disabled={saving||reading||disabled}>
+    {unavailable?"刷新任务":"刷新会话详情"}
+   </ToolButton>}
+   {unavailable&&section==="任务"&&<Text style={muted}>共享纪要、置顶消息和成员资料请在电脑上查看。</Text>}
   </ScrollView>
  </KeyboardAvoidingView>;
 }
@@ -307,7 +316,7 @@ export function MessageActions({colors,call,mutate,disabled,message,author,draft
  onNote:(draft:NoteDraft)=>void;hasDraft:boolean;notesReady:boolean;
 }){
  const {roomId,messageId}=message;
- const {view,refresh,error,reading}=useDetails(roomId,call,disabled);
+ const {view,refresh,error,unavailable,reading}=useDetails(roomId,call,disabled);
  const content=messageDisplayText(message);
  const mark=view?.messageState.find(row=>row.messageId===messageId);
  const [busy,working]=useState(false),[notice,report]=useState("");
@@ -340,13 +349,15 @@ export function MessageActions({colors,call,mutate,disabled,message,author,draft
    <ToolButton colors={colors} disabled={!content} onPress={()=>void Clipboard.setStringAsync(content)
     .then(ok=>report(ok?"已复制":"复制失败，请手动选择文字。"),()=>report("复制失败，请手动选择文字。"))}>复制</ToolButton>
    {onWork&&<ToolButton colors={colors} onPress={onWork} disabled={disabled}>工作详情</ToolButton>}
-   {message.sender?.kind==="user"&&!!content&&<ToolButton colors={colors} disabled={locked||!notesReady} onPress={()=>{
+   {!unavailable&&message.sender?.kind==="user"&&!!content&&<ToolButton colors={colors} disabled={locked||!notesReady} onPress={()=>{
     if(view)onNote({roomId,revision:view.notes.revision,text:combineNoteDraft(view.notes.text,content),sourceMessageId:messageId});
    }}>{hasDraft?"继续编辑纪要":"记入纪要"}</ToolButton>}
   </View>
   {pending&&<ToolButton colors={colors} onPress={onPending}>去待办核对消息标记</ToolButton>}
   {!!notice&&<Text accessibilityLiveRegion="polite" style={[s.hint,{color:colors.text}]}>{notice}</Text>}
-  {disabled||error||!view?<Text style={[s.body,{color:colors.muted}]}>{disabled?"联网后可置顶或回应。":error||"正在读取标记…"}</Text>:<>
+  {disabled||error||!view?<Text style={[s.body,{color:colors.muted}]}>{unavailable?
+   (message.sender?.kind==="user"?"可在电脑上置顶这条消息或将它用作共享纪要来源。":"可在电脑上置顶这条消息或添加表情。"):
+   disabled?"联网后可置顶或回应。":error||"正在读取标记…"}</Text>:<>
    <ToolButton colors={colors} onPress={()=>void change()} disabled={locked}>{mark?.pinned?"取消置顶消息":"置顶消息"}</ToolButton>
    <Text style={[s.hint,{color:colors.muted}]}>回应 · 再点一次可取消</Text>
    <View style={[s.actions,{gap:4}]}>
@@ -360,7 +371,7 @@ export function MessageActions({colors,call,mutate,disabled,message,author,draft
     })}
    </View>
   </>}
-  {!!error&&<ToolButton colors={colors} onPress={()=>void refresh()} disabled={disabled||reading}>刷新消息标记</ToolButton>}
+  {!!error&&!unavailable&&<ToolButton colors={colors} onPress={()=>void refresh()} disabled={disabled||reading}>刷新消息标记</ToolButton>}
  </ScrollView>;
 }
 
