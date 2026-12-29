@@ -31,6 +31,9 @@ test('Windows x64 Node 24 covers all four configured jobs and refuses stale two-
  const {FULL_CORE_MATRIX}=await import(new URL('../../scripts/ci-matrix.mjs',import.meta.url).href);
  const shards=FULL_CORE_MATRIX.filter((entry:{os:string;arch:string;node:string;suite:string})=>entry.os==='windows-2022'&&entry.arch==='x64'&&entry.node==='24.24.0'&&entry.suite==='full').map((entry:{shard:string})=>entry.shard);
  assert.deepEqual(shards.sort(),['1/4','2/4','3/4','4/4']);
+ assert.equal(FULL_CORE_MATRIX.length,12);
+ assert.equal(FULL_CORE_MATRIX.some((entry:{os:string;node:string})=>entry.os==='ubuntu-latest'&&entry.node==='22.24.0'),true);
+ assert.equal(FULL_CORE_MATRIX.some((entry:{os:string;node:string})=>entry.os==='macos-15'&&entry.node==='22.24.0'),true);
  assert.match(readFileSync('.github/workflows/check.yml','utf8'),/fromJSON\(needs\.plan\.outputs\.matrix\)/);
  const group=GROUPS.find((g:{platform:string;arch:string;node:string})=>g.platform==='win32'&&g.arch==='x64'&&g.node==='24.24.0');
  assert.equal(group.count,4);

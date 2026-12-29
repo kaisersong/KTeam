@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Check matrix mode. full runs Windows x64 and Arm shards; slim keeps POSIX full suites plus Windows x64 smoke.
+        description: Check matrix mode. full runs the complete Node 22/24 matrix including Windows x64 and Arm shards; slim keeps Node 24 POSIX full suites plus Windows x64 smoke.
         type: choice
         options: [full, slim]
         default: full

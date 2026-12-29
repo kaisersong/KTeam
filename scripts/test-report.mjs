@@ -20,8 +20,8 @@ export const GROUPS=[
  {platform:'win32',arch:'x64',node:'24.24.0',count:4},
  {platform:'win32',arch:'arm64',node:'24.24.0',count:2},
 ];
-// Slim PR/main runs keep POSIX full-suite reports. Windows x64 smoke does not upload a shard report.
-export const SLIM_GROUPS=[...POSIX_GROUPS];
+// Slim PR/main runs keep Node 24 POSIX full-suite reports. Windows x64 smoke does not upload a shard report.
+export const SLIM_GROUPS=POSIX_GROUPS.filter(group=>group.node==='24.24.0');
 export function groupsForMode(mode){
  if(mode==='full'||mode===undefined||mode==='')return GROUPS;
  if(mode==='slim')return SLIM_GROUPS;

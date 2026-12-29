@@ -25,19 +25,25 @@ test('CI mode stays slim on pull requests and main, and full on release branches
  assert.throws(()=>resolveCiMode({eventName:'schedule',ref:'refs/heads/main'}),/invalid_ci_event/);
 });
 
-test('slim matrix keeps POSIX full suites and Windows x64 smoke, and full matrix keeps every Windows shard',()=>{
+test('slim matrix keeps Node 24 POSIX full suites and Windows x64 smoke, and full matrix keeps every Windows shard',()=>{
  const slim=matrixForMode('slim');
  const full=matrixForMode('full');
- assert.deepEqual(slim.filter((entry:{os:string})=>entry.os==='ubuntu-latest').map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
- assert.deepEqual(slim.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
+ assert.deepEqual(slim.filter((entry:{os:string})=>entry.os==='ubuntu-latest').map((entry:{node:string})=>entry.node),['24.24.0']);
+ assert.deepEqual(slim.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node),['24.24.0']);
+ assert.equal(slim.some((entry:{node:string})=>entry.node==='22.24.0'),false);
  assert.deepEqual(slim.filter((entry:{suite:string})=>entry.suite==='smoke'),[{os:'windows-2022',arch:'x64',node:'24.24.0',shard:'1/1',suite:'smoke'}]);
  assert.equal(slim.some((entry:{os:string})=>entry.os==='windows-11-arm'),false);
+ assert.equal(full.length,12);
+ assert.deepEqual(full.filter((entry:{os:string})=>entry.os==='ubuntu-latest').map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
+ assert.deepEqual(full.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
  assert.equal(full.filter((entry:{os:string;arch:string;node:string})=>entry.os==='windows-2022'&&entry.arch==='x64'&&entry.node==='24.24.0').length,4);
  assert.equal(full.filter((entry:{os:string})=>entry.os==='windows-11-arm').length,2);
  assert.equal(full.every((entry:{suite:string})=>entry.suite==='full'),true);
  assert.deepEqual(planCiRun({eventName:'pull_request',ref:'refs/pull/1/merge'}).groups,SLIM_GROUPS);
+ assert.deepEqual(SLIM_GROUPS.map((group:{platform:string;node:string})=>`${group.platform}:${group.node}`).sort(),['darwin:24.24.0','linux:24.24.0']);
  assert.deepEqual(groupsForMode('full'),GROUPS);
  assert.equal(SLIM_GROUPS.some((group:{platform:string})=>group.platform==='win32'),false);
+ assert.equal(SLIM_GROUPS.some((group:{node:string})=>group.node==='22.24.0'),false);
 });
 
 test('Windows smoke inventory covers path, newline, lock, updater and workflow guard tests',()=>{
@@ -74,8 +80,9 @@ test('coverage aggregation names the missing upstream shard instead of a bare in
   revision,platform:group.platform,arch:group.arch,node:group.node,shard:{index,count:group.count},inventory,files:['a'],stats:{tests:800,pass:800,fail:0,cancelled:0,skipped:0,todo:0},
  });
  const slimReports=SLIM_GROUPS.map((group:{platform:string;arch:string;node:string;count:number})=>report(group,1));
- assert.equal(verifyReports(slimReports,revision,SLIM_GROUPS).length,SLIM_GROUPS.length);
- assert.throws(()=>verifyReports(slimReports,revision,GROUPS),/test_report_set_incomplete missing=.*win32\/x64\/node-22\.24\.0 1\/2/);
+ assert.equal(verifyReports(slimReports,revision,SLIM_GROUPS).length,2);
+ assert.throws(()=>verifyReports(slimReports,revision,GROUPS),/test_report_set_incomplete missing=.*linux\/x64\/node-22\.24\.0 1\/1/);
+ assert.throws(()=>verifyReports(slimReports.slice(0,1),revision,SLIM_GROUPS),/missing=.*node-24\.24\.0 1\/1/);
  const missingArm=GROUPS.flatMap((group:{platform:string;arch:string;node:string;count:number})=>Array.from({length:group.count},(_,i)=>report(group,i+1))).filter((item:{arch:string;platform:string;shard:{index:number}})=>!(item.arch==='arm64'&&item.platform==='win32'&&item.shard.index===2));
  assert.deepEqual(missingShardLabels(missingArm,GROUPS),['win32/arm64/node-24.24.0 2/2']);
  assert.throws(()=>verifyReports(missingArm,revision,GROUPS),/missing=win32\/arm64\/node-24\.24\.0 2\/2/);

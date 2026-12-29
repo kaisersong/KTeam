@@ -41,7 +41,8 @@ test('macOS check jobs keep macos-15 matrix labels and route trusted events plus
  const macEntries=FULL_CORE_MATRIX.filter((entry:{os:string})=>entry.os==='macos-15');
  assert.deepEqual(macEntries.map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
  for(const entry of macEntries)assert.equal(entry.arch,'arm64');
- assert.deepEqual(SLIM_CORE_MATRIX.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
+ assert.deepEqual(SLIM_CORE_MATRIX.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node),['24.24.0']);
+ assert.equal(SLIM_CORE_MATRIX.some((entry:{node:string})=>entry.node==='22.24.0'),false);
  assert.equal(core.strategy.matrix,'${{ fromJSON(needs.plan.outputs.matrix) }}');
  assert.match(read('.github/workflows/check.yml'),/name: test-report-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.node \}\}-\$\{\{ strategy\.job-index \}\}/);
  assert.match(read('scripts/aggregate-test-reports.mjs'),/verifyReports\(reports,revision,groupsForMode\(mode\)\)/);

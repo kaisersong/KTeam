@@ -17,12 +17,10 @@ export const FULL_CORE_MATRIX=[
  {os:'windows-11-arm',arch:'arm64',node:'24.24.0',shard:'2/2',suite:'full'},
 ];
 
-// PR / main keep the POSIX full suites and a single Windows x64 smoke job.
-// macOS stays because it is a shipping desktop platform and is not the CI critical path.
+// PR / main keep Node 24 POSIX full suites and a single Windows x64 smoke job.
+// Node 22 stays on the full / release matrix. macOS stays because it is a shipping desktop platform.
 export const SLIM_CORE_MATRIX=[
- {os:'macos-15',arch:'arm64',node:'22.24.0',shard:'1/1',suite:'full'},
  {os:'macos-15',arch:'arm64',node:'24.24.0',shard:'1/1',suite:'full'},
- {os:'ubuntu-latest',arch:'x64',node:'22.24.0',shard:'1/1',suite:'full'},
  {os:'ubuntu-latest',arch:'x64',node:'24.24.0',shard:'1/1',suite:'full'},
  {os:'windows-2022',arch:'x64',node:'24.24.0',shard:'1/1',suite:'smoke'},
 ];
