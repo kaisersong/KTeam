@@ -38,7 +38,9 @@ export function AssistantQuickReply({messageId,reply,onReceipt}:{onReceipt?:(key
   }finally{locked.current=false;setPending(undefined);}
  }
  if(!receipt&&!draft&&!busy&&!error&&prepared?.state==='continued')
-  return <p className="quick-reply-drafting" role="status">你后来在这段单聊中发过消息，已收起旧建议。</p>;
+  return <div className="assistant-quick-reply">
+   <p className="quick-reply-drafting" role="status">你后来在这段单聊中发过消息，已收起旧建议。</p>
+  </div>;
  return <div className="assistant-quick-reply" role="group" aria-label={'快捷回复 · '+reply.recipient}>
   <div className="quick-reply-title">
    <p className="quick-reply-recipient">{reply.recipient.startsWith('云之家')&&<ProductLogo product="yzj" kind="connector" size={15}/>}{reply.recipient}</p>
