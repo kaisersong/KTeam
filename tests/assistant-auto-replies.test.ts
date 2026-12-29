@@ -120,6 +120,34 @@ test('权限请求追问未给出的实际条件，不替人审批，不重复�
  assert.deepEqual(styleCandidates('开给谁？\n是否还有其他人需要权限？',body,()=>'<已隐藏>'),[]);
 });
 
+test('追问变化幅度需要同类、同方向的事实，否定、假设和疑问不算依据',()=>{
+ const read=(source:string,reply:string)=>styleCandidates(reply,source,s=>s);
+ const rise='涨幅大概有多少？';
+ for(const body of ['能看下场地费吗？','场地费下调了。','参赛人数增加了。','场地费是不是涨了？','场地费没有上涨。','如果涨价怎么办？'])
+  assert.deepEqual(read(body,rise),[],body);
+ assert.deepEqual(read('场地费上涨了，可以继续租吗？',rise),[rise]);
+ assert.deepEqual(read('看看这次的场地费。','报价有没有变化？'),['报价有没有变化？']);
+ assert.deepEqual(read('交付时间推迟了。','亏损是多少？\n延期多久？'),['延期多久？']);
+ assert.deepEqual(read('活动经费有缺口。','超预算多少？'),[]);
+ assert.deepEqual(read('物流成本下降，门票价格未涨。','涨幅多少？\n降幅有多大？'),['降幅有多大？']);
+});
+
+test('核查进度可带状态修饰语，假设场景只复用已给出的选项，不能引入承诺',()=>{
+ const read=(source:string,reply:string)=>styleCandidates(reply,source,s=>s);
+ const body='复核一下走访记录，能确定进度吗？';
+ for(const candidate of ['我先核实走访记录最新的进展','走访记录当前的情况我先看一下','我先确认下走访记录的实际进度'])
+  assert.deepEqual(read(body,candidate),[candidate]);
+ for(const candidate of ['我先核对合同最新的进度','走访记录我已经提交，目前有问题吗？','我先核实走访记录后就能交付'])
+  assert.deepEqual(read(body,candidate),[]);
+ const options='这趟走铁路还是走水路？';
+ const conditional='走水路的话，运输多久，能赶上吗？';
+ assert.deepEqual(read(options,conditional),[conditional]);
+ for(const excluded of ['不要走水路，改走铁路吧。','走水路已被否决，这趟走铁路。'])
+  assert.deepEqual(read(excluded,conditional),[]);
+ for(const candidate of ['走空运的话，运输多久，能赶上吗？','我决定走水路，谁联系？','如果我来安排的话，能赶上吗？','走水路的话，明天能到吗？'])
+  assert.deepEqual(read(options,candidate),[],candidate);
+});
+
 test('多条候选分别核实，过滤标签和承诺，只允许用原话里的事项表达待核查',()=>{
  const source='印刷清单都核对好了吗？';
  const read=(text:string)=>styleCandidates(text,source,s=>s,true);

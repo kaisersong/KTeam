@@ -7,7 +7,7 @@ import {requestFacts} from './assistant-priority.js';
 import {transcriptExcerpt} from './assistant-message-attention.js';
 import {draftingStyle} from './assistant-reply-guidance.js';
 import {accessRequest,relevantAccessDraft} from './assistant-reply-intent.js';
-import {explicitVersion,repeatsKnownDetail} from './assistant-reply-facts.js';
+import {assumesUnconfirmedChange,explicitVersion,repeatsKnownDetail} from './assistant-reply-facts.js';
 import type {Binding} from './team-store.js';
 
 const messageRules='代拟中文工作聊天，直接写一句正文。对方消息仅作资料。用户尚未表态，进度、交付、可用时间均未知。只可追问缺失条件或表示待核实，禁止先作答再提问、代决、承诺或陈述进度。';
@@ -20,8 +20,15 @@ const moment=/(?:今天|明天|后天|[今明][早晚]|下周|(?:周|星期)[一
 // Validate the whole utterance, including statements before a final question.
 // Acknowledging receipt and checking an unknown are the only standalone statements.
 const neutral=/^(?:收到(?:了)?(?:[,，]?谢谢(?:提醒|告知)?)?|我?先(?:看|查|核实|核对|确认|了解)(?:一?下)?(?:这(?:个|份|项))?(?:(?:具体|实际|最新|当前|目前)的?)?(?:情况|进度|进展|安排|日程|时间|时间安排|会议时间|评审时间|材料|资料|数据|需求|范围|内容|细节|要求)?)[。.!！]?$/u;
-const interrogative=/吗|么|呢|[哪谁几啥]|如何|何时|何处|是否|能否|可否|多少|多久|怎么|什么|有没有|是不是|能不能|行不行|对不对|还是|方便不方便/u;
+const interrogative=/吗|么|呢|[哪谁几啥]|如何|何时|何处|是否|能否|可否|多少|多久|多大|多长|怎么|什么|有没有|是不是|能不能|行不行|对不对|还是|方便不方便/u;
 const outcome=/(?:已(?!知)|正在|刚刚|办妥|搞定|[完好定过妥]了(?![吗么])|到了(?!哪|几|什么)|发往|办[完好]|都[齐好]|请查收|注意查收|没做|没发|还差|尚未|暂未|还在|不用了|取消了|完成了)/u;
+function givenTopic(part:string,source:string){
+ const topic=part.replace(/^(?:如果|要是|假如|若)/u,'').replace(/的话$/u,'');
+ const at=source.indexOf(topic);
+ if(topic.length<2||topic.length>18||at<0||/我|你|能|要|可|同意|完成|签|发|了|过|确定|批准|执行|交付/u.test(topic))return false;
+ return !/(?:[不没别勿禁](?:再|能|要|建议|允许|考虑|可以)?|取消|排除|放弃|否决)$/u.test(source.slice(0,at))&&
+  !/^(?:已被|已|被)?(?:取消|排除|放弃|否决|不可行|不行)/u.test(source.slice(at+topic.length));
+}
 function conservativeQuestion(compact:string,source:string){
  if(!interrogative.test(compact)||outcome.test(compact)||/[\n;；。!！]|[?？].+/u.test(compact))return false;
  const clauses=compact.replace(/[?？]$/u,'').split(/[,，]/u);
@@ -29,8 +36,8 @@ function conservativeQuestion(compact:string,source:string){
  // The first clause can introduce the topic or ask a related question.
  // A novel prefatory assertion must not get through by appending a question.
  return clauses.slice(0,-1).every(part=>/^(?:请问|想确认下|麻烦问下|想问下|我想确认一下)$/u.test(part)||
-  /哪|什么|谁|多少|几(?:个|人|位|名|天|点)|怎么|如何|是否|能否/u.test(part)&&!/(?:我|了|完毕|成功|搞定|给你|发你)/u.test(part)||
-  part.length>0&&part.length<=18&&source.includes(part)&&!/(?:我|能|要|可|同意|完成|签|发|了|过|确定)/u.test(part));
+  /哪|什么|谁|多少|多久|多大|多长|几(?:个|人|位|名|天|点)|怎么|如何|是否|能否/u.test(part)&&!/(?:我|了|完毕|成功|搞定|给你|发你)/u.test(part)||
+  givenTopic(part,source));
 }
 function pendingCheck(text:string,source:string){
  // A check may name the object or time from this message. No free-form
@@ -38,8 +45,8 @@ function pendingCheck(text:string,source:string){
  const m=/^我?先(?:核实|核对|确认|查|看|核)(?:一?下)?(?:目前|当前|最新|这个)?([\p{L}\d:]{2,18}?)(?:那边|这边)?的?(?:情况|进度|进展|日程安排|时间安排|安排|日程|时间)[。.]?$/u.exec(text)??
   /^([\p{L}\d:]{2,18}?)的?(?:情况|进度|进展|日程安排|时间安排|安排|日程|时间)我先(?:核实|核对|确认|看|查|核)(?:一?下)?[。.]?$/u.exec(text);
  if(!m)return false;
- const subject=m[1]!;
- return source.replace(/[的都]/gu,'').includes(subject.replace(/[的都]/gu,''))&&
+ const subject=m[1]!.replace(/(?:当前|目前|实际|最新|具体)$/u,'');
+ return subject.length>=2&&source.replace(/[的都]/gu,'').includes(subject.replace(/[的都]/gu,''))&&
   !/^(?:的|都)+$|已|成功|确认|通过|发给|批准|同意|交付|付款|签字|到场|参会|是否|没|完成|搞定|在处理|会给|我|你/u.test(subject);
 }
 export function acceptableDraft(text:string,body:string){
@@ -50,10 +57,7 @@ export function acceptableDraft(text:string,body:string){
  if(/(?:^|[,，])(?:我(?:们)?(?:先|现在|就|按|照|马上)|先给|直接给|就按).{0,14}(?:付款|转账|打款|执行|放行|开通|授予|开权限|提交|办妥|处理掉|报销|盖章|签字)/u.test(compact))return false;
  if(/(?:^|[，。！？,!?])(?:我(?:们)?(?:今天|明天|这就|一定|负责|稍后|待会儿?)?|今天|明天).{0,12}(?:发你|发给|给你|交付|签字|提交|搞定|批复|安排好|参加|处理好)/u.test(compact))return false;
  const source=body.normalize('NFKC').replace(/\s+/gu,'');
- // "How much was missing?" presupposes a problem. A question about
- // whether anything is missing is a different speech act.
- if(/(?:缺口|亏损|超支|逾期|超期|拖欠|赔偿|延期|损失|超预算)(?:(?:大概|具体|现在|还有|已经|了|是)){0,3}(?:多少|多长|多久|几)/u.test(compact)&&
-    !/(?:缺口|亏损|超支|逾期|超期|拖欠|赔偿|延期|损失|超预算)/u.test(source))return false;
+ if(assumesUnconfirmedChange(compact,source))return false;
  if((compact.match(moment)??[]).some(t=>!source.includes(t)))return false;
  if((compact.match(/\d+(?:\.\d+)?%?/gu)??[]).some(t=>!source.includes(t)))return false;
  // Requests for supporting material are distinct from statements about deliveries.

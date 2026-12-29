@@ -24,6 +24,21 @@ export function replyFacts(body:string){
  return {day,time,duration,scheduled,agenda,supplied,versioned,format:delivery.test(text)};
 }
 
+// Asking "how much" assumes a change has occurred. Evidence for one
+// event (or its opposite) cannot establish another, even in a question.
+const changes=[
+ /涨幅|涨价|上涨|上调|提价|涨了/u,/增长|增幅|增加/u,
+ /降幅|跌幅|降价|下跌|下降|下调|跌了|降了/u,/缩减|减少/u,
+ /超支|超预算|超出预算/u,/延期|推迟|延后/u,/逾期|超期/u,
+ /缺口/u,/亏损/u,/损失/u,/拖欠/u,/赔偿/u,
+].map(event=>({event,amount:new RegExp('(?:'+event.source+')(?:大概|具体|现在|还有|已经|金额|幅度|时间|了|是|有){0,4}(?:多少|多大|多长|多久|几)','u')}));
+const uncertain=/没|未|无|不|是否|可能|如果|假如|要是|[?？吗么]/u;
+export function assumesUnconfirmedChange(reply:string,source:string){
+ const evidence=source.split(/[,，。;；！!]/u);
+ return changes.some(({event,amount})=>amount.test(reply)&&
+  !evidence.some(clause=>event.test(clause)&&!uncertain.test(clause)));
+}
+
 export function repeatsKnownDetail(reply:string,body:string){
  const q=reply.replace(/\s+/gu,'');
  const facts=replyFacts(body);
