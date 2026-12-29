@@ -1,3 +1,4 @@
+import {ProductLogo,ProductSelect} from './product-logo';
 import {useEffect,useState} from 'react';
 import {api,explain} from './api';
 
@@ -46,15 +47,15 @@ export function CodexModelSettings({botId}:{botId:string}){
  return <section className="codex-model" aria-label="Codex 模型设置">
   {view&&<>
    <div className="codex-model-fields">
-    <label>Codex 模型<select disabled={busy} value={custom!==undefined?'#custom':model??''} onChange={e=>{
+    <label>Codex 模型<ProductSelect disabled={busy} value={custom!==undefined?'#custom':model??''} onChange={e=>{
      if(e.target.value==='#custom'){setProbe(undefined);setSaved(false);setCustom('');}
      else changeModel(e.target.value||null);
     }}>
-     <option value="">{follow(view.defaults.model)}</option>
-     {model&&!view.models.some(item=>item.id===model)&&<option value={model}>{model}</option>}
-     {view.models.map(item=><option key={item.id} value={item.id}>{item.id}</option>)}
+     <option value=""><ProductLogo product={view.defaults.model??'codex'}/>{follow(view.defaults.model)}</option>
+     {model&&!view.models.some(item=>item.id===model)&&<option value={model}><ProductLogo product={model} provider="codex"/>{model}</option>}
+     {view.models.map(item=><option key={item.id} value={item.id}><ProductLogo product={item.id} provider="codex"/>{item.id}</option>)}
      <option value="#custom">自定义模型…</option>
-    </select></label>
+    </ProductSelect></label>
     <label>推理强度<select disabled={busy||custom!==undefined} value={effort??''} onChange={e=>void save(model,e.target.value||null)}>
      <option value="">{follow(view.defaults.effort)}</option>
      {effort&&!levels.includes(effort)&&<option disabled value={effort}>{effort}（不可用）</option>}

@@ -1,5 +1,6 @@
+import {ProductLogo} from './product-logo';
 import {useState} from 'react';
-import {ChevronDown,CloudDownload,RefreshCw,PlugZap} from 'lucide-react';
+import {ChevronDown,CloudDownload,RefreshCw} from 'lucide-react';
 import {sourceNames,type CommunicationProfile,type WorkHabit,type FeedStatus,type PullSource} from '../../../src/ontology/relation-types';
 import type {Relations} from './ontology-relations';
 
@@ -29,7 +30,7 @@ function Feed({feed,source,onConnect}:{feed:FeedStatus;source:Relations;onConnec
   feed.meetings&&n(feed.meetings)+' 场会议',feed.documents&&n(feed.documents)+' 份文档',
   feed.blocked&&n(feed.blocked)+' 个群不可读'].filter(Boolean).join(' · ');
  return <div className="kg-source">
-  <div><strong>{feed.label}</strong><small>{provider==='mcp'?'MCP · ':''}{latest(feed)}</small>
+  <div><strong><ProductLogo product={provider} kind="connector"/>{feed.label}</strong><small>{provider==='mcp'?'MCP · ':''}{latest(feed)}</small>
    {counts&&<small>{counts}</small>}</div>
   {provider==='mcp'?confirm?<><span>撤销后将隐藏此来源的关系</span>
     <button type="button" className="text-link" onClick={()=>setConfirm(false)}>取消</button>
@@ -81,12 +82,12 @@ export function OntologySources({source,onConnect,initiallyOpen=false}:{source:R
    {feeds.map(f=><Feed key={f.id} feed={f} source={source} onConnect={onConnect}/>)}
    {(Object.keys(sourceNames) as PullSource[]).filter(p=>!feeds.some(f=>f.provider===p)).map(provider=>
     <div className="kg-source" key={provider}>
-     <strong>{sourceNames[provider]}</strong>
+     <strong><ProductLogo product={provider} kind="connector"/>{sourceNames[provider]}</strong>
      <button type="button" className="secondary" onClick={()=>void source.mutate({operation:'enable',provider,revision:0})}>
       开启自动更新</button>
     </div>)}
    <div className="kg-mcp">
-    <strong><PlugZap size={15}/>接入第三方数据源 · MCP</strong>
+    <strong><ProductLogo product="mcp" size={16}/>接入第三方数据源 · MCP</strong>
     <p>每个来源单独授权。配置文件含密钥，只交给可信的本机客户端。通过 <code>ontology_ingest</code> 提交或撤回自己的消息、会议和文档，不可读取其他来源或发布口径。</p>
     <div><input aria-label="第三方数据源名称" placeholder="数据源名称" value={label} maxLength={48}
      onChange={e=>{setSaved(false);setLabel(e.target.value);}}/>

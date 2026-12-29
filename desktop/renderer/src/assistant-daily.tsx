@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {api,explain} from './api';
 import {AssistantWatches} from './assistant-watch';
@@ -9,6 +10,11 @@ import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../..
 
 const slots=['morning','midday','evening'] as const;
 const slotLabel={morning:'早报',midday:'午报',evening:'晚报'};
+function SourceLogo({source}:{source:DailySource}){
+ if(source.kind==='news')return null;
+ const product=source.kind.startsWith('yzj-')?'yzj':source.provider;
+ return <ProductLogo product={product} kind={source.kind==='mail'?'mail':'connector'} size={15}/>;
+}
 const kindLabel={mail:'邮件','yzj-message':'云之家消息','yzj-calendar':'云之家日程','yzj-doc':'云之家知识库',news:'公开资讯','enterprise-message':'企业消息','enterprise-calendar':'企业日程'};
 const key=(source:DailySource)=>JSON.stringify([source.kind,source.account,source.id]);
 const format=(at:number,timeZone?:string)=>new Intl.DateTimeFormat('zh-CN',{timeZone,dateStyle:'short',timeStyle:'short'}).format(at);
@@ -140,7 +146,7 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
    <summary>读取来源{selected.length?' · 已选 '+selected.length+' 项':' · 尚未选择'}</summary>
   <fieldset disabled={busy}>
    <legend>允许后台读取的来源</legend>
-   {visible.map(source=><label key={key(source)}><input type="checkbox" checked={selected.some(value=>key(value)===key(source))} onChange={()=>toggle(source)}/>{kindLabel[source.kind]} · {source.label}</label>)}
+   {visible.map(source=><label key={key(source)}><input type="checkbox" checked={selected.some(value=>key(value)===key(source))} onChange={()=>toggle(source)}/><SourceLogo source={source}/>{kindLabel[source.kind]} · {source.label}</label>)}
   </fieldset>
   <div className="assistant-daily-actions">
    <button className="secondary" disabled={busy} onClick={()=>void act(async()=>{const data=await api.dailyWorkSources(false);setAvailable(items=>[...items.filter(source=>source.kind!=='mail'),...data.sources]);if(!data.sources.length)setError('还没有连接邮箱。');})}>选择邮箱</button>
@@ -181,7 +187,7 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
  const unseen=view?.coverage.filter(row=>row.state!=='ok')??[];
  function list(items:DailyItem[]){
   return <ul className="assistant-daily-items">{items.map(item=><li key={item.id}>
-   <div><strong>{item.title}</strong><small>{item.source.label}{item.deadline?' · '+format(item.deadline,timeZone):''}</small>
+   <div><strong>{item.title}</strong><small><SourceLogo source={item.source}/>{item.source.label}{item.deadline?' · '+format(item.deadline,timeZone):''}</small>
     {item.messageReview&&<small>{messagePriorities[item.messageReview.priority]} · {item.messageReview.reason}</small>}
     <p>{item.detail}</p></div>
    <div className="assistant-daily-actions">
@@ -200,9 +206,9 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
   </div>}
   <AssistantWatches reference={watchReference} onClearReference={()=>setWatchReference(undefined)}/>
   {error&&<p className="settings-error" role="alert">{error}</p>}
-  {unseen.length>0&&<details><summary>有 {unseen.length} 个来源未查完</summary><ul>{unseen.map(row=><li key={key(row.source)}>{row.source.label} · {dailyCoverageDescription(row)}{row.checkedAt?' · '+format(row.checkedAt,timeZone):''}</li>)}</ul></details>}
+  {unseen.length>0&&<details><summary>有 {unseen.length} 个来源未查完</summary><ul>{unseen.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)}{row.checkedAt?' · '+format(row.checkedAt,timeZone):''}</li>)}</ul></details>}
   {reply&&<section className="proposal-card">
-   <h3>回复草稿</h3><p>{reply.item.title} · {reply.item.source.label}</p>
+   <h3>回复草稿</h3><p>{reply.item.title} · <SourceLogo source={reply.item.source}/>{reply.item.source.label}</p>
    {reply.localFallback&&<p role="status">模型草稿有待核实的内容，已换成本机建议。</p>}
    {reply.text===null&&reply.item.suggestedReplies?.length?<div className="daily-local-replies">
     <strong>本机建议</strong>{reply.item.suggestedReplies.map(text=><button type="button" key={text} className="secondary" disabled={busy} onClick={()=>setReply({...reply,text})}>{text}</button>)}
@@ -231,6 +237,6 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
   {original&&<section className="proposal-card"><h3>{original.subject}</h3><pre>{original.body}</pre><button className="secondary" onClick={()=>setOriginal(undefined)}>关闭原文</button></section>}
   {view?.items.some(item=>item.urgent)&&<section><h3>需要你处理</h3>{list(view.items.filter(item=>item.urgent).slice(0,3))}{view.items.filter(item=>item.urgent).length>3&&<details><summary>还有 {view.items.filter(item=>item.urgent).length-3} 项需要处理</summary>{list(view.items.filter(item=>item.urgent).slice(3))}</details>}</section>}
   {!!view?.items.some(item=>!item.urgent)&&<section><h3>接下来的安排和关注事项</h3>{list(view.items.filter(item=>!item.urgent))}</section>}
-  {!!view?.briefs.length&&<section><h3>简报</h3>{view.briefs.map(brief=><details key={brief.id}><summary>{brief.day} {slotLabel[brief.slot]}{brief.missed?' · 已错过':brief.delivery?' · '+dailyBriefDeliveryLabels[brief.delivery]:''}</summary>{brief.items.length?list(brief.items):<p>{brief.missed?'本期没有补投。':brief.coverage.some(row=>row.state!=='unavailable')?'已核对的范围内没有新增事项。':'本期没有可确认的来源结果。'}</p>}{brief.coverage.length>0&&<ul>{brief.coverage.map(row=><li key={key(row.source)}>{row.source.label} · {dailyCoverageDescription(row)} · 起点 {format(row.from,timeZone)}</li>)}</ul>}</details>)}</section>}
+  {!!view?.briefs.length&&<section><h3>简报</h3>{view.briefs.map(brief=><details key={brief.id}><summary>{brief.day} {slotLabel[brief.slot]}{brief.missed?' · 已错过':brief.delivery?' · '+dailyBriefDeliveryLabels[brief.delivery]:''}</summary>{brief.items.length?list(brief.items):<p>{brief.missed?'本期没有补投。':brief.coverage.some(row=>row.state!=='unavailable')?'已核对的范围内没有新增事项。':'本期没有可确认的来源结果。'}</p>}{brief.coverage.length>0&&<ul>{brief.coverage.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)} · 起点 {format(row.from,timeZone)}</li>)}</ul>}</details>)}</section>}
  </div>;
 }

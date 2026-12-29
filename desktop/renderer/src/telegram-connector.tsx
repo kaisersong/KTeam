@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect,useRef,useState} from 'react';
 import type {} from './api';
 import type {TelegramStatus} from '../../../src/service/telegram/telegram-connector.js';
@@ -72,7 +73,7 @@ export function TelegramConnectorSettings(){
  const chat=selection?.revision===data?.bot?.revision ? data?.conversations.find(row=>row.chatId===selection?.chatId):undefined;
  const approval=review&&review.revision===data?.bot?.revision?review:undefined;
  return <section className="settings-block">
-  <h2>Telegram Bot</h2>
+  <h2><ProductLogo product="telegram" size={21}/>Telegram Bot</h2>
   <p className="settings-description">在 Telegram 向 @BotFather 创建 Bot，然后将 Bot Token 粘贴到 KTeam。支持私聊文本。</p>
   <p role="status">{data?.phase==='connected'?'已连接 · @'+data.bot?.username:data?.phase==='reconnecting'?'重新连接中 · @'+data.bot?.username:data?.phase==='connecting'||busy==='connect'?'正在验证 Bot Token…':'未连接'}</p>
   {(error||data?.error)&&<p className="settings-error" role="alert">{error||errors[data?.error??'']}</p>}

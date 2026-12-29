@@ -4,6 +4,7 @@ import type {AssistSettingsPage,PointAssistTarget} from '../../point-assist-acce
 import './styles.css';
 import './settings.css';
 import './interaction.css';
+import './product-logo.css';
 import type {PhoneFrame,PhoneAction,VoiceEntry} from '../../voice-phone-contract';
 import {VoiceAvatar} from './voice-avatar';
 import {VoiceDock} from './voice-dock';

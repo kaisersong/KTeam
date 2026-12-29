@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect, useRef, useState} from 'react';
 import {
   macPersonalErrors, type Capability, type Grant, type Scope,
@@ -56,7 +57,7 @@ export function MacPersonalSettings() {
     }
   };
   return <section className="settings-block">
-    <h2>Mac 日历、提醒事项和地点</h2>
+    <h2><ProductLogo product="apple" size={21}/>Mac 日历、提醒事项和地点</h2>
     <p className="settings-description">适用于搭载 Apple 芯片的 Mac。KTeam 按需向你选定的一对一会话提供数据，每次创建或修改都需要你在桌面批准。</p>
     {error && <p className="settings-error" role="alert">{error}</p>}
     {view?.supported === false && <p role="status">{macPersonalErrors.mac_personal_unsupported}</p>}

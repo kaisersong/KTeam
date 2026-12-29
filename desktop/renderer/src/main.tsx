@@ -1,3 +1,4 @@
+import {ProductLogo,ProductSelect} from './product-logo';
 import {NebulaDialog} from './nebula-dialog';
 import {useAimpMessages} from './aimp-conversation';
 import {ComposerTools} from './composer-tools';
@@ -12,6 +13,7 @@ import {LINGEE_SESSION_AGENT,isSessionAgentSource,sessionAgentLabel} from '../..
 import {ConversationWorkControls,ConversationRunProgress,ReferencePicker} from './conversation-work-controls';
 import {messageAnchors,type MessageAnchor} from '../../../src/protocol/message-reference';
 import {applyDailyCardUpdates,type DailyCardUpdates} from '../../../src/protocol/assistant-daily-card';
+import {AssistantHeaderActions} from './assistant-header-actions';
 import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
 import {toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
 import {isPluginCommand} from '../../../src/protocol/plugins';
@@ -50,6 +52,7 @@ import {PeerExchangeNotice,PeerExchangeDialog} from './peer-exchanges';
 import {LegacySharedNotice,legacyNoticeActions} from './legacy-notice';
 import type {PeerExchange} from '../../../src/service/peer-exchanges';
 import './styles.css';
+import './product-logo.css';
 import {LocalAgentSelect,BUILTIN,localDriver,ensureLocalAgent,ensureBuiltinAgent} from './local-agents';
 import {recoveredConnectionError,preserveActionError,rejectedConversationRead,conversationScopeNotice,clearAfterConversationRead,isConnectionError,upstreamRejectionMessage} from './connection-state';
 import {createSendRecheck,isUnknownSendReceipt} from './send-recheck';
@@ -736,7 +739,7 @@ function App(){
   if(activeRoom.current===deletedRoomId){const fallback=listed.some(item=>item.roomId===rootId)||!listed.length?rootId:listed.find(item=>item.kind!=='peer')?.roomId;if(fallback)select(fallback);}
   setNotice('话题已删除');
  };
- const proposalCard=(p:any)=><section className="proposal-card" key={p.id}><span className="eyebrow">{p.kind==='bot'?'Bot 创建方案':'群聊方案'}{p.operation?' · 已创建':''}</span><h3>{p.title}</h3><p className="proposal-goal">{p.goal.length>150?p.goal.slice(0,150)+'…':p.goal}</p><div className="proposal-members">{p.members.map((m:any,i:number)=><span key={m.botId}><Avatar {...bots.find(bot=>bot.id===m.botId)} name={m.name} id={m.botId}/><span>{m.name}<small>{m.existing?'现有成员':'新成员'}</small></span></span>)}</div><details className="proposal-details"><summary>{p.kind==='bot'?'使用的模型':'讨论起点与模型'}<ChevronDown size={13}/></summary><p>{p.goal}</p>{p.members.map((m:any)=><div key={m.botId}>{m.name}<span>{m.model}</span></div>)}</details><p className="proposal-effect">{p.kind==='bot'?'创建后直接与这位 Bot 私聊。':'建群后直接交流，共识会随讨论更新到共享。'}</p>{p.operation?<button className="secondary" onClick={()=>select(p.operation.roomId)}><Check size={15}/>进入会话<ArrowRight size={15}/></button>:<button className="primary" disabled={busy||p.expiresAt<=Date.now()} onClick={()=>accept(p)}>{p.expiresAt<=Date.now()?'方案已过期':p.partial?'核对并继续创建':p.kind==='bot'?'创建 Bot':'创建群聊'}<ArrowRight size={15}/></button>}</section>;
+ const proposalCard=(p:any)=><section className="proposal-card" key={p.id}><span className="eyebrow">{p.kind==='bot'?'Bot 创建方案':'群聊方案'}{p.operation?' · 已创建':''}</span><h3>{p.title}</h3><p className="proposal-goal">{p.goal.length>150?p.goal.slice(0,150)+'…':p.goal}</p><div className="proposal-members">{p.members.map((m:any,i:number)=><span key={m.botId}><Avatar {...bots.find(bot=>bot.id===m.botId)} name={m.name} id={m.botId}/><span>{m.name}<small>{m.existing?'现有成员':'新成员'}</small></span></span>)}</div><details className="proposal-details"><summary>{p.kind==='bot'?'使用的模型':'讨论起点与模型'}<ChevronDown size={13}/></summary><p>{p.goal}</p>{p.members.map((m:any)=><div key={m.botId}>{m.name}<span><ProductLogo product={m.model} size={15}/>{m.model}</span></div>)}</details><p className="proposal-effect">{p.kind==='bot'?'创建后直接与这位 Bot 私聊。':'建群后直接交流，共识会随讨论更新到共享。'}</p>{p.operation?<button className="secondary" onClick={()=>select(p.operation.roomId)}><Check size={15}/>进入会话<ArrowRight size={15}/></button>:<button className="primary" disabled={busy||p.expiresAt<=Date.now()} onClick={()=>accept(p)}>{p.expiresAt<=Date.now()?'方案已过期':p.partial?'核对并继续创建':p.kind==='bot'?'创建 Bot':'创建群聊'}<ArrowRight size={15}/></button>}</section>;
  return <UserProfileProvider profile={preferences}><div className="app-shell"><Sidebar onConversationAction={conversationAction} onPin={(id,pinned)=>void act(async()=>{await api.pinConversation({roomId:id,pinned});await load();})} rooms={rooms.filter(item=>!item.topicRootId).map(item=>item.kind==='assistant'&&unreadMail.length?{...item,unread:true}:item)} bots={bots} selected={room?.topicRootId??roomId} onSelect={id=>select(activeTopic.current.get(id)??id)} onCreate={()=>void open('create')} onSettings={()=>{setSettingsTab('general');void open('settings');}} onInbox={()=>setModal('inbox')} onStatusBoard={()=>setModal('status-board')} onJump={()=>{setModal('quick-jump');void loadInbox();}} workingBotIds={workingBotIds} attentionRoomIds={attentionRoomIds} inboxCount={(inbox.unreadCount??0)+followupDue.items.length}/> <main className="main-area">
  {reconnecting&&!opening&&<div className="pending-note" role="status"><LoaderCircle size={14} className="spinner"/>正在自动连接团队服务，聊天记录和工作草稿已保留</div>}{legacyNotice&&(()=>{const actions=legacyNoticeActions({dismiss:()=>api.dismissLegacySharedNotice(),openServices:()=>{setSettingsTab('general');void open('settings');},hide:()=>setLegacyNotice(false)});return <LegacySharedNotice onSettings={()=>void actions.goToSettings().catch(()=>{})} onDismiss={()=>void actions.dismiss().catch(()=>{})}/>;})()}{!opening&&error&&!(sendRechecking&&error===explain('upstream_operation_unknown'))&&<div className="error-banner" role="alert"><span>{error}</span>{error===rejectedConversationRead
   ?<button onClick={()=>void refresh({force:true})}>刷新会话</button>
@@ -745,7 +748,7 @@ function App(){
    :<button onClick={()=>setError('')}>关闭</button>}</div>}
 {directConnection?.status==='connected'&&isSessionAgentSource(directConnection.driver)&&!directConnection.receiving&&
   <div className="pending-note" role="status">
-   <span>{sessionAgentLabel(directConnection.driver)} {directConnection.driver===LINGEE_SESSION_AGENT?'原开发任务':'原会话'}未在接收，消息会保留。</span>
+   <span><ProductLogo product={directConnection.driver} kind="connector" size={16}/>{sessionAgentLabel(directConnection.driver)} {directConnection.driver===LINGEE_SESSION_AGENT?'原开发任务':'原会话'}未在接收，消息会保留。</span>
    <button onClick={()=>{setEditingBot(undefined);setInviteId(directConnection.id);setModal('connect');}}>继续接收指令</button>
   </div>}
   {modal!=='settings'&&modal!=='welcome'&&needsModel&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')&&<div className="pending-note model-setup-note"><span>历史消息已保留。请配置 KTeam 的独立模型后继续交流。</span><button onClick={()=>{setSettingsTab('models');void open('settings');}}>配置模型</button></div>}
@@ -756,7 +759,8 @@ function App(){
  openVoiceSettings={()=>{setSettingsTab('voice');setModal('settings');}} openModelSettings={()=>{setSettingsTab('models');setModal('settings');}}
  requestAssist={assistRequest?.roomId===room.roomId?assistRequest.requestId:undefined} consumeRequest={()=>setAssistRequest(undefined)} notice={setNotice} openComputerSettings={()=>{setSettingsTab('tools');setModal('settings');}}
  onGoal={room.kind==='direct'&&settings?.delivery!=='external-agent'?(messageId,title)=>openBusinessFollowup(room.roomId,messageId,'message',{initialTitle:title}):undefined}
- refresh={async()=>{await load();await refresh({latest:true});}}/>}{room.kind==='assistant'&&<><button className="agent-pill" onClick={()=>setModal('assistant-today')}>简报</button><button className="agent-pill" aria-haspopup="dialog" onClick={()=>setModal('ontology-orbit')}>本体星云</button></>}{room.kind==='group'&&<button className="agent-pill" aria-haspopup="dialog" onClick={()=>setModal('team-coordinator')}><span>{groupCoordinator?groupCoordinator.name+' · 负责人':'选择负责人'}</span><ChevronDown size={12}/></button>}{directBot&&<button className="model-pill" aria-label="Agent 与模型设置" title={agentSettingsLabel} onClick={()=>{setEditingTab('agent');setEditingBot(directBot);setModal('bot-settings');}}><span>{agentSettingsLabel}</span><ChevronDown size={12}/></button>}{room.kind!=='group'&&<button className="icon-button" aria-label="会话详情" title="会话详情" aria-expanded={!!panel} onClick={()=>panel?closeWorkDetails():setPanel('details')}><Info size={19}/></button>}</div></header>
+ refresh={async()=>{await load();await refresh({latest:true});}}/>}{room.kind==='assistant'&&<AssistantHeaderActions open={setModal}/>}
+ {room.kind==='group'&&<button className="agent-pill" aria-haspopup="dialog" onClick={()=>setModal('team-coordinator')}><span>{groupCoordinator?groupCoordinator.name+' · 负责人':'选择负责人'}</span><ChevronDown size={12}/></button>}{directBot&&<button className="model-pill" aria-label="Agent 与模型设置" title={agentSettingsLabel} onClick={()=>{setEditingTab('agent');setEditingBot(directBot);setModal('bot-settings');}}><ProductLogo product={directBot.binding?.model??directBot.connection?.driver} provider={models.find(m=>m.id===directBot.binding?.modelId)} size={17}/><span>{agentSettingsLabel}</span><ChevronDown size={12} aria-hidden="true"/></button>}{room.kind!=='group'&&<button className="icon-button" aria-label="会话详情" title="会话详情" aria-expanded={!!panel} onClick={()=>panel?closeWorkDetails():setPanel('details')}><Info size={19}/></button>}</div></header>
  {room.kind==='group'&&topicRoot&&<GroupTopicTabs key={'group-topics:'+topicRoot.roomId} topics={groupTopics} currentRoomId={room.roomId} rootRoomId={topicRoot.roomId} groupTitle={topicRoot.title} busy={busy||reconnecting||topicCreating} onSelect={select} onCreate={()=>void createTopic()} onDelete={requestDeleteTopic}/>}
  <ConversationWorkControls key={room.roomId} roomId={room.roomId} jobs={jobs} attention={workAttention} routingStatus={routingJob?{jobId:routingJob.id,label:routingLabel+(routingWait?' · 尚未派发':'')}:undefined} bots={bots} disabled={busy||reconnecting} recoveryJob={recoveryJob} onContinue={workRecovery?.canContinue?continueWork:undefined} onFiles={workRecovery?.hasGeneratedFiles?()=>setPanel('library'):undefined} onOpen={openWorkDetails} onAttention={openConfirmation} onAppend={(jobId,independent)=>{setAppendText('');appendIdentity.current=undefined;setAppendJob({roomId:room.roomId,jobId,independent});}} onStop={jobId=>void act(()=>api.stopWork({roomId:room.roomId,jobId}))}/> <div className="conversation-work-statuses">{status?.workPaused===true&&<span className="conversation-work-status" role="status">全部工作已暂停</span>}{waitingJob&&<WorkWaitingNotice key={waitingJob.id} job={waitingJob} resultIds={waitingResultIds} onResult={(id,botId,messageId)=>{const exchange=waitingExchanges.find(exchange=>exchange.id===id);if(exchange)openPeerExchange(exchange,botId,messageId);}} bots={bots} busy={busy} onOpenConfirmation={openConfirmation} onSource={()=>showWorkOrigin(waitingJob.originId)} onMember={botId=>setMemberProfile({botId,roomId:room.roomId})} onDetails={()=>openWorkDetails(waitingJob.id)} onPause={()=>void act(()=>api.pause(room.roomId))}/>}
  </div>
@@ -827,9 +831,9 @@ function App(){
    {!memberSetup&&<p className="form-note">取好名字，选择 Agent，就能开始。</p>}
    <LocalAgentSelect value={agent} onChange={setAgent} disabled={busy||presetSubmitted||memberSetup?.presetId===processReviewPreset.id} modelId={modelId} lingee={memberSetup?'preset-selected':'available'}/>
    {agent===BUILTIN&&<details className="advanced"><summary>更多设置<ChevronDown size={14}/></summary>
-    <label>模型<select value={modelId} disabled={busy||presetSubmitted} onChange={event=>setModelId(event.target.value)}>
-     {models.map(model=><option value={model.id} key={model.id}>{model.label}</option>)}
-    </select></label>
+    <label>模型<ProductSelect value={modelId} disabled={busy||presetSubmitted} onChange={event=>setModelId(event.target.value)}>
+     {models.map(model=><option value={model.id} key={model.id}><ProductLogo product={model}/>{model.label}</option>)}
+    </ProductSelect></label>
    </details>}
    <button className="primary full" disabled={busy||!name.trim()||(agent===BUILTIN&&!modelId)
     ||!!memberSetup&&(!memberSetup.description.trim()||!memberSetup.instructions.trim())}>
