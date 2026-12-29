@@ -7,7 +7,7 @@ export type ModelAdvice={
  engine:'kim';importance:number;urgency:number;attention:number;todo:number;threshold:number;category:string;
 }|{engine:'jev';choice:'immediate'|'action'|'question'|'information'};
 const suggestMeeting=/(?:是不是可以|是否(?:可以|方便)|可不可以|能不能|要不(?:要|然)?|方不方便|方便的话|能否|可否|不如)/u;
-const meetingAction=/(?:开(?:个|次|场|一次|一场)?(?:短会|会(?!议室|员))|碰个头|(?:远程|视频|线上|电话)会议(?!室)|(?:线上|视频|电话)(?:聊聊|聊一下|沟通))/u;
+const meetingAction=/(?:开(?:一?[个次场])?(?:短会|会(?!议室|员))|碰个头|(?:远程|视频|线上|电话)会议(?!室)|(?:线上|视频|电话)(?:聊聊|聊一下|沟通)|约(?:个?时间|半小时|一小时|[一二三四五六七八九十两0-9]+分钟))/u;
 
 export function isMeetingProposal(text:string){
  return text.split(/[。！？!?；;]/u).some(clause=>{

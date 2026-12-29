@@ -56,8 +56,10 @@ export function suggestedReplies(item:DailyItem,profile?:CommunicationProfile,ad
    ['收到，以最新通知为准。',/会议室|地点/u.test(text)?'线上参会方式有变化吗？':'其他安排有变化吗？'];
  }else if(kind==='invitation'||isMeetingProposal(text)||/约.{0,5}(?:时间|聊|通话)|接电话|方便.{0,8}(?:电话|聊|语音|沟通|开会)|有空.{0,5}(?:聊|吗)|几点.{0,8}方便/u.test(text)){
   const scheduled=/\d{1,2}[:：点]|[一二三四五六七八九十两]点/.test(text);
-  drafts=[scheduled?'我先核对下这个时间。':brief?'你什么时间方便？':'你看什么时间方便？',/议题|讨论内容|材料见/.test(text)?
+  drafts=[scheduled?'我先核对下这个时间。':dated?'具体几点开始？':brief?'你什么时间方便？':'你看什么时间方便？',/议题|讨论|材料见/.test(text)?
    '这次需要我定的有哪几项？':brief?'主要想聊什么？':'先把要讨论的重点发我，方便提前看下。'];
+ }else if(/报错|无法(?:使用|登录|访问|打开|进入)|(?:登录|访问|提交)失败|进不去|打不开|进不了|系统故障/u.test(text)){
+  drafts=[supplied?'现在还有哪些人受影响？':'有什么报错信息或截图吗？','具体到哪一步开始出问题的？'];
  }else if(/审批|签字|用章|签合同|付款|批准|授权|报销|(?:预算|合同).{0,10}(?:同意|审|定|确认)/u.test(text)){
   const basis=/付款|报销|预算/.test(text)?'金额明细和依据':'审批依据和风险点';
   drafts=[supplied?review:ask(basis),often('owner')?'谁核对过这份申请？':'有哪些风险点需要我重点看？'];
@@ -65,12 +67,12 @@ export function suggestedReplies(item:DailyItem,profile?:CommunicationProfile,ad
   const technical=/报错|宕机|故障|复现|系统异常|登录失败|无法使用/u.test(text);
   drafts=[technical?'目前影响范围有多大？':next,technical&&!supplied?ask('复现步骤和报错信息'):'有临时解决办法吗？'];
  }else if(/进展|进度|怎么样了|到哪一步|处理完|什么时候.{0,8}(?:完成|好|给|发)|好了吗|(?:过|完)了吗/u.test(text)){
-  drafts=[topic?'我先核下'+topic+'的最新情况。':'我先核下实际进展。',by?'这个时间点需要最终版还是阶段结果？':'你这边要用到哪部分？'];
+  drafts=[topic&&topic!=='进度'?'我先核下'+topic+'的最新情况。':'我先核下实际进展。',by?'这个时间点需要最终版还是阶段结果？':'你这边要用到哪部分？'];
  }else if(/选哪个|哪种|哪个更|二选一|(?:选项|方案).{0,12}(?:还是|对比|比较)|还是.{1,20}[?？]/u.test(text)){
   drafts=[comparison,often('evidence')?evidence:'两边成本和时间差多少？'];
- }else if(/发(?:给我|我|一[份下])|给我|提供|同步.{0,8}(?:文档|材料|报告|数据|清单)|能否分享/u.test(text)){
-  drafts=[versioned?review:topic?'你要'+topic+'的哪个版本？':'具体需要哪部分内容？',
-   dated?versioned?'发文件还是共享链接方便？':'先给关键部分可以吗？':'你什么时候要用？'];
+ }else if(/发(?:给我|我|一[份下])|给(?:我|一?份)|提供|共享|导出|分享|同步.{0,8}(?:文档|材料|报告|数据|清单)/u.test(text)){
+  drafts=[versioned||/共享|导出|分享/.test(text)?'发文件还是共享链接方便？':topic?'你要'+topic+'的哪个版本？':'具体需要哪部分内容？',
+   dated?versioned?review:'先给关键部分可以吗？':'你什么时候要用？'];
  }else if(f.approval||kind==='decision'||kind==='deadline'||/怎么看|建议|意见|可行|合适|评估|优先级/.test(text)){
   const focus=topic?topic+'里具体要我定哪一项？':'需要我定的具体是哪一项？';
   drafts=[often('options')||topic==='方案'?'你的建议是什么，主要依据呢？':often('evidence')?evidence:focus,

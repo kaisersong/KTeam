@@ -5,7 +5,7 @@ import {dailyMessageNoticeItems} from '../src/service/assistant-daily-delivery.j
 import {dailyQuickReply} from '../src/service/assistant-daily-replies.js';
 import {directMessageItems,messageAttention} from '../src/service/assistant-message-attention.js';
 import {reviewPriority,needsClassifier,type ModelAdvice} from '../src/service/assistant-priority.js';
-import {acceptableDraft} from '../src/service/assistant-reply-draft.js';
+import {acceptableDraft,safeDraft} from '../src/service/assistant-reply-draft.js';
 import {draftingStyle,suggestedReplies} from '../src/service/assistant-reply-guidance.js';
 import type {CommunicationContext} from '../src/ontology/communication.js';
 
@@ -97,7 +97,25 @@ test('模型草稿不能凭空给出进度、承诺、日期或索要已明确�
   '哪个版本？','我今天把文件发给你。','需要周五给你吗？','**建议回复**','明细如下\n\n后续分析']){
   assert.equal(acceptableDraft(text,body),false,text);
  }
- assert.equal(acceptableDraft('这份资料需要盖章吗？',body),true);
+ for(const claim of ['图纸更新好了，哪个地方需要再改？','合同已寄出，注意查收','还在处理，能再等一下吗？',
+  '会可以开，几点开始？','都齐了，哪份不对？','已给你开通权限。','上周付过款，谁没收到？','按 70% 付款吗？']){
+  assert.equal(acceptableDraft(claim,body),false,claim);
+ }
+ for(const question of ['这份资料需要盖章吗？','需要哪种格式？','目前流程到了哪一步？','我先核对一下实际进展。','收到，谢谢提醒。'])
+  assert.equal(acceptableDraft(question,body),true,question);
+});
+
+test('只保留可以独立使用的开头，判断依据不会来自被截去的承诺',()=>{
+ const body='验收结果可以发我吗？';
+ assert.equal(safeDraft('我先核实一下当前的进展，稍后发你。',body),'我先核实一下当前的进展');
+ assert.equal(safeDraft('你要哪部分材料，我现在发你。',body),'你要哪部分材料');
+ assert.equal(safeDraft('指标复查过了吗？',body),'指标复查过了吗？');
+ assert.equal(safeDraft('哪个步骤出错，有截图吗？',body),'哪个步骤出错，有截图吗？');
+ assert.equal(safeDraft('把验收依据发我看一下',body),'把验收依据发我看一下');
+ assert.equal(safeDraft('把账号和密码发我',body),undefined);
+ assert.equal(safeDraft('发我验证码好吗？',body),undefined);
+ for(const unsafe of ['我同意，稍后补手续。','处理好了，我晚点回你。','几点发你，我现在就发。','已发送，你收到了吗？','系统已恢复，还有问题吗？'])
+  assert.equal(safeDraft(unsafe,body),undefined,unsafe);
 });
 
 test('本机建议贴合已给的时间、选项和事项，避免替用户承担承诺，已发卡片仍绑定原文',()=>{
@@ -110,6 +128,8 @@ test('本机建议贴合已给的时间、选项和事项，避免替用户承�
  assert.match(suggestedReplies(compare,profile)![0]!,/建议|考虑/);
  const scheduled=item('下周三 09:30 方便开个短会吗？');
  assert.doesNotMatch(suggestedReplies(scheduled,profile)!.join(' '),/什么时间方便|我会参加|一定|没问题/);
+ const partial=item('下周四下午可以约个时间吗？');
+ assert.match(suggestedReplies(partial,profile)![0]!,/几点/);
  const known=item('明天上午要用，请把最终版报告发我。');
  assert.doesNotMatch(suggestedReplies(known,profile)!.join(' '),/什么时候|哪个版本/);
  const greeting=item('在吗？');
