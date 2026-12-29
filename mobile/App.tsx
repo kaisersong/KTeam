@@ -2856,7 +2856,9 @@ function AppBody() {
                   accessibilityLiveRegion="polite"
                   style={[s.caption, { color: colors.muted, marginTop: 6 }]}
                 >
-                  {failure && modelMessage
+                  {recoveryJob && !modelMessage && work?.recovery?.memberApprovalExpired
+                    ? "成员审批已超时并取消。继续后将核对剩余工作，需要权限时会重新申请。"
+                    : failure && modelMessage
                     ? `${member}${failure.model ? " · " + failure.model : ""}：${modelMessage.reason}${failure.httpStatus ? "（HTTP " + failure.httpStatus + "）" : ""}。`
                     : names[recoveryJob?.reason ?? ""] ?? "电脑上的执行已停止或结果待核对。"}
                 </Text>

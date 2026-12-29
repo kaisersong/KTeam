@@ -2,6 +2,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {currentRecoveryJob,mobileRecoveryNotice} from '../src/protocol/work-recovery-view.js';
 const stopped={id:'old-run',roomId:'room-pm',state:'stopped'};
+test('a delivered summary needs both current review status and an expired member approval from the host',()=>{
+ const job={...stopped,state:'delivered',needsReview:true};
+ const recovery={jobId:job.id,memberApprovalExpired:true};
+ assert.equal(mobileRecoveryNotice(job.roomId,{jobs:[job],recovery}),job);
+ assert.equal(currentRecoveryJob(job.roomId,[job],{jobId:job.id}),undefined);
+ assert.equal(currentRecoveryJob(job.roomId,[{...job,needsReview:false}],recovery),undefined);
+ assert.equal(currentRecoveryJob(job.roomId,[{...job,id:'new'},job],recovery),undefined);
+});
 test('completed work suppresses historical interruptions even when a stale recovery projection remains',()=>{
  const jobs=[{id:'completed',roomId:'room-pm',state:'delivered'},stopped];
  assert.equal(currentRecoveryJob('room-pm',jobs,null),undefined);

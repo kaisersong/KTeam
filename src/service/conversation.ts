@@ -79,7 +79,7 @@ export class ConversationService{
   const core=await sharedRuntime();
   const images=[];
   const materials=[];
-  for(const {fileId,name,extension,sha256,bytes} of payload.attachments){
+  for(const {fileId,name,extension,sha256,bytes,hostId} of payload.attachments){
    const item={fileId,name};
    const mediaType=attachmentImageType(extension);
    if(!mediaType){materials.push({...item,access:'read_material'});continue;}
@@ -89,7 +89,8 @@ export class ConversationService{
     if(['ENOENT','library_file_not_found','library_file_other_host','library_file_changed'].includes(error?.code))return undefined;
     throw error;
    });
-   if(!value||value.file.sha256!==sha256||value.file.bytes!==bytes){
+   if(!value||value.file.sha256!==sha256||value.file.bytes!==bytes||
+      value.file.name!==name||value.file.extension!==extension||value.file.hostId!==hostId){
     materials.push({...item,access:'image_unavailable',reason:'verified_file_unavailable'});
     continue;
    }

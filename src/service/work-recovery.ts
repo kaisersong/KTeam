@@ -14,6 +14,7 @@ import {createHash} from 'node:crypto';
 import {KTeamError, fields, record, text} from '../errors.js';
 import {executionFailure} from '../protocol/execution-failure.js';
 import {routingAcknowledgementDelivered} from './group-conversation.js';
+import {handoffChildJob} from './work-handoffs.js';
 import {dependentWork as dependent,latestWorkRoot} from '../protocol/work-recovery-view.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamCoordinator} from './coordination.js';
@@ -27,10 +28,44 @@ function latestWork(jobs:any[]){
 const active = (job: any) => !dependent(job)&&['queued','held','routing','running','stopping'].includes(job.state);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
+// A read-only summary can be delivered while the delegated work is still
+// unfinished. Require the actual cancelled approval, never a word in the reply.
+function expiredMemberReview(store:TeamStore,job:any){
+ const resume=job?.handoffResume;
+ if(job?.state!=='delivered'||!job.needsReview||!resume?.readonly||job.peer||job.routine||
+    !job.currentHandoffId||resume.operationId!==job.currentHandoffId||resume.botId!==job.activeBotId||
+    store.settings(job.roomId)?.kind!=='group')return;
+ const stage=store.operation(job.currentHandoffId);
+ if(stage?.status!=='returned'||stage.jobId!==job.id||stage.roomId!==job.roomId||stage.botId!==job.activeBotId||
+    !stage.taskRef||!job.results?.some((r:any)=>r.botId===stage.botId&&r.taskRef===stage.taskRef&&r.messageId))return;
+ for(const child of stage.children??[]){
+  const peer=handoffChildJob(store,job,child);
+  if(peer?.state!=='blocked'||!peer.currentHandoffId||!['handoff_wait_expired','tool_approval_expired'].includes(peer.reason)||
+     !stage.results?.some((r:any)=>r.botId===child.botId&&r.state==='blocked'&&r.reason===peer.reason))continue;
+  const wait=store.operation(peer.currentHandoffId);
+  if(wait?.status!=='failed'||wait.roomId!==peer.roomId||wait.jobId!==peer.id||!wait.approvalId)continue;
+  const approval=store.operation(wait.approvalId);
+  if(approval?.durable&&approval.status==='cancelled'&&approval.reason===peer.reason&&approval.handoffId===wait.id&&
+     approval.jobId===peer.id&&approval.roomId===peer.roomId&&approval.botId===child.botId)return stage.taskRef as string;
+ }
+}
+
 interface RecoveryReply {
  botId:string;
  messageId:string;
  taskRef:string;
+}
+
+interface RecoveryBrief {
+ sourceState:string;
+ sourceJobId?:string;
+ draftAvailable?:boolean;
+ reviewGroupStages?:boolean;
+ memberApprovalExpired?:boolean;
+ failure?:{code:string;phase:string};
+ completedReplies?:RecoveryReply[];
+ unexecutedReply?:RecoveryReply;
+ limited:boolean;
 }
 
 const validRef=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9:_-]{1,160}$/.test(value);
@@ -42,7 +77,7 @@ function replyReference(value:any):RecoveryReply|undefined{
 }
 
 /** Rebuild the model input from the linked work and current Room receipts. */
-export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job:any){
+export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job:any):Promise<RecoveryBrief>{
  const prior=validRef(job.recoveryOf)?store.job(job.recoveryOf):undefined;
  if(!prior||prior.roomId!==job.roomId||prior.originId!==job.originId||
     !['blocked','unknown','stopped','delivered'].includes(prior.state)){
@@ -95,6 +130,8 @@ export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job
  return {
   sourceJobId:prior.id,sourceState:prior.state,draftAvailable:!!(prior.answerDraft||prior.partialText),
   reviewGroupStages:job.recoveryContext?.reviewGroupStages===true,
+  ...(job.recoveryContext?.memberApprovalExpired===true&&!job.recoveryAutomatic&&expiredMemberReview(store,prior)
+    ?{memberApprovalExpired:true}:{}),
   failure:failure&&{
    code:typeof failure.code==='string'&&/^[a-z0-9_]{1,80}$/.test(failure.code)?failure.code:'execution_failed',
    phase:['routing','preparing','model','tool','delivery'].includes(failure.phase)?failure.phase:'unknown',
@@ -377,12 +414,16 @@ export class WorkRecovery {
  }
  view(roomId: string, tasks: any[]) {
   const jobs = this.store.jobs(roomId), job = latestWork(jobs);
-  if (!interrupted(job)) return null;
+  const reviewTask=expiredMemberReview(this.store,job);
+  if (!interrupted(job)&&!reviewTask) return null;
   const continuation = this.store.operation('work-recovery:' + job.id);
   const failure = executionFailure(job);
-  const priorTask = tasks.find(task => task.taskRef === job.task?.taskRef);
-  const needsStop = unresolvedLocalExecution(this.store,job) || priorTask && ['proposed','committed','working','blocked','result_unknown'].includes(priorTask.state);
+  const priorTask = tasks.find(task => task.taskRef === (reviewTask??job.task?.taskRef));
+  const needsStop = unresolvedLocalExecution(this.store,job) || (reviewTask
+   ? !['delivered','accepted'].includes(priorTask?.state)||jobs.some(j=>j.state==='waiting')
+   : priorTask && ['proposed','committed','working','blocked','result_unknown'].includes(priorTask.state));
   return {jobId: job.id, state: job.state, hostInterrupted: failure?.code === 'host_restarted_result_unknown',
+   ...(reviewTask?{memberApprovalExpired:true}:{}),
    canContinue: job.handoffRecovery!=='interrupted' && !job.artifactPeerReview && !this.store.workPaused() && !this.store.settings(roomId)?.paused && !jobs.some(active) && !needsStop && !continuation,
    reason: this.store.workPaused() || this.store.settings(roomId)?.paused ? 'team_paused' : needsStop ? 'recovery_waiting_stop' : undefined,
    hasGeneratedFiles:this.store.hasGeneratedFiles(roomId,job.id), hasDraft: !!(job.answerDraft || job.partialText), completedReplies: (job.results ?? []).length,
@@ -393,6 +434,13 @@ export class WorkRecovery {
   const jobId = text(input.jobId, 'job_id'), requestId = text(input.requestId, 'request_id', 128);
   await this.coordinator.guardConversation(roomId);
   let prior = this.store.job(jobId);
+  const reviewTask=prior?.roomId===roomId&&input.unexecutedReplyId===undefined&&!autoId?expiredMemberReview(this.store,prior):undefined;
+  if(reviewTask){
+   // Keep the delivered receipt intact. Only its owner may review the remaining
+   // work in a fresh admission, after verifying both parent and child effects.
+   prior={...prior,state:'blocked',task:{taskRef:reviewTask},members:[prior.activeBotId],
+    results:prior.results.filter((r:any)=>r.botId!==prior.activeBotId)};
+  }
   let unexecutedReply:any;
   if(input.unexecutedReplyId!==undefined){
    if(autoId||prior?.roomId!==roomId||prior.state!=='delivered'||this.store.jobs(roomId).some(job=>job.state==='waiting'))throw new KTeamError('recovery_unavailable',409);
@@ -433,6 +481,8 @@ export class WorkRecovery {
    if(autoId&&(this.store.operation(autoId)||this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_in_progress',409);
    const old = this.store.operation(operationId);
    if (old) return {ok: true, jobId: old.jobId, reused: true};
+   if(reviewTask&&(expiredMemberReview(this.store,this.store.job(jobId))!==reviewTask||
+      this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_unavailable',409);
    if(prior.stagedDelivery&&this.store.operation('staged-interrupt:'+jobId)?.revision!==stagedFence?.revision)throw new KTeamError('recovery_in_progress',409);
    if (latestWork(this.store.jobs(roomId))?.id !== jobId || this.store.jobs(roomId).some(active)) throw new KTeamError('recovery_in_progress', 409);
    if (this.store.workPaused() || this.store.settings(roomId)?.paused) throw new KTeamError('team_paused', 409);
@@ -443,7 +493,7 @@ export class WorkRecovery {
    if(autoId)this.store.saveOperation({id:autoId,sourceJobId:jobId,status:'queued'},0);
    this.store.saveOperation({id: operationId, jobId: nextId, sourceJobId: jobId, requestId, status: 'queued'}, 0);
    this.store.enqueueFollowup({id: nextId, roomId, originId: prior.originId, trigger: 'recovery', memorySource:prior.memorySource, ...(prior.stagedDelivery?{stagedPriorJobId:prior.id,stagedDelivery:true}:{}), ...(prior.groupPlanPending||prior.routingRepair?.fallback==='discussion'?{groupPlanPending:true}:{}), ...(prior.groupPlan&&prior.routingRepair?.fallback!=='discussion'?{groupPlan:structuredClone(prior.groupPlan)}:{}), ...(prior.groupResponse?{groupResponse:structuredClone(prior.groupResponse)}:{}), ...(routine?{routine}:{}), recoveryOf: jobId, recoveryAutomatic:!!autoId, recoveryBotIds: botIds,
-    recoveryContext: {sourceJobId: jobId,unexecutedReply, reviewGroupStages:prior.groupPlan?.mode==='work'&&!!(prior.recoveryContext?.reviewGroupStages||prior.task||prior.currentHandoffId||prior.groupPlan.stageOperations?.some(Boolean)||this.store.operationsWithPrefix('work-handoff:').some(op=>op.jobId===prior.id))},
+    recoveryContext: {sourceJobId: jobId,unexecutedReply,...(reviewTask?{memberApprovalExpired:true}:{}), reviewGroupStages:prior.groupPlan?.mode==='work'&&!!(prior.recoveryContext?.reviewGroupStages||prior.task||prior.currentHandoffId||prior.groupPlan.stageOperations?.some(Boolean)||this.store.operationsWithPrefix('work-handoff:').some(op=>op.jobId===prior.id))},
     recoveryBindings: Object.fromEntries(botIds.map(id => [id, this.store.binding(id)]))});
    for(const queued of this.store.jobs(roomId).filter(job=>dependent(job)&&job.afterJobId===prior.id)){queued.afterJobId=nextId;this.store.save(queued);}
    return {ok: true, jobId: nextId, reused: false};

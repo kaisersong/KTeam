@@ -653,12 +653,16 @@ export class TeamAutomation {
     const readonlyRoutine=routineWork(job)&&job.routine?.trial===true&&job.routine.mode==='read-only';
     const researchSummary=researchSummarySource(this.store,job,profile(bot).revision);
     const replyTo=origin.replyToMessageId?await originalMessage(this.upstream,job.roomId,origin.replyToMessageId):undefined;
-    const attachmentPayload=attachmentMessageView(origin)??attachmentMessageView(replyTo);
+    const localPayload=attachmentMessageView(origin)??attachmentMessageView(replyTo);
+    const source=await this.privateChats?.sourceTurn(job,!localPayload&&binding.kind==='xiaok-hosted'?botId:undefined);
+    const sourceConversation=source?.sourceConversation;
+    const handoffImages=source&&'handoffImages' in source?source.handoffImages:undefined;
+    const attachmentPayload=localPayload??handoffImages?.payload;
     const imageInput=binding.kind==='xiaok-hosted'
      ?await modelIdentity(binding.modelId).then(value=>value.adapter.getCapabilities?.().supportsImageInput===true?'supported':'unavailable').catch(()=> 'unknown' as const)
      :'unknown';
     const attachmentInputs=attachmentPayload&&binding.kind==='xiaok-hosted'&&this.conversations
-     ?await this.conversations.attachmentInputs(job.roomId,attachmentPayload,imageInput==='supported',assertBotCurrent)
+     ?await this.conversations.attachmentInputs(handoffImages?.roomId??job.roomId,attachmentPayload,imageInput==='supported',assertBotCurrent)
      :undefined;
     // A missing visual input must not turn into local filesystem discovery, shell
     // probes, or approval prompts. Previously checkpointed work keeps its own scope.
@@ -716,7 +720,7 @@ export class TeamAutomation {
     }})):[];
     const followupTools=profile(bot).followup&&!['routine','followup','regenerate','assistant-notice','recovery'].includes(job.trigger)&&!(binding.kind==='local-native'&&binding.modelId.endsWith(':kimi'))?[{permission:'safe',definition:{name:'schedule_follow_up',description:'对明确未完成的事项安排一次稍后检查。不要为了发言而定时唤醒，不会自动重复。周期性 Bot 工作使用 KTeam 例行任务。没有新发现时保持安静。只在当前 Bot 的主动跟进已由用户开启时可用。',inputSchema:{type:'object',additionalProperties:false,required:['delayMinutes','reason'],properties:{delayMinutes:{type:'integer',minimum:1,maximum:10080},reason:{type:'string',maxLength:512}}}},execute:async(input:Record<string,unknown>)=>{await assertBotCurrent();return JSON.stringify(this.scheduleFollowup(job,team,bot,input));}}]:[];
     const currentContext=this.conversations?await this.conversations.data(job.roomId):conversation;
-    const sourceConversation=await this.privateChats?.sourceContext(job);if(sourceConversation&&this.conversations&&!job.masterRelay){(sourceConversation as any).shared=(await this.conversations.data(sourceConversation.roomId)).shared;await this.privateChats?.validatePeer(job);}
+    if(sourceConversation&&this.conversations&&!job.masterRelay){(sourceConversation as any).shared=(await this.conversations.data(sourceConversation.roomId)).shared;await this.privateChats?.validatePeer(job);}
     const sharedContext=!job.groupResponse&&this.conversations&&collaborationTurn(job.trigger)
      ?sharedContextTool({upstream:this.upstream,jobId:job.id,admission,originMessageId:routineWork(job)?undefined:origin.messageId,assertCurrent:assertBotCurrent})
      :undefined;
@@ -799,7 +803,7 @@ export class TeamAutomation {
     // an existing tool batch, so it has no new user message to record.
     const memoryContent=continuation?.question||continuation?.approvalId?''
      :continuation?.results?.length?JSON.stringify(continuation.results):String(origin.text??'');
-    const turnInput:Parameters<typeof nativeTurn>[0]={memoryContent,onChildJoin:()=>{job.memorySource='peer';},onThinking,onToolAdmission:()=>this.store.transaction(()=>{chargeWork(this.store,job,team,'tool');}),images:attachmentInputs?.images,tools,takePendingInput:liveInput?.take,onInputReady:liveInput?.ready,onInputCheckpoint:liveInput?.checkpoint,onInputClosed:liveInput?.close,...(harness?{registryOptions:harness.registryOptions,prepareRuntime:harness.prepare?async(adapter,model,system,allTools)=>{
+    const turnInput:Parameters<typeof nativeTurn>[0]={memoryContent,onChildJoin:()=>{job.memorySource='peer';},onThinking,onToolAdmission:()=>this.store.transaction(()=>{chargeWork(this.store,job,team,'tool');}),images:attachmentInputs?.images,turnOnlyImages:!!handoffImages,tools,takePendingInput:liveInput?.take,onInputReady:liveInput?.ready,onInputCheckpoint:liveInput?.checkpoint,onInputClosed:liveInput?.close,...(harness?{registryOptions:harness.registryOptions,prepareRuntime:harness.prepare?async(adapter,model,system,allTools)=>{
      const owner=await harness.prepare!(adapter,model,system,allTools.filter(tool=>!harness.toolNames.includes(tool.definition.name)));
      toolsEnabled=!turnInput.disallowToolCalls&&owner.registry.getModelToolDefinitions().length>0;
      return owner;

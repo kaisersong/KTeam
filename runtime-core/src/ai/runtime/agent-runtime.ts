@@ -475,6 +475,20 @@ export class AgentRuntime {
                 // The owned SessionStore stays canonical. Each durable K3 request uses a
                 // fresh public view, never a recursively synthesized history or raw private replay.
                 let messages=k3PublicResume&&view.messages.some(message=>message.role==='assistant')?k3PublicMessages():view.messages;
+                // A delegated image belongs to the current request. Re-project on retries
+                // without mutating the pair's session or separating a call and its result.
+                const images = invocationContext?.turnOnlyImages;
+                if (images?.length) {
+                  let index = messages.length - 1;
+                  while (index >= 0) {
+                    const message = messages[index]!;
+                    if (message.role === 'user' && message.content.some(block => block.type === 'text')) break;
+                    index--;
+                  }
+                  if (index < 0) throw new Error('image_request_missing');
+                  messages = messages.slice();
+                  messages[index] = { role: 'user', content: [...messages[index]!.content, ...images] };
+                }
                 if (finalAnswer && !strictK3Run && !view.active && !runtime.observationOwner) {
                   // A trailing tool result prompts some providers to imitate another call
                   // even with no tools advertised. Close the conversation explicitly.
