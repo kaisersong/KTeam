@@ -105,3 +105,44 @@ test('checks and both desktop builds fetch the same pinned public plugins withou
   });
  }
 });
+
+test('a TestFlight-only build verifies the requested main revision and pins signing to the verified checkout',()=>{
+ const mobile=yaml.load(read('.github/workflows/mobile.yml'));
+ const inputs=mobile.on.workflow_dispatch.inputs;
+ assert.equal(inputs.tag.required,true);
+ assert.equal(inputs.mobile_revision.required,false);
+ assert.deepEqual(mobile.permissions,{contents:'read'});
+ assert.equal(mobile.on.push,undefined);
+ const {verify,testflight}=mobile.jobs;
+ assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+ assert.equal(testflight.needs,'verify');
+ const [guard,checkout]=verify.steps;
+ assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && inputs.mobile_revision != ''");
+ assert.equal(guard.env.MOBILE_REVISION,'${{ inputs.mobile_revision }}');
+ assert.ok(guard.run.includes('test "$GITHUB_REF" = refs/heads/main'));
+ assert.ok(guard.run.includes('test "$MOBILE_REVISION" = "$GITHUB_SHA"'));
+ assert.equal(checkout.id,'source');
+ assert.equal(checkout.with.ref,"${{ github.event_name == 'workflow_dispatch' && !inputs.mobile_revision && format('refs/tags/{0}', inputs.tag) || github.sha }}");
+ assert.equal(verify.outputs.revision,'${{ steps.source.outputs.commit }}');
+ assert.equal(testflight.steps[0].with.ref,'${{ needs.verify.outputs.revision }}');
+ assert.equal(testflight.steps[0].with['fetch-depth'],0);
+});
+
+test('TestFlight keeps the published version, ancestry, identity and Apple processing checks in both paths',()=>{
+ const steps=yaml.load(read('.github/workflows/mobile.yml')).jobs.testflight.steps;
+ const gate=steps[1];
+ assert.equal(gate.env.VERIFIED_REVISION,'${{ needs.verify.outputs.revision }}');
+ assert.equal(gate.env.MOBILE_REVISION,'${{ inputs.mobile_revision }}');
+ for(const check of [
+  'test "$(git rev-parse HEAD)" = "$VERIFIED_REVISION"',
+  'git merge-base --is-ancestor HEAD origin/main',
+  'mobile_release_identity_mismatch',
+  'refs/tags/$RELEASE_TAG^{commit}',
+  'test "$VERIFIED_REVISION" = "$MOBILE_REVISION"',
+  'git merge-base --is-ancestor "$base" HEAD',
+  'test "$VERIFIED_REVISION" = "$base"',
+  "'.isDraft or .isPrerelease'",
+ ])assert.ok(gate.run.includes(check),check);
+ const upload=steps.at(-1).run as string;
+ assert.match(upload,/testflight-status\.mjs ensure-new[\s\S]*xcodebuild -exportArchive[\s\S]*testflight-status\.mjs wait/);
+});
