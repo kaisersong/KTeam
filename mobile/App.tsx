@@ -199,8 +199,10 @@ import { ResponseBarrier, applyPhoneAuthority } from "../src/protocol/mobile-aut
 import {
   MobileWriteGate,
   MobileWriteRefused,
+  errorAfterMobileReconnect,
   isMobileWrite,
   mobileActionDisabled,
+  needsMobileReceipt,
   performMobileCall,
 } from "../src/protocol/mobile-write-entry";
 const uid = () => Crypto.randomUUID().replace(/-/g, "");
@@ -247,7 +249,8 @@ const names: Record<string, string> = {
   mobile_review_not_granted:"这台设备未获任务验收权限，请在电脑上验收。",
   mobile_approval_scope_forbidden: "请在电脑上修改长期授权",
   mobile_approval_not_granted: "这台设备未获审批权限，请在电脑上处理。",
-  team_scope_changed: "会话权限已变化，请刷新",
+  team_scope_changed: "会话访问状态已变化。请从团队列表重新打开会话，核对原操作。",
+  "会话已锁定": "会话已锁定。请确认电脑授权，再从团队列表打开会话核对结果。",
   conversation_advanced: "会话有新消息，请刷新后再查看。",
   generated_file_changed: "文件已变化，请在电脑核对",
 };
@@ -942,6 +945,7 @@ function AppBody() {
         ) {
           generation.current++;
           writeBarrier.current.trip();
+          if (code === "team_scope_changed") setError(names.team_scope_changed);
           overview.current = {};
           inboxRef.current = undefined;
           roomView.current = { messages: [] };
@@ -1291,6 +1295,7 @@ function AppBody() {
       const observed = v.messages.toSequence ?? 0;
       transcriptThrough.current = v.reset ? observed : Math.max(transcriptThrough.current, observed);
       roomHistoryChecked.current = true;
+      setError(previous => previous === names.team_scope_changed || previous === names["会话已锁定"] ? "" : previous);
       setHistoryState("ready");
       setStaleWork(v.errors?.some((section: { section: string }) => section.section === "work") === true);
       setCatchingUp(v.messages?.hasMoreAfter === true);
@@ -1324,7 +1329,7 @@ function AppBody() {
         setConnecting(false);
         setOffline(false);
         setStatus("已连接");
-        setError(previous => previous === "连接中断，操作结果待核对" || previous === "连接已断开" ? "" : previous);
+        setError(errorAfterMobileReconnect);
         const now = Date.now();
         // Conversation reads keep live replies responsive. Read the global
         // projections less often, even if the user leaves a conversation open.
@@ -2349,7 +2354,7 @@ function AppBody() {
       if (!currentComputer()) return;
       if (e instanceof MobileWriteRefused && !e.sent) await clearPending(computer, operationId).catch(() => {});
       if (errorText(e) === "upstream_rejected") setError("发送操作未完成，草稿已保留。请先查看会话中是否已有这条消息。");
-      else if (!["连接中断，操作结果待核对","请求超时，操作结果待核对","mobile_operation_unknown"].includes(errorText(e))) tell(e);
+      else if (!needsMobileReceipt(errorText(e))) tell(e);
       await getPending(computer);
     } finally {
       sending.current = false;
@@ -2385,7 +2390,7 @@ function AppBody() {
       if (notice && stillEditing()) setReceiptNotice(notice);
     } catch (e) {
       if (e instanceof MobileWriteRefused && !e.sent) await clearPending(computer, operationId).catch(() => {});
-      if (stillEditing() && !["连接中断，操作结果待核对","请求超时，操作结果待核对","mobile_operation_unknown"].includes(errorText(e))) tell(e);
+      if (stillEditing() && !needsMobileReceipt(errorText(e))) tell(e);
     } finally {
       editingAttachment.current = false;
       receiptQueries.current.delete(operationId);
@@ -2585,7 +2590,7 @@ function AppBody() {
       }
       if (e instanceof MobileWriteRefused && !e.sent && saved)
         await clearPending(computer, operationId).catch(() => {});
-      if (current() && !["连接中断，操作结果待核对","请求超时，操作结果待核对","mobile_operation_unknown"].includes(errorText(e))) tell(e);
+      if (current() && !needsMobileReceipt(errorText(e))) tell(e);
     } finally {
       if (current()) await getPending(computer);
       deciding.current = false;
