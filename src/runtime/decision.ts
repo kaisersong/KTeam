@@ -36,15 +36,19 @@ export async function systemOneChoice(input:{inbox?:boolean;state:unknown;choice
  return {chosen,model:adapter.getModelName(),usage,provider:'system-one'};
 }
 type JudgmentScope={guard:()=>Promise<void>;signal:AbortSignal;onRequest?:(witness?:any)=>void|Promise<void>;onRequestWitness?:(witness:any)=>void|Promise<void>};
+type KimBatchInput=JudgmentScope&{windows:unknown[];signals?:unknown[]};
 export async function kimJudgment(input:JudgmentScope&{window:any}){
- const result=await kimBatch({...input,windows:[input.window]});
+ const result=await runKim({...input,windows:[input.window]},1000);
  return {...result,scores:result.scores?.[0]};
 }
-export async function kimBatch(input:JudgmentScope&{windows:unknown[];signals?:unknown[]}){
+export function kimBatch(input:KimBatchInput){
+ return runKim(input,3000);
+}
+async function runKim(input:KimBatchInput,timeoutMs:number){
  if(input.windows.length<1||input.windows.length>8)throw new KTeamError('kim_input_limit');
 
  await input.guard();input.signal.throwIfAborted();
- let configKey:string|undefined;const deadline=AbortSignal.timeout(input.windows.length===1?1000:3000);
+ let configKey:string|undefined;const deadline=AbortSignal.timeout(timeoutMs);
  try{
   const core=await sharedRuntime(),runtime=core.defaultKimDecisionRuntime,lease=await runtime.begin();await input.guard();input.signal.throwIfAborted();
   configKey=digest(lease.config);

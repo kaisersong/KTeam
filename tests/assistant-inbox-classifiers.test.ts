@@ -1,6 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {setTimeout as wait} from 'node:timers/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {writeFileSync,rmSync} from 'node:fs';
@@ -32,7 +33,7 @@ async function fixture(t:TestContext){
  const root=privateTempDir(join(tmpdir(),'kt-inbox-'));
  const previous=process.env.KTEAM_MODEL_CONFIG_DIR;
  process.env.KTEAM_MODEL_CONFIG_DIR=root;
- const state={allowed:true,graph:true,healthy:true,unknown:false,drop:false,revoke:false,probes:0,
+ const state={allowed:true,graph:true,healthy:true,unknown:false,drop:false,revoke:false,probes:0,inferenceDelay:0,
   change:undefined as (()=>void)|undefined,posts:[] as {path:string;raw:string}[]};
  let store=new TeamStore(root);
  const owner={botId:'bot',roomId:'room'};
@@ -53,6 +54,7 @@ async function fixture(t:TestContext){
   res.writeHead(200,{'content-type':'application/json'});
   if(req.url==='/decide_batch'){
    const {texts}=JSON.parse(raw);
+   if(state.inferenceDelay)await wait(state.inferenceDelay);
    res.end(JSON.stringify({results:texts.map((_:string,i:number)=>score(state.unknown&&i===0))}));
   }else{
    assert.equal(req.url,'/v1/systemone');
@@ -111,6 +113,34 @@ test('K-IM V4 只收需要判断的消息及分桶特征，按批记账，未知
  assert.doesNotMatch(JSON.stringify(store.stateEntries('assistant-inbox-decisions:')),/松林|进度|private-|test-only|example/);
  restart();
  assert.deepEqual(await scan(rows),output);
+ assert.equal(state.posts.length,1);
+});
+
+test('单条收件扫描也能等到闲置后较慢的本机分类结果，重启复用分数',async t=>{
+ const {state,scan,restart}=await fixture(t);
+ state.inferenceDelay=1250;
+ const rows=[item('single')];
+ const result=await scan(rows);
+ assert.equal(result[0]?.messageReview?.engine,'kim');
+ assert.equal(state.posts.length,1);
+ assert.equal(state.posts[0]?.path,'/decide_batch');
+ assert.equal(JSON.parse(state.posts[0]!.raw).texts.length,1);
+ restart();
+ assert.deepEqual(await scan(rows),result);
+ assert.equal(state.posts.length,1);
+});
+
+test('单条收件分类超时后保留本地建议，切换模型和重启都不重发',async t=>{
+ const {state,scan,restart,configure}=await fixture(t);
+ state.inferenceDelay=3400;
+ const rows=[item('late')];
+ const result=await scan(rows);
+ assert.equal(result[0]?.messageReview?.engine,'local');
+ assert.ok(result[0]?.suggestedReplies?.length);
+ assert.equal(state.posts.length,1);
+ configure(false);
+ restart();
+ assert.deepEqual(await scan(rows),result);
  assert.equal(state.posts.length,1);
 });
 
