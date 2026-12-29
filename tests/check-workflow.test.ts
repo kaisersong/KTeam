@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname,join,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const read=(file:string)=>readFileSync(join(root,file),'utf8');
@@ -114,10 +114,10 @@ test('a TestFlight-only build verifies the requested main revision and pins sign
  assert.deepEqual(mobile.permissions,{contents:'read'});
  assert.equal(mobile.on.push,undefined);
  const {verify,testflight}=mobile.jobs;
- assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+ assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run");
  assert.equal(testflight.needs,'verify');
  const [guard,checkout]=verify.steps;
- assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && inputs.mobile_revision != ''");
+ assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '')");
  assert.equal(guard.env.MOBILE_REVISION,'${{ inputs.mobile_revision }}');
  assert.ok(guard.run.includes('test "$GITHUB_REF" = refs/heads/main'));
  assert.ok(guard.run.includes('test "$MOBILE_REVISION" = "$GITHUB_SHA"'));
@@ -145,4 +145,57 @@ test('TestFlight keeps the published version, ancestry, identity and Apple proce
  ])assert.ok(gate.run.includes(check),check);
  const upload=steps.at(-1).run as string;
  assert.match(upload,/testflight-status\.mjs ensure-new[\s\S]*xcodebuild -exportArchive[\s\S]*testflight-status\.mjs wait/);
+});
+
+test('receipt inspection uses the same verified release but cannot archive, upload or run from a PR',()=>{
+ const mobile=yaml.load(read('.github/workflows/mobile.yml'));
+ const {inspect,testflight}=mobile.jobs;
+ assert.equal(mobile.on.workflow_dispatch.inputs.inspect_run.type,'string');
+ assert.equal(inspect.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.inspect_run != ''");
+ assert.equal(inspect.needs,'verify');
+ assert.deepEqual(inspect.steps.slice(0,2),testflight.steps.slice(0,2));
+ assert.deepEqual(inspect.permissions,{contents:'read',actions:'read'});
+ assert.equal(testflight.permissions,undefined);
+ const steps=inspect.steps;
+ assert.equal(steps.length,5);
+ assert.equal(steps[3].env.FAILED_RUN,'${{ inputs.inspect_run }}');
+ assert.equal(steps[3].run.trim(),'node scripts/inspect-testflight.mjs');
+ assert.equal(steps[3].env.APPLE_API_KEY_P8_BASE64,undefined);
+ assert.equal(steps[4].env.GH_TOKEN,undefined);
+ assert.doesNotMatch(JSON.stringify(steps),/xcodebuild|-exportArchive|-allowProvisioningUpdates|fastlane/);
+ assert.match(steps[4].run,/testflight-status\.mjs ensure-new[\s\S]*testflight_build_number_already_present[\s\S]*testflight-status\.mjs wait/);
+ assert.match(steps[4].run,/Build lookup failed[\s\S]*exit 1/);
+});
+
+const inspector=()=>import(pathToFileURL(join(root,'scripts/inspect-testflight.mjs')).href);
+
+test('only an exact failed upload from this repository and this mobile source is eligible for inspection',async()=>{
+ const {failedJob}=await inspector();
+ const repo='example/project';
+ const run={id:301,head_sha:'a'.repeat(40),repository:{full_name:repo},path:'.github/workflows/mobile.yml',
+  event:'workflow_dispatch',head_branch:'main',conclusion:'failure'};
+ const job={id:409,run_id:301,name:'testflight',conclusion:'failure',steps:[{name:'Archive and upload to TestFlight',conclusion:'failure'}]};
+ const select=(delta={},jobs:unknown[]=[job],same=true)=>failedJob('301',repo,
+  (path:string)=>path==='runs/301'?{...run,...delta}:{jobs},(sha:string)=>same&&sha===run.head_sha);
+ assert.equal(select(),409);
+ assert.equal(select(),409);
+ for(const delta of [{id:302},{path:'.github/workflows/release.yml'},{event:'pull_request'},
+  {head_branch:'other'},{repository:{full_name:'other/project'}},{conclusion:'success'}])assert.throws(()=>select(delta));
+ assert.throws(()=>select({},[job],false));
+ for(const jobs of [[],[job,job],[{...job,run_id:302}],[{...job,steps:[]}],[{...job,conclusion:'skipped'}]]){
+  assert.throws(()=>select({},jobs));
+ }
+ for(const id of ['', '0', '../', '30\n1','12?filter=all']){
+  assert.throws(()=>failedJob(id,repo,()=>assert.fail('unexpected network access'),()=>false),/invalid_request/);
+ }
+});
+
+test('release diagnostics use fixed categories and never echo log text or workflow instructions',async()=>{
+ const {classify}=await inspector();
+ const log='** ARCHIVE SUCCEEDED **\nerror: exportArchive Cloud signing permission error for private@example.test\n'
+  +'::error::private error: ITMS-90161 Invalid provisioning profile.\n** EXPORT FAILED **';
+ assert.deepEqual(classify(log),['archive_succeeded','export_failed','cloud_signing','access_denied','profile','ITMS-90161']);
+ assert.deepEqual(classify('warning: provisioning profile\n::notice::arbitrary'),['unclassified']);
+ assert.deepEqual(classify('** ARCHIVE FAILED **\nerror: No signing certificate'),['archive_failed','signing_certificate']);
+ assert.deepEqual(classify('** EXPORT SUCCEEDED **\nUpload succeeded'),['export_succeeded','upload_reported']);
 });
