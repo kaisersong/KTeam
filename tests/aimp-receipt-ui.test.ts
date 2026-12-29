@@ -150,7 +150,9 @@ test('two signed answers stay on their own requests even if order and peer clock
  assert.equal(rows.find(r=>r.m.id==='orphan')?.note,'未关联的回复');
  assert.ok(!rows.some(r=>r.receivedDelivery));
  assert.match(aimpMailLabel(first,false),/已投递.*超时.*后台/);
- assert.match(aimpMailLabel(next,false),/等待投递.*已回信/);
+ assert.equal(aimpMailLabel(next,false),'已回信 · 正在核对投递回执');
+ assert.equal(aimpMailLabel({...next,status:'delivered'},false),'已投递 · 已回信');
+ assert.equal(aimpMailLabel({...next,status:'unknown'},false),'未确认投递 · 已回信');
  assert.ok(aimpConversationRefreshMs(snapshot(first))>0);
  assert.equal(aimpConversationRefreshMs(snapshot({...next,status:'delivered'})),0);
 });

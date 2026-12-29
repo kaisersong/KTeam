@@ -80,6 +80,7 @@ export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt
  const status=letter.status==='delivered'?'delivered':receipt??letter.status;
  if(letter.reply){
   const state=letter.reply.state;
+  if(state==='replied'&&status==='waiting')return '已回信 · 正在核对投递回执';
   const reply=state==='replied'?'已回信':state==='blocked'?'授权或身份已变化，已停止等待':
    state==='closed'?'已结束等待':Date.now()-Date.parse(letter.at)>=10000?'短等已超时，后台仍在收信':'等待回信';
   return (status==='unknown'?'未确认投递':labels[status])+' · '+reply;

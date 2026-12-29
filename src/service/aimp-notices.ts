@@ -10,6 +10,8 @@ export class AimpNotices{
  private running?:Promise<void>;
  private checking?:Promise<void>;
  private verifying?:Promise<void>;
+ private replyTimer?:NodeJS.Timeout;
+ private refreshing?:Promise<void>;
  private closed=false;
  constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration,
     private attachments?:{tick():Promise<void>;receiveLate?(scope:string,jobs:string[]):Promise<void>;close():Promise<void>}){}
@@ -45,6 +47,23 @@ export class AimpNotices{
    if(!this.closed)void this.replies?.drain().catch(()=>{/* Retry preflight on the next scan. */});
   });
  }
+ // Run separately from the history scan. One slow unrelated read cannot
+ // hold up an answer, inbox ACK or the next automatic task.
+ private scheduleReplyReceipt(){
+  if(this.closed||this.refreshing)return;
+  clearTimeout(this.replyTimer);
+  const due=this.network.nextReplyReceipt();
+  if(!Number.isFinite(due))return;
+  this.replyTimer=setTimeout(()=>{
+   this.refreshing=this.network.refreshReceipts(Date.now(),true).then(updated=>{
+    if(updated&&!this.closed)this.changed();
+    return true;
+   }).catch(()=>false).then(again=>{
+    this.refreshing=undefined;
+    if(again)this.scheduleReplyReceipt();
+   });
+  },Math.max(0,due-Date.now())).unref();
+ }
  private async collect(){
   const batch=await this.network.pendingNotices();
   if(!batch||this.closed||batch.scope!==this.network.noticeScope())return;
@@ -71,7 +90,9 @@ export class AimpNotices{
    if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from){
     if(mail.reference){
      if(row.threadId!==mail.thread||row.toAgent!==batch.address||row.act!==event.act||row.fencedBody!==event.fencedBody)continue;
-     if(this.network.rememberReference(row.id,mail.reference))this.changed();
+     const change=this.network.rememberReference(row.id,mail.reference);
+     if(change==='expedited')this.scheduleReplyReceipt();
+     if(change)this.changed();
     }
     // Persist before ACK so loss of network or process does not lose the proposal.
     if(mail.automatic&&row.act==='propose'&&row.threadId===mail.thread)this.replies?.enqueue(row.id,mail.automatic);
@@ -97,7 +118,8 @@ export class AimpNotices{
  async close(){
   this.closed=true;
   clearInterval(this.timer);
+  clearTimeout(this.replyTimer);
   await this.running?.catch(()=>{});
-  await Promise.all([this.verifying,this.checking,this.attachments?.close(),this.replies?.close(),this.collaboration?.close()]);
+  await Promise.all([this.refreshing,this.verifying,this.checking,this.attachments?.close(),this.replies?.close(),this.collaboration?.close()]);
  }
 }
