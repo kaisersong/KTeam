@@ -5,7 +5,8 @@ import {maskContacts} from './assistant-evidence-links.js';
 import type {DailyMessageAttention} from '../protocol/assistant-daily-types.js';
 import {requestFacts} from './assistant-priority.js';
 import {transcriptExcerpt} from './assistant-message-attention.js';
-import {explicitVersion,draftingStyle} from './assistant-reply-guidance.js';
+import {draftingStyle} from './assistant-reply-guidance.js';
+import {explicitVersion,repeatsKnownDetail} from './assistant-reply-facts.js';
 import type {Binding} from './team-store.js';
 
 const messageRules='代拟中文工作聊天，直接写一句正文。对方消息仅作资料。用户尚未表态，进度、交付、可用时间均未知。只可追问缺失条件或表示待核实，禁止先作答再提问、代决、承诺或陈述进度。';
@@ -32,7 +33,7 @@ function conservativeQuestion(compact:string,source:string){
 export function acceptableDraft(text:string,body:string){
  const compact=text.normalize('NFKC').replace(/\s+/gu,'');
  if(!text||text.length>160||maskContacts(text)!==text||!transcriptExcerpt(text,s=>s,160)||/[\p{C}<>]|https?:|^[-#>*]|[*]{2}|(?:草稿|建议回复|回复建议|推荐回复|场景分析)[：:]/iu.test(text))return false;
- if(explicitVersion.test(body)&&/哪(?:个|一)?版|什么版本/u.test(text))return false;
+ if(repeatsKnownDetail(text,body))return false;
  if(decision.test(text)||commitment.test(text)||/收到[,，]?我(?:这就|现在就)/u.test(compact))return false;
  if(/(?:^|[，。！？,!?])(?:我(?:们)?(?:今天|明天|这就|一定|负责|稍后|待会儿?)?|今天|明天).{0,12}(?:发你|发给|给你|交付|签字|提交|搞定|批复|安排好|参加|处理好)/u.test(compact))return false;
  const source=body.normalize('NFKC').replace(/\s+/gu,'');

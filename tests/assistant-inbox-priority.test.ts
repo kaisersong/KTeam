@@ -147,3 +147,62 @@ test('本机建议贴合已给的时间、选项和事项，避免替用户承�
  assert.equal(existing.version,offered.version);
  assert.deepEqual(existing.choices,offered.choices);
 });
+
+test('约时间时只补缺少的日期、钟点或准备条件，不能把主题、时长和已给的资料再问一遍',()=>{
+ const profile=collaboration.profile!;
+ const replies=(text:string)=>suggestedReplies(item(text,'invitation'),profile)!.join(' ');
+ const agenda=suggestedReplies(item('周一 09:30 至 10:15，约个时间过一下排期。','invitation'),
+  {...profile,habits:[{key:'timing',count:6}]})!.join(' ');
+ assert.doesNotMatch(agenda,/几点|哪天|多久|什么时间|想聊什么/);
+ const full='周三上午九点到十点开会，聊下运维交接，材料已发你了。';
+ assert.doesNotMatch(replies(full),/哪天|几点|多久|什么时间|想聊什么|讨论什么|材料发我|几点结束/);
+ assert.match(replies('下午三点能约半小时吗？主要看部门分工。'),/哪天/);
+ assert.doesNotMatch(replies('下午三点能约半小时吗？主要看部门分工。'),/几点|多久|想聊什么/);
+ assert.match(replies('明早方便通个电话吗？聊一下出差安排。'),/几点/);
+ assert.doesNotMatch(replies('周六 10:00 可以开会吗？想讨论下预算。'),/几点|想聊什么|主题是什么|什么时间/);
+ for(const draft of ['这次主要想聊什么？','约在几点？','你哪天方便？','需要多久？'])
+  assert.equal(safeDraft(draft,full),undefined,draft);
+ assert.equal(safeDraft('你哪天方便？','下午三点能开个会吗？'),'你哪天方便？');
+ assert.equal(safeDraft('你们想讨论什么？','周三下午方便开会吗？'),'你们想讨论什么？');
+});
+
+test('本机选择追问时先看缺口，同一条审批的两个选项各有用途，习惯不改变已知条件',()=>{
+ const owner={...collaboration.profile!,habits:[{key:'owner' as const,count:7}]};
+ const timing={...collaboration.profile!,habits:[{key:'timing' as const,count:7}]};
+ const raw=item('这份协议需要您用印，能看一下吗？','decision');
+ const each=(target:DailyItem,p:typeof collaboration.profile)=>suggestedReplies(target,p)!;
+ const a=each(raw,owner),b=each(raw,timing);
+ assert.match(a.join(' '),/谁|负责人/);
+ assert.match(b.join(' '),/最晚|什么时候/);
+ assert.doesNotMatch(b.join(' '),/已同意|这就|我会|可以用印|同意用印/);
+ const due=each(item('今天中午前请审一下报价并签署，依据和附件已发。','decision'),timing);
+ assert.doesNotMatch(due.join(' '),/最晚|什么时候|发我|倾向|你建议/);
+ const choose=each(item('两种配送路线选哪条合适？','decision'),timing);
+ assert.match(choose.join(' '),/选|建议|比较/);
+ assert.match(choose.join(' '),/最晚|什么时候/);
+ const given=each(item('周三就要确定采购渠道，两个方案你怎么看？','decision'),timing);
+ assert.doesNotMatch(given.join(' '),/最晚|什么时候/);
+ for(const options of [a,b,due,choose,given])assert.equal(new Set(options).size,2);
+});
+
+test('对方来问结果时核对状态和交付依据，不能倒问进度、复述陌生文本或声称已经完成',()=>{
+ const progress={...collaboration.profile!,habits:[{key:'progress' as const,count:6}]};
+ for(const text of ['上个月那笔退款现在有结果了吗？','麻烦问下，验收结论出来了吗？','服务器昨晚切好了么？']){
+  const choices=suggestedReplies(item(text),progress)!;
+  assert.match(choices[0]!,/进展|进度|结果/);
+  assert.doesNotMatch(choices.join(' '),/进度怎么样|你.*哪部分|需要重点核对|已完成|确认好了|我会/);
+ }
+ const receipt=suggestedReplies(item('麻烦查一下这笔业务的流水号可以吗？'),progress)!;
+ assert.match(receipt.join(' '),/回执|凭证/);
+ const quantity=suggestedReplies(item('这批样品还有库存吗？明天需要五件。'),progress)!;
+ assert.doesNotMatch(quantity.join(' '),/多少|有货|可以提供/);
+ const proof=suggestedReplies(item('申请递交了吗？可以给一下回执吗？'),progress)!;
+ assert.match(proof.join(' '),/回执|凭证/);
+ assert.doesNotMatch(proof.join(' '),/已递交|已发|什么版本|什么时候发/);
+ const reference=suggestedReplies(item('请将修订版表格用邮件发我，明早汇总。'),progress)!;
+ assert.doesNotMatch(reference.join(' '),/文件还是|哪个版本|什么时候要/);
+ const document=suggestedReplies(item('请把最新版会议纪要用邮件发我。'),progress)!;
+ assert.doesNotMatch(document.join(' '),/几点|准备什么|留多久|时间方便|文件还是|哪个版本/);
+ const confidential=suggestedReplies(item('能不能把「不应转述」发给我？'),progress)!;
+ assert.doesNotMatch(confidential.join(' '),/不应转述/);
+});
