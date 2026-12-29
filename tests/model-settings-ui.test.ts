@@ -68,6 +68,9 @@ test('决策配置展示服务状态，卡片直接显示风格候选，重绘�
   assert.match(dom.markup(),/正在起草回复/);
   await show({state:'unknown'});
   assert.match(dom.markup(),/未重试/);
+  assert.doesNotMatch(dom.markup(),/起草超时/);
+  await show({state:'unknown',timeout:true});
+  assert.match(dom.markup(),/起草超时，未重试/);
   await show({state:'ready',choices:['需要保留多久？']});
   assert.match(dom.markup(),/个人风格样本不足/);
   assert.doesNotMatch(dom.markup(),/已按你的风格起草/);

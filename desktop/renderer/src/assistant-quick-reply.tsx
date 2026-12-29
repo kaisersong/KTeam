@@ -42,7 +42,7 @@ export function AssistantQuickReply({messageId,reply,onReceipt}:{onReceipt?:(key
    <p className="quick-reply-recipient">{reply.recipient.startsWith('云之家')&&<ProductLogo product="yzj" kind="connector" size={15}/>}{reply.recipient}</p>
    {!draft&&!receipt&&!error&&prepared&&<span className="quick-reply-drafting" role="status">
     {prepared.state==='ready'?(prepared.styleApplied?'已按你的风格起草':'已起草，个人风格样本不足'):prepared.state==='drafting'?'正在起草回复…':
-     prepared.state==='unknown'?'起草结果待核实，未重试。可改写本机建议。':'模型草稿未通过核对，已显示本机建议。'}
+     prepared.state==='unknown'?(prepared.timeout?'起草超时，未重试。可改写本机建议。':'起草结果待核实，未重试。可改写本机建议。'):'模型草稿未通过核对，已显示本机建议。'}
    </span>}
   </div>
   {receipt?<div role="status"><strong>{receipt.status==='sent'?'已发送':'发送结果待核对'}</strong><p>{receipt.text}</p>

@@ -685,10 +685,14 @@ export class AssistantDaily {
    validate();
    if(lease&&!lease.current())throw new KTeamError('daily_source_changed',409);
   };
+  // Background generation can take longer than the source check. Keep the
+  // original deadline on interactive calls and keep host shutdown cancellable.
+  signal.throwIfAborted();
+  const generation=claim?AbortSignal.any([this.controller.signal,AbortSignal.timeout(120_000)]):signal;
   const budget={roomId,calls:0};
   return prepareDailyDraft({binding,context,check,style,attention:item.messageAttention,automatic:!!claim,
    alternatives:yzj?suggestedReplies(item,style):undefined,channel:yzj?(item.replyTarget?.kind==='group'?'工作群':'单聊'):undefined,
-   signal,
+   signal:generation,
    reserve:witness=>{if(team){this.store.reserveCall(budget,team,false,witness);claim?.();}}});
 
  }

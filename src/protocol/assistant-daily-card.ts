@@ -11,7 +11,7 @@ export function replacedReplySalutation(before:string,after:string){
 export type DailyReplyReceipt={status:'sent'|'unconfirmed';text:string};
 export type DailyAddressAction={messageId:string;itemId:string;nickname:string;expectedRevision:number};
 export type DailyReplyAddress={key:string;account:string;name:string;revision:number;nickname?:string;suggestion?:string};
-export type DailyPreparedReply={state:'ready'|'local';choices:string[];styleApplied?:true}|{state:'drafting'|'unknown'};
+export type DailyPreparedReply={state:'ready'|'local';choices:string[];styleApplied?:true}|{state:'drafting'}|{state:'unknown';timeout?:true};
 export type DailyReplyStyle={revision:string;enabled:boolean;available:boolean;model?:string};
 export type DailyQuickReply={address?:DailyReplyAddress;itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt;prepared?:DailyPreparedReply};
 export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};

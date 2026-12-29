@@ -120,6 +120,7 @@ export class AutomaticReplies{
    rows[key]={request,scope:grant.scope,itemId:item.id,expires:item.messageAttention!.at+horizon};
    this.store.setState(cacheKey(room),rows);
   });
+  let timeout=false;
   running.add(request);
   try{
    const result=await this.prepare(item.id,grant.botId,validate,claim);
@@ -131,11 +132,14 @@ export class AutomaticReplies{
      ...(result.styleApplied&&!result.localFallback?{styleApplied:true}:{})};
     this.store.setState(cacheKey(room),rows);
    });
+  }catch(error){
+   timeout=error instanceof KTeamError&&error.code==='daily_reply_draft_timeout';
+   throw error;
   }finally{
    running.delete(request);
    const rows=read(this.store,room),row=rows[key];
    if(row?.request===request&&!row.result){
-    row.result={state:'unknown'};
+    row.result=timeout?{state:'unknown',timeout:true}:{state:'unknown'};
     this.store.setState(cacheKey(room),rows);
    }
   }

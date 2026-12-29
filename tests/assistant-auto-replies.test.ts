@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {rmSync} from 'node:fs';
 import {privateTempDir} from './helpers/private-temp.js';
+import {KTeamError} from '../src/errors.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {AutomaticReplies,automaticTarget,preparedReplies,replyStyle} from '../src/service/assistant-auto-replies.js';
 import {styleCandidates} from '../src/service/assistant-reply-draft.js';
@@ -131,6 +132,26 @@ test('关闭自动起草、处理原消息或撤销授权后不再展示迟到�
  assert.deepEqual(read(2),{state:'ready',choices:['需要哪些材料？']});
  assert.equal(read(3)?.state,'unknown');
  allowed=false;q.enqueue('room',rows);await q.idle();assert.equal(calls.length,3);
+});
+
+test('只标记已确认的生成超时，关闭再开启和重新扫描不重放，同一队列继续处理后续消息',async t=>{
+ const f=fixture(t);f.change(true);
+ const rows=['slow','interrupted','later'].map(id=>question('排期需要重新确认吗？',id));
+ const calls:string[]=[];
+ const q=new AutomaticReplies(f.store,()=>now,()=>true,async(id,_bot,check,claim)=>{
+  check();claim();calls.push(id);
+  if(id==='slow')throw new KTeamError('daily_reply_draft_timeout',504);
+  if(id==='interrupted')throw Error('interrupted');
+  return {text:'具体要调整哪一段？'};
+ });
+ q.enqueue('room',rows);await q.idle();
+ f.change(false);f.change(true);
+ q.enqueue('room',rows);await q.idle();
+ assert.deepEqual(calls,['slow','interrupted','later']);
+ const read=(i:number)=>preparedReplies(f.store,'room',now)(automaticTarget(rows[i]!,now)!);
+ assert.deepEqual(read(0),{state:'unknown',timeout:true});
+ assert.deepEqual(read(1),{state:'unknown'});
+ assert.equal(read(2)?.state,'ready');
 });
 
 test('候选随同一张简报的增量更新出现，关闭后撤回，确认回执覆盖候选',()=>{
