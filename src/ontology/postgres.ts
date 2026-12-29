@@ -129,7 +129,7 @@ const help=`kteam ontology postgres <操作> <租户> <业务域> [--stdin]
   bootstrap             库所有者创建租户，返回一次性显示的租户管理令牌
 其他操作用上述低权限角色连接，将令牌放入 KTEAM_ONTOLOGY_PG_TOKEN。
   ingest                从标准输入接收 scan、document 等返回的 candidates，仅保留候选元数据，群消息和会议只留匿名引用
-  grant                 传 role、level。viewer 只读 0，agent / editor 最高提议 1，domain_steward 最高发布 2
+  grant                 传 role、level，可选 expiresAt（Unix 毫秒，到期自动失效）。viewer 只读 0，agent / editor 最高提议 1，domain_steward 最高发布 2
   revoke                传 capability 吊销令牌
   consent               传 id、revision、principal 和 allowed 控制正式知识可见性
   context               传 query，可选 tokenBudget。只返回当前获授权的有效正式知识与冲突提示
@@ -143,7 +143,9 @@ const help=`kteam ontology postgres <操作> <租户> <业务域> [--stdin]
   audit / rebuild       管理员查看审计或从不可变事件重建本域投影
 除 ingest 自动读取标准输入外，传参时使用 --stdin，输入 JSON 对象。
 主机共享模式同时设置 KTEAM_ONTOLOGY_PG_TENANT、KTEAM_ONTOLOGY_PG_DOMAIN、KTEAM_ONTOLOGY_PG_TOKEN
-和上述低权限连接。主机预览需要提议权限，智能体另配本域的 Agent 令牌。共享模式不读取本机发布库和协作授权。
+和上述低权限连接。主机预览需要提议权限，智能体另配本域的 Agent 令牌。共享模式只提供正式知识：
+不读取本机发布库和协作授权，collab_* 协作工具与任务引用在共享模式不可用（返回
+ontology_collab_unavailable_shared），已定案决策也不在共享库中。
 `;
 
 export async function runOntologyPostgres(args:string[]) {

@@ -207,7 +207,7 @@ test('PostgreSQL ontology security, versioning and recovery', {skip:!host && 'ru
       await assert.rejects(upstream.tool(admin,'ontology_search',{query:''}),denied);
       await assert.rejects(upstream.tool(steward,'ontology_search',{query:''}),denied);
       await assert.rejects(upstream.tool(other,'ontology_search',{query:''}),denied);
-      await assert.rejects(upstream.tool(bot,'collab_get_task',{}),denied);
+      await assert.rejects(upstream.tool(bot,'collab_get_task',{}),/ontology_collab_unavailable_shared/);
       await assert.rejects(upstream.tool(bot,'ontology_search',{query:'',domain:'other'}),/unknown_field/);
       await assert.rejects(upstream.tool(bot,'ontology_context_pack',{query:'',recordedAt:1}),/unknown_field/);
       await assert.rejects(upstream.tool(bot,'ontology_submit_feedback',{id,comment:'denied'}),denied);

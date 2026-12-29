@@ -5,6 +5,17 @@ import type {Candidate} from './types.js';
 
 type Settings={tenant:string;domain:string;token:string;connection:ClientConfig};
 type ReadTool='ontology_search'|'ontology_context_pack';
+// Shared mode serves formal knowledge only. Collaboration facts and grants
+// live in the local host (work projection + local store), so collab_* tools
+// and taskId-scoped variants are explicitly unavailable here rather than
+// silently denied as if the caller lacked permission.
+export const sharedKnowledgeTools=[
+  'ontology_search','ontology_get_concept','ontology_get_metric',
+  'ontology_context_pack','ontology_propose_page','ontology_submit_feedback',
+] as const;
+export const sharedUnavailableTools=[
+  'collab_get_task','collab_list_commitments','collab_propose_decision','collab_report_deviation',
+] as const;
 const denied=()=>new KTeamError('ontology_access_denied',403);
 const configError=()=>new KTeamError('ontology_postgres_config_required',503);
 const validName=/^[a-z][a-z0-9-]{0,47}$/;
@@ -76,6 +87,8 @@ export class PostgreSQLKnowledge {
   async tool(token:string,tool:string,input:Record<string,unknown>):Promise<unknown> {
     if (!validToken.test(token) || token===this.#token) throw denied();
     record(input);
+    if ((sharedUnavailableTools as readonly string[]).includes(tool))
+      throw new KTeamError('ontology_collab_unavailable_shared',403);
     switch (tool) {
       case 'ontology_search':
       case 'ontology_context_pack':
