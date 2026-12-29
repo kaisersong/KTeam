@@ -103,7 +103,8 @@ import {isSessionAgentSource} from '../session-agent-sources.js';
 import { OnboardingService } from './onboarding.js';
 import { LocalDiscovery } from './local-discovery.js';
 import { TeamCoordinator } from './coordination.js';
-import { modelCatalog, modelIdentity } from '../runtime/native.js';
+import { modelCatalog, modelIdentity, rememberModelWindows } from '../runtime/native.js';
+import { withModelFingerprints } from '../runtime/model-fingerprint.js';
 import { createHash } from 'node:crypto';
 import {appResources} from './app-settings.js';
 import {configuredWorkspace,initializeSpace,saveSpaceSettings,spaceSettings} from './kteam-space.js';
@@ -146,6 +147,9 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const upstream = new Upstreams(options.upstream,changes.upstreamWrite);
   const owner = acquireOwner(options.root);
   const teamStore = new TeamStore(options.root,changes.notify);
+  return withModelFingerprints(teamStore,async()=>{
+  try{await rememberModelWindows(teamStore.hostedModelIds());}
+  catch(error){teamStore.close();owner.release();throw error;}
   const peerInbox = new PeerInbox(teamStore.root);
   const collaboration = new CollaborationService(upstream,teamStore);
   initializeSpace(teamStore);
@@ -738,7 +742,21 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         }
       }
       if(url.pathname.startsWith('/v1/composer-attachments')){if(client.id!=='kteam-main')throw new KTeamError('attachment_client_forbidden',403);if(req.method==='GET'&&url.pathname==='/v1/composer-attachments')return send(res,200,await composerAttachments.view(url.searchParams.get('roomId')??''));if(req.method==='GET'&&url.pathname==='/v1/composer-attachments/content')return send(res,200,await composerAttachments.content({roomId:url.searchParams.get('roomId')??'',id:url.searchParams.get('id')??''}));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/upload')return send(res,201,await composerAttachments.stage(await body(req,8*1024*1024)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/cancel')return send(res,200,await composerAttachments.cancel(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/send'){const input=record(await body(req));await new BotCapabilities(upstream,teamStore).validateCommand(String(input.roomId??''),String(input.text??''));const result=await composerAttachments.send(input);void automation.tick();return send(res,201,result);}if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/cancel-send')return send(res,200,await composerAttachments.cancelSend(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/composer-attachments/preview')return send(res,200,await composerAttachments.preview(await body(req)));throw new KTeamError('route_not_found',404);}
-      if(url.pathname==='/v1/work-inputs'||url.pathname==='/v1/work-inputs/release'){if(client.id!=='kteam-main')throw new KTeamError('work_input_forbidden',403);if(req.method==='GET'&&url.pathname==='/v1/work-inputs')return send(res,200,await automation.inputs!.view(url.searchParams.get('roomId')??''));if(req.method==='POST'){const result=url.pathname.endsWith('/release')?await automation.inputs!.release(await body(req)):await (async()=>{const input=record(await body(req));await new BotCapabilities(upstream,teamStore).validateCommand(String(input.roomId??''),String(input.text??''));return automation.inputs!.submit(input);})();void automation.tick();return send(res,201,result);}throw new KTeamError('route_not_found',404);}
+      if(url.pathname==='/v1/work-inputs'||url.pathname==='/v1/work-inputs/release'){
+        if(client.id!=='kteam-main')throw new KTeamError('work_input_forbidden',403);
+        if(req.method==='GET'&&url.pathname==='/v1/work-inputs')return send(res,200,await automation.inputs!.view(url.searchParams.get('roomId')??''));
+        if(req.method!=='POST')throw new KTeamError('route_not_found',404);
+        const input=record(await body(req));
+        let result;
+        if(url.pathname.endsWith('/release')){
+          result=typeof input.id==='string'&&input.id.startsWith('message-handling:')
+            ?await automation.automatic!.release(input):await automation.inputs!.release(input);
+        }else{
+          await new BotCapabilities(upstream,teamStore).validateCommand(String(input.roomId??''),String(input.text??''));
+          result=await automation.inputs!.submit(input);
+        }
+        void automation.tick();return send(res,201,result);
+      }
       if(url.pathname==='/v1/codex/model-settings'){
         if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
         if(req.method==='GET')return send(res,200,await codexModelView(teamStore,text(url.searchParams.get('botId'),'bot_id')));
@@ -979,6 +997,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   };
   shutdown=()=>host.close();
   return host;
+  });
 }
 
 

@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
-import {KTeamError} from '../errors.js';
+import {KTeamError,fields,record,text} from '../errors.js';
+import {intentHash,validateL0} from '../protocol/aimp.js';
+import {settledInputTarget,verifyRecoveryEffects} from './recovery-admission.js';
 import type {TeamStore} from './team-store.js';
 import type {TeamCoordinator} from './coordination.js';
 import type {Upstreams} from '../adapters/upstream.js';
@@ -8,7 +10,7 @@ import {LOCAL_HUMAN} from './collaboration.js';
 import {groupWorkFacts} from './group-conversation.js';
 import {WorkRecovery} from './work-recovery.js';
 import {stagedDeliveryEnabled} from './staged-delivery.js';
-import {ownerPage} from './room-reads.js';
+import {findOwnerMessage,ownerPage} from './room-reads.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const backgroundOrigin=(job:any)=>['assistant-notice','followup','regenerate'].includes(job?.trigger);
 const pending=new Set(['pending','deciding','decided']);
@@ -24,7 +26,59 @@ export class AutomaticInputs {
  busyRooms(){return this.store.automaticInputRooms();}
  private markGroupPlanning(roomId:string,messageId:string){const settings=this.store.settings(roomId);if(settings?.kind!=='group'||settings.mode!=='auto'||this.store.state<any>('team-role-policy:'+roomId)?.status!=='ready')return;const job=this.store.job('job-'+messageId);if(job?.state==='queued'){job.groupPlanPending=true;this.store.save(job);}}
  wakePending(){for(const room of this.busyRooms())this.start(room);}
- receipts(roomId:string){return this.records(roomId).filter(op=>op.status==='needs_review'||pending.has(op.status)).slice(0,20).map(op=>({id:op.id,messageId:op.messageId,status:op.status==='needs_review'?'needs_review':'handling'}));}
+ receipts(roomId:string){return this.records(roomId).filter(op=>op.status==='needs_review'||pending.has(op.status)).slice(0,20).map(op=>({
+  id:op.id,messageId:op.messageId,status:op.status==='needs_review'?'needs_review':'handling',
+  ...(this.canRelease(op)?{canRelease:true,revision:op.revision}:{}),
+ }));}
+ private canRelease(op:any){
+  if(op?.status!=='needs_review'||op.reason!=='message_handling_failed'||op.chosen!=null||op.appliedAt||
+     op.id!=='message-handling:'+op.envelopeId||!op.messageId||op.bindings?.length!==1||!op.targets?.length||
+     this.closed||this.store.workPaused())return false;
+  const settings=this.store.settings(op.roomId),bound=op.bindings[0],binding=this.store.binding(bound.botId);
+  if(settings?.kind!=='assistant'||settings.paused||settings.delivery==='external-agent'||settings.revision!==op.settingsRevision||
+     !binding||binding.revision!==bound.revision||binding.fingerprint!==bound.fingerprint||
+     this.store.operation('work-input:'+op.envelopeId)||this.store.operation('codex-dispatch:'+op.envelopeId)||
+     !this.store.latestUnstartedSubmission(op.roomId,op.envelopeId,op.messageId)||this.store.job('job-'+op.messageId))return false;
+  return op.targets.every((target:any)=>{
+   const job=this.store.job(target.jobId);
+   return job?.roomId===op.roomId&&job.originId===target.originId&&(!target.botId||target.botId===bound.botId)&&
+    settledInputTarget(this.store,job);
+  });
+ }
+ /** An explicit main-client action can start only the untouched, authenticated
+  * message. It never resends an envelope, resumes a target or repeats a decision. */
+ async release(value:unknown){
+  const input=record(value);fields(input,['roomId','id','expectedRevision']);
+  const roomId=text(input.roomId,'room_id'),id=text(input.id,'work_input_id'),op=this.store.operation(id);
+  if(!id.startsWith('message-handling:')||!op||op.roomId!==roomId)throw new KTeamError('work_input_not_found',404);
+  const check=()=>{
+   const current=this.store.operation(id);
+   if(!current||!Number.isSafeInteger(input.expectedRevision))throw new KTeamError('work_input_changed',409);
+   if(current.releasedRevision===input.expectedRevision&&current.status==='applied'&&current.independentAt)return false;
+   if(current.revision!==input.expectedRevision||current.revision!==op.revision||!this.canRelease(current))throw new KTeamError('work_input_changed',409);
+   return true;
+  };
+  if(!check())return {ok:true,reused:true};
+  const message=await this.source(roomId,op.envelopeId,op.messageId),envelope=validateL0(message.sourceRef.envelope);
+  if(envelope.room_id!==roomId||envelope.source_level!=='principal'||envelope.act!=='chat'||envelope.body!==message.text||
+     message.roomSequence!==op.sequence||message.messageId!==op.messageId||hash(message.text)!==op.bodyHash||
+     intentHash(envelope)!==this.store.submissionIntent(op.envelopeId))throw new KTeamError('work_input_source_changed',409);
+  const targets=op.targets.map((target:any)=>this.store.job(target.jobId));
+  if(targets.some((job:any)=>!job))throw new KTeamError('work_input_target_changed',409);
+  const versions=targets.map((job:any)=>this.store.workRecordVersion(job.id));
+  const tasks=targets.some((job:any)=>job.task?.taskRef)?(await this.upstream.aimp(roomId,'tasks')).tasks as any[]:[];
+  for(const job of targets)await verifyRecoveryEffects(this.upstream,this.store,job,tasks);
+  const latest=await findOwnerMessage(this.upstream,roomId,m=>m.sender?.kind==='user');
+  if(latest?.messageId!==op.messageId||await this.coordinator.guardConversation(roomId)!==op.roomRevision)throw new KTeamError('work_input_target_changed',409);
+  return this.store.transaction(()=>{
+   if(!check())return {ok:true,reused:true};
+   if(targets.some((job:any,index:number)=>this.store.workRecordVersion(job.id)!==versions[index]))throw new KTeamError('work_input_target_changed',409);
+   const at=Date.now();
+   this.store.enqueue('job-'+op.messageId,roomId,op.messageId);
+   this.save(op,{status:'applied',chosen:'new',appliedAt:at,independentAt:at,releasedRevision:op.revision,previousReason:op.reason,reason:undefined});
+   return {ok:true};
+  });
+ }
  private async source(roomId:string,id:string,messageId:string){
   const message=(await this.upstream.conversationMessage(roomId,messageId)).message as any,submission=this.store.submission(id);
   if(!submission||submission.roomId!==roomId||message?.sender?.kind!=='user'||message.sourceRef?.kind!=='aimp_l0'||message.sourceRef.envelope?.from!==LOCAL_HUMAN||message.sourceRef.envelope?.id!==id||message.sourceRef.intentHash!==this.store.submissionIntent(id))throw new KTeamError('work_input_source_changed',409);

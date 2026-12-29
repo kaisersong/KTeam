@@ -1,6 +1,7 @@
 import {KTeamError} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
+import {rootBudgetView} from './root-budget.js';
 
 /** Count against the original work, including automatic attempts before an explicit continuation.
  * Must run inside the same immediate transaction that enqueues the new attempt. */
@@ -39,6 +40,16 @@ export function unresolvedLocalExecution(store:TeamStore,job:any){
   return !peer||peer.peer?.sourceJobId!==job.id||peer.roomId!==child.roomId||processUnconfirmed(store,peer)||
    !['delivered','blocked','noop','stopped','cancelled'].includes(peer.state);
  });
+}
+
+/** Only a settled predecessor can be left behind when an unstarted message is released. */
+export function settledInputTarget(store:TeamStore,job:any){
+ if(!job||!['delivered','noop','blocked','stopped'].includes(job.state)||job.needsReview||unresolvedLocalExecution(store,job))return false;
+ if(job.currentHandoffId&&!['returned','cancelled','expired'].includes(store.operation(job.currentHandoffId)?.status))return false;
+ if(job.activeBotId&&store.state('harness-fence:'+job.activeBotId))return false;
+ if(store.unsettledToolApproval(job.id))return false;
+ const ledger=rootBudgetView(store,job);
+ return !ledger?.unknown&&!ledger?.pending;
 }
 
 /** Consultation credentials and a stopped task are not proof that an external write did not happen. */

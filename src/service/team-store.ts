@@ -137,6 +137,7 @@ export class TeamStore {
   });
  }
  binding(botId:string):Binding|null{const row=this.db.prepare('SELECT value_json FROM bot_bindings WHERE bot_id=?').get(botId);return row?JSON.parse(String(row.value_json)):null;}
+ hostedModelIds(){return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.modelId') AS id FROM bot_bindings WHERE json_extract(value_json,'$.kind')='xiaok-hosted'").all().map(row=>String(row.id));}
  bindingsForModel(modelId:string):Binding[]{return this.db.prepare("SELECT value_json FROM bot_bindings WHERE json_extract(value_json,'$.modelId')=?").all(modelId).map(row=>JSON.parse(String(row.value_json)));}
  bind(value:Binding){this.db.prepare('INSERT INTO bot_bindings VALUES(?,?) ON CONFLICT(bot_id) DO UPDATE SET value_json=excluded.value_json').run(value.botId,JSON.stringify(value));return value;}
  workPaused(){return this.state<boolean>('all-work-paused')===true;}
@@ -341,6 +342,17 @@ export class TeamStore {
  memoryBusy(roomId:string){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE room_id=? AND state IN ('routing','running','stopping','waiting') LIMIT 1").get(roomId);}
  submissionIntent(id:string){return this.db.prepare('SELECT intent_hash AS intentHash FROM team_outbox WHERE id=?').get(id)?.intentHash;}
  submission(id:string):any{return this.db.prepare('SELECT id,room_id AS roomId,state,origin_id AS originId FROM team_outbox WHERE id=?').get(id);}
+ latestUnstartedSubmission(roomId:string,id:string,messageId:string){
+  return !!this.db.prepare(`SELECT 1 FROM team_outbox AS receipt
+   WHERE receipt.id=? AND receipt.room_id=? AND receipt.origin_id=? AND receipt.state='sent'
+   AND NOT EXISTS(SELECT 1 FROM team_outbox WHERE room_id=receipt.room_id AND rowid>receipt.rowid AND state IN ('sent','pending'))
+   AND NOT EXISTS(SELECT 1 FROM team_jobs WHERE room_id=receipt.room_id AND origin_id=receipt.origin_id)`).get(id,roomId,messageId);
+ }
+ unsettledToolApproval(jobId:string){
+  return !!this.db.prepare(`SELECT 1 FROM product_operations WHERE id GLOB 'tool-approval:*'
+   AND json_extract(value_json,'$.jobId')=? AND coalesce(json_extract(value_json,'$.status'),'')
+   NOT IN ('completed','denied','superseded','cancelled','expired') LIMIT 1`).get(jobId);
+ }
  submissionEnvelope(id:string):any{const row=this.db.prepare('SELECT envelope_json FROM team_outbox WHERE id=?').get(id);return row?.envelope_json?JSON.parse(String(row.envelope_json)):undefined;}
  composerUploads(roomId:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'composer-upload:*' AND json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.status') NOT IN ('cancelled','attached') ORDER BY rowid DESC LIMIT 64").all(roomId).map(row=>JSON.parse(String(row.value_json)));}
  composerUploadUsage(roomId:string){return this.db.prepare("SELECT count(*) AS totalCount,count(CASE WHEN json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.sendId') IS NULL THEN 1 END) AS roomCount,coalesce(sum(json_extract(value_json,'$.file.bytes')),0) AS totalBytes FROM product_operations WHERE id GLOB 'composer-upload:*' AND json_extract(value_json,'$.status') NOT IN ('cancelled','attached')").get(roomId) as {roomCount:number;totalCount:number;totalBytes:number};}
