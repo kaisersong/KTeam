@@ -19,7 +19,7 @@ export function knowledgeGraph(db:DatabaseSync,domain:string,item:PackItem,curre
   const localId=(kind:string,key:string)=>{
     const hash=digest([tenant,kind,key]);
     const uuid=[hash.slice(0,8),hash.slice(8,12),'8'+hash.slice(13,16),'a'+hash.slice(17,20),hash.slice(20,32)].join('-');
-    const layer=['Domain','Term','Snippet'].includes(kind)?'business':'collab';
+    const layer=['Domain','Term','Snippet'].includes(kind)?'L2':'L1';
     return ['urn','kteam',tenant,layer,kind,uuid].join(':');
   };
   function node(kind:string,key:string,data:Record<string,unknown>={}) {

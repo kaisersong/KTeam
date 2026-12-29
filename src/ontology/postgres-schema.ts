@@ -35,7 +35,8 @@ CREATE TABLE kteam_ontology.capabilities (
   tenant text NOT NULL, id uuid DEFAULT gen_random_uuid(), principal uuid NOT NULL,
   domain text NOT NULL CHECK (domain ~ '^[a-z][a-z0-9-]{0,47}$'),
   hash bytea UNIQUE NOT NULL, level int NOT NULL CHECK (level BETWEEN 0 AND 3),
-  revoked_at timestamptz, PRIMARY KEY(tenant,id), FOREIGN KEY(tenant,principal) REFERENCES principals
+  revoked_at timestamptz, expires_at timestamptz,
+  PRIMARY KEY(tenant,id), FOREIGN KEY(tenant,principal) REFERENCES principals
 );
 CREATE TABLE kteam_ontology.audit (
   seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recorded_at timestamptz DEFAULT clock_timestamp(),
@@ -106,16 +107,21 @@ BEGIN
   PERFORM project(e);
 END $$;
 
-CREATE FUNCTION kteam_ontology.issue(t text,d text,r text,l int) RETURNS jsonb LANGUAGE plpgsql AS $$
+CREATE FUNCTION kteam_ontology.issue(t text,d text,r text,l int,expires_ms bigint DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE token text := replace(gen_random_uuid()::text||gen_random_uuid()::text,'-',''); p uuid; cap uuid;
 BEGIN
   IF NOT EXISTS(SELECT FROM policies WHERE name=r AND l BETWEEN 0 AND max_level) THEN
     RAISE insufficient_privilege;
   END IF;
+  IF expires_ms IS NOT NULL AND expires_ms<=floor(extract(epoch FROM clock_timestamp())*1000) THEN
+    RAISE data_exception;
+  END IF;
   INSERT INTO principals(tenant,role) VALUES(t,r) RETURNING id INTO p;
-  INSERT INTO capabilities(tenant,principal,domain,hash,level)
-    VALUES(t,p,d,sha256(convert_to(token,'UTF8')),l) RETURNING id INTO cap;
-  RETURN jsonb_build_object('token',token,'capability',cap,'principal',p);
+  INSERT INTO capabilities(tenant,principal,domain,hash,level,expires_at)
+    VALUES(t,p,d,sha256(convert_to(token,'UTF8')),l,
+      CASE WHEN expires_ms IS NULL THEN NULL ELSE to_timestamp(expires_ms/1000.0) END) RETURNING id INTO cap;
+  RETURN jsonb_build_object('token',token,'capability',cap,'principal',p,'expiresAt',expires_ms);
 END $$;
 CREATE FUNCTION kteam_ontology.bootstrap(t text,d text) RETURNS jsonb
 SET search_path=pg_catalog,kteam_ontology,pg_temp LANGUAGE plpgsql AS $$
@@ -151,7 +157,8 @@ BEGIN
   END IF;
   IF op='grant' THEN
     IF b->>'role'='tenant_admin' THEN RAISE insufficient_privilege; END IF;
-    RETURN issue(t,d,b->>'role',(b->>'level')::int);
+    IF b?'expiresAt' AND jsonb_typeof(b->'expiresAt')<>'number' THEN RAISE data_exception; END IF;
+    RETURN issue(t,d,b->>'role',(b->>'level')::int,(b->>'expiresAt')::bigint);
   ELSIF op='revoke' THEN
     UPDATE capabilities SET revoked_at=coalesce(revoked_at,clock_timestamp())
       WHERE tenant=t AND domain=d AND id=(b->>'capability')::uuid AND id<>c.id;
@@ -327,12 +334,14 @@ DECLARE c capabilities; r text; result jsonb; outcome text := 'ok'; subjects tex
 BEGIN
   BEGIN
     SELECT * INTO c FROM capabilities WHERE hash=sha256(convert_to(token,'UTF8'));
-    IF NOT FOUND OR c.revoked_at IS NOT NULL OR c.tenant IS DISTINCT FROM t THEN RAISE insufficient_privilege; END IF;
+    IF NOT FOUND OR c.revoked_at IS NOT NULL OR (c.expires_at IS NOT NULL AND c.expires_at<=clock_timestamp())
+      OR c.tenant IS DISTINCT FROM t THEN RAISE insufficient_privilege; END IF;
     SELECT role INTO r FROM principals WHERE tenant=t AND id=c.principal;
     IF r='tenant_admin' AND d ~ '^[a-z][a-z0-9-]{0,47}$' THEN c.domain:=d; END IF;
     IF c.domain IS DISTINCT FROM d THEN RAISE insufficient_privilege; END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(t||':'||d,0));
-    PERFORM 1 FROM capabilities x WHERE x.tenant=t AND x.id=c.id AND x.revoked_at IS NULL FOR SHARE;
+    PERFORM 1 FROM capabilities x WHERE x.tenant=t AND x.id=c.id AND x.revoked_at IS NULL
+      AND (x.expires_at IS NULL OR x.expires_at>clock_timestamp()) FOR SHARE;
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
     result := dispatch(c,r,op,b);
     IF op IN ('list','context','search','answer_context','ontology_search','ontology_context_pack') THEN SELECT array_agg(value->>'id') INTO subjects FROM jsonb_array_elements(result);

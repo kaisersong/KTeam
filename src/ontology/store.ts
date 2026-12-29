@@ -19,7 +19,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS domains(name TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, steward TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS ontology_home(steward TEXT PRIMARY KEY, domain TEXT UNIQUE NOT NULL REFERENCES domains(name));
   CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name),
-    hash TEXT UNIQUE NOT NULL, propose INTEGER NOT NULL, revoked INTEGER);
+    hash TEXT UNIQUE NOT NULL, propose INTEGER NOT NULL, revoked INTEGER, expires_at INTEGER);
   CREATE TABLE IF NOT EXISTS collab_grants(id TEXT PRIMARY KEY REFERENCES grants(id));
   CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, domain TEXT NOT NULL REFERENCES domains(name),
     principal TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, at INTEGER NOT NULL, detail TEXT NOT NULL);
@@ -90,6 +90,10 @@ export class OntologyStore {
     this.db = new DatabaseSync(join(root,'ontology.sqlite'));
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=2000;');
     this.db.exec(schema);
+    // Grants issued before expiry existed keep expires_at NULL (no expiry);
+    // only newly issued grants can carry a deadline.
+    const columns=this.db.prepare('PRAGMA table_info(grants)').all().map(row=>String(row.name));
+    if (!columns.includes('expires_at')) this.db.exec('ALTER TABLE grants ADD COLUMN expires_at INTEGER');
   }
   close() { this.db.close(); }
 
@@ -226,7 +230,9 @@ export class OntologyStore {
       .all(domain).find(row=>namespace(row.kind)===namespace(type) && entityKey(String(row.term))===name);
     if (prior) return String(prior.concept);
     const domainId = String(this.db.prepare('SELECT id FROM domains WHERE name=?').get(domain)!.id);
-    return 'urn:kteam:'+domainId+':business:'+namespace(type)+':'+randomUUID();
+    // Same shape as the shared store: urn:kteam:<scope>:L2:<kind>:<uuid>.
+    // Existing concepts keep their legacy id via the lookup above.
+    return 'urn:kteam:'+domainId+':L2:'+type+':'+randomUUID();
   }
 
   private draft(domain: string, principal: string, input: Input) {
@@ -471,7 +477,7 @@ export class OntologyStore {
     return this.collab(this.requireDomain(domain),owner,asOf).filter();
   }
   agentFilter(token:string) {
-    const grant=this.db.prepare('SELECT domain,id FROM grants JOIN collab_grants USING(id) WHERE hash=? AND revoked IS NULL').get(digest(token));
+    const grant=this.db.prepare('SELECT domain,id FROM grants JOIN collab_grants USING(id) WHERE hash=? AND revoked IS NULL AND (expires_at IS NULL OR expires_at>?)').get(digest(token),this.now());
     if (!grant) denied();
     return this.collab(String(grant.domain),'agent:'+String(grant.id)).filter();
   }
@@ -485,7 +491,7 @@ export class OntologyStore {
     const tool = text(request.tool,'tool',60);
     const input = record(request.input);
     return this.transaction(() => {
-      const grant = this.db.prepare('SELECT id,domain,propose FROM grants WHERE hash=? AND revoked IS NULL').get(digest(token));
+      const grant = this.db.prepare('SELECT id,domain,propose FROM grants WHERE hash=? AND revoked IS NULL AND (expires_at IS NULL OR expires_at>?)').get(digest(token),this.now());
       if (!grant) denied();
       const domain = String(grant.domain), principal = 'agent:'+String(grant.id);
       let usage:{taskId:string;taskVersion:string}|undefined;
@@ -624,14 +630,18 @@ export class OntologyStore {
       this.requireDomain(domain);
       switch (action) {
         case 'grant': {
-          fields(input,['propose','collab']);
+          fields(input,['propose','collab','expiresAt']);
           if (input.collab!==undefined && typeof input.collab!=='boolean') invalid();
           if (typeof input.propose !== 'boolean') invalid();
+          // Optional deadline (Unix ms), same contract as the shared store.
+          // Omitted means no expiry, matching grants issued before this field.
+          const expiresAt=input.expiresAt===undefined?null:timestamp(input.expiresAt);
+          if (expiresAt!==null && expiresAt<=this.now()) invalid();
           const token = randomBytes(32).toString('hex'), id = randomUUID();
-          this.db.prepare('INSERT INTO grants VALUES(?,?,?,?,NULL)').run(id,domain,digest(token),Number(input.propose));
+          this.db.prepare('INSERT INTO grants VALUES(?,?,?,?,NULL,?)').run(id,domain,digest(token),Number(input.propose),expiresAt);
           if (input.collab) this.db.prepare('INSERT INTO collab_grants VALUES(?)').run(id);
-          this.log(domain,owner,action,id,{propose:input.propose,collab:input.collab===true});
-          return {id,token};
+          this.log(domain,owner,action,id,{propose:input.propose,collab:input.collab===true,expiresAt});
+          return {id,token,expiresAt};
         }
         case 'revoke': {
           fields(input,['id']);

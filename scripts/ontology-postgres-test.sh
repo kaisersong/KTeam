@@ -14,4 +14,4 @@ cleanup() {
 trap cleanup EXIT
 "$bin/initdb" --no-sync --no-locale --encoding=UTF8 --auth-local=trust --auth-host=reject -U postgres -D "$root/data"
 "$bin/pg_ctl" -D "$root/data" -l "$root/server.log" -o "-k $root -h ''" -w start
-node --test dist/tests/ontology-postgres.test.js dist/tests/ontology-compiler.test.js
+node --test dist/tests/ontology-postgres.test.js dist/tests/ontology-compiler.test.js dist/tests/ontology-storage-contract.test.js
