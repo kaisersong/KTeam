@@ -165,7 +165,12 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const businessFollowups=new BusinessFollowups(conversations,upstream,teamStore);
   let pendingOutcomeRecovery:Promise<void>|undefined;
-  const aimpNetwork=new AimpNetwork(options.root);
+  const aimpNetwork=new AimpNetwork(options.root,undefined,()=>{
+    const op=teamStore.operation('assistant:'+teamStore.installationId());
+    const room=op?.receipt?.roomId;
+    if(op?.status==='complete'&&typeof room==='string'&&room&&teamStore.settings(room)?.kind==='assistant'&&
+       !teamStore.state('deleted-conversation:'+room))return room;
+  });
   const automation = new TeamAutomation(upstream,teamStore,owner.epoch,undefined,coordinator,localAgents,conversations,approvals,{choose:systemOneChoice,judge:kimJudgment},teamRoles,Date.now,aimpNetwork);
   const autoReply=new AimpAutoReply(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
@@ -357,8 +362,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         const incoming=peerInbox.listInboxItems(200,aimpNetwork.noticeScope()).flatMap(mail=>
           mail.networkText&&!inboxState.project('peer_mail',mail).inbox.deleted
-           ?[{id:mail.id,address:mail.from,act:mail.act,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText,...(mail.act==='propose'?autoReply.projection(mail.id):{})}]:[]);
-        return send(res,200,{...aimpNetwork.conversation(),incoming});
+           ?[{id:mail.id,address:mail.from,act:mail.act==='propose'||mail.act==='deliver'||mail.act==='request'?mail.act as 'propose'|'deliver'|'request':'chat' as const,at:mail.receivedAt??mail.createdAt,thread:mail.threadId,body:mail.networkText,...(mail.act==='propose'?autoReply.projection(mail.id):{})}]:[]);
+        return send(res,200,{...aimpNetwork.conversation(),incoming:aimpNetwork.projectIncoming(incoming)});
       }
       if(url.pathname==='/v1/aimp-network/collaboration'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
@@ -947,13 +952,13 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     ontology.start();
     aimpNotices.start();
     void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
-  } catch (error) { await aimpNotices.close();clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
+  } catch (error) { await aimpNotices.close();aimpNetwork.close();clearInterval(sharedPendingCleanup);sharedClient.close();await sharedListener?.close();await mobileGateway.close();server.close();peerInbox.close();teamStore.close(); owner.release(); throw error; }
   let closePromise: Promise<void> | undefined;
   const host={ epoch: owner.epoch, instanceId, path,
     close() {
       if (!closePromise) closePromise = (async () => {
         hostClosing=true;changes.close();
-        await aimpNotices.close();
+        await aimpNotices.close();aimpNetwork.close();
         await sharedListenerTail;
         await mobileGateway.close();
         await sharedListener?.close();

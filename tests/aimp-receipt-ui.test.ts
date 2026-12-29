@@ -116,7 +116,7 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
 
 test('desktop observes replacement of the host receipt file and unsubscribes on quit',async t=>{
  const dir=privateTempDir(join(process.cwd(),'node_modules/.kteam-receipts-'));
- const names=['aimp-network.json','peer-inbox.sqlite','aimp-auto-reply.sqlite','aimp-collaboration.sqlite'];
+ const names=['aimp-network.json','peer-inbox.sqlite','aimp-replies.sqlite','aimp-auto-reply.sqlite','aimp-collaboration.sqlite'];
  for(const name of names)writeFileSync(join(dir,name),'initial');
  let calls=0;
  const stop=watchAimpUpdates(dir,()=>{calls++;},25);
@@ -135,4 +135,22 @@ test('desktop observes replacement of the host receipt file and unsubscribes on 
  writeFileSync(join(dir,names[0]!), 'after quit');
  await wait(240);
  assert.equal(calls,names.length);
+});
+
+test('two signed answers stay on their own requests even if order and peer clock disagree',()=>{
+ const pending={waitId:'w_'+'1'.repeat(32),state:'pending' as const,deadline:Date.now()+60000};
+ const first={...delivered,reply:pending,innerId:'evt_r1_'+'a'.repeat(32)};
+ const next={...recent,reply:{...pending,waitId:'w_'+'2'.repeat(32),state:'replied' as const,mail:'b'},innerId:'evt_r1_'+'b'.repeat(32)};
+ const answer={id:'b',at:at(3),address,thread:'t',body:'review',act:'deliver' as const,replyTo:next.innerId};
+ const orphan={...answer,id:'orphan',replyTo:undefined,at:at(35)};
+ const view={...snapshot(first,next),incoming:[answer,orphan,{...answer,id:'extra'}]};
+ const rows=aimpTimeline([],view);
+ assert.equal(rows.find(r=>r.m.id==='b')?.parent?.id,next.id);
+ assert.equal(rows.find(r=>r.m.id==='extra')?.note,'后续回复');
+ assert.equal(rows.find(r=>r.m.id==='orphan')?.note,'未关联的回复');
+ assert.ok(!rows.some(r=>r.receivedDelivery));
+ assert.match(aimpMailLabel(first,false),/已投递.*超时.*后台/);
+ assert.match(aimpMailLabel(next,false),/等待投递.*已回信/);
+ assert.ok(aimpConversationRefreshMs(snapshot(first))>0);
+ assert.equal(aimpConversationRefreshMs(snapshot({...next,status:'delivered'})),0);
 });

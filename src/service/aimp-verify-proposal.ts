@@ -2,6 +2,7 @@ import {createHash,createPublicKey,verify} from 'node:crypto';
 import {fields,record} from '../errors.js';
 
 const headerKeys=['aimp_relay','from','to','sender_key_id','sent_at','expires_at','nonce','idempotency_key','content_type','payload_hash'].sort();
+export const trackedId=/^evt_r1_[a-f0-9]{32}$/;
 const messageKeys=['aimp','id','thread_id','from','to','ts','act','source_level','body'].sort();
 const address=/^([a-z0-9][a-z0-9_-]{0,62})@([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.aimp\.space$/;
 const reserved=new Set(['admin','relay','system','support','abuse','postmaster','security','www','api']);
@@ -27,7 +28,7 @@ function bytes(value:unknown,size:number){
  if(data.length===size&&data.toString('base64')===value)return data;
 }
 
-type Proposal={from:string;thread:string;body:string;sentAt:number;expiresAt:number;eventId:string};
+export type VerifiedText={from:string;thread:string;body:string;sentAt:number;expiresAt:number;eventId:string;replyTo?:string};
 
 // A signature authenticates the text only. Grants, opt-in and replay checks belong to the receiver.
 export function verifyProposal(outer:unknown,directoryResponse:unknown,self:string,now:number){
@@ -36,11 +37,16 @@ export function verifyProposal(outer:unknown,directoryResponse:unknown,self:stri
 export function verifyDelivery(outer:unknown,directoryResponse:unknown,self:string,now:number){
  return verifyText(outer,directoryResponse,self,now,'deliver');
 }
-function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:number,act:'deliver'|'propose'):Proposal|undefined{
+export function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:number,act:'deliver'|'propose'|'chat'|'inform'):VerifiedText|undefined{
  try{
   const e=record(outer),p=record(e.payload),directory=record(directoryResponse);
   fields(e,[...headerKeys,'payload','sig','id','received_at','queued_at']);
-  fields(p,messageKeys);
+  const ref=p.reply_to;
+  if(ref!==undefined&&(typeof ref!=='string'||!trackedId.test(ref)||ref===p.id||act==='propose'||
+      /^AIMP-(ATTACH|COLLAB|FILE)\//.test(String(p.body).trimStart())||
+      /^(attach|file|collab)_/.test(String(p.thread_id))))return;
+  const keys=ref===undefined?messageKeys:[...messageKeys,'reply_to'].sort();
+  fields(p,keys);
   if(e.aimp_relay!=='0.1-draft'||e.content_type!=='application/aimp+json'||e.to!==self||
      typeof e.from!=='string'||e.from===self||typeof e.nonce!=='string'||!/^[a-f0-9]{32}$/.test(e.nonce)||
      typeof e.idempotency_key!=='string'||!id.test(e.idempotency_key))return;
@@ -58,7 +64,7 @@ function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:numb
        now<expiresAt&&expiresAt-sentAt<=maxTTL))return;
   if(Buffer.byteLength(JSON.stringify(e))>256*1024)return;
   // Only scalar fields and a single string array survive the allowlist, so sorted JSON is canonical.
-  if(createHash('sha256').update(JSON.stringify(p,messageKeys)).digest('hex')!==e.payload_hash)return;
+  if(createHash('sha256').update(JSON.stringify(p,keys)).digest('hex')!==e.payload_hash)return;
   const device=directory.devices.find(item=>item?.key_fingerprint===e.sender_key_id);
   if(!device||(device.status!==undefined&&device.status!=='active')||device.revoked_at!=null||
      (device.address!==undefined&&device.address!==e.from))return;
@@ -66,6 +72,6 @@ function verifyText(outer:unknown,directoryResponse:unknown,self:string,now:numb
   if(!raw||!signature||'SHA256:'+createHash('sha256').update(raw).digest('base64')!==e.sender_key_id)return;
   const key=createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x:raw.toString('base64url')}});
   if(!verify(null,Buffer.from('AIMP-RELAY/1/envelope\0'+JSON.stringify(e,headerKeys)),key,signature))return;
-  return {from:e.from,thread:p.thread_id,body:p.body,sentAt,expiresAt,eventId:p.id};
+  return {from:e.from,thread:p.thread_id,body:p.body,sentAt,expiresAt,eventId:p.id,...(ref===undefined?{}:{replyTo:ref})};
  }catch{return undefined;}
 }

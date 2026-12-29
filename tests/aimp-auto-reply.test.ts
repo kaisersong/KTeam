@@ -56,7 +56,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
     peer_exposed_agents:[{owner_handle:'sender',agent_id:'bot',address,tier:ctl.theirs}]}]});
   }
   if(req.url==='/aimp/v1/directory/resolve/'+encodeURIComponent(address))return reply({address,devices:[
-   {key_fingerprint:sender.fingerprint,public_key_b64:sender.public_key_b64}]});
+   {device_id:'remote',key_fingerprint:sender.fingerprint,public_key_b64:sender.public_key_b64}]});
   if(req.url==='/aimp/v1/messages/pending')return reply({messages:ctl.messages,reconfirm:ctl.reconfirm});
   if(req.url==='/aimp/v1/messages/pending/ack'){
    const payload='AIMP-RELAY/1/http-req\0'+[req.method,req.url,req.headers['x-aimp-timestamp'],req.headers['x-aimp-nonce'],createHash('sha256').update(raw).digest('hex')].join('|');
@@ -75,7 +75,9 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const addr=server.address();assert.ok(addr&&typeof addr!=='string');
- const network=new AimpNetwork(root,'http://127.0.0.1:'+addr.port),box=new PeerInbox(root);
+ const session={room:'assistant-room' as string|undefined};
+ const reopen=()=>new AimpNetwork(root,'http://127.0.0.1:'+addr.port,()=>session.room);
+ const network=reopen(),box=new PeerInbox(root);
  const turn=async(body:string)=>{
   ctl.turns++;await ctl.during();if(ctl.fail)throw Error('private model detail');return 'reply to '+body;
  };
@@ -83,7 +85,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  let worker=queue();
  const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
  let listener=notices();
- t.after(async()=>{await listener.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{await listener.close();network.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
  const policy=async(enabled:boolean,target=address)=>network.run({action:'autoReply',enabled,address:target,revision:network.conversation().revision});
  function add(id:string,act:'propose'|'chat'|'deliver'|'request'='propose',delta=0){
   const item={id,status:'waiting',envelope:envelope(sender,self,'test '+id,new Date(Date.now()+delta).toISOString(),'thread_'+id,act)};
@@ -105,7 +107,7 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  const rule=(config:unknown,target=address)=>network.run({action:'rule',address:target,config,revision:network.conversation().revision});
  const owner=(change:unknown)=>network.run({action:'ownerLink',change,revision:network.conversation().revision});
  const projection=(id:string)=>worker.projection(box.listInboxItems(200,network.noticeScope()).find(m=>m.envelopeId===id)!.id);
- return {ctl,network,scan,policy,status,add,restart,box,root,view,rule,owner,projection};
+ return {ctl,network,scan,policy,status,add,restart,box,root,view,rule,owner,projection,sender,session,reopen};
 }
 
 test('a local opt-in and two live grants are required, and earlier mail stays a notice',async t=>{
@@ -366,4 +368,104 @@ test('a real signed local webhook receives just one matched proposal, secrets st
  assert.equal(f.ctl.turns,0);assert.equal(callbacks,1);assert.equal(f.ctl.send,1);
  assert.equal(f.ctl.outbound[0].payload.body,'accepted invoice');
  assert.doesNotMatch(readFileSync(join(f.root,'aimp-auto-reply.sqlite'),'latin1'),/private-signature-fixture/);
+});
+
+test('a tracked signed proposal gets one referenced delivery and permits a verified manual answer',async t=>{
+ const f=await fixture(t);
+ await f.policy(true);
+ const root=envelope(f.sender,self,'review this document',new Date().toISOString(),'shared','propose',{track:true});
+ f.ctl.messages=[{id:'msg_input',status:'waiting',envelope:root}];
+ await f.scan();await f.scan();
+ assert.equal(f.ctl.turns,1);assert.equal(f.ctl.send,1);
+ const payload=f.ctl.outbound[0].payload;
+ assert.equal(payload.reply_to,root.payload.id);assert.notEqual(payload.id,root.payload.id);
+ assert.equal(payload.thread_id,'shared');
+ const reply=(thread?:string,act='deliver')=>f.network.message({revision:f.network.conversation().revision,
+  action:'send',to:address,replyTo:root.payload.id,body:'another note',thread,act});
+ await assert.rejects(reply('elsewhere'),/reply_unsupported/);
+ await assert.rejects(reply('shared','chat'),/reply_unsupported/);
+ await reply();
+ assert.equal(f.ctl.outbound[1].payload.thread_id,'shared');
+ assert.equal(f.ctl.outbound[1].payload.reply_to,root.payload.id);
+ assert.equal(f.ctl.send,2);
+});
+
+test('two waits in one thread recover by signed reference in reverse order, even after lost POST and restart',async t=>{
+ const f=await fixture(t);
+ const a='w_'+'a'.repeat(32),b='w_'+'b'.repeat(32);
+ const send=(waitId:string,body='feedback')=>f.network.message({revision:f.network.conversation().revision,
+  action:'send',to:address,waitId,body,act:'propose',thread:'shared'});
+ f.ctl.drop=true;
+ assert.equal((await send(a)).last?.status,'unknown');
+ f.ctl.drop=false;
+ const result=await send(b);
+ assert.equal(result.reply?.state,'pending');
+ assert.deepEqual((await send(b)).reply,result.reply);
+ await assert.rejects(send(a,'changed'),/wait_conflict/);
+ assert.equal(f.ctl.send,2);
+ const [first,second]=f.ctl.outbound.map(m=>m.payload.id);
+ const mail=(id:string,replyTo?:string,thread='shared',act:'deliver'|'chat'='deliver')=>({id,status:'waiting',
+  envelope:envelope(f.sender,self,'review '+first,new Date().toISOString(),thread,act,{replyTo})});
+ const bad=mail('tampered',second);
+ bad.envelope.payload.reply_to=first;
+ f.ctl.messages=[mail('legacy'),mail('other',first,'wrong'),mail('wrongAct',first,'shared','chat'),bad,mail('second',second)];
+ await f.scan();
+ assert.ok(!f.ctl.acks.flat().includes('tampered'));
+ const secondMail=f.box.listInboxItems(200,f.network.noticeScope()).find(m=>m.envelopeId==='second')!;
+ const restored=f.reopen();t.after(()=>restored.close());
+ const read=(waitId:string)=>restored.message({action:'read',to:address,revision:restored.conversation().revision,waitId});
+ assert.equal((await read(a)).reply?.state,'pending');
+ assert.equal((await read(b)).reply?.mail,secondMail.id);
+ assert.equal((await read(b)).last?.id,'msg_2');
+ f.ctl.messages.push(mail('first',first),mail('second-again',second));
+ await f.scan();await f.scan();
+ assert.equal((await read(b)).reply?.mail,secondMail.id);
+ const one=await read(a);
+ assert.equal(one.reply?.state,'replied');assert.equal(one.last?.status,'unknown');
+ assert.notEqual(one.reply?.mail,secondMail.id);
+ assert.deepEqual(restored.conversation().outgoing.map(m=>m.reply?.state),['replied','replied']);
+ assert.equal(f.ctl.send,2);assert.equal(f.ctl.turns,0);
+ f.session.room='new-room';
+ assert.deepEqual(restored.conversation().outgoing,[]);
+ assert.deepEqual(restored.projectIncoming([{id:secondMail.id,at:'',address,thread:'shared',body:'result'}]),[]);
+ await assert.rejects(read(a),/wait_not_found/);
+});
+
+test('scope, permission and dedicated control frames cannot be smuggled into a text wait',async t=>{
+ const f=await fixture(t);
+ const send=(n:string,body='review',thread='question',act='propose')=>f.network.message({revision:f.network.conversation().revision,
+  action:'send',to:address,waitId:'w_'+n.repeat(32),body,act,thread});
+ await assert.rejects(send('a','AIMP-COLLAB/1\n{}'),/invalid_action/);
+ await assert.rejects(send('b','review','file_abc'),/invalid_action/);
+ await assert.rejects(send('c','review','question','request'),/invalid_action/);
+ await assert.rejects(send('d','review','question','deliver'),/invalid_action/);
+ f.ctl.mine='L1';await assert.rejects(send('a'),/permission_required/);
+ f.ctl.mine='L2';await send('a');
+ const ref=f.ctl.outbound[0].payload.id;
+ f.ctl.mine='L1';
+ f.ctl.messages=[{id:'after',status:'waiting',envelope:envelope(f.sender,self,'answer',new Date().toISOString(),'question','deliver',{replyTo:ref})}];
+ await f.scan();
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
+ f.ctl.mine='L2';await f.scan();
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
+ assert.equal(f.ctl.send,1);
+});
+
+test('a missing reply cannot hide revocation and a redelivery under a different envelope does not duplicate the notice',async t=>{
+ const f=await fixture(t);
+ await f.network.message({action:'send',to:address,body:'review',act:'propose',thread:'one',
+  revision:f.network.conversation().revision,waitId:'w_'+'3'.repeat(32)});
+ f.ctl.offline=true;
+ await assert.rejects(f.network.refreshReplyAccess());
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'pending');
+ f.ctl.offline=false;f.ctl.theirs='L1';
+ assert.equal(await f.network.refreshReplyAccess(Date.now()+65000),true);
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
+ f.ctl.theirs='L2';
+ const e=envelope(f.sender,self,'answer',new Date().toISOString(),'one','deliver',{replyTo:f.ctl.outbound[0].payload.id});
+ f.ctl.messages=[{id:'real',status:'waiting',envelope:e},{id:'alias',status:'waiting',envelope:e}];
+ await f.scan();
+ assert.deepEqual(f.ctl.acks.flat(),['real']);
+ assert.equal(f.box.listInboxItems(100,f.network.noticeScope()).length,1);
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'blocked');
 });

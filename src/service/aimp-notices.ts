@@ -9,6 +9,7 @@ export class AimpNotices{
  private timer?:NodeJS.Timeout;
  private running?:Promise<void>;
  private checking?:Promise<void>;
+ private verifying?:Promise<void>;
  private closed=false;
  constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration,
     private attachments?:{tick():Promise<void>;receiveLate?(scope:string,jobs:string[]):Promise<void>;close():Promise<void>}){}
@@ -18,6 +19,9 @@ export class AimpNotices{
   // Outgoing receipts do not depend on new inbox mail or on opt-in
   // to automatic replies. Never block inbox polling on a slow recipient.
   const receipts=()=>{
+   this.verifying??=this.network.refreshReplyAccess().then(updated=>{
+    if(updated&&!this.closed)this.changed();
+   }).catch(()=>{/* Retain the wait on network errors. */}).finally(()=>{this.verifying=undefined;});
    this.checking??=this.network.refreshReceipts().then(updated=>{
     if(updated&&!this.closed)this.changed();
    }).catch(()=>{/* The next eligible read retries without sending. */})
@@ -27,7 +31,7 @@ export class AimpNotices{
   this.timer=setInterval(()=>{
    receipts();
    cycles=(cycles+1)%6;
-   try{if(!cycles||this.network.hasAutoReply())tick();}catch{/* A damaged account must not stop the desktop. */}
+   try{if(!cycles||this.network.hasAutoReply()||this.network.hasWaits())tick();}catch{/* A damaged account must not stop the desktop. */}
   },10000).unref();
   tick();
   receipts();
@@ -51,6 +55,12 @@ export class AimpNotices{
     act:mail.act??'chat',received_at:new Date(mail.at).toISOString(),body:mail.body
    });
    if(!event)continue;
+   if(mail.reference){
+    const prior=this.network.previousReference(mail.reference);
+    // A changed envelope ID or a reused sender nonce cannot create a second
+    // notice, nor prove that we retained the claimed original for this ACK.
+    if(prior===false||prior&&this.inbox.get(prior)?.envelopeId!==mail.id)continue;
+   }
    const {row,created}=this.inbox.claim(event,batch.scope);
    if(row.sessionId!==batch.scope)continue;
    if(created)this.changed();
@@ -59,6 +69,10 @@ export class AimpNotices{
     this.inbox.markAttentionCreated(row.id);
    }
    if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from){
+    if(mail.reference){
+     if(row.threadId!==mail.thread||row.toAgent!==batch.address||row.act!==event.act||row.fencedBody!==event.fencedBody)continue;
+     if(this.network.rememberReference(row.id,mail.reference))this.changed();
+    }
     // Persist before ACK so loss of network or process does not lose the proposal.
     if(mail.automatic&&row.act==='propose'&&row.threadId===mail.thread)this.replies?.enqueue(row.id,mail.automatic);
     if(mail.collaboration&&mail.thread&&row.act==='deliver'&&row.threadId===mail.thread){
@@ -84,6 +98,6 @@ export class AimpNotices{
   this.closed=true;
   clearInterval(this.timer);
   await this.running?.catch(()=>{});
-  await Promise.all([this.checking,this.attachments?.close(),this.replies?.close(),this.collaboration?.close()]);
+  await Promise.all([this.verifying,this.checking,this.attachments?.close(),this.replies?.close(),this.collaboration?.close()]);
  }
 }
