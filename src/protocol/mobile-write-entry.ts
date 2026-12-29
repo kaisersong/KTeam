@@ -2,6 +2,10 @@ import { ResponseBarrier } from "./mobile-authority.js";
 
 const WRITE_METHODS = new Set([
   "messages.send",
+  "messages.seen",
+  "messages.organize",
+  "notes.save",
+  "tasks.review",
   "attachments.stage",
   "attachments.cancel",
   "attachments.send",
@@ -32,6 +36,7 @@ const WRITE_METHODS = new Set([
   "plugins.install",
   "plugins.change",
   "members.create",
+  "groups.create",
 ]);
 
 export function isMobileWrite(method: string) {

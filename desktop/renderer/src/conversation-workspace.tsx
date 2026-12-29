@@ -1,3 +1,4 @@
+import {combineNoteDraft} from '../../../src/protocol/mobile-room-details';
 import {TeamWorkspacePanel} from './team-workspace';
 import {GroupMemberManager} from './group-members';
 import {WorkDraft,SharedHistory} from './work-record-preview';
@@ -20,7 +21,7 @@ import {ConversationMembers} from './components';
 import {Markdown} from './Markdown';
 export type WorkspaceTab='details'|'shared'|'library'|'computer'|'search'|'activity'|'inspector'|'routines';
 const tabs:[WorkspaceTab,string][]=[['details','详情'],['shared','共享'],['library','资料库'],['computer','电脑']];
-type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;onRecipe:()=>void;onToday:()=>void;focusJobId?:string;roles?:TeamRolesState|null;attention?:WorkAttention[];recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>void;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
+type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;onRecipe:()=>void;onToday:()=>void;focusJobId?:string;roles?:TeamRolesState|null;attention?:WorkAttention[];recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>Promise<void>;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
  const user=useUserProfile();
  const [memberAction,setMemberAction]=useState<"add"|Bot>();
  const {room,bots,settings,jobs,tasks,data,tab,setTab,workControl}=p;
@@ -86,7 +87,19 @@ type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDisp
    onBack={()=>setTab('details')} onInspect={()=>setTab('inspector')} onLocate={locate} onReview={p.onReview}/>
   {tab==='inspector'&&jobs.filter(job=>(job.answerDraftAvailable||job.answerDraft||job.partialText)&&['unknown','blocked','stopped'].includes(job.state)).map(job=><WorkDraft key={job.id} roomId={room.roomId} job={job}/>)}
  </>}
- {tab==='shared'&&<><div className="workspace-section"><h3>共享纪要 <small>v{data?.shared?.revision??0}</small></h3><p className="muted">当前方向、共识、待办和未定事项。随讨论更新，成员会在后续交流中读取。</p></div>{!data?<p>正在读取…</p>:editing?<><>{p.sourceMessage&&<p className="muted">来源：{messageDisplayText(p.sourceMessage).slice(0,100)}<button className="text-button" onClick={p.onClearSource}>移除来源</button></p>}</><textarea className="shared-editor" aria-label="共享纪要" rows={15} maxLength={8192} value={notes} onChange={e=>setNotes(e.target.value)}/>{data.shared.revision!==revision&&<p className="flow-error">已有新版本。请先保留草稿并读取最新内容，再合并保存。</p>}<div className="workspace-inline"><button className="secondary" disabled={busy} onClick={()=>{setEditing(false);p.onClearSource?.();}}>取消</button><button className="primary" disabled={busy||data.shared.revision!==revision} onClick={()=>void save()}>保存纪要</button></div></>:<><div className="shared-content">{data.shared.text?<Markdown text={data.shared.text}/>:<p className="muted">还没有共享纪要。直接在群里交流，形成共识后由成员整理，也可以手动补充。</p>}</div><button className="secondary" onClick={()=>{setNotes(data.shared.text);setRevision(data.shared.revision);setEditing(true);}}>编辑纪要</button></>}
+ {tab==='shared'&&<><div className="workspace-section"><h3>共享纪要 <small>v{data?.shared?.revision??0}</small></h3><p className="muted">当前方向、共识、待办和未定事项。随讨论更新，成员会在后续交流中读取。</p></div>{!data?<p>正在读取…</p>:editing?<><>{p.sourceMessage&&<p className="muted">来源：{messageDisplayText(p.sourceMessage).slice(0,100)}<button className="text-button" onClick={p.onClearSource}>移除来源</button></p>}</>{data.shared.revision!==revision&&<div>
+ <p role="alert">纪要已更新。下方是第 {data.shared.revision} 版，你的草稿仍在编辑框中。</p>
+ <p className="shared-comparison">{data.shared.text}</p>
+ <button className="secondary" disabled={busy} onClick={()=>{
+  setNotes(combineNoteDraft(data.shared.text,notes));setRevision(data.shared.revision);setError("");
+  setNotice("已合并为草稿，请核对并删除重复内容。尚未保存。");
+ }}>合并到草稿</button>
+ </div>}
+ <textarea className="shared-editor" aria-label="共享纪要" rows={15} value={notes} disabled={busy} onChange={e=>setNotes(e.target.value)}/>
+ <small aria-live="polite">{notes.length>8192?"已超出 "+(notes.length-8192)+" 个字符，请缩短后保存。":notes.length+" / 8192"}</small>
+ <div className="workspace-inline">
+  <button className="secondary" disabled={busy} onClick={()=>{setEditing(false);p.onClearSource?.();setNotice("");}}>取消</button>
+  <button className="primary" disabled={busy||data.shared.revision!==revision||notes.length>8192} onClick={()=>void save()}>保存纪要</button></div></>:<><div className="shared-content">{data.shared.text?<Markdown text={data.shared.text}/>:<p className="muted">还没有共享纪要。直接在群里交流，形成共识后由成员整理，也可以手动补充。</p>}</div><button className="secondary" onClick={()=>{setNotes(data.shared.text);setRevision(data.shared.revision);setEditing(true);}}>编辑纪要</button></>}
  {data?.shared?.sourceKind==='manual'&&<p className="muted">来源：手动编辑</p>}{data?.shared?.sourceRef&&<button className="source-link" onClick={()=>void run(async()=>p.onMessage((await api.conversationMessage(data.shared.sourceRef)).message))}>查看建群方案的来源消息</button>}
  {data?.shared?.updatedAt&&<p className="muted">更新于 {new Date(data.shared.updatedAt).toLocaleString('zh-CN')} · {data.shared.updatedBy?.kind==='agent'?bots.find(b=>b.id===data.shared.updatedBy.logicalAgentId)?.name.replace(/ · KTeam .+$/,'')??'成员':user.displayName}</p>}
  {data?.shared?.sourceMessageIds?.length>0&&<details className="workspace-section"><summary>来源消息</summary>{data.shared.sourceMessageIds.map((id:string)=><button className="source-link" key={id} onClick={()=>void run(async()=>p.onMessage((await api.conversationMessage({roomId:room.roomId,messageId:id})).message))}>{id.slice(0,30)}…</button>)}</details>}

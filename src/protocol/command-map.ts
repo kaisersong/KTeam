@@ -3,6 +3,17 @@ import type {StatusBoardSnapshot} from './status-board.js';
 
 export const commandKinds = ['inProgress', 'completed', 'needsYou', 'blocked', 'inactive'] as const;
 export type CommandKind = typeof commandKinds[number];
+/** Counts can outlive the authority to disclose individual work records. */
+export function unavailableWork(snapshot: StatusBoardSnapshot, filter?: CommandKind) {
+  const kinds: readonly CommandKind[] = filter ? [filter] : commandKinds;
+  const total = kinds.reduce((n, key) => n + (snapshot.numbers[key] ?? 0), 0);
+  if (kinds.some(key => snapshot.blocks[key]?.length)) return;
+  if (total > 0) {
+    const reason = snapshot.numbers.teams == null ? "暂时无法核实会话权限" : "暂时无法读取明细";
+    return `共 ${total} 项${filter === "needsYou" ? "待处理" : "工作"}，${reason}。请手动刷新或在电脑上核对。`;
+  }
+  if (kinds.some(key => snapshot.numbers[key] == null) || !snapshot.run.ok) return "快照不完整，请手动刷新后核对。";
+}
 export interface CommandEntry {
   key: string;
   kind: CommandKind;

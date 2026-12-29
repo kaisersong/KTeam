@@ -1,5 +1,6 @@
 import {useAimpMentions} from './use-aimp-mentions';
 import {aimpQuery,type ExternalMentions} from './aimp-mentions';
+import {messageLengthError} from '../../../src/protocol/message-limits';
 import type {DailyCardUpdates} from '../../../src/protocol/assistant-daily-card';
 import {canFollowMessage,followupRequest} from './business-followup-command';
 export {canFollowMessage} from './business-followup-command';
@@ -162,8 +163,10 @@ export function Composer({submitLabel,external,followup,mentionMembers=[],onPast
  const mentions=selectedMentions(value,tokens,mentionMembers);
  const local=!dictating&&!composing&&!mentions.length?followup:undefined;
  const submit=()=>local?local.open():onSend(mentions);
- const picker=useRef<HTMLInputElement>(null),pickerContext=useRef<string|undefined>(undefined);const canSend=!lookup&&!dictating&&!composing&&!!(value.trim()||attachmentCount)&&!busy&&!attachmentsBusy;
+ const lengthError=messageLengthError(value,attachmentCount);
+ const picker=useRef<HTMLInputElement>(null),pickerContext=useRef<string|undefined>(undefined);const canSend=!lengthError&&!lookup&&!dictating&&!composing&&!!(value.trim()||attachmentCount)&&!busy&&!attachmentsBusy;
  return <><div className="composer-reply" hidden={!reply}><Reply size={14}/><span>回复：{reply?messagePreviewText(reply).slice(0,120):''}</span><button className="icon-button" type="button" aria-label="取消回复" onClick={onCancelReply}><X size={15}/></button></div>
+ {lengthError&&<div className="composer-reply" role="alert">{lengthError}</div>}
  {local&&<div className="composer-reply bf-command">
   <Radar size={14} aria-hidden="true"/><span role="status" title={local.hint}>{local.hint}</span>
   <button type="button" className="text-button" disabled={!canSend} onClick={()=>onSend(mentions)}>作为消息发送</button>

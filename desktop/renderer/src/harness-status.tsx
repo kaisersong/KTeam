@@ -1,4 +1,5 @@
 import {approvalParameterText,hasApprovalControl} from '../../../src/protocol/approval-invisible-chars';
+import {approvalCommand,approvalReference} from '../../../src/protocol/tool-approval-summary';
 import {approvalText,ApprovalControlWarning} from './approval-text';
 import {modelToolOutputNotice,unexecutedModelToolOutput} from '../../../src/protocol/model-tool-output';
 import {showGeneratedFile} from './artifact-viewer';
@@ -62,6 +63,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
  if(settled)return <ApprovalReceiptNotice approval={{...approval,status:settled==='deny'?'denied':'allowed',windowScope:settled==='allow_window',applicationGrant:settled==='allow_application',fileGrant:settled==='allow_file'?fileApproval?.operation:undefined}} bot={bot}/>;
  const member=bot?.name.replace(/ · KTeam .+$/,'')??'成员';
  const parameters=approvalParameterText(approval.display??'');
+ const command=approvalCommand(approval.toolName,approval.display);
  const warn=[member,target,parameters,message?.recipient,message?.text,approval.toolName,approval.cwd,approval.jobId,error,
   !fileApproval&&change,!fileApproval&&!mixedInspection&&approval.reason,
   approval.toolName==='bash'&&approval.terminalTrigger,
@@ -73,6 +75,8 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   {warn&&<ApprovalControlWarning/>}
   <h3><ShieldCheck size={18}/>{approvalText(member)}请求{removalCount?'批量删除 '+removalCount+' 个目标':fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
   {target&&<p><code>{approvalText(target)}</code></p>}
+  <small>{approvalReference(approval)}</small>
+  {command && <pre className="approval-command" aria-label="待执行命令">{approvalText(command)}</pre>}
   {!fileApproval&&change&&<p>{approvalText(change)}</p>}
   {!fileApproval&&<MailApprovalFront toolName={String(approval.toolName??'')} display={approval.display} embedded/>}
   {mixedInspection?<p className="approval-warning" role="alert">{mixedInspectionWarning}</p>:
@@ -136,10 +140,13 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
 }
 export function ApprovalReceiptNotice({approval,bot,onWork}:{approval:any;bot?:Bot;onWork?:()=>void}){
  const description=toolApprovalSummary(approval.toolName,approval.display);
+ const command=approvalCommand(approval.toolName,approval.display);
  const {title,detail}=approvalReceiptSummary(approval)??{title:'确认已关闭',detail:approval.reason?explain(approval.reason):'可以从工作记录查看当前状态。'};
  return <section className="tool-approval approval-receipt" data-notification-target={approval.id} tabIndex={-1} aria-label={title}>
-  <h3><ShieldCheck size={16}/>{bot?.name.replace(/ · KTeam .+$/,'')??'成员'} · {title}</h3>
-  <p>{description.summary}{description.target&&<> · <code>{description.target}</code></>}</p>
+  <h3><ShieldCheck size={16}/>{approvalText(bot?.name.replace(/ · KTeam .+$/,'')??'成员')} · {approvalText(title)}</h3>
+  <small>{approvalReference(approval)}</small>
+  <p>{description.summary}{description.target&&<> · <code>{approvalText(description.target)}</code></>}</p>
+  {command && <pre className="approval-command" aria-label="审批命令">{approvalText(command)}</pre>}
   <small role="status">{detail}</small>
   {onWork&&<button type="button" className="text-button" onClick={onWork}>查看工作记录</button>}
  </section>;

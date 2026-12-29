@@ -114,6 +114,12 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
    assert.equal(job.reason,'host_restarted_result_unknown');assert.equal(requests,1);assert.equal(existsSync(second),false);assert.equal(readFileSync(hooks,'utf8'),'PA');assert.equal((await api.toolApprovals()).approvals.length,0);return;
   }
   await until(async()=>{const job=(await api.work(member.roomId)).jobs.find((j:any)=>j.id===approval.jobId);if(job&&['blocked','unknown','stopped'].includes(job.state))throw Error(JSON.stringify(job));return job?.state==='delivered';});
+  if(decision==='deny'||scenario==='allow_once'){
+   const job=(await api.work(member.roomId)).jobs.find((item:any)=>item.id===approval.jobId);
+   const denied=job.toolTrace.filter((event:any)=>event.permissionDenied);
+   assert.deepEqual(denied.map((event:any)=>[event.type,event.name,event.state]),
+    decision==='deny'?[['tool_finished','write','failed']]:[]);
+  }
   assert.equal(requests,2);assert.equal(readFileSync(first,'utf8'),'ACTUAL_FIRST');assert.equal(existsSync(second),decision!=='deny');if(decision!=='deny')assert.equal(readFileSync(second,'utf8'),'ACTUAL_SECOND');assert.equal(readFileSync(hooks,'utf8'),scenario==='directory-routine'?'P'.repeat(10):decision==='deny'?'P':['allow_always','allow_directory','allow_directory_routine'].includes(decision)?'PP':'PAP');
   if(scenario==='directory-routine'){for(let index=0;index<8;index++)assert.equal(readFileSync(join(workspace,'nested','file-'+index+'.txt'),'utf8'),'ROUTINE_'+index);const job=(await api.work(member.roomId)).jobs.find((job:any)=>job.id===approval.jobId);assert.equal(job.state,'delivered');assert.ok(job.toolTrace.some((event:any)=>event.name==='bash'&&event.state==='completed'));}
   const tasks=(await f.upstream.aimp(member.roomId,'tasks')).tasks;assert.equal(tasks.length,1);assert.equal(tasks[0].taskRef,taskRef);assert.match(history,/ACTUAL_FIRST|写入|wrote|成功/i);assert.equal((await api.toolApprovals()).approvals.length,0);

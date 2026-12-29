@@ -253,12 +253,27 @@ export class TeamCoordinator{
   checkRequest(this.store.operation(operationId));
   return result;
  }
- async createGroup(value:unknown,ctx:{requestSource:string}){
+ async createGroup(value:unknown,ctx:{requestSource:string;assertCurrent?:()=>void;checkRoster?:(bots:any[])=>void}){
   this.user(ctx);const input=record(value);fields(input,['title','goal','memberAgentIds','requestId']);const title=text(input.title,'title',80).trim(),goal=typeof input.goal==='string'&&input.goal.length<=8192?input.goal.trim():'',requestId=text(input.requestId,'request_id');if(!Array.isArray(input.memberAgentIds)||input.memberAgentIds.length<1||input.memberAgentIds.length>5||input.memberAgentIds.some(id=>typeof id!=='string')||new Set(input.memberAgentIds).size!==input.memberAgentIds.length)throw new KTeamError('invalid_members');
   const memberIds=input.memberAgentIds as string[];
   const operationId='manual-group:'+requestId,requestHash=hash({title,goal,members:[...input.memberAgentIds].sort()});return this.single(operationId,async()=>{let op=this.store.operation(operationId);if(op&&op.data.requestHash!==requestHash)throw new KTeamError('room_create_request_conflict',409);if(op?.status==='complete')return op.receipt;
-   if(!op){const bots=(await this.upstream.listBots()).agents as any[],members=memberIds.map(id=>{const b=this.store.binding(id as string),agent=bots.find(a=>a.id===id&&!a.archivedAt);if(!agent)throw new KTeamError('agent_not_found',404);return b?{...b,name:agent.name,existing:true,bindingRevision:b.revision}:{botId:agent.id,name:agent.name,modelId:'',model:'未绑定',fingerprint:'none',existing:true,unbound:true,...(this.store.state<any>('external-bot:'+agent.id)?{external:{driver:this.store.state<any>('external-bot:'+agent.id).driver}}:{})};});op=this.claim(operationId,{requestHash,title,goal,members});}else op=this.claim(operationId,op.data);
-   const members:Member[]=op.data.members,validate=async()=>{for(const member of members)await this.frozen(member);};for(const [index,member] of members.entries())await this.ensureMember(op,member,index,validate);const roomId=await this.room(op,title,goal,members,'group',validate);op.status='complete';op.receipt={ok:true,room:{roomId,title,description:goal}};this.save(op);return op.receipt;
+   ctx.assertCurrent?.();
+   if(!op){
+    const bots=(await this.upstream.listBots()).agents as any[];
+    ctx.assertCurrent?.();
+    ctx.checkRoster?.(bots);
+    const members=memberIds.map(id=>{const b=this.store.binding(id),agent=bots.find(a=>a.id===id&&!a.archivedAt);if(!agent)throw new KTeamError('agent_not_found',404);return b?{...b,name:agent.name,existing:true,bindingRevision:b.revision}:{botId:agent.id,name:agent.name,modelId:'',model:'未绑定',fingerprint:'none',existing:true,unbound:true,...(this.store.state<any>('external-bot:'+agent.id)?{external:{driver:this.store.state<any>('external-bot:'+agent.id).driver}}:{})};});
+    op=this.claim(operationId,{requestHash,title,goal,members});
+   }else op=this.claim(operationId,op.data);
+   const members:Member[]=op.data.members,validate=async()=>{
+    ctx.assertCurrent?.();
+    for(const member of members)await this.frozen(member);
+    ctx.assertCurrent?.();
+   };
+   for(const [index,member] of members.entries())await this.ensureMember(op,member,index,validate);
+   const roomId=await this.room(op,title,goal,members,'group',validate);
+   ctx.assertCurrent?.();
+   op.status='complete';op.receipt={ok:true,room:{roomId,title,description:goal}};this.save(op);return op.receipt;
   });
  }
  async createGroupTopic(value:unknown,ctx:{requestSource:string}){

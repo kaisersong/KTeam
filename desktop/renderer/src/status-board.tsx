@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Activity,ArrowRight,ArrowUpRight,ChevronLeft,ChevronRight,CircleCheck,CirclePause,CircleAlert,Expand,Inbox,Layers,Orbit,Waypoints,Minimize2,Network,Pause,Play,Radar,RefreshCw,UsersRound,X} from 'lucide-react';
 import type {StatusBoardSnapshot} from '../../../src/protocol/status-board';
+import {unavailableWork} from '../../../src/protocol/command-map';
 import {commandKinds,commandRooms,orderedWork,entryTime,stationsFor,type CommandKind,type CommandRoute,type CommandEntry} from '../../../src/protocol/command-map';
 import {api,type Bot,type Room} from './api';
 import {Avatar} from './avatar';
@@ -61,7 +62,7 @@ function Queue({sectors,selected,choose,filter,onReset,onPreview,limited,unavail
  onPreview:(sector?:Sector,entry?:CommandEntry)=>void;sectors:Sector[];selected?:string;choose:(entry:CommandEntry,sector:Sector)=>void;filter?:CommandKind;onReset:()=>void}) {
  const entries=useMemo(()=>orderedWork(sectors),[sectors]);
  return <section className="cr-queue">
-  <header><h2>{filter?category[filter]:'近期工作'} <small>{entries.length}</small></h2>
+  <header><h2>{filter?category[filter]:'近期工作'} <small>{unavailable&&!entries.length?'—':entries.length}</small></h2>
    {limited&&<small className="cr-limit">按近期记录统计，每类最多展示 50 条</small>}
    {filter&&<button onClick={onReset}>清除筛选 <X size={13}/></button>}
   </header>
@@ -126,6 +127,7 @@ export function StatusBoardResults({snapshot,error,rooms,bots,initialRoom,revisi
  const focused=sector?.key===target?.sector?stations.find(node=>
   (node.key===target?.station&&(!!node.botId||target?.at===snapshot?.ranAt))||(target?.station!==undefined&&node.entries.some(e=>e.key===chosen))):undefined;
  const rollup=focused?.entries??sector?.entries??[];
+ const hiddenReason=snapshot && unavailableWork(snapshot,filter);
  const current=rollup.find(entry=>entry.key===chosen)??rollup.find(entry=>entry.kind==='inProgress')??rollup[0];
  const routes=useMemo(()=>focused ? allRoutes.filter(r=>r.from===focused.botId||r.to===focused.botId) : allRoutes,[allRoutes,focused?.key]);
  // Store message IDs, never list offsets. A new receipt can arrive during replay.
@@ -202,13 +204,14 @@ export function StatusBoardResults({snapshot,error,rooms,bots,initialRoom,revisi
       onFinish={finish} onPlay={play} onSeek={inspect} preview={preview}
       routes={routes} route={route} focus={focused?.key} onFocus={station=>select(sector.key,station)} onOpen={open}/>:
      <div className="cr-empty"><Radar size={44} strokeWidth={1.1}/>
-      {filter?<button onClick={()=>changeFilter()}>此分类暂无节点，查看全部工作</button>:<span>{snapshot?'暂无可展示的协作节点':'手动刷新后查看团队工作与交接'}</span>}</div>}
+      {hiddenReason ? <span>{hiddenReason}</span> :
+        filter?<button onClick={()=>changeFilter()}>此分类暂无节点，查看全部工作</button>:<span>{snapshot?'暂无可展示的协作节点':'手动刷新后查看团队工作与交接'}</span>}</div>}
    </section>
    <aside className="cr-details" aria-label="协作详情">
     <header key={focused?.key??sector?.key}>
      {focused?.botId?<Avatar {...botMap.get(focused.botId)} id={focused.botId} name={focused.name} front/>:<UsersRound size={22}/>}
      <div><h2>{focused?.name??sector?.title??'协作详情'}</h2>
-      <p>{focused?sector?.title:(stations.length+' 个节点 · '+rollup.length+' 项工作')}</p>
+      <p>{hiddenReason?'明细暂不可用':focused?sector?.title:(stations.length+' 个节点 · '+rollup.length+' 项工作')}</p>
      </div>
      {focused&&sector&&<button aria-label="取消聚焦" onClick={()=>select(sector.key)}><X size={16}/></button>}
     </header>
@@ -231,7 +234,7 @@ export function StatusBoardResults({snapshot,error,rooms,bots,initialRoom,revisi
      {((!focused&&current.item.memberName)||current.item.activity)&&<p>{[!focused&&current.item.memberName,current.item.activity].filter(Boolean).join(' · ')}</p>}
      {'title' in current.item&&current.item.title&&<p>{current.item.title}</p>}
      {entryTime(current)&&<p className="cr-time">{current.item.finishedAt?'结束于':'创建于'} {workDate(current)}</p>}
-    </section>:snapshot&&<p className="cr-note cr-no-work">{filter?'此成员暂无该类工作。':'快照中暂无关联工作。'}</p>}
+    </section>:snapshot&&<p className="cr-note cr-no-work">{hiddenReason || (filter?'此成员暂无该类工作。':'快照中暂无关联工作。')}</p>}
     <div className="cr-actions">
      {inbox&&<button onClick={onInbox}>前往收件箱 <Inbox size={14}/></button>}
      {open&&<button onClick={open}>打开会话 <ArrowUpRight size={14}/></button>}
@@ -248,9 +251,9 @@ export function StatusBoardResults({snapshot,error,rooms,bots,initialRoom,revisi
        onClick={()=>inspect(index)}>
       <span>{kind==='request'?'派发':'回传'}</span><strong>{name(from)}</strong><ArrowRight size={13}/><strong>{name(to)}</strong>
      </button>)}
-    </div>:<p className="cr-note" role="status">{loading?'正在读取交接记录…':failed?'暂时无法核对交接，请手动刷新。':focused?'此节点暂无可核对的交接。':'此会话暂无可核对的交接。'}</p>}
+    </div>:<p className="cr-note" role="status">{loading?'正在读取交接记录…':failed||hiddenReason?'暂时无法核对交接，请手动刷新。':focused?'此节点暂无可核对的交接。':'此会话暂无可核对的交接。'}</p>}
    </aside>
-   <Queue sectors={sectors} unavailable={snapshot?.run.ok===false} limited={snapshot?.limited} selected={current?.key} choose={(entry,group)=>select(group.key,stationKey(entry),entry.key)}
+   <Queue sectors={sectors} unavailable={!!hiddenReason} limited={snapshot?.limited} selected={current?.key} choose={(entry,group)=>select(group.key,stationKey(entry),entry.key)}
     onPreview={(group,entry)=>setPreview(group?.key===sector?.key&&entry?stationKey(entry):undefined)}
     filter={filter} onReset={()=>changeFilter()}/>
   </div>

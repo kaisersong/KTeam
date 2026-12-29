@@ -26,6 +26,8 @@ export type Computer = {
   epoch?: number;
   appliedRevokeSeq?: number;
   authorityLocked?: boolean;
+  allowApprovals?: boolean;
+  allowTaskReview?: boolean;
   key: { publicKey: string; secretKey: string };
 };
 export type Invitation = {
@@ -44,7 +46,7 @@ export type Invitation = {
 export function parseInvitation(value: string): Invitation {
   let p: any;
   try {
-    const u = new URL(value);
+    const u = new URL(value.trim());
     if (u.protocol !== "kteam:" || u.hostname !== "pair") throw Error();
     const s = u.searchParams.get("data")!;
     if (s.length > 10000) throw Error();
@@ -55,24 +57,30 @@ export function parseInvitation(value: string): Invitation {
     throw Error("配对链接无效");
   }
   if (
-    p.v !== 1 ||
+    !p || p.v !== 1 ||
     p.product !== "kteam" ||
+    typeof p.computerName !== "string" ||
+    typeof p.publicKey !== "string" ||
+    typeof p.secret !== "string" ||
     typeof p.installationId !== "string" ||
     !Number.isSafeInteger(p.expiresAt) ||
     p.expiresAt < Date.now() ||
     p.expiresAt > Date.now() + 130000 ||
-    !p.inviteId?.startsWith("invite-") ||
+    typeof p.inviteId !== "string" || !p.inviteId.startsWith("invite-") ||
     !Array.isArray(p.endpoints) ||
     p.endpoints.length > 16
   )
     throw Error("二维码已过期或版本不兼容");
-  if (
-    mobileBytes(p.publicKey, 32).length !== 32 ||
-    mobileBytes(p.secret, 32).length !== 32
-  )
+  try {
+    if (mobileBytes(p.publicKey, 32).length !== 32 || mobileBytes(p.secret, 32).length !== 32)
+      throw Error("配对密钥无效");
+  } catch {
     throw Error("配对密钥无效");
+  }
   for (const address of [...p.endpoints, ...(p.relay ? [p.relay] : [])]) {
-    const u = new URL(address);
+    if (typeof address !== "string") throw Error("连接地址无效");
+    let u: URL;
+    try { u = new URL(address); } catch { throw Error("连接地址无效"); }
     if (
       !["ws:", "wss:"].includes(u.protocol) ||
       u.username ||
@@ -134,6 +142,8 @@ export class MobileConnection {
       installationId?: string;
       deviceId?: string;
       epoch?: number;
+      allowApprovals?: boolean;
+      allowTaskReview?: boolean;
       seq?: number;
     }) => void,
     private onDisconnect?: (code?: string) => void,
@@ -352,6 +362,8 @@ export class MobileConnection {
               installationId: value.installationId,
               deviceId: value.deviceId,
               epoch: value.epoch,
+              ...(typeof value.allowApprovals === "boolean" ? { allowApprovals: value.allowApprovals } : {}),
+              allowTaskReview: value.allowTaskReview === true,
             });
             // Routing changes arrive only inside the authenticated Noise channel.
             // Never learn a remote address from an unauthenticated discovery peer.

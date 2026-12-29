@@ -1,3 +1,33 @@
+import { messageLengthError } from "../../src/protocol/message-limits";
+import { mentionQuery, rebaseMentions, type MentionMember, type MentionToken } from "../../src/protocol/mentions";
+
+// Size the scrolling editor in whole lines, including its vertical padding.
+export const composerLineHeight = 22;
+export function composerMaxHeight(height: number, fontScale: number) {
+  const line = composerLineHeight * fontScale;
+  const rows = Math.max(1, Math.min(6, Math.floor((height * 0.3 - 16) / line)));
+  return Math.max(44, rows * line + 16);
+}
+
+export function memberQuery(text: string, selection: {start:number; end:number} | undefined, tokens: MentionToken[]) {
+  if (selection && selection.start !== selection.end) return;
+  const query = mentionQuery(text, selection?.end ?? text.length);
+  if (!query || tokens.some(token => token.start === query.start)) return;
+  return query;
+}
+
+export function insertMention(text: string, query: {start:number; end:number}, member: MentionMember, tokens: MentionToken[]) {
+  const label = "@" + member.name;
+  const end = query.start + label.length;
+  const tail = text.slice(query.end);
+  const next = text.slice(0,query.start) + label + (tail.startsWith(" ") ? "" : " ") + tail;
+  return {
+    text: next,
+    cursor: end + 1,
+    tokens: [...rebaseMentions(text, next, tokens), {...member, start:query.start, end}],
+  };
+}
+
 // Capture only deliberate rightward movement. Taps and vertical scrolls stay with the child.
 export function edgeSwipe(startX: number, dx: number, dy: number, touches: number) {
   return touches === 1 && startX >= 0 && startX <= 24 && dx >= 10 && dx > Math.abs(dy) * 1.5;
@@ -8,6 +38,7 @@ export function canSubmitMessage(state: {
   text: string; attachments: number;
 }) {
   return state.ready && !state.busy && !state.offline && !state.locked && !state.pending &&
+    !messageLengthError(state.text, state.attachments) &&
     (!!state.text.trim() || state.attachments > 0);
 }
 
@@ -45,10 +76,14 @@ export function incomingCount(messages: readonly { roomSequence: number }[], anc
 }
 
 export function matchesSentDraft(
-  draft: { text: string; replyToMessageId?: string; uploads?: { id: string }[] },
-  sent: { text: string; replyToMessageId?: string; uploadIds?: string[] },
+  draft: { text: string; editVersion?: number; tokens?: { address: string }[]; replyToMessageId?: string; uploads?: { id: string }[] },
+  sent: { text: string; editVersion?: number; mentions?: string[]; replyToMessageId?: string; uploadIds?: string[] },
 ) {
   const uploads = draft.uploads ?? [];
-  return draft.text === sent.text && draft.replyToMessageId === sent.replyToMessageId &&
+  // selectedMentions sends an address only once, even if it occurs twice in the draft.
+  const mentions = [...new Set(draft.tokens?.map(token => token.address))];
+  return (draft.editVersion ?? 0) === (sent.editVersion ?? 0) &&
+    draft.text === sent.text && draft.replyToMessageId === sent.replyToMessageId &&
+    mentions.length === (sent.mentions?.length ?? 0) && mentions.every((address, i) => address === sent.mentions?.[i]) &&
     uploads.length === (sent.uploadIds?.length ?? 0) && uploads.every((file, i) => file.id === sent.uploadIds?.[i]);
 }

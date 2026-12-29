@@ -172,9 +172,10 @@ export class Upstreams {
   conversationData(roomId:string){return this.request('broker',`/rooms/${encodeURIComponent(roomId)}/workspace/conversation`);}
   conversationMessage(roomId:string,messageId:string){return this.request('broker',`/rooms/${encodeURIComponent(roomId)}/workspace/message?messageId=${encodeURIComponent(messageId)}`);}
   searchConversation(roomId:string,query:string,before?:number){return this.request('broker',`/rooms/${encodeURIComponent(roomId)}/workspace/search?query=${encodeURIComponent(query)}${before?'&before='+before:''}`);}
-  async updateConversation(roomId:string,input:Record<string,unknown>,agent=false){
+  async updateConversation(roomId:string,input:Record<string,unknown>,agent=false,beforeSave?:()=>void){
     if(input.operation!=='shared.replace')return this.request('broker',`/rooms/${encodeURIComponent(roomId)}/workspace/${agent?'agent-conversation':'conversation'}`,'POST',input);
     const normalized=await normalizeSharedSources(input.sourceMessageIds,id=>this.conversationMessage(roomId,id));
+    beforeSave?.();
     const result=await this.request('broker',`/rooms/${encodeURIComponent(roomId)}/workspace/${agent?'agent-conversation':'conversation'}`,'POST',{...input,sourceMessageIds:normalized.ids});
     return {...result,...(normalized.warnings.length?{sourceWarnings:normalized.warnings}:{})};
   }
