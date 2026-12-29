@@ -4,7 +4,7 @@ import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules
 import {AimpReplyBook,noWait,ordinaryText,replyBinding,replyHash,verifyReference,type ReplyOptions,type IncomingReference} from './aimp-replies.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
 import {trackedId,verifyDelivery,verifyProposal} from './aimp-verify-proposal.js';
-import {taskAccess} from '../protocol/aimp-task-access.js';
+import {taskAccess,outcome} from '../protocol/aimp-task-access.js';
 import {grants,permissionChange,bilateralRequests} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
@@ -592,7 +592,7 @@ export class AimpNetwork{
     if(s?.status!=='connected')return {status:s?.status??'disconnected',guidance:'在设置的 AIMP Network 页面核对或连接账号。'};
     const revision=this.revision;
     const friends=await this.request('/aimp/v1/friends',undefined,s);
-    const {contacts,pending}=directory(friends,s.handle,s.address);
+    const {contacts,pending,bilateral}=directory(friends,s.handle,s.address);
     const terms=query.toLowerCase().split(/[^a-z0-9_-]+/);
     const matches=contacts.filter(c=>terms.includes(c.handle)||c.agents.some(a=>terms.includes(a.split('@')[0]!)));
     const handles=Array.from(query.toLowerCase().matchAll(/@([a-z0-9][a-z0-9-]*)/g),hit=>hit[1]);
@@ -602,11 +602,15 @@ export class AimpNetwork{
     let progress;
     if(selected){
       const data=await this.progress(s,selected,friends);
-      progress={to:selected,canReply:data.canReply,last:data.last,visibleIncoming:data.incoming?.length,limited:data.limited};
+      const target=list.find(c=>c.agents.includes(selected))!;
+      const route=taskAccess(target,s.address,selected,bilateral);
+      progress={to:selected,canReply:data.canReply,last:data.last,visibleIncoming:data.incoming?.length,limited:data.limited,
+        proposal:{outbound:route.outbound?.tier??null,inbound:route.inbound?.tier??null,
+          roundTrip:route.allowed,reason:outcome[route.code],canRequestBoth:route.canPair,pending:route.pending}};
     }
     if(this.revision!==revision)throw new KTeamError('aimp_stale',409);
     return {status:'connected',address:s.address,total:contacts.length,contacts:list.slice(0,20).map(c=>({handle:c.handle,agents:c.agents.slice(0,12)})),pending:pending.filter(p=>!handles.length||handles.includes(p.handle)).slice(0,10),progress,
-      guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K会话中回复原消息，或在输入框输入 @ 选择对方 Agent 后填写正文并确认发送。canReply 为 false 时本机未向对方共享此地址，需先检查回信权限。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
+      guidance:'这是实时外部联系人，优先于历史答复，不能用本地 Bot 名册判断。说明用户、完整 Agent 地址和具体下一步。可起草协作消息，由用户在小K会话中回复原消息，或在输入框输入 @ 选择对方 Agent 后填写正文并确认发送。canReply 只表示可回普通消息。任务看 proposal 的去程 outbound 和回程 inbound。roundTrip 为 false 时说明缺少的方向，不能声称能回传。双向申请需双方确认，授权不能证明已开通自动处理。last 是最近发送状态，waiting 等待投递，delivered 仅为投递，unknown 先核对勿重发。可见来信数量不能证明是回复、接单或完成。'};
   }
   async run(input?:unknown):Promise<NetworkView>{
     if(input!==undefined){

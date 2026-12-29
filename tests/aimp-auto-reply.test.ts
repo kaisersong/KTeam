@@ -476,11 +476,16 @@ test('both proposal paths recheck the return agent while chat remains available'
  const send=(act:string,track=false)=>f.network.message({revision:f.network.conversation().revision,
   action:'send',to:address,body:'review',act,...(track?{waitId:'w_'+'4'.repeat(32)}:{})});
  f.ctl.theirs='L3';f.ctl.mine='L1';
+ const basic=await f.network.awareness(address);
+ assert.equal(basic.progress?.canReply,true);
+ assert.deepEqual(basic.progress?.proposal,{outbound:'L3',inbound:'L1',roundTrip:false,
+  reason:'对方回传结果需要你授权至少 L2',canRequestBoth:false,pending:false});
  await assert.rejects(send('propose'),/aimp_permission_required/);
  await assert.rejects(send('propose',true),/aimp_permission_required/);
  assert.equal(f.ctl.outbound.length,0);
  await send('chat');
  f.ctl.mine='L2';
+ assert.equal((await f.network.awareness(address)).progress?.proposal.roundTrip,true);
  const out=await send('propose',true);
  assert.equal(out.canReply,true);
  assert.equal(out.reply?.state,'pending');
