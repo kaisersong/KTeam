@@ -23,10 +23,13 @@ export function AimpDraftCard({draft,grant,route,busy,checking,review,issue,onAc
  const card=useRef<HTMLElement>(null);
  const attached=draft.files.length>0;
  const body=messageBody(draft.body,draft.files);
- const required=attached&&draft.act==='chat'?'L2':needs[draft.act];
+ const required=attached?'L2':needs[draft.act];
  const insufficient=!!grant&&(grant.tier<required||((attached||draft.act==='propose')&&!route?.allowed));
  const pending=grant?.request?.status==='pending';
- const showPermissions=!review&&!!grant&&(insufficient||pending||details);
+ // When only the return direction is missing, a higher outbound tier cannot fix it.
+ const fileRequest=(draft.act==='chat'||draft.act==='deliver')&&route&&!route.linked&&
+  !route.allowed&&(route.canPair||grant?.tier==='L1');
+ const showPermissions=!review&&!!grant&&(pending||(attached?fileRequest:insufficient||details));
  useLayoutEffect(()=>{
   const row=card.current,scroll=row?.closest('.message-scroll');
   if(!row||!scroll)return;
@@ -49,7 +52,7 @@ export function AimpDraftCard({draft,grant,route,busy,checking,review,issue,onAc
     <small>{review?'确认发送给':draft.reply?'回复外部 Agent':'发给外部 Agent'}</small>
     <strong><bdi>{draft.address}</bdi></strong>
    </div>
-   {grant&&!review&&(insufficient||pending||grant.tier==='L3'
+   {grant&&!review&&(attached||insufficient||pending||grant.tier==='L3'
     ?(!route&&<span className="aimp-tier"><ShieldCheck size={14}/>发出 {grant.tier}</span>)
     :<button type="button" className="aimp-tier" aria-expanded={details} aria-label={'当前权限 '+grant.tier+'，查看权限选项'} disabled={busy} onClick={()=>setDetails(!details)}>
      <ShieldCheck size={14}/>{route?'权限选项':'发出 '+grant.tier}<ChevronDown size={12}/>
@@ -80,7 +83,7 @@ export function AimpDraftCard({draft,grant,route,busy,checking,review,issue,onAc
     </button>)}
    </div>
    {draft.act==='request'&&!insufficient&&<small>每次执行都需要对方审批。</small>}
-   {showPermissions&&<PermissionRow key={grant.address+grant.request?.id+grant.request?.status+grant.tier+required+route?.signature} grant={grant} route={route} busy={busy||checking} need={required} compact change={onChange}/>}
+   {showPermissions&&<PermissionRow key={grant.address+grant.request?.id+grant.request?.status+grant.tier+required+route?.signature+attached} grant={grant} route={route} busy={busy||checking} need={required} compact change={onChange}/>}
   </>}
   {issue&&<div role="alert" className="aimp-card-note">{issue}{onRetry&&<button type="button" disabled={checking||busy} onClick={onRetry}><RefreshCw size={13}/>重新核对</button>}</div>}
  </article>;

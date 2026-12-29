@@ -3,6 +3,7 @@ import {useState} from 'react';
 import {api} from './api';
 import {readComposerFile} from './read-composer-file';
 import {inlineFileBytes,mailFileProblem,type CardSummary,type SelectedFile} from '../../../src/protocol/aimp-mail-files';
+import type {TaskAccess} from '../../../src/protocol/aimp-task-access';
 import type {AimpProgress} from '../../../src/protocol/aimp-network';
 import './aimp-mail-files.css';
 
@@ -22,6 +23,17 @@ export async function addFiles(previous:DraftFile[],files:File[]){
   const items=await Promise.all(files.map(async(f,i)=>({...rows[i]!,data:await readComposerFile(f)})));
   return {items:[...previous,...items]};
  }catch{return {issue:'无法读取文件，请重新选择。'};}
+}
+
+export function fileAccessIssue(route?:TaskAccess){
+ if(!route)return '暂时无法核对文件收发权限，请刷新联系人。';
+ if(route.linked)return '关联账号需要双向 L3，请先在 AIMP 设置中核对连接。';
+ if(route.pending)return '请先处理待确认的授权，文件收发需要双向 L2。';
+ if(!route.inbound)return '请先向对方共享当前 Agent，文件收发需要双向 L2。';
+ if(route.canPair)return '文件收发需要双向 L2，可在这里申请，双方确认后生效。';
+ if(route.outbound&&route.outbound.tier>='L2')
+  return '你已有发送权限。请对方申请访问你的 Agent，再由你确认 L2 接收权限。';
+ return '请向对方申请 L2 发送权限，双方均达到 L2 后可发送文件。';
 }
 
 export function fileProblem(reason:unknown){

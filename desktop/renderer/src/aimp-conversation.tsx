@@ -5,10 +5,10 @@ import {accessFor} from '../../../src/protocol/aimp-task-access';
 import {PairDecision} from './aimp-bilateral';
 import {PermissionRow} from './aimp-permission';
 import type {NetworkView,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
-import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Avatar,Composer} from './components';
 import type {AimpConversationView,AimpLetter} from '../../../src/protocol/aimp-network';
-import {MailFiles,ReceivePrompt,Receiving,addFiles,messageBody,fileProblem,mailId,needsCard,outcome} from './aimp-mail-files';
+import {MailFiles,ReceivePrompt,Receiving,addFiles,messageBody,fileAccessIssue,fileProblem,mailId,needsCard,outcome} from './aimp-mail-files';
 import {AimpCopy} from './aimp-copy';
 import {AimpDraftCard,needs,type Draft} from './aimp-draft-card';
 import {aimpTimeline} from './aimp-timeline';
@@ -47,7 +47,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   draft.reply&&view&&!view.incoming.some(m=>m.id===draft.reply?.id&&m.address===draft.address&&m.thread===draft.reply.thread)?'原消息已不可用。':
   attached&&draft.self!==network.address?'当前账号已变化，请取消草稿后重新选择附件。':
   attached&&draft.act!=='chat'&&draft.act!=='deliver'?'附件仅用于沟通或交付，请切换消息类型。':
-  attached&&!route?.allowed?'文件收发需要双方授权，请先核对权限。':
+  attached&&!route?.allowed?fileAccessIssue(route):
   large&&!card?'附件合计超过 176 KB，请对方在你的消息下点「临时接收文件」。开启后可直接核对发送。':
   draft.body.length>4000?'消息超过 4000 字，请缩短后再发送。':'';
  const reference=draft?.reply?.innerId&&!draft.reply.replyTo&&/^evt_r1_[a-f0-9]{32}$/.test(draft.reply.innerId)&&
@@ -257,6 +257,11 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   }finally{setReview(undefined);await refresh();lock.current=false;setBusy(false);void loadAccess();}
  }
  const latest=new Map(view?.outgoing.map(m=>[m.address,m.id]));
+ const filePeers=useMemo(()=>{
+  const peers=new Set(view?.incoming.map(m=>m.address));
+  for(const peer of peers)if(!accessFor(network,peer)?.allowed)peers.delete(peer);
+  return peers;
+ },[network,view?.incoming]);
  function start(address:string,body:string,revision:string,reply?:AimpLetter){
   if(!active||draft||busy||lock.current)return false;
   if(network&&revision!==network.revision){setError('连接已变化，正在重新核对，请稍后再选。');void loadAccess();return false;}
@@ -291,7 +296,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
        {unread.includes(m.id)&&<button className="text-button" disabled={busy} onClick={async()=>{
         try{await read(m.id);}catch{setError('未能更新已读状态，请重试。');}
        }}>标为已读</button>}
-       {network?.status==='connected'&&accessFor(network,m.address)?.allowed&&!view.receiving&&
+       {network?.status==='connected'&&filePeers.has(m.address)&&!view.receiving&&
         <button className="text-button" disabled={busy||!!draft} onClick={()=>{
          setReceiver({address:m.address,self:network.address});setError('');
          requestAnimationFrame(()=>document.querySelector('.aimp-receive-prompt')?.scrollIntoView({block:'nearest'}));
@@ -342,9 +347,10 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
   if(!active||!draft)return null;
   return <>
    <MailFiles items={draft.files} remove={remove} disabled={busy||loading}/>
-   {fileError?<div className="aimp-file-note" role="alert">{fileError}</div>:
-    attached&&<div className="aimp-file-note" role={issue?'alert':'status'}>
-     {issue||(large?'已取得对方的临时接收卡，文件将单独直传。':'文件随 AIMP 消息发送，确认前不会外发。')}
+   {attached&&issue?<div className="aimp-file-note" role="status">暂不能发送，草稿和附件已保留。</div>:
+    fileError?<div className="aimp-file-note" role="alert">{fileError}</div>:
+    attached&&<div className="aimp-file-note" role="status">
+     {large?'已取得对方的临时接收卡，文件将单独直传。':'文件随 AIMP 消息发送，确认前不会外发。'}
     </div>}
    <Composer key="aimp" contextKey={draft.id} sendShortcut={shortcut} value={draft.body}
     attachmentCount={draft.files.length} attachmentsBusy={loading} attachDisabled={loading||draft.files.length>=4}
@@ -354,7 +360,7 @@ export function useAimpMessages(active:boolean,inboxVersion:string,unread:string
      else setFileError(allow?'未读到文件，请拖入文件或点回形针选择。':'已达到附件上限或正在读取，请稍后再试。');
     }}
     setValue={body=>{if(!lock.current){setReview(undefined);setDraft(old=>old?.id===draft.id?{...old,body}:old);}}}
-    onSend={()=>void preview()} busy={busy} submitLabel="核对外发内容"
+    onSend={()=>void preview()} busy={busy} submitDisabled={blocked||reviewing} submitLabel="核对外发内容"
     placeholder="撰写外发消息…"/>
    <small className="composer-hint aimp-draft-hint">
     <button type="button" title="定位外发卡片" onClick={reveal}>{draft.reply?'回复':'发给'} {draft.address} · {reviewing?'在卡片中确认发送':blocked?'查看外发卡片':(shortcut==='modifier-enter'?'⌘ / Ctrl + Enter':'Enter')+' 核对内容'}</button>

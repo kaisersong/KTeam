@@ -202,9 +202,10 @@ test('reply controls copy the original text and draft, review file-only messages
  const {Editor,api,controls}=await assistantUI(t);
  const self='desk@home.aimp.space',body='收件正文\n第二行';
  const grants=[{agent:'desk',mine:true,address:self},{agent:'worker',mine:false,address}].map(g=>({...g,peer:'peer',tier:'L2'}));
+ let bilateral=false;
  const incoming={address,body,thread:'one',id:'mail',act:'chat',at:at(5)};
  api.aimpNetwork=async()=>({status:'connected',revision:'r',address:self,handle:'home',
-  directory:{contacts:[{handle:'peer',agents:[address],grants}],pending:[]}});
+  directory:{bilateral,contacts:[{handle:'peer',agents:[address],grants:structuredClone(grants)}],pending:[]}});
  api.aimpConversation=async()=>({...snapshot(),incoming:[incoming]});
  const writes:any[]=[];
  api.aimpMessage=async (input:any)=>{
@@ -238,7 +239,23 @@ test('reply controls copy the original text and draft, review file-only messages
   await dom.click('取消外发');
   await dom.click('恢复草稿');
   assert.equal(controls.input.attachmentCount,1);
+  grants[0]!.tier='L1';
+  const refresh=()=>act(async()=>{controls.ticks.get(8000)();});
+  await refresh();
   await trigger('onSend');
+  assert.doesNotMatch(dom.markup(),/申请 L3|确认发送/);
+  assert.match(dom.markup(),/确认 L2 接收权限/);
+  assert.equal(controls.input.submitDisabled,true);
+  bilateral=true;
+  await refresh();
+  assert.match(dom.markup(),/确认申请双向 L2/);
+  assert.doesNotMatch(dom.markup(),/申请 L3/);
+  assert.equal(writes.length,0);
+  grants[0]!.tier='L2';
+  await refresh();
+  assert.equal(controls.input.submitDisabled,false);
+  await trigger('onSend');
+  assert.equal(controls.input.submitDisabled,true);
   await dom.click('确认发送');
   assert.equal(writes.length,1);
   assert.equal(writes[0].to,address);
