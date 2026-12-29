@@ -1,5 +1,6 @@
 import {ComposerAttachments} from '../src/service/composer-attachments.js';import {ConversationService} from '../src/service/conversation.js';
 import {attachmentMessageView} from '../src/protocol/message-attachments.js';
+import {WorkRecovery} from '../src/service/work-recovery.js';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {realUpstreams} from './helpers/real-upstreams.js';import {TeamStore} from '../src/service/team-store.js';import {TeamCoordinator} from '../src/service/coordination.js';import {WorkInputs} from '../src/service/work-inputs.js';import {AutomaticInputs,type InputDecision} from '../src/service/automatic-inputs.js';import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';import {intentHash} from '../src/protocol/aimp.js';import {KTeamError} from '../src/errors.js';
 const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(r=>resolve=r),resolve:()=>resolve()};};
@@ -140,6 +141,66 @@ test('a decision failure can release the original assistant message once, withou
   assert.equal(transcript.filter((m:any)=>m.sender.kind==='user').length,2);
  }finally{await f.close();}
 });
+test('a manual continuation fences independent release until every linked attempt has settled',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId}=f.input;
+  const recovery=new WorkRecovery(f.upstream,f.store,f.coordinator);
+  const resume=(jobId:string)=>recovery.continue(roomId,{jobId,requestId:'continue-'+jobId});
+  const denied=async()=>{
+   assert.equal(f.automatic.receipts(roomId)[0]?.canRelease,undefined);
+   await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+   assert.equal(f.store.job('job-'+f.message.messageId),null);
+  };
+  const first=await resume(f.job.id);
+  await denied();
+  const current=f.store.claim();
+  assert.equal(current.id,first.jobId);
+  for(const state of ['running','waiting','unknown']){
+   f.store.save({...current,state});await denied();
+  }
+  f.store.save({...current,state:'blocked'});
+  const second=await resume(first.jobId);
+  await denied();
+  const last=f.store.claim();
+  assert.equal(last.id,second.jobId);
+  f.store.save({...last,state:'delivered',stopResultUnknown:true});await denied();
+  f.store.save({...last,state:'delivered'});
+  const receipt=f.automatic.receipts(roomId)[0]!;
+  assert.ok(receipt.canRelease&&receipt.priorDelivered);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  await f.automatic.release(f.input);
+  assert.equal(f.store.claim()?.originId,f.message.messageId);
+  assert.ok((await f.automatic.release(f.input)).reused);
+ }finally{await f.close();}
+});
+
+test('a continuation settled during release invalidates the in-flight check, and an unlinked successor is never accepted',async()=>{
+ const f=await undecidedFixture();
+ try{
+  const {roomId}=f.input;
+  const releasing=f.automatic.release(f.input);
+  // Persist the other action while release is awaiting the authenticated source.
+  const jobId='job-recovery-between-reads',sourceJobId=f.job.id;
+  f.store.transaction(()=>{
+   f.store.saveOperation({id:'work-recovery:'+sourceJobId,jobId,sourceJobId,requestId:'other',status:'queued'},0);
+   f.store.enqueueFollowup({id:jobId,roomId,originId:f.job.originId,trigger:'recovery',recoveryOf:sourceJobId,
+    recoveryContext:{sourceJobId},recoveryAutomatic:false});
+   f.store.save({...f.store.job(jobId),state:'delivered'});
+  });
+  await assert.rejects(releasing,/work_input_target_changed/);
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  assert.ok(f.automatic.receipts(roomId)[0]?.priorDelivered);
+  const job=f.store.job(jobId);
+  for(const change of [{recoveryOf:'different'},{originId:'different'},{recoveryContext:{sourceJobId:'different'}}]){
+   f.store.save({...job,...change});
+   await assert.rejects(f.automatic.release(f.input),/work_input_changed/);
+  }
+  assert.equal(f.store.job('job-'+f.message.messageId),null);
+  assert.equal(f.store.operation(f.input.id).status,'needs_review');
+ }finally{await f.close();}
+});
+
 test('independent release rejects another room, changed binding, stale revision, pauses, unsettled work and a prior execution',async()=>{
  const f=await undecidedFixture();
  try{

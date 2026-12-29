@@ -764,9 +764,9 @@ function App(){
  {messageItems.map(({message,workMessage,controlLabel,job,anchors,cards,staged},index)=><React.Fragment key={message.messageId}>{letters[index]}{message.sender.kind==='user'&&anchors.map((anchor,index)=><button key={index} className="text-button reference-source" onClick={()=>openReference(anchor)}>打开引用原消息</button>)}<ConversationMessage externalRoom={settings?.delivery==='external-agent'} onDailyUpdate={rememberDailyUpdate} roomKind={room.kind} controlLabel={controlLabel} onReading={readRecord} workMessage={workMessage} attachedFiles={attachedFiles.get(workMessage.messageId)} job={job} readable={!modal&&!raw&&!peerView} sourceTitle={(message.sourceRef?.kind==='bot_private_message'||message.sourceRef?.kind==='assistant_relay')?rooms.find(r=>r.roomId===message.sourceRef.originRoomId)?.title:undefined} message={message} bots={bots} onAction={messageAction} state={messageStates.get(message.messageId)} cards={cards} speakingId={speakingId===message.messageId?speakingId:undefined} replyMessage={message.replyToMessageId?messageMap.get(message.replyToMessageId):undefined}/>
  {room.kind==='assistant'&&message.sender.kind==='user'&&inputReceipts.filter(receipt=>receipt.messageId===message.messageId&&receipt.canRelease===true).map(receipt=>
   <div key={receipt.id} className="external-reply-status" role="status">
-   未能判断是否接续上轮，这条消息尚未执行。
+   {receipt.priorDelivered?'上轮已回复，这条消息尚未单独执行。':'未能判断是否接续上轮，这条消息尚未执行。'}
    <button type="button" className="text-button" disabled={busy||!!settings?.paused||!!status?.workPaused}
-    onClick={()=>void act(()=>api.releaseWorkInput({roomId:room.roomId,id:receipt.id,expectedRevision:receipt.revision}))}>单独处理这条消息</button>
+    onClick={()=>void act(()=>api.releaseWorkInput({roomId:room.roomId,id:receipt.id,expectedRevision:receipt.revision}))}>{receipt.priorDelivered?'仍要单独处理':'单独处理这条消息'}</button>
   </div>)}
  {message.sender.kind==='user'&&answerReceipts.filter(receipt=>receipt.answerMessageId===message.messageId).map(receipt=><div key={receipt.jobId} className="external-reply-status" role="status">回答已收到 · {receipt.status}<button className="text-button" onClick={()=>{select(receipt.sourceRoomId);setNotificationJob(receipt.jobId);setPanel('inspector');}}>查看原工作</button></div>)}
  {room.kind==='group'&&message.sender.kind==='user'&&roomConnection?.roomId===room.roomId&&roomConnection.pickups&&
