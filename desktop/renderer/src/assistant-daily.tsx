@@ -4,7 +4,7 @@ import {AssistantWatches} from './assistant-watch';
 import {AssistantWatchPrompts} from './assistant-watch-prompts';
 import type {WatchPrompt,WatchProposal} from '../../../src/protocol/assistant-watch';
 import {Check,ChevronRight,Reply} from 'lucide-react';
-import {dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
+import {messagePriorities,dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
 import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../../../src/protocol/assistant-daily';
 
 const slots=['morning','midday','evening'] as const;
@@ -163,7 +163,7 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
 export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:string;title:string}[];onTask:(roomId:string,text:string)=>void;onPlan:()=>void}){
  const [watchReference,setWatchReference]=useState<string>();
  const [task,setTask]=useState<DailyItem>();
- const [reply,setReply]=useState<{item:DailyItem;text:string|null}>();
+ const [reply,setReply]=useState<{item:DailyItem;text:string|null;localFallback?:boolean}>();
  const [destination,setDestination]=useState('');
  const [view,setView]=useState<Today>();
  const [busy,setBusy]=useState(false);
@@ -181,7 +181,9 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
  const unseen=view?.coverage.filter(row=>row.state!=='ok')??[];
  function list(items:DailyItem[]){
   return <ul className="assistant-daily-items">{items.map(item=><li key={item.id}>
-   <div><strong>{item.title}</strong><small>{item.source.label}{item.deadline?' · '+format(item.deadline,timeZone):''}</small><p>{item.detail}</p></div>
+   <div><strong>{item.title}</strong><small>{item.source.label}{item.deadline?' · '+format(item.deadline,timeZone):''}</small>
+    {item.messageReview&&<small>{messagePriorities[item.messageReview.priority]} · {item.messageReview.reason}</small>}
+    <p>{item.detail}</p></div>
    <div className="assistant-daily-actions">
     {(item.url||item.source.kind==='mail')&&<button className="secondary" disabled={busy} onClick={()=>loadOriginal(item.id)}>看原文</button>}
     {(item.source.kind==='mail'||item.source.kind==='yzj-message'&&item.originalId)&&<button className="secondary daily-reply-action" disabled={busy} onClick={()=>setReply({item,text:null})}><Reply size={14} aria-hidden="true"/>准备回复</button>}
@@ -201,10 +203,14 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
   {unseen.length>0&&<details><summary>有 {unseen.length} 个来源未查完</summary><ul>{unseen.map(row=><li key={key(row.source)}>{row.source.label} · {dailyCoverageDescription(row)}{row.checkedAt?' · '+format(row.checkedAt,timeZone):''}</li>)}</ul></details>}
   {reply&&<section className="proposal-card">
    <h3>回复草稿</h3><p>{reply.item.title} · {reply.item.source.label}</p>
-   {reply.text===null?<p>生成草稿时，会将裁剪后的当前消息交给小 K 绑定的模型处理。</p>:<textarea aria-label="编辑回复草稿" value={reply.text} onChange={event=>setReply({...reply,text:event.target.value})}/>}
+   {reply.localFallback&&<p role="status">模型草稿有待核实的内容，已换成本机建议。</p>}
+   {reply.text===null&&reply.item.suggestedReplies?.length?<div className="daily-local-replies">
+    <strong>本机建议</strong>{reply.item.suggestedReplies.map(text=><button type="button" key={text} className="secondary" disabled={busy} onClick={()=>setReply({...reply,text})}>{text}</button>)}
+   </div>:null}
+   {reply.text===null?<p>生成草稿时，小 K 会将裁剪后的当前消息{reply.item.source.kind==='yzj-message'?'和可用的沟通习惯摘要':''}交给绑定的模型。草稿由你核对，不会自动发送。</p>:<textarea aria-label="编辑回复草稿" value={reply.text} onChange={event=>setReply({...reply,text:event.target.value})}/>}
    <div className="assistant-daily-actions">
     <button className="secondary" disabled={busy} onClick={()=>setReply(undefined)}>关闭</button>
-    {reply.text===null?<button className="primary" disabled={busy} onClick={()=>void act(async()=>setReply({...reply,text:(await api.dailyWorkReplyDraft({id:reply.item.id,allowModel:true})).text}))}>允许并生成草稿</button>:<button className="primary" disabled={!reply.text.trim()||busy} onClick={()=>void act(async()=>{await navigator.clipboard.writeText(reply.text!);})}>复制草稿</button>}
+    {reply.text===null?<button className="primary" disabled={busy} onClick={()=>void act(async()=>setReply({...reply,...await api.dailyWorkReplyDraft({id:reply.item.id,allowModel:true})}))}>{reply.item.source.kind==='yzj-message'?'按我的风格起草':'允许并生成草稿'}</button>:<button className="primary" disabled={!reply.text.trim()||busy} onClick={()=>void act(async()=>{await navigator.clipboard.writeText(reply.text!);})}>复制草稿</button>}
    </div>
   </section>}
   {task&&<section className="proposal-card">

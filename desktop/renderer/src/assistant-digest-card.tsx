@@ -160,7 +160,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onUpdate
         {body}
        </details>}
        {(!complete||attention.length>1)&&reviewButton(row)}
-       {row.reply&&!status&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}
+       {row.reply&&!status&&<AssistantQuickReply allowDraft onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>}
       </li>;
      })}
     </ul>
@@ -173,7 +173,7 @@ export function AssistantDigestCard({messageId,card,text,onOpen,onDraft,onUpdate
   </div>:<A2uiArtifactRenderer artifactContent={card.content} artifactRef={{key:card.artifactId,artifactId:card.artifactId}}
    fallback={<Markdown text={text}/>}/>}
   {!rich&&attention.filter(row=>row.expandable).map(row=><CardMessageText key={row.id} messageId={messageId} row={row} preview={false}/>)}
-  {!rich&&attention.map(row=>row.reply&&(!row.state.handled||row.reply.receipt)&&<AssistantQuickReply onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
+  {!rich&&attention.map(row=>row.reply&&(!row.state.handled||row.reply.receipt)&&<AssistantQuickReply allowDraft onReceipt={onReceipt} key={row.reply.version} messageId={messageId} reply={row.reply}/>)}
   <footer>
    {card.calendarCheckDraft
     ? <button type="button" className="secondary assistant-card-action" onClick={onDraft}><CalendarSearch size={15} aria-hidden="true"/>{card.confirmMeetingDate?'确认会议日期':invitation?'核对我的日程':'准备日历核对'}<ArrowRight size={14} aria-hidden="true"/></button>

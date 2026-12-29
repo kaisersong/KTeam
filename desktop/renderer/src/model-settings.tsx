@@ -41,9 +41,56 @@ function OnboardingModelSettingsPanel({onSaved,onboarding=false,onFinished,disco
  </div>;
 }
 export function DecisionModelSettings({onSaved}:{onSaved?:()=>void|Promise<void>}){
- const[data,setData]=useState<any>(),[enabled,setEnabled]=useState(false),[model,setModel]=useState(''),[baseUrl,setBaseUrl]=useState(''),[apiKey,setKey]=useState(''),[kim,setKim]=useState(false),[kimUrl,setKimUrl]=useState('http://127.0.0.1:8765'),[busy,setBusy]=useState(false),[error,setError]=useState('');
- useEffect(()=>{void api.modelSettings().then(d=>{setData(d);setEnabled(!!d.systemOne.model);setModel(d.systemOne.model);setBaseUrl(d.systemOne.baseUrl);setKim(d.kim.enabled);setKimUrl(d.kim.baseUrl);}).catch(e=>setError(explain(e)));},[]);
- return <form className="model-config-form" onSubmit={e=>{e.preventDefault();setBusy(true);setError('');void api.saveDecisionModels({expectedRevision:data.revision,systemOne:{enabled,model,baseUrl,...(apiKey?{apiKey}:{})},kim:{enabled:kim,baseUrl:kimUrl}}).then(async d=>{setData(d);setKey('');await onSaved?.();}).catch(e=>setError(explain(e))).finally(()=>setBusy(false));}}>{error&&<p className="flow-error" role="alert">{error}</p>}<label className="model-default"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>使用 System One 决策模型</label>{enabled&&<><label>模型 ID<input value={model} required onChange={e=>setModel(e.target.value)}/></label><label>接口地址<input type="url" value={baseUrl} required onChange={e=>setBaseUrl(e.target.value)}/></label><label>API Key<input type="password" autoComplete="off" value={apiKey} onChange={e=>setKey(e.target.value)} placeholder={data?.systemOne.hasKey?'已配置，留空保持不变':'API Key'}/></label></>}<label className="model-default"><input type="checkbox" checked={kim} onChange={e=>setKim(e.target.checked)}/>启用本机 K-IM 辅助判断（可选）</label>{kim&&<label>本机服务地址<input type="url" value={kimUrl} required onChange={e=>setKimUrl(e.target.value)}/></label>}<p className="form-note">未部署 K-IM 时保持关闭即可，分工与选人仍由已配置的工作模型完成。启用后若服务不可用，会自动跳过，不影响群聊。两类辅助模型都不执行工作或批准操作。</p><button className="secondary full" disabled={busy||!data}>{busy?'正在保存…':'保存决策配置'}</button></form>;
+ const [data,setData]=useState<any>(),[enabled,setEnabled]=useState(false),[model,setModel]=useState(''),[baseUrl,setBaseUrl]=useState('');
+ const [apiKey,setKey]=useState(''),[kim,setKim]=useState(false),[kimUrl,setKimUrl]=useState('http://127.0.0.1:8765');
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState<any>(),[checking,setChecking]=useState(false);
+ const generation=useRef(0);
+ function load(d:any){
+  setData(d);setEnabled(d.systemOne.enabled??!!d.systemOne.model);
+  setModel(d.systemOne.model||'jev-latest');setBaseUrl(d.systemOne.baseUrl||'https://api.typesafe.ai');
+  setKim(d.kim.enabled);setKimUrl(d.kim.baseUrl);
+ }
+ async function check(){
+  const gen=++generation.current;
+  setChecking(true);
+  try{const result=await api.decisionModels();if(gen===generation.current)setStatus(result);}
+  catch{if(gen===generation.current)setStatus(undefined);}
+  finally{if(gen===generation.current)setChecking(false);}
+ }
+ useEffect(()=>{
+  let active=true;
+  void api.modelSettings().then(d=>{if(active){load(d);void check();}}).catch(e=>{if(active)setError(explain(e));});
+  return ()=>{active=false;generation.current++;};
+ },[]);
+ const health=status?.kim?.health;
+ const changed=kim!==data?.kim?.enabled||kim&&kimUrl!==data?.kim?.baseUrl||enabled!==data?.systemOne?.enabled||
+  enabled&&(!!apiKey||model!==(data?.systemOne?.model||'jev-latest')||baseUrl!==(data?.systemOne?.baseUrl||'https://api.typesafe.ai'));
+ const description=changed?'保存后检测新配置。':checking?'正在检查已保存的配置…':!status?'暂时无法读取决策模型状态。':
+  kim?health?.available?'已连接本机 K-IM'+(health.variant==='v4'?' V4':'')+'，健康检查 '+health.latencyMs+' 毫秒。':
+   '本机服务未通过 K-IM 检查，请确认服务已启动，且端口未被其他应用占用。当前使用本地判断。':
+  status.systemOne?.configured?'已配置 JEV，云之家会使用它辅助判断。':enabled?'JEV 缺少可用密钥，当前使用本地判断。':'当前使用本地判断。';
+ return <form className="model-config-form" onSubmit={e=>{
+  e.preventDefault();if(!data||busy)return;setBusy(true);setError('');
+  void api.saveDecisionModels({expectedRevision:data.revision,systemOne:{enabled,model,baseUrl,...(apiKey?{apiKey}:{})},kim:{enabled:kim,baseUrl:kimUrl}})
+   .then(async d=>{load(d);setKey('');await check();await onSaved?.();})
+   .catch(e=>setError(String(e).includes('kim_loopback_required')?'请填写本机 HTTP 地址，例如 http://127.0.0.1:8765。':
+    String(e).includes('model_credential_endpoint_changed')?'更换 JEV 服务地址时，请填写该地址对应的新密钥。':explain(e)))
+   .finally(()=>setBusy(false));
+ }}>
+  {error&&<p className="flow-error" role="alert">{error}</p>}
+  <label className="model-default"><input type="checkbox" checked={kim} disabled={!data||busy} onChange={e=>setKim(e.target.checked)}/>使用本机 K-IM 批量判断</label>
+  {kim&&<label>本机服务地址<input type="url" value={kimUrl} disabled={busy} required onChange={e=>setKimUrl(e.target.value)}/></label>}
+  <label className="model-default"><input type="checkbox" checked={enabled} disabled={!data||busy} onChange={e=>setEnabled(e.target.checked)}/>使用 JEV（System One）</label>
+  {enabled&&<>
+   <label>模型 ID<input value={model} disabled={busy} required onChange={e=>setModel(e.target.value)}/></label>
+   <label>接口地址<input type="url" value={baseUrl} disabled={busy} required onChange={e=>setBaseUrl(e.target.value)}/></label>
+   <label>API Key<input type="password" autoComplete="off" value={apiKey} disabled={busy} onChange={e=>setKey(e.target.value)} placeholder={data?.systemOne.hasKey?'已配置，留空保持不变':'API Key'}/></label>
+  </>}
+  <p className="form-note">云之家优先使用本机 K-IM。只有关闭 K-IM 并启用 JEV 时，才会把请求类型、时限和协作特征交给 JEV 判断，不传原文。服务异常时在本机处理。</p>
+  {data&&<div className="decision-health"><span role="status">{description}</span>
+   {!changed&&<button type="button" className="text-link" disabled={busy||checking} onClick={()=>void check()}>重新检测</button>}</div>}
+  <button className="secondary full" disabled={busy||!data}>{busy?'正在保存…':'保存决策配置'}</button>
+ </form>;
 }
 
 export function ModelSettingsPanel(props:Parameters<typeof OnboardingModelSettingsPanel>[0]&{needsAssistant?:boolean}){return props.onboarding?<OnboardingModelSettingsPanel {...props}/>:<ProviderModelSettings needsAssistant={props.needsAssistant} renderImport={(data,busy,editing,run)=><InstalledModelImport data={data} busy={busy} editing={editing} run={run}/>} onSaved={props.onSaved} onFinished={props.onFinished}/>;}

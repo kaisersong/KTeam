@@ -12,6 +12,7 @@ import {rankExisting,rankSchema,rankWriter} from './relation-rank.js';
 import type {Observation} from './types.js';
 import {cloudReader} from './yunzhijia.js';
 import type {Group} from './relation-source.js';
+import {communicationSchema,communicationWriter} from './communication.js';
 import {networkSchema,networkSnapshot,writeNetwork} from './relation-network.js';
 
 export const relationFile='ontology-relations.sqlite';
@@ -49,6 +50,7 @@ const schema=`
  CREATE TABLE IF NOT EXISTS changes(
   seq INTEGER PRIMARY KEY,feed TEXT NOT NULL REFERENCES feeds(id),action TEXT NOT NULL,at INTEGER NOT NULL,affected INTEGER NOT NULL);
  ${networkSchema}
+ ${communicationSchema}
  ${rankSchema}
 `;
 
@@ -207,6 +209,7 @@ export class RelationStore{
       const erase=this.db.prepare('DELETE FROM edges WHERE seq=?'),put=this.db.prepare('INSERT INTO edges VALUES(?,?,?)');
       const remove=this.db.prepare('DELETE FROM origins WHERE seq=?');
       const network=writeNetwork(this.db);
+      const features=communicationWriter(this.db);
       const rank=rankWriter(this.db);
       const wasHidden=this.db.prepare('SELECT hidden FROM streams WHERE feed=? AND scope=?');
       let affected=0,duplicates=0,restored=false;
@@ -225,7 +228,9 @@ export class RelationStore{
             if(row.scope!==scope||row.kind!==item.kind||Number(row.sequence)>item.sequence)throw changed();
             if(row.version===item.version&&row.sequence===item.sequence&&row.removed===Number(item.removed)){
               // Participant changes do not necessarily change a calendar title.
-              if(feed.provider==='yzj'&&item.people&&network(Number(row.seq),item.kind,item.people))affected++;
+              const featureChange=feed.provider==='yzj'&&item.kind==='message'&&!item.removed&&item.communication&&features(Number(row.seq),item.version,item.communication);
+              const peerChange=feed.provider==='yzj'&&item.people&&network(Number(row.seq),item.kind,item.people);
+              if(featureChange||peerChange)affected++;
               else duplicates++;
               continue;
             }
@@ -233,6 +238,7 @@ export class RelationStore{
           }
           const seq=upsert.get(feed.id,scope,item.sourceId,item.kind,item.at,item.version,item.sequence,Number(item.removed))!.seq!;
           erase.run(seq);
+          if(feed.provider==='yzj'&&item.kind==='message')features(Number(seq),item.version,item.removed?undefined:item.communication);
           if(feed.provider==='yzj')network(Number(seq),item.kind,item.removed?[]:item.people??[]);
           if(!item.removed)for(const [label,relation]of item.links)put.run(seq,label,relation);
           if(feed.provider!=='mcp')rank(Number(seq),item.version,item.removed?undefined:item.ranking);

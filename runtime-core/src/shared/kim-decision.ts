@@ -16,7 +16,7 @@ export const KIM_WINDOW_SCHEMA=z.object({group:z.string().max(200),target:messag
 export type KimWindow=z.infer<typeof KIM_WINDOW_SCHEMA>;
 export const KIM_CONFIG_PATCH_SCHEMA=z.object({enabled:z.boolean().optional(),baseUrl:z.string().max(200).optional(),attentionThreshold:z.number().finite().min(0.05).max(0.99).optional()}).strict();
 export const KIM_CONFIG_VIEW_SCHEMA=z.object({enabled:z.boolean(),baseUrl:z.string(),attentionThreshold:z.number().finite().min(0.05).max(0.99)}).strict();
-export const KIM_HEALTH_VIEW_SCHEMA=z.object({available:z.boolean(),model:z.literal(KIM_MODEL),engine:z.string().max(30).optional(),latencyMs:z.number().finite().nonnegative().optional(),errorCode:z.string().max(80).optional()}).strict();
+export const KIM_HEALTH_VIEW_SCHEMA=z.object({available:z.boolean(),model:z.literal(KIM_MODEL),engine:z.string().max(30).optional(),variant:z.enum(['v2','v4']).optional(),latencyMs:z.number().finite().nonnegative().optional(),errorCode:z.string().max(80).optional()}).strict();
 export type KimConfigPatch=z.infer<typeof KIM_CONFIG_PATCH_SCHEMA>;
 export type KimConfigView=z.infer<typeof KIM_CONFIG_VIEW_SCHEMA>;
 

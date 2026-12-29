@@ -13,6 +13,7 @@ import {peerKey,suggestedContactAddress} from './assistant-contact-address.js';
 import type {MessageOrigin} from './assistant-daily-card-receipts.js';
 import {replyIdValid} from './assistant-daily-replies.js';
 import {directMessageItems,directReplies,directTriageVersion,messageAttention,messageText,transcriptExcerpt,type DirectMessage} from './assistant-message-attention.js';
+import {requestWeight} from './assistant-priority.js';
 import {evidenceExcerpt} from './assistant-evidence-links.js';
 import {AssistantDailyEnterprise} from './assistant-daily-enterprise.js';
 import {calendarOverlap,yzjCalendarEntries,yzjTimestamp as when} from './assistant-calendar-source.js';
@@ -51,17 +52,28 @@ type RecentSnapshot={items:DailyItem[];context?:DailyItem[];cursors:RecentGroupC
 export type DailySourceScan={items:DailyItem[];context?:DailyItem[];partial:boolean;cancelled?:{id:string;start:number}[];recentCursors?:RecentGroupCursors;addresses?:{peerId:string;nickname:string}[]};
 const messageRows=(value:unknown)=>rows(value,'list','messages','items').map(row=>row.message&&typeof row.message==='object'?object(row.message):row);
 const recentGroupFields='{success:.success,data:{more:.data.more,list:[.data.list[]|{groupId,groupType,groupName,name,lastMsgId,lastMsgSendTime}]}}';
-const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//. | {groupId,groupName,name,groupType}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,atOpenIds,mentionOpenIds,notifyToOpenIds,content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
+const recentMessageFields='{success:.success,data:{group:(.data | if type=="object" then (.group//. | {groupId,groupName,name,groupType}) else {} end),list:[(.data | if type=="array" then . else (.list//.messages//.items) end)[]|(.message//.)|{msgId,messageId,id,replyMsgId,fromOpenId,senderOpenId,openId,sendTime,createTime,timestamp,replyOpenId,atOpenIds,mentionOpenIds,notifyToOpenIds,notifyToAll,param:(.param|if type=="object" then {replyMsgId,replyOpenId,atOpenIds,mentionOpenIds,notifyToOpenIds,notifyToAll} else null end),extFields:(.extFields|if type=="object" then {replyMsgId,replyOpenId,atOpenIds,mentionOpenIds,notifyToOpenIds,notifyToAll} else null end),content:((.content//.text) | if type=="string" then .[:300] elif type=="object" then (.content//.text) | if type=="string" then .[:300] else null end else null end)}]}}';
 
 function originalFor(groupId:string,id:string,content:unknown){
  const length=messageText(content).length;
  return length>=180?{originalMessage:{groupId,messageId:id,truncated:length>180}}:{};
 }
 
-const mentionsUser=(entry:Record<string,unknown>,user:string)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
- .some(value=>Array.isArray(value)&&value.includes(user));
-const mentionsSomeone=(entry:Record<string,unknown>)=>[entry.atOpenIds,entry.mentionOpenIds,entry.notifyToOpenIds]
- .some(value=>Array.isArray(value)&&value.length>0);
+const routing=(entry:Record<string,unknown>)=>[entry,object(entry.param),object(entry.extFields)];
+const mentionsAll=(entry:Record<string,unknown>)=>routing(entry).some(row=>row.notifyToAll===true);
+function oneRoute(entry:Record<string,unknown>,key:string){
+ const values=new Set(routing(entry).map(row=>field(row,key)).filter(Boolean));
+ return values.size===1?[...values][0]:'';
+}
+const replyTo=(entry:Record<string,unknown>)=>{
+ const id=oneRoute(entry,'replyMsgId');
+ return id!==field(entry,'msgId','messageId','id')?id:'';
+};
+const repliesToUser=(entry:Record<string,unknown>,user:string)=>!!replyTo(entry)&&oneRoute(entry,'replyOpenId')===user;
+const mentionsUser=(entry:Record<string,unknown>,user:string)=>repliesToUser(entry,user)||!mentionsAll(entry)&&routing(entry)
+ .some(row=>[row.atOpenIds,row.mentionOpenIds,row.notifyToOpenIds].some(value=>Array.isArray(value)&&value.length<=30&&value.includes(user)));
+const mentionsSomeone=(entry:Record<string,unknown>)=>routing(entry)
+ .some(row=>[row.atOpenIds,row.mentionOpenIds,row.notifyToOpenIds].some(value=>Array.isArray(value)&&value.length>0));
 const messageAuthor=(entry:Record<string,unknown>)=>field(entry,'senderOpenId','fromOpenId','openId');
 function directContact(messages:Record<string,unknown>[],user:string,name:string){
  const peers=new Set(messages.map(messageAuthor).filter(id=>id&&id!==user));
@@ -81,6 +93,15 @@ function yzjMessageTime(value:unknown){
  return when(value);
 }
 const messageTime=(entry:Record<string,unknown>)=>yzjMessageTime(entry.sendTime??entry.createTime??entry.timestamp);
+function signals(page:Record<string,unknown>[],entry:Record<string,unknown>,user:string,account:string,now:number){
+ const at=messageTime(entry),peer=messageAuthor(entry);
+ const recent=page.filter(row=>messageTime(row)<at&&messageTime(row)>=at-1800000)
+  .sort((a,b)=>messageTime(b)-messageTime(a)).slice(0,10);
+ return {peerKey:peer&&peer!==user?digest([account,peer]):undefined,addressed:mentionsUser(entry,user),reply:repliesToUser(entry,user),
+  broadcast:mentionsAll(entry)||/@(?:all\b|所有人|全体成员)/iu.test(messageText(entry.content)),
+  spoke:recent.some(row=>messageAuthor(row)===user),mentioned:recent.some(row=>mentionsUser(row,user)),
+  laterOwn:page.some(row=>messageTime(row)>at&&messageTime(row)<=now&&messageAuthor(row)===user)};
+}
 
 function directRows(page:Record<string,unknown>[],user:string,cut:number,now:number){
  const messages:DirectMessage[]=[];
@@ -89,7 +110,7 @@ function directRows(page:Record<string,unknown>[],user:string,cut:number,now:num
   const id=field(row,'msgId','messageId','id'),author=messageAuthor(row),stamp=messageTime(row);
   if(!id||!author||!Number.isFinite(stamp)){sequenceIntact=false;continue;}
   if(stamp<cut||stamp>now)continue;
-  messages.push({id,stamp,author,own:author===user,content:row.content??row.text,replyTo:field(row,'replyMsgId')});
+  messages.push({id,stamp,author,own:author===user,content:row.content??row.text,replyTo:replyTo(row)});
  }
  return {messages,sequenceIntact};
 }
@@ -226,7 +247,7 @@ export class AssistantDailySources {
     const title=addressed?'有人在云之家 @了你':'收到云之家私聊消息';
     return [item(id,title,field(entry,'content','text')||'请在原会话核对内容',stamp,{...originalFor(source.id,id,entry.content??entry.text),originalId:id,url:urlFor(field(entry,'webUrl','url'),yzjDomains),
      replyTarget:{kind:direct?'direct':'group',id:source.id,name,...(verifiedDirect&&contact?.peerId===sender?contact:{})},
-     messageAttention:attention})];
+     messageAttention:attention,...(attention?{messageSignals:signals(messages,entry,identity.user,source.account,now)}:{})})];
    }),partial:true};
   }
   const today=calendarDate??calendarWindow(new Date(now),timeZone).today;
@@ -290,7 +311,7 @@ export class AssistantDailySources {
  private async recentChats(source:DailySource,user:string,from:number,now:number,signal:AbortSignal,previous?:RecentSnapshot):Promise<DailySourceScan>{
   const core=await sharedRuntime();
   const direct=isDailyDirectChats(source);
-  const triageVersion=direct?directTriageVersion:8;
+  const triageVersion=direct?directTriageVersion:9;
   const groups=new Map<string,{lastId:string;lastAt:number;name:string}>();
   for(let page=1;page<=5&&groups.size<recentGroupsLimit;page++){
    signal.throwIfAborted();
@@ -363,12 +384,13 @@ export class AssistantDailySources {
      const context=contextFor(new Set(items.flatMap(item=>item.originalId??[])));
      return {key,lastId,address,context,items:items.map(item=>{
       const m=byItem.get(item.id);
-      return {...item,...(m?originalFor(groupId,m.id,m.content):{}),
+      const row=m&&!m.own?page.find(entry=>field(entry,'msgId','messageId','id')===m.id):undefined;
+      return {...item,...(row?{messageSignals:signals(page,row,user,source.account,now)}:{}),...(m?originalFor(groupId,m.id,m.content):{}),
        ...(name&&item.originalId?{replyTarget:{kind:'direct' as const,id:groupId,name,...contact}}:{})};
      })};
     }
     const replied=new Set(page.filter(message=>messageAuthor(message)===user&&messageTime(message)<=now)
-     .map(message=>field(message,'replyMsgId')).filter(Boolean));
+     .map(replyTo).filter(Boolean));
     const messages=page.filter(message=>{
      const author=messageAuthor(message),stamp=messageTime(message);
      return Boolean(author&&author!==user&&stamp>=cut&&stamp<=now);
@@ -381,17 +403,20 @@ export class AssistantDailySources {
       stamp:messageTime(message),addressed:mentionsUser(message,user),mentionPresent:mentionsSomeone(message),
      },text=>core.redactSecrets(text).text);
      const id=field(message,'msgId','messageId','id');
-     return attention&&id?[{attention,id,...originalFor(groupId,id,message.content??message.text)}]:[];
+     return attention&&id?[{attention,id,message,...originalFor(groupId,id,message.content??message.text)}]:[];
     });
-    const actionable=candidates.find(candidate=>!replied.has(candidate.id));
+    const actionable=candidates.filter(candidate=>!replied.has(candidate.id)).sort((a,b)=>
+      Number(mentionsUser(b.message,user))-Number(mentionsUser(a.message,user))||
+      requestWeight(b.attention)-requestWeight(a.attention)||b.attention.at-a.attention.at)[0];
     const context=contextFor(new Set(actionable?[actionable.id]:[]));
     const item:DailyItem|undefined=latestId?{
-     id:digest([key,latestId]),source,title:actionable?.attention.group??'一个近期群有消息待查看',
+     id:digest([key,actionable?.id??latestId]),source,title:actionable?.attention.group??'一个近期群有消息待查看',
      detail:actionable?.attention.text??'本次可见 '+messages.length+' 条其他成员的消息。',
      ...(actionable?.originalMessage?{originalMessage:actionable.originalMessage}:{}),
      ...(actionable&&name?{originalId:actionable.id,replyTarget:{kind:'group' as const,id:groupId,name}}:{}),
-     observedAt:messageTime(latest),messageAttention:actionable?.attention,
-     urgent:messages.some(message=>mentionsUser(message,user)),
+     observedAt:actionable?.attention.at??messageTime(latest),messageAttention:actionable?.attention,
+     ...(actionable?{messageSignals:signals(page,actionable.message,user,source.account,now)}:{}),
+     urgent:!!actionable&&mentionsUser(actionable.message,user),
     }:undefined;
     return {key,lastId,items:item?[item]:[],context};
    }));
@@ -415,11 +440,11 @@ export class AssistantDailySources {
   if(matches.size!==1)throw new KTeamError('daily_recipient_unavailable',409);
   return [...matches][0]!;
  }
- async verifyReply(item:DailyItem,now:number,timeZone:string,signal:AbortSignal){
+ async verifyReply(item:DailyItem,now:number,timeZone:string,signal:AbortSignal,mode:'send'|'draft'='send'){
   const stale=()=>new KTeamError('daily_reply_changed',409);
   const identity=await this.yzjIdentity(signal),target=item.replyTarget;
   if(!target||item.source.account!==identity.account||item.source.revision!==identity.revision)throw stale();
-  if(target.kind==='direct')return;
+  if(target.kind==='direct'&&mode==='send')return;
   if(!item.originalId)throw stale();
   if(target.kind==='organizer'){
    if(target.id===identity.user||!item.deadline||now>=item.deadline)throw stale();
@@ -433,8 +458,8 @@ export class AssistantDailySources {
    return;
   }
   const attention=item.messageAttention;
-  if(!attention||now-attention.at>86400000)throw stale();
-  if(attention.kind==='invitation'){
+  if(!attention&&mode!=='draft'||now-(attention?.at??item.observedAt)>86400000)throw stale();
+  if(target.kind==='group'&&attention?.kind==='invitation'){
    const day=messageCalendarDate(attention.text,attention.at,timeZone,'invitation');
    const clock=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
    const end=invitationTimeRange(attention.text)?.end??'23:59';
@@ -447,11 +472,23 @@ export class AssistantDailySources {
   const original=messages.find(row=>field(row,'msgId','messageId','id')===item.originalId);
   if(!original)throw stale();
   const author=messageAuthor(original);
-  if(group.groupType!=null&&Number(group.groupType)!==2)throw stale();
-  if(!author||author===identity.user||messageTime(original)!==attention.at||
-   messages.some(row=>messageAuthor(row)===identity.user&&field(row,'replyMsgId')===item.originalId))throw stale();
+  const direct=target.kind==='direct';
+  if(group.groupType!=null&&Number(group.groupType)!==(direct?1:2))throw stale();
+  if(!author||author===identity.user||messageTime(original)!==(attention?.at??item.observedAt)||
+   item.messageSignals?.peerKey&&item.messageSignals.peerKey!==digest([item.source.account,author])||
+   messages.some(row=>messageAuthor(row)===identity.user&&replyTo(row)===item.originalId))throw stale();
   const core=await sharedRuntime();
-  const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,
+  if(direct){
+   if(target.peerId&&target.peerId!==author||messages.some(row=>![author,identity.user].includes(messageAuthor(row))))throw stale();
+   const recent=directRows(messages,identity.user,now-86400000,now);
+   if(directReplies(recent.messages,text=>core.redactSecrets(text).text,recent.sequenceIntact).answered.has(item.originalId))throw stale();
+  }
+  if(!attention){
+   const text=transcriptExcerpt(original.content??original.text,s=>core.redactSecrets(s).text,300);
+   if(!text||text!==messageText(item.detail)||!direct&&!mentionsUser(original,identity.user))throw stale();
+   return;
+  }
+  const current=messageAttention({content:original.content??original.text,group:target.name,stamp:attention.at,direct,
    addressed:mentionsUser(original,identity.user),mentionPresent:mentionsSomeone(original)},text=>core.redactSecrets(text).text);
   if(!current||current.text!==attention.text||current.kind!==attention.kind)throw stale();
  }

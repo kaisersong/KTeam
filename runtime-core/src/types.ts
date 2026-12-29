@@ -188,6 +188,7 @@ export interface YZJChannelConfig {
  * 顶层配置块，避免被 `config set model` 抢成默认聊天模型。
  */
 export interface SystemOneConfig {
+  enabled?: boolean;
   /** TypeSafe API Key。 */
   apiKey?: string;
   /** 端点 base URL，默认 https://api.typesafe.ai。 */

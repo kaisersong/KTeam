@@ -18,10 +18,11 @@ export class ModelSettings{
   if(this.busy)throw new KTeamError('model_settings_busy',409);this.busy=true;
   try{const input=record(value),core=await sharedRuntime(),path=join(core.getConfigDir(),'config.json');if(input.expectedRevision!==digest(path))throw new KTeamError('model_settings_changed',409);const snapshot=new core.ProtectedJsonFile(path).readPublic(),config=core.normalizeConfig(snapshot.value??{schemaVersion:2,providers:{},models:{},defaultProvider:'',defaultModelId:'',defaultMode:'interactive'});
    const hasProviderCredentials=(id:string)=>snapshot.credentialPaths.some((path:string[])=>path[0]==='providers'&&path[1]===id);
-   await action({...core,hasProviderCredentials},config,input);
+   const hasSystemKey=snapshot.credentialPaths.some((path:string[])=>path[0]==='systemOne'&&path[1]==='apiKey');
+   await action({...core,hasProviderCredentials,hasSystemKey},config,input);
    const result=await this.view();if(!this.afterSave)return result;let assistantSetup:unknown;try{assistantSetup=await this.afterSave();}catch(error){assistantSetup={state:'needs_attention',code:error instanceof KTeamError?error.code:'assistant_setup_failed'};}return {...result,assistantSetup};}finally{this.busy=false;}
  }
- async view(){const core=await sharedRuntime(),path=join(core.getConfigDir(),'config.json'),snapshot=new core.ProtectedJsonFile(path).readPublic(),config=core.normalizeConfig(snapshot.value??{schemaVersion:2,providers:{},models:{},defaultProvider:'',defaultModelId:'',defaultMode:'interactive'}),hasKey=(parts:string[])=>snapshot.credentialPaths.some((p:string[])=>JSON.stringify(p)===JSON.stringify(parts));return {ok:true,revision:digest(path),credentialStore:core.getCredentialStore(),importSources:modelImportSources(),defaultModelId:config.defaultModelId,models:Object.entries(config.models).map(([id,m]:[string,any])=>{const provider=config.providers[m.provider]??{};return {id,providerId:m.provider,providerLabel:provider.label??m.provider,label:m.label??m.model,model:m.model,protocol:provider.protocol,baseUrl:provider.baseUrl??'',local:isLocalVoiceModel(provider),hasKey:hasKey(['providers',m.provider,'apiKey'])};}),systemOne:{model:config.systemOne?.model??'',baseUrl:config.systemOne?.baseUrl??'',hasKey:hasKey(['systemOne','apiKey'])},kim:{enabled:config.kimDecision?.enabled===true,baseUrl:config.kimDecision?.baseUrl??'http://127.0.0.1:8765'}};}
+ async view(){const core=await sharedRuntime(),path=join(core.getConfigDir(),'config.json'),snapshot=new core.ProtectedJsonFile(path).readPublic(),config=core.normalizeConfig(snapshot.value??{schemaVersion:2,providers:{},models:{},defaultProvider:'',defaultModelId:'',defaultMode:'interactive'}),hasKey=(parts:string[])=>snapshot.credentialPaths.some((p:string[])=>JSON.stringify(p)===JSON.stringify(parts));return {ok:true,revision:digest(path),credentialStore:core.getCredentialStore(),importSources:modelImportSources(),defaultModelId:config.defaultModelId,models:Object.entries(config.models).map(([id,m]:[string,any])=>{const provider=config.providers[m.provider]??{};return {id,providerId:m.provider,providerLabel:provider.label??m.provider,label:m.label??m.model,model:m.model,protocol:provider.protocol,baseUrl:provider.baseUrl??'',local:isLocalVoiceModel(provider),hasKey:hasKey(['providers',m.provider,'apiKey'])};}),systemOne:{enabled:config.systemOne?.enabled!==false&&!!(config.systemOne||core.resolveSystemOneConfig(config).configured),model:config.systemOne?.model??'',baseUrl:config.systemOne?.baseUrl??'',hasKey:hasKey(['systemOne','apiKey'])},kim:{enabled:config.kimDecision?.enabled===true,baseUrl:config.kimDecision?.baseUrl??'http://127.0.0.1:8765'}};}
  save(value:unknown){return this.edit(value,async(core,config,input)=>{
   fields(input,['expectedRevision','id','label','model','protocol','baseUrl','apiKey','makeDefault','providerId','providerLabel']);
   if(!['openai_legacy','openai_responses','anthropic'].includes(String(input.protocol))||typeof input.makeDefault!=='boolean')throw new KTeamError('model_settings_input_invalid');
@@ -73,13 +74,39 @@ export class ModelSettings{
   }catch(error){if(error instanceof KTeamError)throw error;throw new KTeamError('model_discovery_failed',502);}
  }
  storage(value:unknown){return this.edit(value,async(core,_config,input)=>{fields(input,['expectedRevision','kind']);if(!['file','keychain'].includes(String(input.kind)))throw new KTeamError('credential_storage_invalid');if(input.kind==='keychain'&&process.platform!=='darwin')throw new KTeamError('credential_storage_unavailable');core.setCredentialStore(input.kind);});}
- decision(value:unknown){return this.edit(value,async(core,config,input)=>{fields(input,['expectedRevision','systemOne','kim']);const system=record(input.systemOne),kim=record(input.kim);fields(system,['enabled','model','baseUrl','apiKey']);fields(kim,['enabled','baseUrl']);if(typeof system.enabled!=='boolean'||typeof kim.enabled!=='boolean')throw new KTeamError('decision_settings_invalid');if(system.enabled){config.systemOne={...config.systemOne,model:text(system.model,'decision_model',256),baseUrl:endpoint(system.baseUrl)};if(system.apiKey!==undefined)config.systemOne.apiKey=key(system.apiKey);}else delete config.systemOne;if(kim.enabled){const url=endpoint(kim.baseUrl);if(!['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname))throw new KTeamError('kim_loopback_required');config.kimDecision={...config.kimDecision,enabled:true,baseUrl:url};}else config.kimDecision={...config.kimDecision,enabled:false};new core.ProtectedJsonFile(join(core.getConfigDir(),'config.json')).saveKTeamPublic(config,input.expectedRevision);});}
+ decision(value:unknown){return this.edit(value,async(core,config,input)=>{
+  fields(input,['expectedRevision','systemOne','kim']);
+  const system=record(input.systemOne),kim=record(input.kim);
+  fields(system,['enabled','model','baseUrl','apiKey']);fields(kim,['enabled','baseUrl']);
+  if(typeof system.enabled!=='boolean'||typeof kim.enabled!=='boolean')throw new KTeamError('decision_settings_invalid');
+  if(system.enabled){
+   const current=core.resolveSystemOneConfig(config),baseUrl=endpoint(system.baseUrl);
+   const newKey=system.apiKey===undefined?'':key(system.apiKey).trim();
+   if((core.hasSystemKey||current.keySource!=='none')&&endpoint(current.baseUrl)!==baseUrl&&!newKey)
+    throw new KTeamError('model_credential_endpoint_changed',409);
+   config.systemOne={...config.systemOne,enabled:true,model:text(system.model,'decision_model',256),baseUrl};
+   if(newKey)config.systemOne.apiKey=newKey;
+  }else config.systemOne={...config.systemOne,enabled:false};
+  if(kim.enabled){
+   const url=endpoint(kim.baseUrl);
+   if(!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(url)||new URL(url).port==='0')
+    throw new KTeamError('kim_loopback_required');
+   config.kimDecision={...config.kimDecision,enabled:true,baseUrl:url};
+  }else config.kimDecision={...config.kimDecision,enabled:false};
+  new core.ProtectedJsonFile(join(core.getConfigDir(),'config.json')).saveKTeamPublic(config,input.expectedRevision);
+ });}
  async importProvider(value:unknown){let report:any;const result=await this.edit(value,async(core,config,input)=>{fields(input,['expectedRevision','source','content']);const parsed=readModelImport(String(input.source),input.content);let added=0,duplicates=0;for(const m of parsed.models){const baseUrl=endpoint(m.baseUrl);if(Object.values(config.models).some((v:any)=>v.model===m.model&&config.providers[v.provider]?.baseUrl===baseUrl)){duplicates++;continue;}const id='import-'+randomUUID(),provider='kteam-'+id;config.providers[provider]={type:'custom',protocol:m.protocol,baseUrl,...(m.apiKey?{apiKey:key(m.apiKey)}:{})};config.models[id]={provider,model:text(m.model,'wire_model',256),label:text(m.label,'model_label',100),capabilities:['tools']};if(!config.defaultModelId){config.defaultModelId=id;config.defaultProvider=provider;}added++;}report={added,duplicates,skippedOAuth:parsed.skipped.length};if(added)new core.ProtectedJsonFile(join(core.getConfigDir(),'config.json')).saveKTeamPublic(config,input.expectedRevision);});return {...result,importReport:report};}
  /** 「从小K导入」: the only caller of readXiaokModels. All xiaok reads finish before KTeam's config and credentials
   * are written in one save, so a failed or denied read leaves KTeam unchanged. */
  importXiaok(value:unknown){return this.edit(value,async(core,config,input)=>{
   fields(input,['expectedRevision']);const imported=readXiaokModels(core,this.xiaokKeychain),hadDefault=!!config.defaultModelId;
   for(const [id,m] of Object.entries(imported.models) as [string,any][]){if(Object.hasOwn(config.models,id))continue;if(['__proto__','prototype','constructor'].includes(id)||id.length>160)throw new KTeamError('model_import_schema_unsupported');const provider=imported.providers[m.provider];if(!provider)continue;if(provider.baseUrl)provider.baseUrl=endpoint(provider.baseUrl);const pid=!Object.hasOwn(config.providers,m.provider)||JSON.stringify(config.providers[m.provider])===JSON.stringify(provider)?m.provider:'import-'+randomUUID();if(['__proto__','prototype','constructor'].includes(pid))throw new KTeamError('model_import_schema_unsupported');config.providers[pid]=provider;config.models[id]={...m,provider:pid};if(!config.defaultModelId||!hadDefault&&id===imported.defaultModelId){config.defaultModelId=id;config.defaultProvider=pid;}}
-  if(!config.systemOne&&imported.systemOne)config.systemOne=imported.systemOne;if(!config.kimDecision&&imported.kimDecision)config.kimDecision=imported.kimDecision;new core.ProtectedJsonFile(join(core.getConfigDir(),'config.json')).saveKTeamPublic(config,input.expectedRevision);
+  // A disabled switch alone is not a model. Import missing fields without
+  // enabling an endpoint that the user explicitly turned off.
+  if(imported.systemOne&&!core.hasSystemKey&&Object.keys(config.systemOne??{}).every(k=>k==='enabled'))
+   config.systemOne={...imported.systemOne,...config.systemOne};
+  if(imported.kimDecision&&Object.keys(config.kimDecision??{}).every(k=>k==='enabled'))
+   config.kimDecision={...imported.kimDecision,...config.kimDecision};
+  new core.ProtectedJsonFile(join(core.getConfigDir(),'config.json')).saveKTeamPublic(config,input.expectedRevision);
  });}
 }

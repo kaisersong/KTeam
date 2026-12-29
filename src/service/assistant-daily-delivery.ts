@@ -1,8 +1,9 @@
+import {comparePriority} from './assistant-priority.js';
 import {prepareChat,reconcileChats,ReminderRejected,type PublishBrief} from './assistant-reminder-receipts.js';
 import {randomUUID,createHash} from 'node:crypto';
 import type {Upstreams} from '../adapters/upstream.js';
 import {KTeamError} from '../errors.js';
-import {dailySlotLabels,dailyCoverageState,dailyEnterpriseLabels,dailyFollowUpStatus,isDailyCalendar,isDailyDirectChats,isDailyMessage,yzjCalendarCoverageGap,type DailyMessageAttention,type DailyItem,type DailyCoverage,type DailySlot} from '../protocol/assistant-daily-types.js';
+import {messagePriorities,dailySlotLabels,dailyCoverageState,dailyEnterpriseLabels,dailyFollowUpStatus,isDailyCalendar,isDailyDirectChats,isDailyMessage,yzjCalendarCoverageGap,type DailyMessageAttention,type DailyItem,type DailyCoverage,type DailySlot} from '../protocol/assistant-daily-types.js';
 import type {AssistantDailyCard,DailyBriefSurface} from '../protocol/assistant-daily-card.js';
 import type {RenderUISection} from '../../runtime-core/src/a2ui/protocol.js';
 import {agentAddress,LOCAL_HUMAN} from './collaboration.js';
@@ -32,10 +33,14 @@ function attentionLabel(item:DailyItem){
  const attention=item.messageAttention!;
  if(attention.kind==='follow-up')return '我催办 · '+dailyFollowUpStatus(attention);
  const label=attentionLabels[attention.kind].label;
+ if(item.messageReview){
+  const priority=messagePriorities[item.messageReview.priority];
+  return priority===label?label:priority+' · '+label;
+ }
  return isDailyDirectChats(item.source)?'对方找我 · '+label:label;
 }
 function sortMessageAttention(a:DailyItem,b:DailyItem){
- return Number(isDailyDirectChats(b.source))-Number(isDailyDirectChats(a.source))||
+ return comparePriority(a,b)||Number(isDailyDirectChats(b.source))-Number(isDailyDirectChats(a.source))||
   attentionLabels[a.messageAttention!.kind].priority-attentionLabels[b.messageAttention!.kind].priority||
   (b.messageAttention!.response?.at??b.messageAttention!.at)-(a.messageAttention!.response?.at??a.messageAttention!.at);
 }
@@ -65,6 +70,11 @@ function describeAttention(item:DailyItem,time:Intl.DateTimeFormat,evidence?:str
       ?'可选回复  我核对后再确认 / 请先把相关材料发我'
       :'可引用这条提醒，补上你的回复口径。']
    : [];
+ if(item.messageReview){
+  const keep=followUp.filter(value=>!isDailyReplyHint(value));
+  followUp.splice(0,followUp.length,item.messageReview.reason,...keep);
+  if(item.suggestedReplies?.length)followUp.push('可选回复  '+item.suggestedReplies.join(' / '));
+ }
  if(item.verificationHint)followUp.unshift(item.verificationHint);
  return {context,label,source,text:escape(attention.text),followUp:followUp.map(escape)};
 }
@@ -78,7 +88,8 @@ function coverageLabel(source:DailyCoverage['source']){
 }
 
 export function dailyMessageNoticeItems(items:DailyItem[]){
- return items.filter(item=>item.messageAttention&&(item.messageAttention.kind!=='follow-up'||
+ return items.filter(item=>(!item.messageReview||['now','important'].includes(item.messageReview.priority))&&
+  item.messageAttention&&(item.messageAttention.kind!=='follow-up'||
   item.messageAttention.response&&!item.messageAttention.response.inferred)).sort(sortMessageAttention);
 }
 

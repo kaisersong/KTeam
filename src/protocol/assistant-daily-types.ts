@@ -91,7 +91,15 @@ export function dailyFollowUpStatus(attention:DailyMessageAttention) {
 
 export type DailyReplyTarget={kind:'direct'|'group'|'organizer';id:string;name:string;peerId?:string;suggestedAddress?:string};
 
+export const messagePriorities={now:'优先处理',important:'重要',normal:'待回复',digest:'仅汇总'} as const;
+export type MessageReview={
+ priority:keyof typeof messagePriorities;score:number;reason:string;engine:'local'|'kim'|'jev';
+};
 export interface DailyItem {
+ /** Host-only scan signals. Never part of reply authority, item identity or the published card. */
+ messageSignals?:{peerKey?:string;addressed:boolean;reply:boolean;broadcast:boolean;spoke:boolean;mentioned:boolean;laterOwn:boolean};
+ messageReview?:MessageReview;
+ suggestedReplies?:string[];
  originalMessage?:{groupId:string;messageId:string;truncated:boolean};
  replyTarget?:DailyReplyTarget;
  id:string;

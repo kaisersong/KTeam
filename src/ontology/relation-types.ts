@@ -13,7 +13,13 @@ export type Network={
   ties:[person:number,source:number,interaction:Interaction][];
 };
 export type SyncIssue='account'|'unavailable'|'partial'|'paused'|'gap';
+export type WorkHabit='evidence'|'options'|'timing'|'owner'|'progress';
+export type CommunicationProfile={
+ samples:number;median:number;concise:boolean;polite:boolean;questioning:boolean;openEnd:boolean;
+ habits:{key:WorkHabit;count:number}[];
+};
 export type FeedStatus={
+  communication?:CommunicationProfile;
   id:string;provider:FeedType;label:string;enabled:boolean;revision:number;
   from:number;through:number;last:number;next:number;running:boolean;issue?:SyncIssue;
   groups:number;blocked:number;messages:number;meetings:number;documents:number;

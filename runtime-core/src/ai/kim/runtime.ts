@@ -1,5 +1,6 @@
 import type {Config} from '../../types.js';
 import {loadConfig,saveConfig} from '../../utils/config.js';
+import type {KimSignals} from './score.js';
 import {KimDecisionClient} from './client.js';
 import {applyKimDecisionPatch,resolveKimDecisionConfig,kimConfigView,type ResolvedKimConfig} from './config.js';
 import type {KimConfigPatch,KimWindow} from './contracts.js';
@@ -16,7 +17,7 @@ export class KimDecisionRuntime {
  }
  async current(lease:KimLease):Promise<boolean>{const current=await this.begin();return this.currentSync(lease)&&JSON.stringify(current.config)===JSON.stringify(lease.config);}
  currentSync(lease:KimLease){return lease.generation===this.generation;}
- async judge(windows:KimWindow[],signal:AbortSignal,lease?:KimLease){const bound=lease??await this.begin();if(!bound.config.enabled)throw Error('kim_disabled');const result=await this.client.judge(windows,bound.config.baseUrl,signal);signal.throwIfAborted();if(!await this.current(bound))throw Error('kim_config_changed');signal.throwIfAborted();return result;}
+ async judge(windows:KimWindow[],signal:AbortSignal,lease?:KimLease,signals?:KimSignals[]){const bound=lease??await this.begin();if(!bound.config.enabled)throw Error('kim_disabled');const result=await this.client.judge(windows,bound.config.baseUrl,signal,signals,()=>this.current(bound));signal.throwIfAborted();if(!await this.current(bound))throw Error('kim_config_changed');signal.throwIfAborted();return result;}
  async health(signal=new AbortController().signal){const {config}=await this.begin();try{return await this.client.health(config.baseUrl,signal);}catch(e){return {available:false,model:'Songkai/K-IM-Deiction' as const,errorCode:e instanceof Error&&/^kim_[a-z0-9_]+$/.test(e.message)?e.message:'kim_unavailable'};}}
 }
 export const defaultKimDecisionRuntime=new KimDecisionRuntime({load:loadConfig,save:saveConfig});

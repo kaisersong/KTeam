@@ -1,3 +1,4 @@
+import {communicationFeature} from './communication.js';
 import type {EnterpriseConnectors} from '../service/enterprise-connectors.js';
 import {KTeamError} from '../errors.js';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -47,11 +48,11 @@ export function retryCloudRead(connector:Connectors):Pick<Connectors,'dailyYzj'>
   }};
 }
 
-export function yunzhijiaReader(connector:Connectors,account:string,signal:AbortSignal,profile?:Awaited<ReturnType<typeof yunzhijiaProfile>>):Reader{
+export function yunzhijiaReader(connector:Connectors,account:string,signal:AbortSignal,profile?:Awaited<ReturnType<typeof yunzhijiaProfile>>,featuresOnly=false):Reader{
   const {read,stamp,date,history,meetingEvidence,calendar,excerpt}=cloudReader;
   const cloud=retryCloudRead(connector);
   if(profile&&profile.account!==account)throw mismatch();
-  const contacts=profile&&personName(profile.name,profile.id)?collaborationReader(cloud,profile,signal):undefined;
+  const contacts=!featuresOnly&&profile&&personName(profile.name,profile.id)?collaborationReader(cloud,profile,signal):undefined;
   return {
     async groups(){
       const result=new Map<string,Group>(),seen=new Set<string>();
@@ -91,9 +92,12 @@ export function yunzhijiaReader(connector:Connectors,account:string,signal:Abort
           if(contacts)routing.set(sourceId,{...msg,content:undefined});
           const version=digest([text,time,msg.fromOpenId?digest([account,msg.fromOpenId]):undefined]);
           if(rows.has(sourceId)&&rows.get(sourceId)?.version!==version)throw mismatch();
-          rows.set(sourceId,{kind:'message',scope,sourceId,occurredAt:time,text,version});
+          const communication=profile?.id&&typeof msg.fromOpenId==='string'&&msg.fromOpenId?
+            communicationFeature(msg.fromOpenId===profile.id,msg.msgType,msg.content):undefined;
+          rows.set(sourceId,{kind:'message',scope,sourceId,occurredAt:time,text,version,communication});
         }
-        if(earliest<from||more===false){
+        // Historical style sampling is deliberately bounded. It never reconciles the stream.
+        if(earliest<from||more===false||featuresOnly&&i===2){
           if(contacts&&profile){
             const addressed=new Map([...routing].map(([id,msg])=>[id,messageTargets(msg,profile.id,authors)]));
             const peers=await contacts.group(addressed);

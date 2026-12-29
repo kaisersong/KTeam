@@ -18,6 +18,8 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:[
    "export {ProviderModelSettings,DefaultModelSummary,currentDefaultModel} from './model-manager';",
    "export {api} from './api';",
+   "export {DecisionModelSettings} from './model-settings';",
+   "export {AssistantQuickReply} from './assistant-quick-reply';",
   ].join('\n')},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
   loader:{'.css':'empty','.svg':'text'},define:{window:'modelTestWindow'},
@@ -31,6 +33,45 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
 }
 
 async function flush(){await act(async()=>{await Promise.resolve();await Promise.resolve();});}
+
+test('决策配置给出真实服务状态，消息卡片只在明确点击后起草，失败保留本机建议',async t=>{
+ const ui=await loadUi(t);
+ ui.api.modelSettings=async()=>({...catalog(''),systemOne:{enabled:false},kim:{enabled:true,baseUrl:'http://127.0.0.1:12345'}});
+ let checks=0;
+ ui.api.decisionModels=async()=>({kim:{health:{available:++checks>1,variant:'v4',latencyMs:6}}});
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(ui.DecisionModelSettings));
+  await flush();
+  assert.match(dom.markup(),/本机服务未通过 K-IM 检查/);
+  assert.match(dom.markup(),/不传原文/);
+  await dom.click('重新检测');await flush();
+  assert.match(dom.markup(),/K-IM V4.*6 毫秒/);
+  const calls:unknown[]=[];
+  ui.api.dailyWorkReplyDraft=async(value:unknown)=>{
+   calls.push(value);
+   if(calls.length===1)throw Error('daily_reply_model_unavailable');
+   return {text:'先核对下时间',localFallback:true};
+  };
+  ui.api.sendDailyReply=async()=>assert.fail('drafting must never send');
+  const props={messageId:'message',reply:{version:'v',key:'key',itemId:'item',recipient:'会话',
+   choices:['时间待核实','方便说下议题吗？'],address:{nickname:'林同学',revision:2}}};
+  await dom.mount(createElement(ui.AssistantQuickReply,props));
+  assert.doesNotMatch(dom.markup(),/按我的风格起草/);
+  await dom.mount(createElement(ui.AssistantQuickReply,{...props,allowDraft:true}));
+  assert.match(dom.markup(),/按我的风格起草.*绑定模型/);
+  assert.equal(calls.length,0);
+  await dom.click('按我的风格起草');await flush();
+  assert.match(dom.markup(),/当前绑定的模型无法起草/);
+  assert.match(dom.markup(),/时间待核实/);
+  assert.deepEqual(calls,[{messageId:'message',id:'item',allowModel:true}]);
+  await dom.click('按我的风格起草');await flush();
+  assert.match(dom.markup(),/已换成本机建议/);
+  assert.match(dom.markup(),/textarea/);
+  assert.match(dom.markup(),/发送改写后的回复/);
+  await dom.click('取消改写');
+  assert.equal(calls.length,2);
+ });
+});
 
 test('模型设置展示当前默认模型，未设置时提示选择，切换后立即更新',async t=>{
  const ui=await loadUi(t);
