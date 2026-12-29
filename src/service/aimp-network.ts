@@ -233,7 +233,11 @@ export class AimpNetwork{
   rememberReference(mail:string,ref:IncomingReference){
     const s=this.session();
     if(s?.status!=='connected'||ref.scope!==this.replyScope(s))throw new KTeamError('aimp_stale',409);
-    return this.book.remember(mail,ref);
+    const change=this.book.remember(mail,ref);
+    if(typeof change!=='object')return change;
+    const letter=s.sent?.find(item=>item.waitId===change.waitId&&item.to===ref.peer&&
+      item.innerId===ref.replyTo&&item.thread===ref.thread);
+    return letter&&this.receipts.expedite(ref.scope,letter)?'expedited':true;
   }
   hasWaits(){
     const s=this.session();
@@ -282,15 +286,20 @@ export class AimpNetwork{
     // Synchronous read/merge/rename. Updating receipt metadata does not
     // invalidate a user's in-progress review of the destination and grants.
     writeFileAtomicallySync(this.file,JSON.stringify(current));
+    this.receipts.forgetSettled(this.replyScope(current),current.sent??[]);
     for(const {waitId,last} of current.sent??[]){
       if(waitId&&last.status==='expired')this.book.stop(this.replyScope(current),waitId,'closed');
     }
     return true;
   }
-  async refreshReceipts(now=Date.now()){
+  nextReplyReceipt(){return this.receipts.nextExpedited();}
+  async refreshReceipts(now=Date.now(),expeditedOnly=false){
     const s=this.session();
-    if(s?.status!=='connected')return false;
-    const batch=this.receipts.take(s.device,s.sent??[],now);
+    if(s?.status!=='connected'){
+      this.receipts.take('',[],now);
+      return false;
+    }
+    const batch=this.receipts.take(this.replyScope(s),s.sent??[],now,expeditedOnly);
     if(!batch.length)return false;
     const updates=await Promise.all(batch.map(letter=>this.readReceipt(s,letter)));
     while(this.writing)await this.writing;
