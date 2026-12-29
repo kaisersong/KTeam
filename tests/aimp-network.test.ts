@@ -18,7 +18,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  const file=join(root,'aimp-network.json');
  const secret='devcode_'+'a'.repeat(48), token='frd_'+'1'.repeat(48);
  let sends=0,acks=0,permissionWrites=0;
- let raw=Buffer.alloc(0),fingerprint='',polls=0,invites=0,revoked=false;
+ let raw=Buffer.alloc(0),fingerprint='',polls=0,invites=0,directoryFailure=0;
  const signed=new Set<string>();
  const server=createServer(async(req,res)=>{
   let body='';
@@ -77,7 +77,8 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
    return reply({messages:[row,row,{...row,id:'held',status:'held_for_review'},{...row,id:'foreign',envelope:{...envelope,to:'other@me.aimp.space'}}]});
   }
   assert.equal(req.url,'/aimp/v1/friends');
-  if(revoked)return reply({},401);
+  if(directoryFailure===200)return res.end('{');
+  if(directoryFailure)return reply({},directoryFailure);
   const agent={agent_id:'dev',owner_handle:'alice',address:'dev@alice.aimp.space'};
   reply({friends:[
    {handle:'alice',status:'active',my_exposed_agents:[{address:'private'}],peer_exposed_agents:[
@@ -193,7 +194,16 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   assert.equal(projectInbox(state,source()).peerMails.length,0);
   assert.equal(wakes,1);
  }finally{await notices.close();peers.close();store.close();}
- revoked=true;
+ for(const [status,issue] of [[503,'offline'],[429,'offline'],[403,'invalid'],[200,'invalid']] as const){
+  directoryFailure=status;
+  const failed=await host.run();
+  assert.ok(failed.status==='connected'&&failed.issue===issue&&!failed.directory);
+ }
+ directoryFailure=0;
+ const recovered=await host.run();
+ assert.ok(recovered.status==='connected'&&recovered.directory?.contacts[0]?.agents[0]==='dev@alice.aimp.space');
+ assert.equal(sends,1);
+ directoryFailure=401;
  const denied=await host.run();
  assert.ok(denied.status==='connected'&&denied.issue==='unauthorized'&&!denied.directory);
  await host.run({revision:denied.revision,action:'forget'});

@@ -57,7 +57,9 @@
 .aimp-grant-help{color:var(--muted);margin:10px 0 6px}
 .aimp-consent .aimp-row input.aimp-grow{flex:1 1 200px;min-width:0;min-height:34px}
 .aimp-option{color:var(--muted);overflow-wrap:anywhere;white-space:normal;text-align:left}
-.composer-mentions.aimp-hint{padding:12px;color:var(--muted);font-size:13px}
+.composer-mentions .aimp-hint{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;color:var(--muted);font-size:13px;line-height:1.5}
+.composer-mentions .aimp-hint button{flex:none;width:auto;gap:5px;color:var(--green);padding:5px 9px;border:1px solid var(--line);font-size:13px}
+.composer-mentions .aimp-hint+div{border-top:1px solid var(--line);padding-top:4px}
 .aimp-owner-line{font-size:12px;line-height:1.7;color:var(--green);margin:8px 0 12px 42px}
 .aimp-owner-line button{font-size:12px;min-height:32px}
 .aimp-panel .aimp-rule-button{margin-top:3px}
