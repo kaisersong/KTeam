@@ -11,11 +11,11 @@ export function replacedReplySalutation(before:string,after:string){
 export type DailyReplyReceipt={status:'sent'|'unconfirmed';text:string};
 export type DailyAddressAction={messageId:string;itemId:string;nickname:string;expectedRevision:number};
 export type DailyReplyAddress={key:string;account:string;name:string;revision:number;nickname?:string;suggestion?:string};
-export type DailyPreparedReply={state:'ready'|'local';choices:string[];styleApplied?:true}|{state:'drafting'}|{state:'unknown';timeout?:true};
+export type DailyPreparedReply={state:'ready'|'local';choices:string[];styleApplied?:true}|{state:'drafting'|'continued'}|{state:'unknown';timeout?:true};
 export type DailyReplyStyle={revision:string;enabled:boolean;available:boolean;model?:string};
 export type DailyQuickReply={address?:DailyReplyAddress;itemId:string;key:string;version:string;recipient:string;choices:string[];receipt?:DailyReplyReceipt;prepared?:DailyPreparedReply};
 export type DailyCardAgendaItem={reply?:DailyQuickReply;id:string;start:string;end?:string;title:string;detail?:string;conflict:boolean};
-export type DailyCardAttentionItem={expandable?:boolean;reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
+export type DailyCardAttentionItem={expandable?:boolean;continued?:true;reply?:DailyQuickReply;id:string;label:string;title:string;detail:string;next:string[];urgent:boolean;state:DailyAttentionState};
 export function dailyMessageHeader(detail:string){
  return detail.match(/^[^·\r\n]+ · (?:\d{4}\/)?\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2} · /u)?.[0]??'';
 }
@@ -37,7 +37,7 @@ export function isDailyReplyHint(text:string){
  return /^(?:可选回复|回复草稿|可引用这条提醒)/.test(text);
 }
 export function needsDailyReplyTarget(row:DailyCardAttentionItem){
- return !row.reply&&row.detail.startsWith('云之家')&&!row.label.startsWith('我催办');
+ return !row.continued&&!row.reply&&row.detail.startsWith('云之家')&&!row.label.startsWith('我催办');
 }
 
 export type DailyBriefSurface={

@@ -55,7 +55,18 @@ export function messageAttention(input:{content:unknown;group:string;stamp:numbe
 
 export type DirectMessage={id:string;stamp:number;own:boolean;author:string;content:unknown;replyTo?:string};
 type DirectAttention={id:string;attention:DailyMessageAttention};
-export const directTriageVersion=13;
+export const directTriageVersion=14;
+
+// A later message from the owner may be a reply even without a quoted ID.
+// Suppress automatic drafting, but do not infer that the underlying work is done.
+export function mayHaveReplied(messages:DirectMessage[],request:Pick<DirectMessage,'id'|'stamp'>){
+ return messages.some(m=>m.own&&m.stamp>=request.stamp&&(!m.replyTo||m.replyTo===request.id||
+  !messages.some(other=>!other.own&&other.id===m.replyTo&&other.stamp<m.stamp)));
+}
+
+export function continuedDirectChat(item:DailyItem){
+ return item.replyTarget?.kind==='direct'&&item.messageSignals?.laterOwn===true;
+}
 
 const acknowledgement=/^(?:嗯+|好[的啊呀]?|行|可以|明白了?|知道了?|了解了?|收到[了啦]?|没问题|谢谢[你您]?|ok(?:ay)?|thanks?|got it)(?:[,， ]?(?:收到|谢谢[你您]?|知道了))?[。！!.\s]*$/iu;
 const deferred=/[?？]|再|回头|等下|稍后|晚点|稍等|等我|一会|还在|正在|可能|不确定|没定|待定|看情况|到时|还没|尚未|如果|的话|有空就|之后|稍晚|另外|对了|顺便|先等等|看看|问问|[吗呢吧][。！!]*$/u;
@@ -142,7 +153,12 @@ function directMessageAttention(messages:DirectMessage[],group:string,redact:(te
  }
  if(items.length>1){
   items.sort((a,b)=>requestWeight(b.attention)-requestWeight(a.attention)||b.attention.at-a.attention.at);
-  items.splice(1);
+  const continued=(item:DirectAttention)=>mayHaveReplied(messages,{id:item.id,stamp:item.attention.at});
+  const pending=items.find(item=>!continued(item));
+  const reminder=items.find(item=>item.attention.kind!=='reply'&&continued(item));
+  // An earlier decision can still need work without displacing a new question.
+  const keep=pending?[pending,...(reminder?[reminder]:[])]:[items[0]!];
+  items.splice(0,items.length,...keep);
  }
  const who=transcriptExcerpt(group,redact,70)??'原会话';
  for(const message of sorted){

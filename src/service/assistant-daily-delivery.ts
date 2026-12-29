@@ -9,7 +9,7 @@ import type {RenderUISection} from '../../runtime-core/src/a2ui/protocol.js';
 import {agentAddress,LOCAL_HUMAN} from './collaboration.js';
 import type {TeamCoordinator} from './coordination.js';
 import {invitationCalendar,invitationCalendarPending,invitationDateQuestion,type CalendarContext} from './assistant-calendar-context.js';
-import {transcriptExcerpt} from './assistant-message-attention.js';
+import {continuedDirectChat,transcriptExcerpt} from './assistant-message-attention.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
 import {isDailyReplyHint} from '../protocol/assistant-daily-card.js';
@@ -32,7 +32,7 @@ const plain=(text:string)=>text.replace(/[<&>]/g,value=>({'<':'＜','>':'＞','&
 function attentionLabel(item:DailyItem){
  const attention=item.messageAttention!;
  if(attention.kind==='follow-up')return '我催办 · '+dailyFollowUpStatus(attention);
- const label=attentionLabels[attention.kind].label;
+ const label=attention.kind==='reply'&&continuedDirectChat(item)?'已接话':attentionLabels[attention.kind].label;
  if(item.messageReview){
   const priority=messagePriorities[item.messageReview.priority];
   return priority===label?label:priority+' · '+label;
@@ -74,6 +74,10 @@ function describeAttention(item:DailyItem,time:Intl.DateTimeFormat,evidence?:str
   const keep=followUp.filter(value=>!isDailyReplyHint(value));
   followUp.splice(0,followUp.length,item.messageReview.reason,...keep);
   if(item.suggestedReplies?.length)followUp.push('可选回复  '+item.suggestedReplies.join(' / '));
+ }
+ if(continuedDirectChat(item)){
+  const keep=followUp.filter(value=>!isDailyReplyHint(value));
+  followUp.splice(0,followUp.length,'你后来在这段单聊中发过消息，请核对后续。',...keep);
  }
  if(item.verificationHint)followUp.unshift(item.verificationHint);
  return {context,label,source,text:escape(attention.text),followUp:followUp.map(escape)};
@@ -186,10 +190,11 @@ export function dailyBriefCard(input:{
    const safeGroup=group!=='原会话';
    const safe={...item,messageAttention:redacted};
    const attention=describeAttention(safe,times,evidence.get(item.id),value=>value);
-   const reply=dailyQuickReply(item,redact,timeZone);
+   const continued=continuedDirectChat(item);
+   const reply=continued?undefined:dailyQuickReply(item,redact,timeZone);
    const rowId=dailyAttentionId(item,input.roomId),origin=messageOrigin(item);
    if(origin)originals[rowId]=origin;
-   brief.attention.push({id:rowId,expandable:!!origin,...(reply?{reply}:{}),label:attention.label,title:group,
+   brief.attention.push({id:rowId,expandable:!!origin,...(continued?{continued:true as const}:{}),...(reply?{reply}:{}),label:attention.label,title:group,
     detail:attention.source+' · '+snippet,next:attention.followUp.filter(value=>!reply||!isDailyReplyHint(value)).map(value=>redact(value).slice(0,240)),
     urgent:item.urgent,state:{handled:false,revision:0}});
    if(item.messageAttention.kind==='schedule'){

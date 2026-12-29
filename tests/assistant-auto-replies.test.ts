@@ -9,8 +9,10 @@ import {TeamStore} from '../src/service/team-store.js';
 import {AutomaticReplies,automaticTarget,preparedReplies,replyStyle} from '../src/service/assistant-auto-replies.js';
 import {styleCandidates} from '../src/service/assistant-reply-draft.js';
 import {suggestedReplies} from '../src/service/assistant-reply-guidance.js';
+import {dailyBriefCard} from '../src/service/assistant-daily-delivery.js';
+import {directMessageItems,mayHaveReplied} from '../src/service/assistant-message-attention.js';
 import {recentDirectChatsId,type DailyItem} from '../src/protocol/assistant-daily-types.js';
-import {applyDailyCardUpdates,type AssistantDailyCard,type DailyPreparedReply} from '../src/protocol/assistant-daily-card.js';
+import {applyDailyCardUpdates,needsDailyReplyTarget,type AssistantDailyCard,type DailyPreparedReply} from '../src/protocol/assistant-daily-card.js';
 const owner={roomId:'room',botId:'bot'},now=Date.now();
 const source={kind:'yzj-message' as const,account:'test-account',revision:'1',id:recentDirectChatsId,label:'单聊'};
 const question=(text:string,id='q'):DailyItem=>({id,originalId:'original-'+id,source,title:'测试',detail:text,observedAt:now,urgent:false,
@@ -40,6 +42,66 @@ test('低信息量的确认留在本机，短决策也要起草，未授权的�
  assert.equal(automaticTarget(group,now),undefined);
  assert.ok(automaticTarget({...group,messageSignals:{addressed:true,reply:false,mentioned:true,laterOwn:false,broadcast:false,spoke:false}},now));
  assert.equal(automaticTarget({...original,messageAttention:{...original.messageAttention!,kind:'follow-up'}},now),undefined);
+});
+
+const laterOwn={addressed:false,reply:false,mentioned:false,laterOwn:true,broadcast:false,spoke:false};
+test('单聊接话包括同秒和未引用的回应，明确回复另一条消息时保留当前问题，群聊发言不连带收起',()=>{
+ const first={stamp:now-2000,id:'first',content:'需要你决定哪一份材料可以交给印厂。',own:false,author:'peer'};
+ const other={...first,id:'other',stamp:now-3000};
+ const own={...first,id:'response',stamp:now-1000,own:true,author:'self',content:'第二份吧。'};
+ const next={...first,id:'next',stamp:now,content:'寄送地址应该填哪里？'};
+ assert.ok(mayHaveReplied([own,first],first));
+ assert.ok(mayHaveReplied([{...own,stamp:first.stamp},first],first));
+ assert.ok(mayHaveReplied([{...own,replyTo:other.id},first],first));
+ assert.ok(!mayHaveReplied([{...own,replyTo:other.id},first,other],first));
+ assert.ok(!mayHaveReplied([next,own,first],next));
+ const items=directMessageItems([next,own,first],'会话',source,id=>id,s=>s,true);
+ assert.deepEqual(items.map(item=>item.id),['next','first']);
+ assert.equal(automaticTarget({...original,messageSignals:laterOwn},now),undefined);
+ assert.ok(automaticTarget({...original,replyTarget:{...original.replyTarget!,kind:'group'},messageSignals:{...laterOwn,addressed:true}},now));
+});
+
+test('有后续发言的单聊保留事项和原提醒，不标完成，不补发旧建议',()=>{
+ for(const [kind,label] of [['reply','已接话'],['decision','需要确认'],['deadline','截止或到期']] as const){
+  const item:DailyItem={...original,messageSignals:laterOwn,messageAttention:{...original.messageAttention!,kind}};
+  const card=dailyBriefCard({id:'inbox',title:'简报',items:[item],timeZone:'UTC',redact:s=>s,evidence:new Map(),coverage:[]});
+  const row=card!.brief!.attention[0]!;
+  assert.ok(row.label.endsWith(label));
+  assert.ok(row.continued&&!row.reply&&!row.state.handled&&!needsDailyReplyTarget(row));
+  assert.match(row.next.join(' '),/后来在这段单聊/);
+  assert.doesNotMatch(row.next.join(' '),/可选回复|回复草稿|可引用/);
+ }
+});
+
+test('后续发言收起旧结果及迟到候选，超时项被新问题替换或重启后也不能再次调用模型',async t=>{
+ const f=fixture(t);f.change(true);
+ const rows=['old','slow','new'].map(id=>question('能把这周的印刷计划交给谁确认？',id));
+ const [old,slow,latest]=rows as [DailyItem,DailyItem,DailyItem];
+ const calls:string[]=[];
+ const queue=()=>new AutomaticReplies(f.store,()=>now,()=>true,async(id,_bot,check,claim)=>{
+  check();claim();calls.push(id);
+  if(id==='slow')throw new KTeamError('daily_reply_draft_timeout',504);
+  if(id==='new')q.enqueue('room',[{...latest,messageSignals:laterOwn}]);
+  return {text:'印刷计划有几份？'};
+ });
+ const q=queue();
+ const read=(item:DailyItem)=>preparedReplies(f.store,'room',now)(automaticTarget(item,now)!);
+ q.enqueue('room',rows);await q.idle();
+ assert.equal(read(old)?.state,'ready');
+ assert.equal(read(latest)?.state,'continued');
+ const permission=q.retryRevision('room',slow)!;
+ assert.ok(permission);
+ q.enqueue('room',[{...old,messageSignals:laterOwn}]);
+ f.change(false);
+ q.enqueue('room',[],[automaticTarget(slow,now)!.key]);
+ f.change(true);
+ f.restart();
+ const after=queue();
+ after.enqueue('room',rows);await after.idle();
+ for(const item of rows)assert.deepEqual(read(item),{state:'continued'});
+ assert.equal(after.retryRevision('room',slow),undefined);
+ assert.throws(()=>after.retry('room',slow,permission),/daily_reply_changed/);
+ assert.deepEqual(calls,['old','slow','new']);
 });
 
 test('权限请求追问未给出的实际条件，不替人审批，不重复追问已知信息',()=>{

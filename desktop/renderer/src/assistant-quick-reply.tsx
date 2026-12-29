@@ -37,10 +37,12 @@ export function AssistantQuickReply({messageId,reply,onReceipt}:{onReceipt?:(key
    else setError('暂时无法确认发送结果，请重新打开会话或到云之家核对。');
   }finally{locked.current=false;setPending(undefined);}
  }
+ if(!receipt&&!draft&&!busy&&!error&&prepared?.state==='continued')
+  return <p className="quick-reply-drafting" role="status">你后来在这段单聊中发过消息，已收起旧建议。</p>;
  return <div className="assistant-quick-reply" role="group" aria-label={'快捷回复 · '+reply.recipient}>
   <div className="quick-reply-title">
    <p className="quick-reply-recipient">{reply.recipient.startsWith('云之家')&&<ProductLogo product="yzj" kind="connector" size={15}/>}{reply.recipient}</p>
-   {!draft&&!receipt&&!error&&prepared&&<span className="quick-reply-drafting" role="status">
+   {!draft&&!receipt&&!error&&prepared&&prepared.state!=='continued'&&<span className="quick-reply-drafting" role="status">
     {prepared.state==='ready'?(prepared.styleApplied?'已按你的风格起草':'已起草，个人风格样本不足'):prepared.state==='drafting'?'正在起草回复…':
      prepared.state==='unknown'?(prepared.timeout?'起草超时，未重试。可改写本机建议。':'起草结果待核实，未重试。可改写本机建议。'):'模型草稿未通过核对，已显示本机建议。'}
    </span>}

@@ -14,11 +14,11 @@ import {sharedRuntime} from '../runtime/native.js';
 import {invitationCalendar,invitationContext,messageCalendarDate,type CalendarContext} from './assistant-calendar-context.js';
 import {calendarWindow} from '../runtime/calendar.js';
 import {nextRoutineAt} from '../protocol/routine-calendar.js';
-import {directTriageVersion,transcriptExcerpt} from './assistant-message-attention.js';
+import {continuedDirectChat,directTriageVersion,transcriptExcerpt} from './assistant-message-attention.js';
 import {dailyChange,dailyCommit,dailyPresetSelection,dailySourceKey,dailyTimes,defaultDaily,type DailyChange,type DailyConfiguration,type DailyCoverage,type DailyItem,type DailySource} from '../protocol/assistant-daily.js';
 import {dailyBriefCard,dailyBriefItems,dailyBriefMessage,dailyMeetingReminder,dailyMessageNotice,dailyMessageNoticeItems} from './assistant-daily-delivery.js';
 import {dailyKinds,dailyCoverageState,dailyPresets,dailySlots,dailySlotLabels,isDailyCalendar,isDailyDirectChats,isDailyMessage,isDailyRecentChats,recentGroupsInterval,yzjCalendarCoverageGap,type DailyPreset,type DailySlot,type DailyBriefDelivery,type DailyRoutineSummary} from '../protocol/assistant-daily-types.js';
-import {dailyReplyTextLimit,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
+import {dailyReplyTextLimit,needsDailyReplyTarget,type DailyQuickReply} from '../protocol/assistant-daily-card.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,rememberObservedAddress} from './assistant-contact-address.js';
 import {dailyQuickReply,dailyReplyKey,dailyReplyReceipt,dispatchDailyReply,type PublishedDailyReply} from './assistant-daily-replies.js';
@@ -117,7 +117,7 @@ export class AssistantDaily {
    const scan=store.state<Scan>(this.scanKey(item.source));
    return !!scan&&scan.coverage.state!=='unavailable'&&scan.items.some(current=>
     current.id===item.id&&current.source.revision===item.source.revision&&current.messageAttention?.text===item.messageAttention?.text&&
-    current.messageAttention?.at===item.messageAttention?.at&&dailyReplyKey(current)===dailyReplyKey(item));
+    current.messageAttention?.at===item.messageAttention?.at&&!continuedDirectChat(current)&&dailyReplyKey(current)===dailyReplyKey(item));
   },async(id,botId,check,claim)=>{
    if(this.drafting.has(id))throw new KTeamError('daily_reply_already_requested',409);
    this.drafting.add(id);
@@ -447,6 +447,7 @@ export class AssistantDaily {
   const publicItem=(original:DailyItem&{reminderFact?:unknown},live=false)=>{
    const {replyTarget,reminderFact,messageSignals,...item}=original;
    const key=dailyReplyKey(original),prepared=key&&read({key,itemId:item.id});
+   if(continuedDirectChat(original)||prepared&&prepared.state==='continued')return {...item,suggestedReplies:undefined};
    if(live&&prepared&&prepared.state==='unknown'){
     const retryRevision=this.automatic.retryRevision(room,original);
     if(retryRevision)return {...item,retryRevision};
@@ -500,7 +501,7 @@ export class AssistantDaily {
   const plan=this.plan();
   if(!plan||plan.config.paused||this.blocked()||identity.roomId!==this.assistantRoom())
    throw new KTeamError('daily_reply_changed',409);
-  const ids=new Set(card.brief?.attention.filter(row=>!row.reply).map(row=>row.id));
+  const ids=new Set(card.brief?.attention.filter(needsDailyReplyTarget).map(row=>row.id));
   const offers=new Map<string,DailyQuickReply>();
   if(ids.size){
    // Join the normal in-flight upgrade scan, including when history opens before its first result.
@@ -513,7 +514,7 @@ export class AssistantDaily {
      if(!item.messageAttention||item.messageAttention.at<now-maxAge||dailySourceKey(item.source)!==dailySourceKey(source)||item.source.revision!==source.revision)continue;
      const scoped=dailyAttentionId(item,identity.roomId);
      const id=ids.has(scoped)?scoped:dailyAttentionId(item);
-     if(!ids.has(id)||attentionState(this.store,id).handled)continue;
+     if(!ids.has(id)||attentionState(this.store,id).handled||continuedDirectChat(item))continue;
      const reply=dailyQuickReply(item,text=>core.redactSecrets(text).text,plan.config.timeZone);
      if(reply)offers.set(id,reply);
     }
@@ -687,7 +688,7 @@ export class AssistantDaily {
   const signal=AbortSignal.any([this.controller.signal,AbortSignal.timeout(30000)]);
   if(yzj){
    if(!this.sources.verifyReply)throw new KTeamError('daily_reply_context_unavailable',409);
-   await this.sources.verifyReply(item,this.now(),this.plan()!.config.timeZone,signal,'draft');
+   await this.sources.verifyReply(item,this.now(),this.plan()!.config.timeZone,signal,claim?'automatic':'draft');
    await verify();
    validate();
   }
@@ -836,6 +837,7 @@ export class AssistantDaily {
     &&now-same.at<(retry?briefSourceRetryInterval:interval??checkInterval))continue;
    const from=Math.max(now-7*maxAge,same?.waterline!==undefined?same.waterline-maxAge:same?.coverage.from??now-maxAge);
    let state:DailyCoverage['state']='unavailable',items:DailyItem[]=[],recentCursors:RecentGroupCursors|undefined;
+   let continuedKeys:DailySourceScan['continuedKeys'];
    let addresses:DailySourceScan['addresses'],context:DailySourceScan['context'],cancelled:DailySourceScan['cancelled'],priorCalendar:DailyItem[]|undefined;
    try {
     if(!await this.current(source,checks,controller.signal))throw new KTeamError('daily_source_changed',409);
@@ -859,6 +861,7 @@ export class AssistantDaily {
     }
     state=result.partial?'partial':'ok';
     recentCursors=result.recentCursors;
+    continuedKeys=result.continuedKeys;
     addresses=result.addresses;
     context=result.context;
     if(isDailyCalendar(source)){
@@ -884,7 +887,7 @@ export class AssistantDaily {
     for(const address of addresses??[])rememberObservedAddress(this.store,scanRoom,source.account,address.peerId,address.nickname);
    this.store.setState(key,{...(source.kind==='yzj-message'?{replyFormat:1}:{}),...(canIncludeDirect(source)?{directVersion:directTriageVersion}:{}),
     at:now,waterline:state==='ok'?now:same?.waterline,coverage:{source,state,checkedAt:now,from},items,recentCursors,cancelled,priorCalendar,context});
-   if(scanRoom&&source.kind==='yzj-message'&&state!=='unavailable')this.automatic.enqueue(scanRoom,items.slice().sort(comparePriority));
+   if(scanRoom&&source.kind==='yzj-message'&&state!=='unavailable')this.automatic.enqueue(scanRoom,items.slice().sort(comparePriority),continuedKeys);
   }
   if(due.length) {
    await this.verifyScope?.();

@@ -5,12 +5,13 @@ import type {DailyPreparedReply,DailyReplyStyle} from '../protocol/assistant-dai
 import type {TeamStore} from './team-store.js';
 import {dailyReplyKey,dailyReplyReceipt} from './assistant-daily-replies.js';
 import {simpleReply} from './assistant-reply-intent.js';
+import {continuedDirectChat} from './assistant-message-attention.js';
 
 type Identity={roomId:string;botId:string};
 const prefKey='assistant-daily-reply-style';
 const cacheKey=(room:string)=>'assistant-style-candidates:'+room;
 type Preference={revision:number;scope?:string;botId?:string;roomId?:string};
-type Entry={itemId:string;expires:number;request:string;scope:string;result?:DailyPreparedReply;retryOf?:string};
+type Entry={itemId:string;expires:number;request:string;scope:string;result?:DailyPreparedReply;retryOf?:string;continued?:true};
 type Records=Record<string,Entry>;
 const hash=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const horizon=86400000;
@@ -57,6 +58,7 @@ export function preparedReplies(store:TeamStore,roomId:string,now=Date.now()){
  return ({key,itemId}:{key:string;itemId:string}):DailyPreparedReply|undefined=>{
   const row=rows[key];
   if(!row||row.itemId!==itemId||row.expires<=now||row.scope!==grant?.scope)return;
+  if(row.continued)return {state:'continued'};
   return row.result??{state:running.has(row.request)?'drafting':'unknown'};
  };
 }
@@ -64,7 +66,7 @@ export function preparedReplies(store:TeamStore,roomId:string,now=Date.now()){
 export function automaticTarget(item:DailyItem,now:number){
  const a=item.messageAttention,kind=item.replyTarget?.kind;
  if(item.source.kind!=='yzj-message'||item.source.provider||!a||!item.originalId||!kind||kind==='organizer'||
-    a.kind==='follow-up'||!(a.at<=now&&a.at>now-horizon)||simpleReply(a)||item.messageReview?.priority==='digest')return;
+    a.kind==='follow-up'||continuedDirectChat(item)||!(a.at<=now&&a.at>now-horizon)||simpleReply(a)||item.messageReview?.priority==='digest')return;
  if(kind==='group'&&!item.messageSignals?.addressed&&!item.messageSignals?.reply)return;
  const key=dailyReplyKey(item);
  if(key)return {key,itemId:item.id,expires:a.at+horizon};
@@ -79,15 +81,30 @@ export class AutomaticReplies{
  private current?:string;
  constructor(private store:TeamStore,private now:()=>number,private eligible:(item:DailyItem,room:string)=>boolean,
   private prepare:Prepare){}
- enqueue(room:string,items:DailyItem[]){
-  if(!granted(this.store,room))return;
+ enqueue(room:string,items:DailyItem[],continuedKeys:string[]=[]){
+  const grant=granted(this.store,room);
+  if(!grant&&!continuedKeys.length)return;
   const rows=read(this.store,room),now=this.now();
+  let changed=false;
+  const retire=(key:string)=>{
+   this.pending.delete(key);
+   const row=rows[key];
+   if(row&&!row.continued){row.continued=true;changed=true;}
+  };
+  for(const key of continuedKeys)retire(key);
   for(const item of items){
+   if(continuedDirectChat(item)){
+    const key=dailyReplyKey(item);
+    if(key)retire(key);
+    continue;
+   }
+   if(!grant)continue;
    const target=automaticTarget(item,now);
    if(!target||this.current===target.key||rows[target.key]||this.pending.has(target.key))continue;
    this.pending.set(target.key,{room,item});
   }
-  this.start();
+  if(changed)this.store.setState(cacheKey(room),rows);
+  if(grant)this.start();
  }
  // Only a separately confirmed replacement may supersede an unknown attempt.
  // The revision binds the consent, the exact message and the previous claim.
@@ -96,7 +113,7 @@ export class AutomaticReplies{
   if(!grant||!target||!this.eligible(item,room))return;
   const prior=read(this.store,room)[target.key];
   if(!prior||prior.scope!==grant.scope||prior.itemId!==item.id||prior.expires!==target.expires||
-     prior.retryOf||running.has(prior.request)||prior.result&&prior.result.state!=='unknown'||
+     prior.continued||prior.retryOf||running.has(prior.request)||prior.result&&prior.result.state!=='unknown'||
      dailyReplyReceipt(this.store,room,target))return;
   return hash([grant.revision,prior.request,target.key,item.id,item.source.revision,item.messageAttention]);
  }
@@ -149,7 +166,7 @@ export class AutomaticReplies{
    validate();
    this.store.transaction(()=>{
     const rows=read(this.store,room),row=rows[key];
-    if(row?.request!==request)throw new KTeamError('daily_reply_changed',409);
+    if(row?.request!==request||row.continued)throw new KTeamError('daily_reply_changed',409);
     row.result={state:result.localFallback?'local':'ready',choices:result.choices??[result.text],
      ...(result.styleApplied&&!result.localFallback?{styleApplied:true}:{})};
     this.store.setState(cacheKey(room),rows);
