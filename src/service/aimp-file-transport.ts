@@ -24,9 +24,9 @@ export const localPeer=(s:Account)=>device(s).peer;
 
 // Use only the connected KTeam device, with an immutable per-job peer list.
 // Do not copy a second private key into a Bridge profile or use global pins.
-class SessionStore extends bridge.BridgeStore{
+export class SessionStore extends bridge.BridgeStore{
  private log:string;
- constructor(dir:string,private grid:Grid,private account:()=>Account){
+ constructor(dir:string,private grid:{start:number;peers:{k:Peer;a:Peer;b?:Peer}},private account:()=>Account){
   super(dir,{create:false});
   mkdirSync(dir,{recursive:true,mode:0o700});
   this.log=join(dir,'inbox.json');
@@ -43,7 +43,7 @@ class SessionStore extends bridge.BridgeStore{
    privateKeyPkcs8B64:key.export({type:'pkcs8',format:'der'}).toString('base64')};
  }
  override loadPins(){
-  return Object.fromEntries([this.grid.peers.a,this.grid.peers.b].map(p=>[p.address,{
+  return Object.fromEntries([this.grid.peers.a,this.grid.peers.b].filter((p):p is Peer=>!!p).map(p=>[p.address,{
    address:p.address,publicKeyB64:p.publicKeyB64,keyFingerprint:fingerprint(p),pinnedAt:new Date(this.grid.start).toISOString()}]));
  }
  pinPeer(){throw Error('identity_mismatch');}

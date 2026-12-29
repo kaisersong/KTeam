@@ -71,6 +71,11 @@ test('桌面宿主与真实私网 HTTPS、Broker：配对、聊天、断线缓�
     await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network',input),/aimp_admin_forbidden/);
   }
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network/message',{action:'read'}),/aimp_admin_forbidden/);
+  for(const action of ['reviewFiles','allowFiles','stopFiles','send']){
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network/message',{action,files:{}}),/aimp_admin_forbidden/);
+  }
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/aimp-network/mail-copy',{}),/aimp_admin_forbidden/);
+  await assert.rejects(hostRequest(root,'kteam-main','/v1/aimp-network/mail-copy',{mail:'missing'}),/aimp_invalid_attachments/);
   await assert.rejects(api.aimpMessage({revision:network.revision,action:'read',to:'dev@alice.aimp.space'}),/aimp_disconnected/);
   const admin=(action:string,input:Record<string,unknown>={})=>api.changeSharedGroupSettings({action,...input});
   const local=(action:string,input:Record<string,unknown>={})=>api.sharedGroupClient({action,...input});

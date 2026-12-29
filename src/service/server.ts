@@ -376,6 +376,13 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         return send(res,200,await aimpFiles.action(await body(req)));
       }
+      if(url.pathname==='/v1/aimp-network/mail-copy'&&req.method==='POST'){
+        if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
+        const input=record(await body(req)),scope=aimpNetwork.noticeScope();
+        const row=scope&&peerInbox.listInboxItems(200,scope).find(item=>item.id===input.mail&&item.networkText);
+        if(!row||inboxState.project('peer_mail',row).inbox.deleted)throw new KTeamError('aimp_invalid_attachments',404);
+        return send(res,200,aimpNetwork.fileCopy(input));
+      }
       if(url.pathname==='/v1/aimp-network/attachment-copy'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
         return send(res,200,aimpFiles.exportCopy(await body(req)));
@@ -386,7 +393,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       }
       if(url.pathname==='/v1/aimp-network/message'&&req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);
-        return send(res,200,await aimpNetwork.message(await body(req)));
+        return send(res,200,await aimpNetwork.message(await body(req,6*1024*1024)));
       }
       if(url.pathname==='/v1/aimp-network'){
         if(client.id!=='kteam-main')throw new KTeamError('aimp_admin_forbidden',403);

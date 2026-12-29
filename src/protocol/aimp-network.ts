@@ -1,3 +1,4 @@
+import type {MailFile,MailUpload,CardSummary,FileReceipt} from './aimp-mail-files.js';
 export type Tier='L1'|'L2'|'L3';
 export type AimpAct='chat'|'propose'|'deliver'|'request';
 export type Grant={mine:boolean;peer:string;agent:string;address:string;tier:Tier;request?:{
@@ -54,6 +55,9 @@ export type ReplyStatus={
  mail?:string;
 };
 export type AimpProgress={
+  fileBinding?:string;
+  transfers?:FileReceipt[];
+  attachmentStatus?:'sent'|'unknown'|'rejected';
   reply?:ReplyStatus;
   to:string;
   canReply:boolean;
@@ -62,11 +66,15 @@ export type AimpProgress={
   limited?:boolean;
 };
 export type AimpMessageRequest={revision:string;to:string}&(
+ | {action:'reviewFiles'}
+ | {action:'allowFiles';id:string;fileBinding:string}
+ | {action:'stopFiles';id:string}
  | {action:'read';waitId?:string}
- | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string}
+ | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string;files?:MailUpload;fileBinding?:string}
 );
 
 export type AimpLetter={
+ files?:MailFile[];
  innerId?:string;
  replyTo?:string;
  reply?:ReplyStatus;
@@ -81,7 +89,7 @@ export type AimpLetter={
  autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };
-export type AimpConversationView={revision:string;incoming:AimpLetter[];outgoing:AimpLetter[]};
+export type AimpConversationView={revision:string;cards?:CardSummary[];receiving?:CardSummary;incoming:AimpLetter[];outgoing:AimpLetter[]};
 
 export type AttachmentSharing={
  mode?:'auto'|'verify';routes:('lan'|'tailscale'|'r2')[];lan:'peers'|'all';uploads?:{roomId:string;ids:string[]};
