@@ -1,13 +1,25 @@
 import {spawn} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {startHost} from '../../src/service/server.js';
 import {hostRequest} from '../../src/service/client.js';
+import {initConfig,loadConfig,upstreamOptions} from '../../src/service/config.js';
+
+export function initProofHost(root:string,upstream:Parameters<typeof startHost>[0]['upstream']){
+ const {brokerUrl,kswarmUrl,brokerToken,kswarmToken}=upstream;
+ if(!brokerToken||!kswarmToken)throw Error('proof_credentials_required');
+ const brokerTokenFile=join(root,'broker-token'),kswarmTokenFile=join(root,'kswarm-token');
+ initConfig(root,{version:1,brokerUrl,kswarmUrl,brokerTokenFile,kswarmTokenFile});
+ writeFileSync(brokerTokenFile,brokerToken,{mode:0o600,flag:'wx'});
+ writeFileSync(kswarmTokenFile,kswarmToken,{mode:0o600,flag:'wx'});
+}
 
 /** Exercise the packaged host with dedicated fixture credentials, never the user's profile. */
-export async function proofHost(root:string,configRoot:string,upstream:Parameters<typeof startHost>[0]['upstream']){
+export async function proofHost(root:string,configRoot:string){
  const app=process.env.KTEAM_PACKAGED_APP;
- if(!app)return startHost({root,upstream});
+ // Both paths must exercise the persisted credentials, including on restart.
+ if(!app)return startHost({root,upstream:upstreamOptions(loadConfig(root))});
  const build=join(app,'Contents/Resources/app.asar.unpacked/build');
  let output='';
  const child=spawn(join(app,'Contents/MacOS/KTeam'),[join(build,'host.cjs')],{

@@ -21,11 +21,10 @@ import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
 import {calendarWindow} from '../src/runtime/calendar.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
 import {hostRequest} from '../src/service/client.js';
-import {initConfig} from '../src/service/config.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {integrationDefaults} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {proofHost} from './helpers/proof-host.js';
+import {initProofHost,proofHost} from './helpers/proof-host.js';
 import {parseAssistAnswer,ScreenAssistHost} from '../src/service/screen-assist.js';
 import {VoiceLocalPace} from '../src/service/voice-preparation.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
@@ -110,9 +109,8 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    cua:{enabled,command:'cua-driver',args:['mcp']},voice:{asrEnabled:true,model:'fixture',baseUrl,provider:'whisper',...voice}
   }),{mode:0o600});
   integrations(true);
-  const options=f.upstream.options;
-  initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});
-  host=await proofHost(root,modelRoot,options);
+  initProofHost(root,f.upstream.options);
+  host=await proofHost(root,modelRoot);
   const call=(url:string,input?:unknown)=>hostRequest(root,'kteam-main',url,input);
   let now=1000,stable=false,same=true,documentChecks=0;
   const png=await sharp({create:{width:64,height:32,channels:3,background:'#f6edd4'}}).png().toBuffer();
@@ -848,8 +846,9 @@ test('isolated screen and voice turns refuse the other client, discard late resu
 
    await controlTest.test('普通单图规划请求 JSON 对象，未知动作不修正、不派发、不能借原转写重试',async t=>{
     const prior=recognizedSpeech,initial=calls.length;
-    const {adapter}=await modelIdentity('fixture');
-    const streams=t.mock.method(Object.getPrototypeOf(adapter) as {stream:(...args:any[])=>unknown},'stream');
+    // The signed host has a separate process. Both paths assert the actual HTTP request.
+    const streams=process.env.KTEAM_PACKAGED_APP?undefined:t.mock.method(
+     Object.getPrototypeOf((await modelIdentity('fixture')).adapter) as {stream:(...args:any[])=>unknown},'stream');
     const run=await start(true);
     try{
      recognizedSpeech='请把列表向下滚动一点';
@@ -864,11 +863,15 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      const voiceInput=(s:any)=>s.purposes.find((r:any)=>r.purpose==='voice').input;
      assert.equal(voiceInput(updated)-voiceInput(counters),13);
      assert.equal(calls.length,initial+1);
-     assert.equal(streams.mock.calls.length,1);
-     const options=streams.mock.calls[0]!.arguments[3];
-     assert.equal(options.responseFormat,'json_object');
-     assert.equal(options.reasoningMode,'disabled');
+     if(streams){
+      assert.equal(streams.mock.calls.length,1);
+      const options=streams.mock.calls[0]!.arguments[3];
+      assert.equal(options.responseFormat,'json_object');
+      assert.equal(options.reasoningMode,'disabled');
+     }
      const body=calls.at(-1);
+     assert.equal(body.stream,true);
+     assert.equal(body.stream_options?.include_usage,true);
      assert.match(JSON.stringify(body),/请把列表向下滚动一点/);
      assert.ok(JSON.stringify(body).includes(frame.png));
      assert.equal(body.tools?.length??0,0);

@@ -6,12 +6,13 @@ import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createDesktopAPI,dispatchDesktop,pointSubmissions} from '../desktop/semantic-api.js';
 import {hostRequest} from '../src/service/client.js';
-import {initConfig} from '../src/service/config.js';
-import {proofHost} from './helpers/proof-host.js';
+import {initProofHost,proofHost} from './helpers/proof-host.js';
 import {AssistantDaily} from '../src/service/assistant-daily.js';
 import {defaultDaily} from '../src/protocol/assistant-daily.js';
 import {dailyBriefPublisher} from '../src/service/assistant-daily-delivery.js';
 import {TeamStore} from '../src/service/team-store.js';
+import {integrationDefaults} from '../src/service/integration-settings.js';
+import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
 import type {InsightStamp,WorkInsightsSnapshot} from '../src/protocol/work-insights.js';
@@ -34,9 +35,15 @@ test('private host reports actual model transport, actor, results, originals and
  process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  let host:Awaited<ReturnType<typeof proofHost>>|undefined;
- let calls=0;
+ let calls=0,transcriptions=0;
  const provider=createServer(async(req,res)=>{
   for await(const _ of req){/* consume the isolated fixture request */}
+  if(req.url==='/flash'){
+   transcriptions++;
+   res.writeHead(200,{'Content-Type':'application/json','X-Api-Status-Code':'20000000'});
+   res.end(JSON.stringify({result:{text:'仅供隔离听写测试'}}));
+   return;
+  }
   calls++;
   const frame={id:'fixture-'+calls,object:'chat.completion.chunk',model:'fixture-wire'};
   res.writeHead(200,{'content-type':'text/event-stream'});
@@ -54,14 +61,13 @@ test('private host reports actual model transport, actor, results, originals and
   config.models.fixture={model:'fixture-wire',label:'用量测试',provider:'fixture',capabilities:['tools']};
   config.defaultModelId='fixture';
   writeFileSync(join(configRoot,'config.json'),JSON.stringify(config),{mode:0o600});
-  const upstream=f.upstream.options;
-  initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl});
+  initProofHost(root,f.upstream.options);
   const store=new TeamStore(root);
   const coordinator=new TeamCoordinator(f.upstream,store,1,{catalog:async()=>({defaultModelId:'fixture'}),identity:modelIdentity});
   const {botId,roomId}=await coordinator.createMember({name:'计量验收员',modelId:'fixture',requestId:'insights-member'},{requestSource:'user'});
   store.setState('assistant-proactivity',{enabled:false});
   store.close();
-  host=await proofHost(root,configRoot,upstream);
+  host=await proofHost(root,configRoot);
   const call=(route:string,value?:unknown)=>hostRequest(root,'kteam-main',route,value);
   const desktop=createDesktopAPI(call);
   const read=()=>dispatchDesktop(desktop,'workInsights',['week']) as Promise<WorkInsightsSnapshot>;
@@ -121,12 +127,31 @@ test('private host reports actual model transport, actor, results, originals and
   assert.equal(replay.activities.direct,1);
   assert.equal(replay.work[0]?.success,1);
   assert.equal(calls,1);
+
+  const settings=await desktop.integrationSettings();
+  const {revision}=await desktop.saveIntegrationSettings({expectedRevision:settings.revision,section:'voice',value:{
+   ...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'fixture',profiles:{
+    fixture:{name:'听写验收',provider:'volcengine',authMode:'api-key',apiKey:'fixture-asr',
+     baseUrl:new URL('/flash',config.providers.fixture.baseUrl).href,model:'bigmodel',resourceId:'volc.bigasr.auc_turbo'},
+   },
+  }});
+  const voice=(input:object)=>dispatchDesktop(desktop,'voiceDictation',[input]);
+  const {id}=await voice({action:'open'}) as {id:string};
+  assert.ok(id);
+  const audioBase64=Buffer.from(encodeMonoWav(new Float32Array(1600))).toString('base64');
+  const done={action:'finish',id,recording:{audioBase64,mimeType:'audio/wav',expectedRevision:revision}};
+  assert.equal((await voice(done) as {text:string}).text,'仅供隔离听写测试');
+  await assert.rejects(voice(done),/voice_stream_closed/);
+  assert.equal(transcriptions,1);
   await host.close();
-  host=await proofHost(root,configRoot,upstream);
+  host=await proofHost(root,configRoot);
   await assert.rejects(desktop.lookupWorkInsights(query),/insight_host_changed/);
   const restarted=await read();
   assert.equal(restarted.state,'running');
   assert.equal(restarted.usage.requests,1);
+  assert.equal(restarted.activities.dictation,1);
+  await assert.rejects(voice(done),/voice_stream_closed/);
+  assert.equal(transcriptions,1);
   assert.equal(restarted.work[0]?.success,1);
   const point=pointSubmissions(call);
   await point.send({roomId,id:'msg_'+'bc'.repeat(16),text:'随处问的第二个独立请求'});
@@ -141,7 +166,7 @@ test('private host reports actual model transport, actor, results, originals and
    assert.equal(tables.length,8);
    for(const table of tables){
     const data=JSON.stringify(db.prepare('SELECT * FROM '+table.name).all());
-    for(const secret of [text,roomId,botId,input.id,'用量测试','127.0.0.1','计量验收员','fixture-'])assert.ok(!data.includes(secret));
+    for(const secret of [text,'仅供隔离听写测试',audioBase64,roomId,botId,input.id,'用量测试','127.0.0.1','计量验收员','fixture-'])assert.ok(!data.includes(secret));
    }
   }finally{db.close();}
   const board=JSON.stringify(await desktop.statusBoard());

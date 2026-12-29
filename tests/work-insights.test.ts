@@ -87,8 +87,13 @@ test('pause, clear, clock rollback, unclean reopen and stale callbacks leave an 
  const old=stats.begin(request)!;
  const initialSnapshot=stats.read('week');
  set('pause');advance(2*day);set('resume');
- old({input:12,output:55});
- assert.equal(stats.read('week').usage.reported,0);
+ old({input:100,output:5,cached:20});
+ const sealed=stats.read('week');
+ assert.equal(sealed.usage.requests,1);
+ assert.equal(sealed.usage.reported,0);
+ assert.equal(sealed.usage.reads,0);
+ assert.equal(sealed.usage.eligible,0);
+ assert.equal(sealed.trend.at(-1)?.requests,0);
  assert.ok(stats.read('week').flags&quality.paused);
  assert.throws(()=>stats.change({...initialSnapshot,action:'clear',confirmed:true}),/revision_changed/);
  const late=stats.begin(request)!;
@@ -107,6 +112,29 @@ test('pause, clear, clock rollback, unclean reopen and stale callbacks leave an 
  set('clear',afterCrash);
  assert.equal(afterCrash.read('all').state,'off');
  db.close();
+});
+test('a reopened writer fences pending and duplicate model receipts without keeping a request ledger',()=>{
+ const {db,stats,advance,set,clock}=setup();
+ const settled=stats.begin(request)!;
+ settled({input:100,output:8,cached:20});
+ const outstanding=stats.begin(request)!;
+ const next=new WorkInsights(db,clock);
+ assert.equal(next.read('all').state,'frozen');
+ advance(day);
+ set('resume',next);
+ settled({input:100,output:8,cached:25});
+ outstanding({input:100,output:8,cached:20});
+ const view=next.read('all');
+ assert.ok(view.flags&quality.crash);
+ assert.equal(view.usage.requests,2);
+ assert.equal(view.usage.reported,1);
+ assert.equal(view.usage.input,100);
+ assert.equal(view.usage.cached,20);
+ assert.equal(view.usage.eligible,100);
+ assert.equal(view.trend.at(-1)?.requests,0);
+ next.begin(request)!({input:100,output:2,cached:10});
+ assert.equal(next.read('all').usage.cached,30);
+ next.close();db.close();
 });
 test('one replaceable result is corrected in the original and current day or just the lifetime bucket',()=>{
  const {db,stats,advance}=setup();
