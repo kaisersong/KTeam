@@ -4,7 +4,7 @@ import {isSessionAgentSource} from '../session-agent-sources.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {Upstreams} from '../adapters/upstream.js';
 import {KTeamError,fields,record,text} from '../errors.js';
-import {TeamStore,type Binding} from './team-store.js';
+import {TeamStore,defaultWorkLimits,type Binding} from './team-store.js';
 import {modelCatalog,modelIdentity} from '../runtime/native.js';
 import {CollaborationService,LOCAL_HUMAN} from './collaboration.js';
 import {botIntroduction} from './bot-introduction.js';
@@ -135,7 +135,7 @@ export class TeamCoordinator{
   const verify=(result:any)=>this.verifyRoom(result,roomId,title,goal,members);
   await this.stage(op,'room',async()=>{try{return verify(await this.upstream.membership(roomId));}catch(error){if(error instanceof KTeamError&&error.code==='room_not_found')return null;throw error;}},async()=>verify(await this.upstream.createTeam({title,description:goal,memberAgentIds:members.map(m=>m.botId),clientRequestKey:key,...(introduction?{botIntroduction:introduction}:{})})),validate,introduction?'bot-introduction':undefined);
   await this.stage(op,'contract',async()=>{const session=(await this.upstream.aimp(roomId,'session')).session as any;if(!session)return null;if(session.goal!==goal||session.maxRuns!==6||JSON.stringify(session.allowedActions)!==JSON.stringify(['discussion']))throw new KTeamError('conversation_contract_changed',409);return {roomId,revision:session.revision};},async()=>{const s=(await this.upstream.aimp(roomId,'configure',{goal,expectedRevision:0,allowedActions:['discussion'],maxRuns:6})).session as any;return {roomId,revision:s.revision};},validate);
-  await validate();this.check(op);if(!this.store.settings(roomId))this.store.configure({roomId,goal,kind,...(kind!=='group'&&members.every(m=>m.external)?{delivery:'external-agent' as const}:{}),mode:'auto',paused:false,quiet:false,revision:0,maxRuns:128,dailyCalls:1000},0);
+  await validate();this.check(op);if(!this.store.settings(roomId))this.store.configure({roomId,goal,kind,...(kind!=='group'&&members.every(m=>m.external)?{delivery:'external-agent' as const}:{}),mode:'auto',paused:false,quiet:false,revision:0,...defaultWorkLimits},0);
   if(kind==='group'&&startingNotes&&startingNotes!=='尚未设定目标'){await this.stage(op,'shared-start',async()=>{const data=await this.upstream.conversationData(roomId);return (data.shared as any).revision>0?{roomId}:null;},()=>this.upstream.updateConversation(roomId,{operation:'shared.replace',requestId:op.id+':shared',expectedRevision:0,text:'讨论起点（可继续调整）\n'+startingNotes,sourceMessageIds:[]}),validate);}
   if(kind==='group'&&op.stages['shared-start']?.state==='done'){const data=await this.upstream.conversationData(roomId),shared=data.shared as any;if(shared.requestId===op.id+':shared'){const proposal=op.data.proposalId?this.store.proposal(op.data.proposalId) as Proposal:null;this.store.stateOnce('shared-provenance:'+roomId+':'+shared.revision,proposal?{sourceKind:'proposal',sourceRef:{roomId:proposal.roomId,messageId:proposal.originId}}:{sourceKind:'manual'});}}
   if(kind==='assistant'||kind==='direct'||kind==='peer')this.store.stateOnce('conversation:'+roomId,{title,goal,members,kind});

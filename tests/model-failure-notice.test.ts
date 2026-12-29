@@ -153,3 +153,14 @@ test('the latest blocked group reply distinguishes confirmed provider causes fro
  assert.match(modelFailureMessage('model_provider_quota_exhausted','model').reason,/额度已用尽/);
  assert.match(modelFailureMessage('model_provider_balance_insufficient','model').reason,/余额不足/);
 });
+
+test('local limits explain their scope without suggesting a provider change',()=>{
+ for(const [causeCode,match] of [['work_call_limit',/工作.*模型/],['work_tool_limit',/工具/],['room_daily_limit',/每日.*次日/]] as const){
+  const job={...failed,failure:{phase:'model',code:'team_budget_exhausted',causeCode}};
+  const diagnostic=executionDiagnostic(job)!;
+  assert.equal(diagnostic.code,'team_budget_exhausted');
+  assert.match(diagnostic.next,match);
+  assert.doesNotMatch(diagnostic.next,/余额|供应商|换模型/);
+  assert.equal(currentModelFailure('group',[job]),undefined);
+ }
+});

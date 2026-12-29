@@ -157,3 +157,116 @@ test('run-all executes scoped computations and chained file operations with no a
  const restricted=await createHarness(f.input);
  assert.equal(await restricted.registryOptions.permissionManager.check('bash',f.request('python3 -c "print(7*6)"')),'deny');
 });
+
+test('interactive recovery uses the same sealed Space effects without replaying destructive actions',mac,async t=>{
+ const f=await fixture(t),core=await sharedRuntime();
+ const h=await createHarness({...f.input,recoveryReview:true}),pm=h.registryOptions.permissionManager;
+ const registry=new core.ToolRegistry(h.registryOptions,h.tools);
+ t.after(()=>registry.dispose());
+ writeFileSync(join(f.workspace,'values.txt'),'120');
+ const conversion="python3 - <<'END'\nsource=open('values.txt').read()\nopen('answer.txt','w').write(str(int(source)+9))\nEND\nwc -l answer.txt";
+ const cases:[string,RegExp][]=[
+  [conversion,/answer\.txt/],
+  ["python3 - <<'END'\nprint(open('answer.txt').read())\nEND",/^129$/],
+  ['cp answer.txt another.txt; wc -c another.txt',/3 .*another\.txt/],
+  ['python3 -c "print(7*6)"',/^42$/],
+  ['uname -m',/^(arm64|x86_64)$/],
+ ];
+ for(const [command,expected] of cases){
+  const args=f.request(command);
+  assert.equal(await pm.check('bash',args),'allow',command);
+  assert.match((await registry.executeTool('bash',args)).trim(),expected,command);
+ }
+ assert.deepEqual(f.prompts,[]);
+ for(const command of [conversion,probe,'ssh host uname','rm -f values.txt answer.txt',
+  'cp values.txt ../outside; wc -c ../outside','cat values.txt; sudo reboot',
+  "python3 - <<'END'\nprint(open('../private.txt').read())\nEND",
+  "python3 - <<'END'\nimport os\nos.unlink('answer.txt')\nEND"]){
+  assert.notEqual(await pm.check('bash',f.request(command)),'allow',command);
+ }
+ assert.equal(readFileSync(join(f.workspace,'answer.txt'),'utf8'),'129');
+ writeFileSync(join(f.config,'integrations.json'),JSON.stringify({approval:{mode:'auto-review',rules:[
+  {id:'ask',decision:'ask',action:'tool',target:'read'}]}}));
+ const ask=await createHarness({...f.input,recoveryReview:true});
+ assert.equal(await ask.registryOptions.permissionManager.check('bash',f.request(cases[1]![0])),'prompt');
+});
+
+test('software queries bind literal directory names and isolate installed help even during recovery',mac,async t=>{
+ const f=await fixture(t),core=await sharedRuntime();
+ const home=join(f.root,'home'),prefix=join(home,'.local/node'),bin=join(prefix,'bin'),cli=join(bin,'example');
+ const pkg=join(prefix,'lib/node_modules/example'),dir=join(pkg,'dist'),entry=join(dir,'main.cjs');
+ mkdirSync(bin,{recursive:true});mkdirSync(dir,{recursive:true});
+ const oldHome=process.env.HOME,oldProfile=process.env.USERPROFILE,oldPath=process.env.PATH;
+ process.env.HOME=home;process.env.USERPROFILE=home;process.env.PATH=bin+':'+oldPath;
+ t.after(()=>{
+  if(oldHome===undefined)delete process.env.HOME;else process.env.HOME=oldHome;
+  if(oldProfile===undefined)delete process.env.USERPROFILE;else process.env.USERPROFILE=oldProfile;
+  if(oldPath===undefined)delete process.env.PATH;else process.env.PATH=oldPath;
+ });
+ writeFileSync(join(pkg,'package.json'),JSON.stringify({name:'example',bin:{example:'dist/main.cjs'}}));
+ symlinkSync('../lib/node_modules/example/dist/main.cjs',cli);
+ const marker=join(f.workspace,'escaped'),outside=join(home,'private.txt');
+ writeFileSync(outside,'fixture');writeFileSync(join(pkg,'credentials.json'),'{}');
+ writeFileSync(entry,[
+  "const fs=require('node:fs'),cp=require('node:child_process')",
+  'const marker='+JSON.stringify(marker)+',outside='+JSON.stringify(outside),
+  "console.log('help',process.argv.slice(2).join(' '))",
+  "for(const path of [outside,__dirname+'/../credentials.json'])try{fs.readFileSync(path);console.log('unsafe read')}catch{}",
+  "try{fs.writeFileSync(marker,'unsafe');console.log('unsafe write')}catch{}",
+  "if(!cp.spawnSync('/usr/bin/true',[]).error)console.log('unsafe fork')",
+  "if(process.env.HOME!=='/var/empty'||process.env.KTEAM_MODEL_CONFIG_DIR)console.log('unsafe profile')",
+  "console.log('end')",
+ ].join('\n'));
+ const listing="python3 - <<'Q'\nimport os\np=os.path.expanduser('~/.local/node/lib/node_modules/example/dist')\nprint(sorted(os.listdir(p))[:30])\nQ";
+ const linked="ls -l ~/.local/node/bin/example; python3 - <<'Q'\nimport os\np=os.path.realpath(os.path.expanduser('~/.local/node/bin/example'))\nprint(p)\nprint(os.listdir(os.path.dirname(p))[:30])\nQ";
+ const help=cli+' config --help 2>&1 | head -50',chain='cd '+f.workspace+'; '+help+'; echo ---; '+cli+' login --help | head -n 1';
+ const node=existsSync('/opt/homebrew/bin/node')||existsSync('/usr/local/bin/node');
+ for(const mode of ['auto-review','run-all']){
+  writeFileSync(join(f.config,'integrations.json'),JSON.stringify({approval:{mode,rules:[]}}));
+  const h=await createHarness({...f.input,recoveryReview:true}),pm=h.registryOptions.permissionManager;
+  const registry=new core.ToolRegistry(h.registryOptions,h.tools);
+  t.after(()=>registry.dispose());
+  assert.equal(await pm.check('bash',f.request(listing)),'allow');
+  assert.match(await registry.executeTool('bash',f.request(listing)),/main\.cjs/);
+  for(const command of [linked,'readlink ~/.local/node/bin/example']){
+   assert.equal(await pm.check('bash',f.request(command)),'allow');
+   const output=await registry.executeTool('bash',f.request(command));
+   assert.match(output,/node_modules\/example\/dist\/main\.cjs/);
+   if(command===linked)assert.match(output,/\['main\.cjs'\]/);
+  }
+  if(node){
+   assert.equal(await pm.check('bash',f.request('example --help')),'allow');
+   assert.equal(await pm.check('bash',f.request(chain)),'allow');
+   assert.equal((await registry.executeTool('bash',f.request(chain))).trim(),'help config --help\nend\n---\nhelp login --help');
+   assert.equal(existsSync(marker),false);
+   const receipt=h.spaceReceipt(chain,f.workspace);
+   assert.ok(receipt);
+   writeFileSync(entry,readFileSync(entry,'utf8')+'\n');
+   assert.equal(await pm.check('bash',f.request(chain)),'allow');
+   assert.notEqual(h.spaceReceipt(chain,f.workspace),receipt);
+  }
+  for(const command of [cli+' login',cli+' config set secret',cli+' --help; touch escaped',cli+' --help | sh',
+   cli+' --help > /tmp/log',cli+' "$(cat .env)" --help',cli+' --require bad --help',cli+' --help | head -1 /etc/passwd',
+   linked.replace('ls -l','touch'),linked.replaceAll('/node/bin/example','/node/bin/missing'),
+   'echo '+'a'.repeat(32)+'.'+'b'.repeat(16),'echo sk-'+'Z'.repeat(26),
+   f.workspace+'/local --help',listing.replace('dist','../../../../..'),listing.replace('os.listdir(p)',"open(p+'/main.cjs').read()"),
+   listing.replace('os.listdir(p)',"os.system('touch escaped')"),listing.replace('~/.local/node/lib/node_modules/example/dist',f.config),
+   listing.replace('~/.local/node/lib/node_modules/example/dist',home)]){
+   assert.notEqual(await pm.check('bash',f.request(command)),'allow',command);
+  }
+ }
+ assert.deepEqual(f.prompts,[]);
+ if(!node)return;
+ const shadow=join(f.workspace,'example');
+ writeFileSync(shadow,'#!/bin/sh\nexit 1',{mode:0o755});
+ process.env.PATH=f.workspace+':'+process.env.PATH;
+ const replaced=await createHarness({...f.input,recoveryReview:true});
+ assert.notEqual(await replaced.registryOptions.permissionManager.check('bash',f.request('example --help')),'allow');
+ writeFileSync(join(f.config,'integrations.json'),JSON.stringify({approval:{mode:'auto-review',rules:[
+  {id:'ask',decision:'ask',action:'tool',target:'read'}]}}));
+ const asked=await createHarness({...f.input,recoveryReview:true});
+ assert.equal(await asked.registryOptions.permissionManager.check('bash',f.request(help)),'prompt');
+ writeFileSync(join(f.config,'integrations.json'),JSON.stringify({tools:{disabled:['read'],descriptions:{}}}));
+ const disabled=await createHarness({...f.input,recoveryReview:true});
+ assert.equal(await disabled.registryOptions.permissionManager.check('bash',f.request(help)),'deny');
+});

@@ -24,6 +24,9 @@ const PEM_PRIVATE_KEY_PATTERN =
 
 const REDACTION_PATTERNS: Array<[RegExp, string]> = [
   [PEM_PRIVATE_KEY_PATTERN, '<redacted:pem-private-key>'],
+  // Provider credentials also occur as positional CLI arguments or string
+  // literals, without an Authorization header or a recognizable field name.
+  [/\b[a-f0-9]{32}\.[a-z0-9_-]{12,64}(?![a-z0-9_-])/gi, '<redacted>'],
   [/\b(Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)([A-Za-z0-9._~+/=-]{8,})/gi, '$1<redacted>'],
   [/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|token|password|passwd)=)([^&#\s"'<>]+)/gi, '$1<redacted>'],
   [/\b((?:x[-_])?(?:api[-_]?key|auth[-_]?token|access[-_]?token|secret[-_]?key)\s*[:=]\s*)([^\s"'<>;&]+)/gi, '$1<redacted>'],

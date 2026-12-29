@@ -23,7 +23,7 @@ export function AttentionWorkbench({onOpen}:{onOpen:(value:any)=>void}){
  {!!facts?.items?.length&&<details open><summary>协作进展 · {facts.items.length} 项</summary>
  {facts.items.map((f:any)=><article className="attention-item" key={f.version}><strong>{f.title} · {f.status}</strong>
  <p>{f.next}{f.required?' · 已收 '+f.confirmed+'/'+f.required:''}</p>
- {f.limit!=null&&<small>请求 {f.calls}/{f.limit} · 终审保留 {f.held} · 待核实 {f.unknown}
+ {f.calls!=null&&<small>请求 {f.calls}{f.limit!=null?'/'+f.limit+' · 终审保留 '+f.held:' 次'} · 待核实 {f.unknown}
  {f.nextCheckAt?' · 下次核对 '+new Date(f.nextCheckAt).toLocaleString():''}</small>}
  <button type="button" className="text-button" disabled={!!opening} onClick={async()=>{
   const n=generation.current;setOpening(f.id);try{const v=await api.locateWorkFact({id:f.id,version:f.version,roomId:f.roomId});
