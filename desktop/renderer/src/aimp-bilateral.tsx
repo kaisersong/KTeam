@@ -3,13 +3,13 @@ import {useState} from 'react';
 import type {BilateralRequest,PermissionChange,Tier} from '../../../src/protocol/aimp-network';
 import {outcome,type TaskAccess} from '../../../src/protocol/aimp-task-access';
 
-export function TaskRoute({route,compact=false}:{route:TaskAccess;compact?:boolean}){
+export function TaskRoute({route,compact=false,files=false}:{route:TaskAccess;compact?:boolean;files?:boolean}){
  const {outbound,inbound}=route;
- return <div className={'aimp-route'+(compact?' compact':'')} aria-label="任务往返预检" data-ready={route.allowed}>
-  <span title={'我 → '+route.peer}><ArrowUpRight size={14} aria-hidden/>发任务 <b>{outbound?.tier??'未共享'}</b></span>
-  <span title={'对方 → '+route.own}><ArrowDownLeft size={14} aria-hidden/>收结果 <b>{inbound?.tier??'未共享'}</b></span>
-  <span className="aimp-route-result" title="仅核对当前权限。对方是否在线、是否自动接单需要另外确认。">
-   {route.allowed?<Check size={14} aria-hidden/>:<TriangleAlert size={14} aria-hidden/>}{outcome[route.code]}
+ return <div className={'aimp-route'+(compact?' compact':'')} aria-label={files?'文件收发权限':'任务往返预检'} data-ready={route.allowed}>
+  <span title={'我 → '+route.peer}><ArrowUpRight size={14} aria-hidden/>{files?'发文件':'发任务'} <b>{outbound?.tier??'未共享'}</b></span>
+  <span title={'对方 → '+route.own}><ArrowDownLeft size={14} aria-hidden/>{files?'收文件':'收结果'} <b>{inbound?.tier??'未共享'}</b></span>
+  <span className="aimp-route-result" title={files?'仅核对权限，直传还需对方临时开启接收。':'仅核对当前权限。对方是否在线、是否自动接单需要另外确认。'}>
+   {route.allowed?<Check size={14} aria-hidden/>:<TriangleAlert size={14} aria-hidden/>}{files?(route.allowed?'收发权限满足':'需双方授权') :outcome[route.code]}
   </span>
  </div>;
 }

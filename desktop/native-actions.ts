@@ -5,7 +5,8 @@ import {webLinkUrl} from '../src/protocol/web-link.js';
 import {grokBotDraftUrl} from './grok-bot-draft.js';
 import {computerPermissionSettingsUrl} from './computer-permissions.js';
 import {clipboardPaste} from './clipboard-files.js';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
+import {mailFileName,maxMailFileBytes} from '../src/protocol/aimp-mail-files.js';
 import {messageDisplayText,attachmentMessageView} from '../src/protocol/message-attachments.js';
 import {parseSystemVoices} from './system-voices.js';
 import {promisify} from 'node:util';
@@ -47,18 +48,22 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
   },
   saveAimpAttachment:async(input:unknown)=>{
    const args=record(input),win=getWindow();
-   fields(args,['job','id']);
+   const direct='mail' in args;
+   fields(args,direct?['mail','name','sha256']:['job','id']);
    if(!win||win.isDestroyed()||savingArtifact)return {saved:false};
    savingArtifact=true;
    try{
-    const result=await hostRequest(root,'kteam-main','/v1/aimp-network/attachment-copy',args);
-    if(typeof result.name!=='string'||!/^资料-[KAB]\.(csv|png|txt|md|json)$/.test(result.name)||
-       typeof result.data!=='string'||result.data.length>1400000||win.isDestroyed()||getWindow()!==win)return fail('aimp_invalid_attachments');
+    const result=await hostRequest(root,'kteam-main',direct?'/v1/aimp-network/mail-copy':'/v1/aimp-network/attachment-copy',args);
+    if(typeof result.name!=='string'||typeof result.data!=='string'||win.isDestroyed()||getWindow()!==win||
+       (direct?(!mailFileName(result.name)||result.name!==args.name||result.sha256!==args.sha256||result.data.length>6*1024*1024):
+         (!/^资料-[KAB]\.(csv|png|txt|md|json)$/.test(result.name)||result.data.length>1400000)))return fail('aimp_invalid_attachments');
+    const bytes=Buffer.from(result.data,'base64');
+    if(direct&&(bytes.length>maxMailFileBytes||createHash('sha256').update(bytes).digest('hex')!==args.sha256))return fail('aimp_invalid_attachments');
     const choice=await dialog.showSaveDialog(win,{title:'保存已验证的附件',defaultPath:result.name});
     if(choice.canceled||!choice.filePath||win.isDestroyed()||getWindow()!==win)return {saved:false};
     const extension=result.name.slice(result.name.lastIndexOf('.'));
-    if(!choice.filePath.toLowerCase().endsWith(extension))return fail('aimp_invalid_attachments');
-    await writeFile(choice.filePath,Buffer.from(result.data,'base64'),{flag:'wx',mode:0o600});
+    if(!choice.filePath.toLowerCase().endsWith(extension.toLowerCase()))return fail('aimp_invalid_attachments');
+    await writeFile(choice.filePath,bytes,{flag:'wx',mode:0o600});
     return {saved:true};
    }finally{savingArtifact=false;}
   },

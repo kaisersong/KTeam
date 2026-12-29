@@ -1,0 +1,13 @@
+.aimp-files{display:flex;flex-wrap:wrap;gap:6px;min-width:0;max-width:100%;margin-block:8px;align-items:center}
+.aimp-file{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:12px;min-width:0;max-width:100%;padding:6px 9px;color:var(--text-primary);background:var(--surface-panel);font-size:13px}
+.aimp-file>svg{flex:none;color:var(--green)}
+.aimp-file bdi{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
+.aimp-file span,.aimp-files>[role=status]{font-size:12px;color:var(--muted);white-space:nowrap}
+.aimp-files>[role=status]{white-space:normal;overflow-wrap:anywhere}
+.aimp-file .icon-button{width:26px;height:26px;flex:none;color:var(--green)}
+.aimp-file .icon-button:hover{background:var(--hover-surface)}
+.aimp-file-note{font-size:12px;line-height:1.55;overflow-wrap:anywhere;color:var(--muted);margin:3px 0 7px}
+.aimp-file-note[role=alert]{color:var(--danger,#bd4646)}
+.aimp-draft-card footer{flex-wrap:wrap}
+.aimp-draft-card footer .aimp-copy-action{font-weight:400}
+.aimp-actions .text-button{flex:none}

@@ -58,7 +58,13 @@ async function assistantUI(t:TestContext){
    import {useAimpMentions} from './use-aimp-mentions';
    import {useState} from 'react';
    export {api} from './api';
-   export const controls={ticks,page,testWindow};
+   export const controls={ticks,page,testWindow,clipboard};
+   export function Editor(){
+    const messages=useAimpMessages(true,'editor',[],async()=>{});
+    const composer=messages.composer();
+    controls.input=composer?.props.children.find(x=>x?.props?.submitLabel)?.props;
+    return <>{messages.rows([])}{messages.cards(()=>{},true)}{composer}</>;
+   }
    export function Picker(){
     const [settings,toggle]=useState(false),[mail,arrive]=useState('same');
     const messages=useAimpMessages(true,mail,[],async()=>{},settings);
@@ -71,14 +77,18 @@ async function assistantUI(t:TestContext){
    }
    export function Messages(){
     const messages=useAimpMessages(true,'unchanged',[],async()=>{});
-    const draft=messages.composer()?.props.children[0].props.value;
+    const draft=messages.composer()?.props.children.find(child=>child?.props?.submitLabel)?.props.value;
     return <><button onClick={()=>messages.start('${address}','保留这份草稿','r')}>起草</button>
      <div>{draft}</div>{messages.rows([])}</>;
    }`},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
-  loader:{'.css':'empty'},define:{window:'testWindow',document:'page',setInterval:'schedule',clearInterval:'cancel',
+  loader:{'.css':'empty'},define:{window:'testWindow',document:'page',navigator:'testNavigator',FileReader:'TestReader',setInterval:'schedule',clearInterval:'cancel',
    setTimeout:'schedule',clearTimeout:'cancel',requestAnimationFrame:'queueMicrotask'},
   banner:{js:`const testWindow=Object.assign(new EventTarget(),{kteam:{}}),page=Object.assign(new EventTarget(),{visibilityState:'visible',querySelector:()=>null});
+   const clipboard=[],testNavigator={clipboard:{writeText:async text=>{clipboard.push(text);}}};
+   class TestReader{
+    async readAsDataURL(file){this.result='data:;base64,'+Buffer.from(await file.arrayBuffer()).toString('base64');this.onload();}
+   }
    const ticks=new Map(),schedule=(fn,ms)=>{ticks.set(ms,fn);return ms;},cancel=ms=>ticks.delete(ms);`},
   plugins:[{name:'omit-avatar-and-composer',setup(b){
    b.onResolve({filter:/^\.\/components$/},()=>({path:'components',namespace:'isolated'}));
@@ -186,6 +196,57 @@ test('active assistant refreshes local receipts without a new inbox id, an exter
  });
  assert.equal(ticks.size,0);
  assert.equal(notify,undefined);
+});
+
+test('reply controls copy the original text and draft, review file-only messages and invalidate stale attachments',async t=>{
+ const {Editor,api,controls}=await assistantUI(t);
+ const self='desk@home.aimp.space',body='收件正文\n第二行';
+ const grants=[{agent:'desk',mine:true,address:self},{agent:'worker',mine:false,address}].map(g=>({...g,peer:'peer',tier:'L2'}));
+ const incoming={address,body,thread:'one',id:'mail',act:'chat',at:at(5)};
+ api.aimpNetwork=async()=>({status:'connected',revision:'r',address:self,handle:'home',
+  directory:{contacts:[{handle:'peer',agents:[address],grants}],pending:[]}});
+ api.aimpConversation=async()=>({...snapshot(),incoming:[incoming]});
+ const writes:any[]=[];
+ api.aimpMessage=async (input:any)=>{
+  if(input.action==='reviewFiles')return {fileBinding:'a'.repeat(64)};
+  writes.push(input);return {attachmentStatus:'sent',last:{status:'waiting'},canReply:true};
+ };
+ await withClickDom(async dom=>{
+  // This fixture has no scrolling parent.
+  Object.assign((globalThis as any).window.HTMLElement.prototype,{closest:()=>null});
+  await dom.mount(createElement(Editor));
+  await dom.click('复制消息');
+  await dom.click('回复');
+  const trigger=async(name:string,...args:unknown[])=>act(async()=>{controls.input[name](...args);});
+  const file=new File(['内容'],'核对.txt');
+  await trigger('setValue','我的回复');
+  await dom.click('复制草稿');
+  await trigger('setValue','');
+  const first=controls.input.contextKey;
+  await trigger('onAddFiles',[file],first);
+  assert.match(dom.markup(),/移除 核对.txt/);
+  await trigger('onSend');
+  assert.equal(writes.length,0);
+  assert.match(dom.markup(),/请查收附件：核对.txt/);
+  await dom.click('复制待发送内容');
+  assert.deepEqual(controls.clipboard,[body,'我的回复','请查收附件：核对.txt']);
+  await dom.click('移除 核对.txt');
+  assert.doesNotMatch(dom.markup(),/确认发送/);
+  await trigger('onAddFiles',[file],first);
+  assert.equal(controls.input.attachmentCount,0);
+  await trigger('onPasteFiles',true,undefined,[file]);
+  await dom.click('取消外发');
+  await dom.click('恢复草稿');
+  assert.equal(controls.input.attachmentCount,1);
+  await trigger('onSend');
+  await dom.click('确认发送');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].to,address);
+  assert.equal(writes[0].body,'请查收附件：核对.txt');
+  assert.equal(writes[0].thread,'one');
+  assert.deepEqual(writes[0].files.items,[{name:file.name,data:Buffer.from('内容').toString('base64')}]);
+  assert.equal(controls.input,undefined);
+ });
 });
 
 test('desktop observes replacement of the host receipt file and unsubscribes on quit',async t=>{
