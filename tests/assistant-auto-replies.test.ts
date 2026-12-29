@@ -154,6 +154,39 @@ test('只标记已确认的生成超时，关闭再开启和重新扫描不重�
  assert.equal(read(2)?.state,'ready');
 });
 
+test('重新起草只接受当前授权和原消息对应的未知记录，二次中断后不再受理',async t=>{
+ const f=fixture(t);f.change(true);
+ let allowed=true,calls=0;
+ const queue=()=>new AutomaticReplies(f.store,()=>now,()=>allowed,async(_id,_bot,check,claim)=>{
+  check();claim();calls++;
+  throw Error('interrupted');
+ });
+ const q=queue();
+ const revision=()=>q.retryRevision('room',original);
+ assert.equal(revision(),undefined);
+ q.enqueue('room',[original]);await q.idle();
+ const first=revision()!;
+ assert.ok(first);
+ assert.throws(()=>q.retry('wrong',original,first),/daily_reply_changed/);
+ assert.throws(()=>q.retry('room',question('这份安排怎么改？'),first),/daily_reply_changed/);
+ allowed=false;
+ assert.throws(()=>q.retry('room',original,first),/daily_reply_changed/);
+ allowed=true;
+ f.change(false);f.change(true);
+ assert.throws(()=>q.retry('room',original,first),/daily_reply_changed/);
+ const current=revision()!;
+ q.retry('room',original,current);
+ assert.throws(()=>q.retry('room',original,current),/daily_reply/);
+ await q.idle();
+ assert.equal(calls,2);
+ f.restart();
+ const after=queue();
+ assert.equal(after.retryRevision('room',original),undefined);
+ assert.throws(()=>after.retry('room',original,current),/daily_reply_changed/);
+ after.enqueue('room',[original]);await after.idle();
+ assert.equal(calls,2);
+});
+
 test('候选随同一张简报的增量更新出现，关闭后撤回，确认回执覆盖候选',()=>{
  const card={brief:{attention:[{id:'a',state:{handled:false,revision:0},reply:{version:'v',key:'k',choices:['本机建议']}}],agenda:[]}} as unknown as AssistantDailyCard;
  const rows=[{assistantDailyCard:card}];

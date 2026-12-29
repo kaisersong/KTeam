@@ -668,6 +668,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/refresh')return send(res,200,await dailyWork.refresh());
           if(action==='/news')return send(res,200,await dailyWork.news(await body(req)));
           if(action==='/snooze')return send(res,200,await dailyWork.snooze(await body(req)));
+          if(action==='/reply-draft/retry'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.retryReplyDraft(input,automation.assistant.identity()!));
+          }
           if(action==='/reply-draft')return send(res,200,await dailyWork.replyDraft(await body(req),automation.assistant.identity()!.botId));
           if(action==='/original'){
            const input=record(await body(req));

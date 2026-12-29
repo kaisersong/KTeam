@@ -443,18 +443,22 @@ export class AssistantDaily {
    const latest=scans.find(scan=>dailySourceKey(scan.coverage.source)===dailySourceKey(source)&&scan.coverage.source.revision===source.revision)?.coverage;
    return eligible(source)&&latest?{...latest,state:dailyCoverageState(latest)}:{source,checkedAt:latest?.checkedAt??0,from:latest?.from??0,state:'unavailable' as const};
   });
-  const read=preparedReplies(this.store,this.assistantRoom()??'',now);
-  const publicItem=(original:DailyItem&{reminderFact?:unknown})=>{
+  const room=this.assistantRoom()??'',read=preparedReplies(this.store,room,now);
+  const publicItem=(original:DailyItem&{reminderFact?:unknown},live=false)=>{
    const {replyTarget,reminderFact,messageSignals,...item}=original;
    const key=dailyReplyKey(original),prepared=key&&read({key,itemId:item.id});
+   if(live&&prepared&&prepared.state==='unknown'){
+    const retryRevision=this.automatic.retryRevision(room,original);
+    if(retryRevision)return {...item,retryRevision};
+   }
    return prepared&&'choices' in prepared?{...item,suggestedReplies:prepared.choices}:item;
   };
   const briefs=this.store.operationsWithPrefix(briefPrefix).slice(0,20).map(brief=>({
    id:brief.id,slot:brief.slot,day:brief.day,at:brief.at,
-   missed:brief.missed===true,delivery:brief.delivery,items:(brief.items as DailyItem[]).filter(item=>eligible(item.source)).map(publicItem),
+   missed:brief.missed===true,delivery:brief.delivery,items:(brief.items as DailyItem[]).filter(item=>eligible(item.source)).map(item=>publicItem(item)),
    coverage:(brief.coverage as DailyCoverage[]).filter(row=>eligible(row.source)).map(row=>({...row,state:dailyCoverageState(row)})),
   }));
-  return {ok:true,...this.summary(),draft:draft?.committedRevision?undefined:draft,items:visible.map(publicItem),coverage,briefs};
+  return {ok:true,...this.summary(),draft:draft?.committedRevision?undefined:draft,items:visible.map(item=>publicItem(item,true)),coverage,briefs};
  }
  private isSnoozed(item:DailyItem,now:number){
   const find=(id:string)=>this.store.state<{until:number;observedAt:number;deadline?:number;revision:string}>(snoozePrefix+id);
@@ -639,6 +643,18 @@ export class AssistantDaily {
   return result;
  }
  private readonly drafting=new Set<string>();
+ retryReplyDraft(raw:unknown,identity:{roomId:string;botId:string}){
+  const {id,expectedRevision}=this.parse(actionId.extend({
+   allowModel:z.literal(true),acceptPossibleCharge:z.literal(true),expectedRevision:z.string().regex(/^[a-f0-9]{64}$/),
+  }),raw);
+  if(identity.roomId!==this.assistantRoom()||!replyStyle(this.store,identity).enabled)
+   throw new KTeamError('assistant_scope_required',403);
+  const plan=this.plan();
+  const item=plan&&this.retained(plan).flatMap(scan=>scan.items).find(candidate=>candidate.id===id);
+  if(!item||this.drafting.has(id))throw new KTeamError('daily_reply_changed',409);
+  this.automatic.retry(identity.roomId,item,expectedRevision);
+  return {ok:true,queued:true};
+ }
  async replyDraft(raw:unknown,botId:string,assertCurrent?:()=>void) {
   const {id,messageId}=this.parse(actionId.extend({allowModel:z.literal(true),messageId:z.string().min(1).max(128).optional()}),raw);
   if(this.drafting.has(id))throw new KTeamError('daily_reply_already_requested',409);

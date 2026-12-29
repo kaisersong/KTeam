@@ -10,7 +10,7 @@ type Identity={roomId:string;botId:string};
 const prefKey='assistant-daily-reply-style';
 const cacheKey=(room:string)=>'assistant-style-candidates:'+room;
 type Preference={revision:number;scope?:string;botId?:string;roomId?:string};
-type Entry={itemId:string;expires:number;request:string;scope:string;result?:DailyPreparedReply};
+type Entry={itemId:string;expires:number;request:string;scope:string;result?:DailyPreparedReply;retryOf?:string};
 type Records=Record<string,Entry>;
 const hash=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const horizon=86400000;
@@ -75,7 +75,7 @@ type Prepare=(id:string,botId:string,check:()=>void,claim:()=>void)=>Promise<{te
 /** One bounded, serial reader of the latest confirmed scan. Rendering a card never dispatches a model. */
 export class AutomaticReplies{
  private active?:Promise<void>;
- private pending=new Map<string,{item:DailyItem;room:string}>();
+ private pending=new Map<string,{item:DailyItem;room:string;retry?:string}>();
  private current?:string;
  constructor(private store:TeamStore,private now:()=>number,private eligible:(item:DailyItem,room:string)=>boolean,
   private prepare:Prepare){}
@@ -87,24 +87,45 @@ export class AutomaticReplies{
    if(!target||this.current===target.key||rows[target.key]||this.pending.has(target.key))continue;
    this.pending.set(target.key,{room,item});
   }
+  this.start();
+ }
+ // Only a separately confirmed replacement may supersede an unknown attempt.
+ // The revision binds the consent, the exact message and the previous claim.
+ retryRevision(room:string,item:DailyItem){
+  const grant=granted(this.store,room),now=this.now(),target=automaticTarget(item,now);
+  if(!grant||!target||!this.eligible(item,room))return;
+  const prior=read(this.store,room)[target.key];
+  if(!prior||prior.scope!==grant.scope||prior.itemId!==item.id||prior.expires!==target.expires||
+     prior.retryOf||running.has(prior.request)||prior.result&&prior.result.state!=='unknown'||
+     dailyReplyReceipt(this.store,room,target))return;
+  return hash([grant.revision,prior.request,target.key,item.id,item.source.revision,item.messageAttention]);
+ }
+ retry(room:string,item:DailyItem,revision:string){
+  const target=automaticTarget(item,this.now());
+  if(!target||!revision||this.retryRevision(room,item)!==revision)throw new KTeamError('daily_reply_changed',409);
+  if(this.current===target.key||this.pending.has(target.key))throw new KTeamError('daily_reply_already_requested',409);
+  this.pending.set(target.key,{room,item,retry:revision});
+  this.start();
+ }
+ private start(){
   if(!this.active&&this.pending.size){
-   this.active=this.drain().finally(()=>{this.active=undefined;});
+   this.active=this.drain().finally(()=>{this.active=undefined;this.start();});
   }
  }
  private async drain(){
   while(this.pending.size){
-   const [key,{item,room}]=this.pending.entries().next().value!;
+   const [key,{item,room,retry}]=this.pending.entries().next().value!;
    this.pending.delete(key);
    this.current=key;
    // Preflight failures don't break scanning. Once a request has been claimed,
    // an interrupted call remains unknown, including across host restarts.
-   try{await this.generate(room,item,key);}catch{ /* keep local suggestions */ }
+   try{await this.generate(room,item,key,retry);}catch{ /* keep local suggestions */ }
    finally{this.current=undefined;}
   }
  }
- private async generate(room:string,item:DailyItem,key:string){
+ private async generate(room:string,item:DailyItem,key:string,retry?:string){
   const grant=granted(this.store,room);
-  if(!grant||read(this.store,room)[key])return;
+  if(!grant||(retry?this.retryRevision(room,item)!==retry:read(this.store,room)[key]))return;
   const request=randomUUID();
   const validate=()=>{
    if(granted(this.store,room)?.revision!==grant.revision||!this.eligible(item,room)||
@@ -115,9 +136,10 @@ export class AutomaticReplies{
   const claim=()=>this.store.transaction(()=>{
    validate();
    const rows=read(this.store,room);
-   if(rows[key])throw new KTeamError('daily_reply_already_requested',409);
+   const prior=rows[key];
+   if(retry?this.retryRevision(room,item)!==retry:prior)throw new KTeamError('daily_reply_already_requested',409);
    for(const [id,entry] of Object.entries(rows))if(entry.expires<=this.now())delete rows[id];
-   rows[key]={request,scope:grant.scope,itemId:item.id,expires:item.messageAttention!.at+horizon};
+   rows[key]={request,scope:grant.scope,itemId:item.id,expires:item.messageAttention!.at+horizon,...(prior?{retryOf:prior.request}:{})};
    this.store.setState(cacheKey(room),rows);
   });
   let timeout=false;
@@ -145,5 +167,5 @@ export class AutomaticReplies{
   }
  }
  cancel(){this.pending.clear();}
- async idle(){await this.active;}
+ async idle(){while(this.active)await this.active;}
 }

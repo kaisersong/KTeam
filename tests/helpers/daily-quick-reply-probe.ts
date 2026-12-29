@@ -17,7 +17,7 @@ import type {TeamStore} from '../../src/service/team-store.js';
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 
 /** Exercise the desktop bridge, private transcript, actual connector child process and persistent receipt together. */
-export async function quickReplyProbe(input:{drafts?:string[];api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;openFullMessage?:(messageId:string,text:string)=>Promise<void>;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
+export async function quickReplyProbe(input:{drafts?:string[];retryDraft?:(value:unknown)=>Promise<unknown>;api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;openFullMessage?:(messageId:string,text:string)=>Promise<void>;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
  const {api,store,modelRoot,roomId,publish}=input;
  const binDir=join(modelRoot,'tools','yzj-cli',process.platform+'-'+process.arch);
  const fixture=join(modelRoot,'reply-fixture.json'),effects=join(modelRoot,'reply-effects.jsonl');
@@ -122,10 +122,27 @@ console.log(JSON.stringify({success:true,data}));
    assert.ok(enabled.enabled);
    await assert.rejects(api.dailyReplyStyle(change),/daily_reply_style_changed/);
    const prepared=()=>cachedDailyCardUpdates(store,roomId,[chat.action.messageId]).preparedReplies?.[chat.reply.version];
-   const deadline=Date.now()+15000;
-   while((!prepared()||prepared()?.state==='drafting')&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,40));
-   assert.deepEqual(prepared(),{state:'ready',choices:['评审预计要留多久？','有要提前看的材料吗？']});
+   const waitFor=async(state:string)=>{
+    const deadline=Date.now()+15000;
+    while(prepared()?.state!==state&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(prepared()?.state,state);
+   };
+   await waitFor('unknown');
+   const retry=input.retryDraft!;
+   const expectedRevision=(await api.dailyWorkToday()).items.find((i:{id:string})=>i.id===chat.item.id)?.retryRevision;
+   assert.match(expectedRevision,/^[0-9a-f]{64}$/);
+   const consent={id:chat.item.id,expectedRevision,allowModel:true,acceptPossibleCharge:true};
+   await assert.rejects(retry({...consent,acceptPossibleCharge:false}),/daily_invalid_input/);
+   await assert.rejects(retry({...consent,expectedRevision:'0'.repeat(64)}),/daily_reply_changed/);
+   await assert.rejects(retry({...consent,id:event.item.id}),/daily_reply_changed/);
    assert.equal(input.drafts.length,3);
+   const requests=await Promise.allSettled([retry(consent),retry(consent)]);
+   assert.equal(requests.filter(r=>r.status==='fulfilled').length,1);
+   await waitFor('ready');
+   await assert.rejects(retry(consent),/daily_reply_changed/);
+   assert.deepEqual(prepared(),{state:'ready',choices:['评审预计要留多久？','有要提前看的材料吗？']});
+   assert.equal(input.drafts.length,4);
+   assert.deepEqual(JSON.parse(input.drafts[3]!).messages.slice(-1),JSON.parse(input.drafts[2]!).messages.slice(-1));
    assert.doesNotMatch(input.drafts[2]!,/测试联系人|林姐|大哥|original-chat|local-user|测试主持人|私有备注|other-room/);
    assert.match(input.drafts[2]!,/两条各自可以直接发送/);
    assert.equal(JSON.parse(input.drafts[2]!).tools?.length??0,0);
@@ -133,7 +150,7 @@ console.log(JSON.stringify({success:true,data}));
    const off=await api.dailyReplyStyle({enabled:false,expectedRevision:enabled.revision});
    assert.equal(prepared(),null);
    assert.equal(off.enabled,false);
-   assert.equal(input.drafts.length,3);
+   assert.equal(input.drafts.length,4);
    assert.equal(sent().length,0);
   }
   const send=(args:unknown)=>dispatchDesktop(api,'sendDailyReply',[args]) as Promise<{status:string;text:string}>;

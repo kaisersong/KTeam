@@ -364,7 +364,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   let body='';for await(const chunk of req)body+=chunk;
   drafts.push(body);
   res.writeHead(200,{'content-type':'text/event-stream'});
-  const content=drafts.length===1?'我先看下评审时间。':drafts.length===3?'评审预计要留多久？\n有要提前看的材料吗？':'没问题，我会准时参加。';
+  const content=drafts.length===1?'我先看下评审时间。':drafts.length===3?'':drafts.length===4?'评审预计要留多久？\n有要提前看的材料吗？':'没问题，我会准时参加。';
   for(const [delta,finish] of [[{role:'assistant',content},null],[{},'stop']]){
    res.write('data: '+JSON.stringify({id:'only-draft',object:'chat.completion.chunk',model:'calendar-fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
   }
@@ -403,8 +403,11 @@ test('private meeting reminders reach the transcript and confirmed replies survi
   assert.doesNotMatch(reminders[0]!.text,/私有备注/);
   if(process.platform!=='win32'){
    await daily.close();
-   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts});
-   assert.equal(drafts.length,3);
+   const retryPath='/v1/assistant/daily/reply-draft/retry';
+   await assert.rejects(hostRequest(root,'kteam-companion',retryPath,{}),/assistant_scope_required/);
+   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts,
+    retryDraft:value=>hostRequest(root,'kteam-main',retryPath,value)});
+   assert.equal(drafts.length,4);
    await host.close();
    host=await startHost({root,upstream:options});
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
