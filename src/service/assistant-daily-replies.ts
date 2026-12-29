@@ -15,9 +15,13 @@ export type DirectRecipient={openId:string}|{groupId:string};
 export type DirectDelivery={sourceKey:string;revision:string;recipient:DirectRecipient};
 export type PublishedDailyReply=DailyQuickReply&{direct?:DirectDelivery};
 
+export function messageReplyKey(account:string,chatId:string,originalId:string){
+ return hash([account,'message',chatId,originalId,null]);
+}
 export function dailyReplyKey(item:DailyItem){
  const target=item.replyTarget;
- if(target&&item.originalId)return hash([item.source.account,target.kind==='organizer'?'event':'message',target.id,item.originalId,target.kind==='organizer'?item.deadline:null]);
+ if(target&&item.originalId)return target.kind==='organizer'?hash([item.source.account,'event',target.id,item.originalId,item.deadline])
+  :messageReplyKey(item.source.account,target.id,item.originalId);
 }
 
 export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,timeZone:string,publishedChoices?:string[]):PublishedDailyReply|undefined{
@@ -51,6 +55,8 @@ export function dailyQuickReply(item:DailyItem,redact:(text:string)=>string,time
   }
  }
  // Revalidate the exact wording bound to an already published button across template updates.
+ if(item.suggestedReplies?.length&&item.suggestedReplies.length<=3&&item.suggestedReplies.every(text=>
+  !!text.trim()&&text.length<=120&&redact(text)===text&&!/[\p{C}]/u.test(text)))choices=item.suggestedReplies;
  if(publishedChoices)choices=publishedChoices;
  const version=hash([key,recipient,item.source.revision,item.messageAttention??[item.title,item.deadline,item.calendarEnd,item.detail],choices]);
  const address=contactAddress(item);

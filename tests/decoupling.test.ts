@@ -117,7 +117,7 @@ test('KTeam source never reads xiaok config, the xiaok keychain or xiaok shared-
  assert.match(read('src/service/server.ts'),/if\(action==='import-xiaok'\)return send\(res,200,await modelSettings\.importXiaok\(input\)\);/);
  assert.deepEqual(refsOf(/import-xiaok/g).sort(),['desktop/semantic-api.ts','src/service/server.ts']);
  assert.deepEqual(refsOf(/api\.importXiaokModels\(/g),['desktop/renderer/src/model-settings.tsx'],'only the 「从小K导入」 button calls the import');
- assert.match(read('desktop/renderer/src/model-settings.tsx'),/onClick=\{\(\)=>void run\(\(\)=>api\.importXiaokModels\(\{expectedRevision:data\.revision\}\)\)\}><Download size=\{15\}\/>\{busy\?'正在导入…':'从小K导入'\}<\/button>/);
+ assert.match(read('desktop/renderer/src/model-settings.tsx'),/onClick=\{\(\)=>void run\(\(\)=>api\.importXiaokModels\(\{expectedRevision:data\.revision\}\)\)\}><ProductLogo product="xiaok" size=\{16\}\/>\{busy\?'正在导入…':'从小K导入'\}<\/button>/);
 });
 
 test('a legacy xiaok shared-service key in an existing config is ignored with one warning and never followed',async()=>{

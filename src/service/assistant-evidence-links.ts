@@ -27,7 +27,7 @@ const generic=/每周|周例会|例会|周会|会议|例行|部门|业务|通知
 const tentative=/[?？]|建议|是否|要不|能否|可以|可否|拟|考虑|提议|如果|可能|暂定|待定|待确认|商量|计划将|打算|希望|申请(?:改|取消|调整)|方便吗|行不行|行吗|好[吗么]|吧[。！!]?($|[，,])|(?:不|无需|未|没|别|请|并非)(?:再|有|要|能|会)?(?:取消|改|推迟|调整|延期|延后|提前|恢复)|取消(?:改期|延期)|suggest|maybe|propos/i;
 const progress=/(?:已(?:经)?|刚刚|刚才).{0,10}(?:发|收|提交|交付|上传|更新|处理|完成|支付|付款)|请查收|进展|正在|received|submitted/i;
 const restored=/恢复(?:原|为|到)|仍按原|照常/;
-const maskContacts=(text:string)=>text.replace(/[\w.+-]+@[\w.-]+|@[\p{L}\p{N}._-]+|(?:\+?\d[- ]?){7,}|[a-z0-9_-]{24,}/giu,'…');
+export const maskContacts=(text:string)=>text.replace(/[\w.+-]+@[\w.-]+|@[\p{L}\p{N}._-]+|(?:\+?\d[- ]?){7,}|[a-z0-9_-]{24,}/giu,'…');
 
 /** Only bounded, non-actionable context for a conversation already selected by the source adapter. */
 export function evidenceExcerpt(content:unknown,redact:(value:string)=>string,schedule:boolean){
@@ -138,6 +138,23 @@ export const linkEvidence:EvidenceLinker=async input=>{
  return explicit(candidates(input));
 };
 
+/** No sentence, identifier, calendar title or precise timestamp is sent for cloud messaging. */
+function matchFeatures(target:DailyItem,links:EvidenceLink[],a:string,options:({text:string}|undefined)[]){
+ const meeting=isDailyCalendar(target.source);
+ return {
+  task:'依据本机已核对的指向、文字重合长度和时间间隔，选最明确的同一事项。仅同人或同群不够，歧义选 none。',
+  meeting,options:links.map(({item,relation},index)=>{
+   const b=options[index]!.text;
+   const elapsed=Math.abs((meeting?target.deadline!:stamp(target))-stamp(item));
+   return {relation,
+    sameContact:!!target.replyTarget?.peerId&&target.replyTarget.peerId===item.replyTarget?.peerId,
+    sameConversation:!!target.replyTarget&&target.replyTarget.id===item.replyTarget?.id,
+    overlap:[8,6,4,3,2].find(n=>sharedTerm(a,b,n))??0,
+    within:elapsed<=3600000?'hour':elapsed<=86400000?'day':'week'};
+  }),
+ };
+}
+
 /** Only the explicitly configured, tool-free decision model may inspect an ambiguous short list. */
 export function createEvidenceLinker(store:TeamStore,identity:Identity,choose=systemOneChoice):EvidenceLinker{
  return async input=>{
@@ -175,8 +192,9 @@ export function createEvidenceLinker(store:TeamStore,identity:Identity,choose=sy
    await guard();
    const budget={calls:0,roomId:team.roomId};
    const choices=links.map((link,index)=>({id:'candidate_'+(index+1),description:'第'+(index+1)+'条与当次事项有关，关系为 '+link.relation+'，仅供核实'}));
+   const yzj=input.target.source.kind.startsWith('yzj-')||links.some(link=>link.item.source.kind.startsWith('yzj-'));
    const picked=await choose({
-    state:{task:'核对简称、时间与上下文。仅选择明确对应同一次事项的通知或进展。建议、疑问、不同轮次、歧义或无关一律选 none。',target,options},
+    inbox:yzj,state:yzj?matchFeatures(input.target,links,target.text,options):{task:'核对简称、时间与上下文。仅选择明确对应同一次事项的通知或进展。建议、疑问、不同轮次、歧义或无关一律选 none。',target,options},
     choices:[...choices,{id:'none',description:'没有唯一相关的证据'}],guard,signal,
     onRequest:async witness=>{await guard();store.reserveCall(budget,team,false,witness);},
    });

@@ -125,6 +125,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  dailyWorkNews:(input:unknown)=>call('/v1/assistant/daily/news',input),
  snoozeDailyWork:(input:unknown)=>call('/v1/assistant/daily/snooze',input),
  dailyWorkReplyDraft:(input:unknown)=>call('/v1/assistant/daily/reply-draft',input),
+ dailyReplyStyle:(input?:unknown)=>call('/v1/assistant/daily/reply-style',input),
  setDailyReplyAddress:(input:unknown)=>call('/v1/assistant/daily/reply-address',input),
  restoreDailyReplies:(input:unknown)=>call('/v1/assistant/daily/restore-replies',input),
  sendDailyReply:(input:unknown)=>call('/v1/assistant/daily/send-reply',input),

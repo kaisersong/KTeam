@@ -1,4 +1,7 @@
 import {test} from 'node:test';
+import {build} from 'esbuild';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {clientPlatform,speechSupported} from '../desktop/renderer/src/platform.js';
@@ -40,8 +43,37 @@ test('external Agent setup retains existing sources and shows CLI guidance for L
  const flows=readFileSync('desktop/renderer/src/flows.tsx','utf8');
  const connect=flows.slice(flows.indexOf('export function AgentConnect'),flows.indexOf('export function WelcomeFlow'));
  assert.deepEqual(SESSION_AGENT_SOURCES.map(source=>source.id),['lingee','workbuddy','doubao-work','qwen-work','muse','other']);
- assert.match(connect,/<select value=\{driver\}[^>]*>[\s\S]*?SESSION_AGENT_SOURCES\.map\(/);
+ assert.match(connect,/value=\{driver\}[^>]*>[\s\S]*?SESSION_AGENT_SOURCES\.map\(/);
  assert.match(connect,/api\.inviteAgent\(\{name,driver,requestId:/);
  assert.match(connect,/driver===LINGEE_SESSION_AGENT\s*\?'[^']*lingee-cli login/);
  assert.match(connect,/在终端运行接入命令/);
+});
+
+test('外部 Agent 选择器按来源顺序显示名称和标志，固定接入时仍给出登录引导',async()=>{
+ const output=await build({
+  stdin:{resolveDir:process.cwd(),contents:"export {AgentConnect} from './desktop/renderer/src/flows';"},
+  bundle:true,platform:'node',format:'esm',write:false,jsx:'automatic',define:{window:'{}'},
+  loader:{'.css':'empty','.svg':'text'},
+  plugins:[{name:'shared-dependencies',setup(builder){
+   builder.onResolve({filter:/^[\w@]/},args=>({path:import.meta.resolve(args.path),external:true}));
+  }}],
+ });
+ const source=Buffer.from(output.outputFiles[0]!.contents).toString('base64');
+ const {AgentConnect}=await import('data:text/javascript;base64,'+source);
+ const render=(props:object)=>renderToStaticMarkup(createElement(AgentConnect,{onClose(){},async onDone(){},...props}));
+ const html=render({});
+ const menu=html.match(/<select\b[^>]*>([\s\S]*?)<\/select>/)?.[1];
+ assert.ok(menu);
+ const options=[...menu.matchAll(/<option\b[^>]*value="([^"]+)"[^>]*>([\s\S]*?)<\/option>/g)];
+ assert.deepEqual(options.map(([,value])=>value),SESSION_AGENT_SOURCES.map(s=>s.id));
+ for(const [i,source] of SESSION_AGENT_SOURCES.entries()){
+  const label=options[i]![2]!;
+  assert.ok(label.endsWith(source.label),source.id);
+  const brand=['lingee','workbuddy','doubao','qwen','muse'][i];
+  if(brand)assert.ok(label.startsWith('<img ')&&label.includes('data-product="'+brand+'"'),source.id);
+  else assert.match(label,/product-generic/);
+ }
+ const fixed=render({fixedDriver:'lingee'});
+ assert.doesNotMatch(fixed,/<select\b/);
+ assert.match(fixed,/lingee-cli login/);
 });

@@ -1,4 +1,5 @@
 import {assistantAnswer} from '../ontology/ask.js';
+import {AssistantInboxTriage} from './assistant-inbox-triage.js';
 import {callBudgetView,saveCallBudgets} from './call-budgets.js';
 import {OntologyHost} from '../ontology/host.js';
 import {AimpCollaboration} from './aimp-collaboration.js';
@@ -184,7 +185,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(businessFollowups,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const businessAdvice=new BusinessAdvice(businessFollowups,teamStore,automation.assistant);
-  const dailyWork=new AssistantDaily(teamStore,new AssistantDailySources(mailConnectors,enterpriseConnectors),()=>automation.assistant.identity()?.roomId,Date.now,()=>automation.assistant.verifyDailyScope(),dailyBriefPublisher(upstream,teamStore,coordinator,()=>automation.assistant.identity(),owner.epoch),createEvidenceLinker(teamStore,()=>automation.assistant.identity(),systemOneChoice));
+  const dailyWork=new AssistantDaily(teamStore,new AssistantDailySources(mailConnectors,enterpriseConnectors),()=>automation.assistant.identity()?.roomId,Date.now,()=>automation.assistant.verifyDailyScope(),dailyBriefPublisher(upstream,teamStore,coordinator,()=>automation.assistant.identity(),owner.epoch),createEvidenceLinker(teamStore,()=>automation.assistant.identity(),systemOneChoice),
+    new AssistantInboxTriage(teamStore,()=>automation.assistant.identity(),account=>ontology.communication(account)));
   automation.dailyWork=dailyWork;
   const composerAttachments=new ComposerAttachments(options.root,upstream,teamStore,conversations,roomId=>automation.reconcileSubmissions(roomId),(roomId,id,messageId)=>automation.automatic!.accept(roomId,id,messageId));
   const aimpFiles=new AimpAttachments(options.root,aimpNetwork,aimpCollaboration,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
@@ -644,7 +646,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(url.pathname==='/v1/bot-source'&&req.method==='POST'){const value=record(await body(req));if(typeof value.botId!=='string')throw new KTeamError('invalid_bot_id');return send(res,200,await changeSource(value.botId,()=>links.useSystem(value),teamStore.binding(value.botId)?.kind==='xiaok-hosted'));}
       if(url.pathname==='/v1/tool-approvals'&&req.method==='GET')return send(res,200,{ok:true,approvals:approvals.list(),recent:approvals.recent(),...(client.id==='kteam-main'?{statistics:approvals.statistics()}:{})});
       if(url.pathname==='/v1/tool-approvals/decide'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('app_settings_forbidden',403);return send(res,200,await approvals.decide(await body(req)));}
-      if(url.pathname==='/v1/decision-models'&&req.method==='GET')return send(res,200,{ok:true,...await decisionModels()});
+      if(url.pathname==='/v1/decision-models'&&req.method==='GET')return send(res,200,{ok:true,...await decisionModels(true)});
       if(url.pathname.startsWith('/v1/desktop-notifications')){if(client.id!=='kteam-main')throw new KTeamError('notification_client_forbidden',403);if(url.pathname==='/v1/desktop-notifications/settings'){if(req.method==='GET')return send(res,200,notifications.settings());if(req.method==='POST')return send(res,200,saveNotificationPreferences(teamStore,await body(req)));}if(req.method==='GET'&&url.pathname==='/v1/desktop-notifications/pending')return send(res,200,await notifications.pending());if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/test')return send(res,200,notifications.test());if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/claim')return send(res,200,await notifications.claim(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/receipt')return send(res,200,notifications.acknowledge(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/locate')return send(res,200,await notifications.locate(await body(req)));if(req.method==='POST'&&url.pathname==='/v1/desktop-notifications/presence')return send(res,200,notifications.setPresence(await body(req)));throw new KTeamError('route_not_found',404);}
       if(url.pathname==='/v1/assistant/workbench'&&req.method==='GET'){if(client.id!=='kteam-main')throw new KTeamError('assistant_workbench_forbidden',403);return send(res,200,await automation.assistant.workbench());}
       if(url.pathname==='/v1/assistant/workbench/locate'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('assistant_workbench_forbidden',403);return send(res,200,await automation.assistant.locateAttention(await body(req)));}
@@ -655,11 +657,17 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const action=url.pathname.slice('/v1/assistant/daily'.length);
         if(req.method==='GET'){
           if(action==='/plan')return send(res,200,await dailyWork.clientPlan());
+          if(action==='/reply-style')return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!));
           if(action==='/watches')return send(res,200,await dailyWork.watches.view());
           if(action==='/today')return send(res,200,await dailyWork.view());
           if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
         }
         if(req.method==='POST'){
+          if(action==='/reply-style'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!,input));
+          }
           if(action==='/restore-replies')return send(res,200,await dailyWork.restoreCardReplies(await body(req),automation.assistant.identity()!));
           if(action==='/reply-address')return send(res,200,await dailyWork.setReplyAddress(await body(req),automation.assistant.identity()!));
           if(action==='/send-reply')return send(res,200,await dailyWork.sendCardReply(await body(req),automation.assistant.identity()!));
@@ -674,6 +682,11 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(action==='/refresh')return send(res,200,await dailyWork.refresh());
           if(action==='/news')return send(res,200,await dailyWork.news(await body(req)));
           if(action==='/snooze')return send(res,200,await dailyWork.snooze(await body(req)));
+          if(action==='/reply-draft/retry'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.retryReplyDraft(input,automation.assistant.identity()!));
+          }
           if(action==='/reply-draft')return send(res,200,await dailyWork.replyDraft(await body(req),automation.assistant.identity()!.botId));
           if(action==='/original'){
            const input=record(await body(req));

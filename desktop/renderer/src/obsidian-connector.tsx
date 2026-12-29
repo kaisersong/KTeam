@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect, useRef, useState} from 'react';
 import {api, explain, type Bot} from './api';
 import type {VaultControl, VaultView} from '../../../src/service/obsidian-vault';
@@ -91,7 +92,7 @@ export function ObsidianConnectorSettings({bots}: {bots: Bot[]}) {
   });
 
   return <section className="settings-block">
-    <h2>Obsidian</h2>
+    <h2><ProductLogo product="obsidian" size={21}/>Obsidian</h2>
     <p className="settings-description">授权 KTeam 访问本机 Markdown 仓库。每次新建或覆盖笔记都需要审阅正文并批准。</p>
     {vault && <p>{vault.root ?? '尚未授权目录'}</p>}
     <div className="settings-list">

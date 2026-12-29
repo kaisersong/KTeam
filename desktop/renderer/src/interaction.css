@@ -39,7 +39,7 @@
 }
 /* Keep list boxes and forced colors native. Reserve space for the chevron on single-line menus. */
 @media (forced-colors: none) {
- select:not([multiple]):is(:not([size]), [size="0"], [size="1"]) {
+ select:not(.product-select):not([multiple]):is(:not([size]), [size="0"], [size="1"]) {
   appearance: none;
   padding-inline-end: 34px;
   text-overflow: ellipsis;

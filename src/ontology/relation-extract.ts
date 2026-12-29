@@ -1,3 +1,4 @@
+import type {CommunicationFeature} from './communication.js';
 import {observations,digest} from './evidence.js';
 import {entityKey,exactSubjects} from './mentions.js';
 import {indexTopics} from './timeline.js';
@@ -7,10 +8,10 @@ import type {Relation,RelationKind} from './relation-types.js';
 import type {Collaboration} from './relation-people.js';
 import {sourceRanking,type Ranking} from './relation-rank.js';
 
-export type SourceItem=Observation & {title?:string;sequence?:number;removed?:boolean;people?:Collaboration[]};
+export type SourceItem=Observation & {communication?:CommunicationFeature;title?:string;sequence?:number;removed?:boolean;people?:Collaboration[]};
 export type IndexedItem={
   sourceId:string;kind:RelationKind;at:number;version:string;sequence:number;removed:boolean;
-  links:Map<string,Relation>;people?:Collaboration[];ranking?:Ranking;
+  communication?:CommunicationFeature;links:Map<string,Relation>;people?:Collaboration[];ranking?:Ranking;
 };
 
 export function safeLabel(value:string){
@@ -43,7 +44,7 @@ export function extractLinks(input:SourceItem[],known:ReadonlyMap<string,string>
   for(const row of input){
     const version=row.version??digest([row.kind,row.occurredAt,row.text,row.title,row.removed]);
     const item:IndexedItem={sourceId:row.sourceId,kind:row.kind,at:row.occurredAt,
-      version,sequence:row.sequence??0,removed:!!row.removed,links:new Map(),people:row.people};
+      version,sequence:row.sequence??0,removed:!!row.removed,links:new Map(),people:row.people,communication:row.communication};
     items.set(row.sourceId,item);
     if(row.removed)continue;
     records.push(row);

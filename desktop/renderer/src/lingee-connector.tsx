@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect, useState} from 'react';
 import {LINGEE_SESSION_AGENT} from '../../../src/session-agent-sources';
 import {api, explain, type AgentConnectionSummary} from './api';
@@ -29,7 +30,7 @@ export function LingeeConnectorRow({connections, loading, error, onRefresh, onOp
   const action = current?.status === 'connected' ? '查看接收方式' : '继续接入';
   return <div className="settings-row enterprise-row">
     <span>
-      <strong>Lingee CLI（灵基）</strong>
+      <strong><ProductLogo product="lingee" size={20}/>Lingee CLI（灵基）</strong>
       {error ? <small role="alert">{error}</small> :
         <small role="status">{current ? connectionStatus(current) : loading ? '正在读取连接…' : '未连接'}</small>}
       {links.length > 1 ? <select aria-label="切换灵基会话" value={current?.id} onChange={event => setSelected(event.target.value)}>

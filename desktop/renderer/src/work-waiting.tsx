@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import type {MouseEvent} from 'react';
 import {Clock3,UsersRound,AlertCircle,ArrowRight,ChevronDown} from 'lucide-react';
 import {handoffPhaseLabel,type HandoffPhase} from '../../../src/protocol/handoff-receipt';
@@ -27,7 +28,7 @@ export function WorkWaitingNotice({job,bots,busy,onDetails,onPause,onOpenConfirm
   {needsApproval&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,job.roomId,waiting.approvalId)}>查看授权卡</button>}
   {waiting.questionRoomId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,waiting.questionRoomId,waiting.questionId)}>去私聊回答</button>}
   {children.length>0&&<ul>{children.map(child=><li key={child.jobId??child.botId}>
-   <span>{name(child.botId)}</span><small>{labels[child.state]??'状态待核对'}{child.phase?` · ${handoffPhaseLabel(child.phase as HandoffPhase,child.state)}`:''}{child.phase==='failed'&&child.artifactCount?` · 未确认产物 ${child.artifactCount}`:''}{child.reason?' · '+explain(child.reason):''}{child.model?'（'+child.model+'）':''}</small>
+   <span>{name(child.botId)}</span><small>{labels[child.state]??'状态待核对'}{child.phase?` · ${handoffPhaseLabel(child.phase as HandoffPhase,child.state)}`:''}{child.phase==='failed'&&child.artifactCount?` · 未确认产物 ${child.artifactCount}`:''}{child.reason?' · '+explain(child.reason):''}{child.model&&<>（<ProductLogo product={child.model} size={14}/>{child.model}）</>}</small>
    {child.reason==='model_tool_approval_unavailable'&&onMember&&<button className="text-link" onClick={()=>onMember(child.botId)}>调整成员模型</button>}
    {child.questionRoomId&&child.questionId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,child.questionRoomId,child.questionId)}>去私聊回答</button>}
    {child.approvalRoomId&&child.approvalId&&<button type="button" className="text-link" onClick={event=>goToConfirmation(event,child.approvalRoomId,child.approvalId)}>{child.approvalRoomId===job.roomId?'查看授权卡':'去私聊确认'}</button>}

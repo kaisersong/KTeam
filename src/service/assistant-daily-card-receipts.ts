@@ -9,6 +9,7 @@ import {dailySourceKey} from '../protocol/assistant-daily.js';
 import {KTeamError} from '../errors.js';
 import type {TeamStore} from './team-store.js';
 import {changeContactAddress,openingContactAddress,personalizedReply} from './assistant-contact-address.js';
+import {preparedReplies} from './assistant-auto-replies.js';
 import {dailyReplyKey,dailyReplyReceipt,type PublishedDailyReply} from './assistant-daily-replies.js';
 import {upgradeInvitationCard} from './assistant-invitation-card.js';
 
@@ -87,7 +88,9 @@ function visibleReply(store:TeamStore,roomId:string,base:DailyQuickReply){
   const nickname=openingContactAddress(state.text,reply.address.name);
   if(nickname&&nickname!==reply.address.name)reply=changeContactAddress(store,roomId,base,nickname,0).reply;
  }
- return state?{...reply,receipt:state}:reply;
+ if(state)return {...reply,receipt:state};
+ const prepared=preparedReplies(store,roomId)(reply);
+ return prepared?{...reply,prepared}:reply;
 }
 
 export function restoreLegacyDailyReplies(store:TeamStore,identity:{roomId:string;botId:string},messageId:string,offers:Map<string,DailyQuickReply>){
@@ -114,6 +117,8 @@ export function restoreLegacyDailyReplies(store:TeamStore,identity:{roomId:strin
 /** Cached messages keep their original sequence when local reply state changes. */
 export function cachedDailyCardUpdates(store:TeamStore,roomId:string,messageIds:Iterable<string>){
  const replyReceipts:Record<string,NonNullable<DailyQuickReply['receipt']>>={};
+ const drafts:Record<string,NonNullable<DailyQuickReply['prepared']>|null>={};
+ const read=preparedReplies(store,roomId);
  const attentionStates:Record<string,DailyAttentionState>={};
  for(const messageId of messageIds){
   const stored=store.state<Receipt>(key(messageId));
@@ -126,9 +131,11 @@ export function cachedDailyCardUpdates(store:TeamStore,roomId:string,messageIds:
    if(!reply||replyReceipts[reply.key])continue;
    const receipt=dailyReplyReceipt(store,roomId,reply);
    if(receipt)replyReceipts[reply.key]=receipt;
+   else drafts[reply.version]=read(reply)??null;
   }
  }
- return {...(Object.keys(replyReceipts).length?{replyReceipts}:{}),...(Object.keys(attentionStates).length?{attentionStates}:{})};
+ return {...(Object.keys(replyReceipts).length?{replyReceipts}:{}),...(Object.keys(attentionStates).length?{attentionStates}:{}),
+  ...(Object.keys(drafts).length?{preparedReplies:drafts}:{})};
 }
 
 export function publishedDailyReply(store:TeamStore,identity:{roomId:string;botId:string},input:Pick<DailyReplyAction,'itemId'|'messageId'>){

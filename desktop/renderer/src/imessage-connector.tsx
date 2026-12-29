@@ -1,5 +1,6 @@
+import {ProductLogo} from './product-logo';
 import {useEffect, useRef, useState} from 'react';
-import {ArrowUpRight, ChevronDown, Laptop, MessageCircle} from 'lucide-react';
+import {ArrowUpRight, ChevronDown, Laptop} from 'lucide-react';
 import {
   imessageErrors, type IMessagePermissions, type IMessageView, type Scope,
 } from '../../../src/service/imessage/contract';
@@ -80,7 +81,7 @@ export function IMessagePanel({view, members, busy, error, onControl, onOpenPane
   };
   return <section className="settings-block imessage" aria-label="iMessage">
     <div className="imessage-heading">
-      <span className="imessage-icon" aria-hidden="true"><MessageCircle size={44} strokeWidth={1} fill="currentColor"/></span>
+      <span className="imessage-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width={56} height={56} fill="currentColor"><path d="M12 4.154a8.809 7.337 0 0 1 8.809 7.338A8.809 7.337 0 0 1 12 18.828a8.809 7.337 0 0 1-2.492-.303A8.656 7.337 0 0 1 5.93 19.93a9.929 7.337 0 0 0 1.54-2.155 8.809 7.337 0 0 1-4.279-6.283A8.809 7.337 0 0 1 12 4.154"/></svg></span>
       <div><h2>信息</h2><p role="status"><Laptop size={15} aria-hidden="true"/>{view.supported ? '这台 Mac · ' : ''}{status}</p></div>
     </div>
     <p>读取和发送 iMessage</p>
@@ -185,7 +186,7 @@ export function IMessageSettings({onOpenConversation}: {onOpenConversation: Open
     if (input.action !== 'scope' || (error !== 'imessage_permission_required' && error !== 'imessage_automation_required')) setError('');
     if (input.action === 'connect' || input.action === 'check') await load();
   });
-  if (!view) return <section className="settings-block"><h2>信息</h2>
+  if (!view) return <section className="settings-block"><h2><ProductLogo product="imessage" size={21}/>信息</h2>
     {error ? <p role="alert">{explain(error)} <button type="button" disabled={busy} onClick={() => void run(async () => {await load(); setError('');})}>重试</button></p>
       : <p role="status">正在查看 iMessage 连接状态…</p>}
   </section>;

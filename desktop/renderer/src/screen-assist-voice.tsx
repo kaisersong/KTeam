@@ -1,3 +1,4 @@
+import {ProductLogo} from './product-logo';
 import {useEffect,useRef,useState} from 'react';
 import {Mic,Square,X} from 'lucide-react';
 import {api} from './api';
@@ -138,7 +139,7 @@ export function AssistVoice({assistId,revision,onTranscribed,busy,disabled}:Prop
     }}>确认转写 {current.current?.audio.duration.toFixed(1)} 秒录音</button>
    :<span role="status">转写中…</span>}
   {stage!=='idle'&&<button type="button" className="text-button" onClick={()=>reset()}><X size={14}/>{stage==='uploading'?'忽略结果':'取消录音'}</button>}
-  <small>{stage==='idle'?'按住说话或点按起止，确认后才发给 ':stage==='review'?'仅将录音交给 ':stage==='uploading'?'录音已交给 ':'本机录制中，待确认 · '}{to.host} · {to.model}</small>
+  <small>{stage==='idle'?'按住说话或点按起止，确认后才发给 ':stage==='review'?'仅将录音交给 ':stage==='uploading'?'录音已交给 ':'本机录制中，待确认 · '}{to.host} · <ProductLogo product={to.model} size={15}/>{to.model}</small>
   {error&&<small role="alert">{error}</small>}
  </div>;
 }
