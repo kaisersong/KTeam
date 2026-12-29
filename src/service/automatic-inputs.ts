@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {intentHash,validateL0} from '../protocol/aimp.js';
 import {settledInputTarget,verifyRecoveryEffects} from './recovery-admission.js';
-import type {TeamStore} from './team-store.js';
+import type {TeamStore,TeamSettings} from './team-store.js';
 import type {TeamCoordinator} from './coordination.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {WorkInputs} from './work-inputs.js';
@@ -35,15 +35,43 @@ export class AutomaticInputs {
   return {id:op.id,messageId:op.messageId,status:op.status==='needs_review'?'needs_review':'handling',
    ...(targets?{canRelease:true,revision:op.revision}:{}),...(resumed?{priorDelivered:true}:{})};
  });}
+ private groupReleaseTargets(op:any,settings:TeamSettings){
+  if(settings.mode!=='auto'||settings.quiet||op.targets.length!==1||
+     this.store.state<any>('team-role-policy:'+op.roomId)?.status!=='ready')return;
+  const [target]=op.targets,root=this.store.job(target.jobId);
+  if(!root||root.roomId!==op.roomId||root.originId!==target.originId||root.trigger||!root.groupPlanPending||
+     root.state!=='blocked'||root.failure?.phase!=='routing'||root.failure.evidence!=='captured'||
+     !['execution_timeout','model_request_timeout'].includes(root.failure.code)||
+     root.task||root.harness||root.executionScope||root.toolTrace?.length||this.store.operation('work-recovery:'+root.id))return;
+  for(const saved of op.bindings){
+   const current=this.store.binding(saved.botId);
+   if(!current||current.revision!==saved.revision||current.fingerprint!==saved.fingerprint)return;
+  }
+  // A timed-out router can have a separate reply already in flight, outside the recent jobs page.
+  const family=this.store.jobsByOrigin(op.roomId,root.originId);
+  if(!family.some(job=>job.id===root.id))return;
+  const route=family.find(job=>job.trigger==='group-discussion'&&job.groupInput?.reason==='routing_timeout'&&
+   job.groupInput.sourceJobId===root.id&&job.state==='noop');
+  for(const job of family){
+   if(job.results?.length||job.answerDraft||
+      job.partialText||job.currentHandoffId||job.state==='delivered')return;
+   if(job.id===root.id||job.id===route?.id)continue;
+   if(!route||job.trigger!=='group-response'||job.groupResponse?.sourceJobId!==route.id||
+      !job.groupResponse.routingTimeoutFollowup||job.state!=='blocked'||job.reason!=='team_paused'||
+      job.calls!==0||job.toolTrace?.length||!op.bindings.some((b:any)=>b.botId===job.groupResponse.botId))return;
+  }
+  if(family.every(job=>settledInputTarget(this.store,job)))return family;
+ }
  private releaseTargets(op:any):any[]|undefined{
   if(op?.status!=='needs_review'||op.reason!=='message_handling_failed'||op.chosen!=null||op.appliedAt||
-     op.id!=='message-handling:'+op.envelopeId||!op.messageId||op.bindings?.length!==1||!op.targets?.length||
+     op.id!=='message-handling:'+op.envelopeId||!op.messageId||!op.bindings?.length||!op.targets?.length||
      this.closed||this.store.workPaused())return;
   const settings=this.store.settings(op.roomId),bound=op.bindings[0],binding=this.store.binding(bound.botId);
-  if(settings?.kind!=='assistant'||settings.paused||settings.delivery==='external-agent'||settings.revision!==op.settingsRevision||
-     !binding||binding.revision!==bound.revision||binding.fingerprint!==bound.fingerprint||
+  if(!settings||settings.paused||settings.delivery==='external-agent'||settings.revision!==op.settingsRevision||
      this.store.operation('work-input:'+op.envelopeId)||this.store.operation('codex-dispatch:'+op.envelopeId)||
      !this.store.latestUnstartedSubmission(op.roomId,op.envelopeId,op.messageId)||this.store.job('job-'+op.messageId))return;
+  if(settings.kind==='group')return this.groupReleaseTargets(op,settings);
+  if(settings.kind!=='assistant'||op.bindings.length!==1||!binding||binding.revision!==bound.revision||binding.fingerprint!==bound.fingerprint)return;
   // Continuing work creates a successor. The interrupted row itself stays blocked.
   const targets:any[]=[],seen=new Set<string>();
   for(const target of op.targets){
@@ -87,7 +115,17 @@ export class AutomaticInputs {
   const tasks=targets.some((job:any)=>job.task?.taskRef)?(await this.upstream.aimp(roomId,'tasks')).tasks as any[]:[];
   for(const job of targets)await verifyRecoveryEffects(this.upstream,this.store,job,tasks);
   const latest=await findOwnerMessage(this.upstream,roomId,m=>m.sender?.kind==='user');
-  if(latest?.messageId!==op.messageId||await this.coordinator.guardConversation(roomId)!==op.roomRevision)throw new KTeamError('work_input_target_changed',409);
+  if(latest?.messageId!==op.messageId)throw new KTeamError('work_input_target_changed',409);
+  if(this.store.settings(roomId)?.kind==='group'){
+   const snapshot=await this.upstream.membership(roomId),room=snapshot.room as any;
+   const members=(snapshot.members as any[]).filter(m=>m.status==='active');
+   const agents=members.filter(m=>m.subject?.kind==='agent').map(m=>m.subject.logicalAgentId);
+   if(room.roomId!==roomId||room.status!=='active'||room.revision!==op.roomRevision||
+      !members.some(m=>m.subject?.kind==='user'&&m.subject.userId==='user.local')||
+      members.length!==agents.length+1||agents.length!==op.bindings.length||
+      new Set(op.bindings.map((saved:any)=>saved.botId)).size!==agents.length||
+      op.bindings.some((saved:any)=>!agents.includes(saved.botId)))throw new KTeamError('work_input_target_changed',409);
+  }else if(await this.coordinator.guardConversation(roomId)!==op.roomRevision)throw new KTeamError('work_input_target_changed',409);
   return this.store.transaction(()=>{
    const latestTargets=check();
    if(!latestTargets)return {ok:true,reused:true};
@@ -95,6 +133,7 @@ export class AutomaticInputs {
       this.store.workRecordVersion(job.id)!==versions[index]))throw new KTeamError('work_input_target_changed',409);
    const at=Date.now();
    this.store.enqueue('job-'+op.messageId,roomId,op.messageId);
+   this.markGroupPlanning(roomId,op.messageId);
    this.save(op,{status:'applied',chosen:'new',appliedAt:at,independentAt:at,releasedRevision:op.revision,previousReason:op.reason,reason:undefined});
    return {ok:true};
   });
