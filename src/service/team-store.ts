@@ -350,6 +350,10 @@ export class TeamStore {
  viewRevision(roomId?:string){return Number(this.db.prepare('SELECT revision FROM view_revisions WHERE scope=?').get(roomId?'room:'+roomId:'global')?.revision??0);}
  generatedFilesForJob(roomId:string,jobId:string){return projectGeneratedFiles(this.db,roomId,jobId);}
  workPage(roomId:string,before?:number,activeOnly=false){return workPage(this.db,roomId,before,activeOnly); }
+ jobsByOrigin(roomId:string,originId:string){
+  return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? AND origin_id=? ORDER BY rowid')
+   .all(roomId,originId).map(row=>JSON.parse(String(row.value_json)));
+ }
  workRecordVersion(id:string){return Number(this.db.prepare('SELECT revision FROM job_view_revisions WHERE job_id=?').get(id)?.revision??0);}
  memoryBusy(roomId:string){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE room_id=? AND state IN ('routing','running','stopping','waiting') LIMIT 1").get(roomId);}
  submissionIntent(id:string){return this.db.prepare('SELECT intent_hash AS intentHash FROM team_outbox WHERE id=?').get(id)?.intentHash;}
