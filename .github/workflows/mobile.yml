@@ -27,6 +27,10 @@ on:
         description: Sign the verified source of a failed main run with run-specific iOS credentials. Requires the current main SHA.
         required: false
         type: string
+      recovery_tree:
+        description: Recovery only. Enter the approved Git tree ID for the original mobile directory.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -45,10 +49,11 @@ jobs:
       revision: ${{ !inputs.recovery_run && steps.source.outputs.commit || steps.recovery.outputs.revision }}
     steps:
       - name: Require the selected main revision for mobile-only builds
-        if: github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '')
+        if: github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '' || inputs.recovery_tree != '')
         env:
           MOBILE_REVISION: ${{ inputs.mobile_revision }}
           RECOVERY_RUN: ${{ inputs.recovery_run }}
+          RECOVERY_TREE: ${{ inputs.recovery_tree }}
           INSPECT_RUN: ${{ inputs.inspect_run }}
         run: |
           set -euo pipefail
@@ -57,6 +62,9 @@ jobs:
           if [[ -n "$RECOVERY_RUN" ]]; then
             test -z "$INSPECT_RUN"
             test "$GITHUB_RUN_ATTEMPT" = 1
+            [[ "$RECOVERY_TREE" =~ ^[0-9a-f]{40}$ ]]
+          else
+            test -z "$RECOVERY_TREE"
           fi
       - uses: actions/checkout@v4
         id: source
@@ -74,6 +82,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.recovery_run != ''
         env:
           FAILED_RUN: ${{ inputs.recovery_run }}
+          RECOVERY_TREE: ${{ inputs.recovery_tree }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -82,6 +91,7 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           git checkout --detach "$revision"
           test "$(git rev-parse HEAD)" = "$revision"
+          git diff --exit-code --quiet HEAD --
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Validate both mobile bundles
         working-directory: mobile
@@ -142,6 +152,7 @@ jobs:
           MOBILE_REVISION: ${{ inputs.mobile_revision }}
           RECOVERY_RUN: ${{ inputs.recovery_run }}
           RECOVERY_SOURCE: ${{ vars.IOS_RECOVERY_SOURCE }}
+          RECOVERY_TREE: ${{ inputs.recovery_tree }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -165,9 +176,10 @@ jobs:
             test "$MOBILE_REVISION" = "$GITHUB_SHA"
             if [[ -n "$RECOVERY_RUN" ]]; then
               test "$GITHUB_RUN_ATTEMPT" = 1
-              test "$RECOVERY_SOURCE" = "$RECOVERY_RUN:$VERIFIED_REVISION"
+              test "$RECOVERY_SOURCE" = "$RECOVERY_RUN:$VERIFIED_REVISION:$RECOVERY_TREE"
               git merge-base --is-ancestor HEAD "$MOBILE_REVISION"
-              git diff --exit-code --quiet HEAD "$MOBILE_REVISION" -- mobile
+              test "$(git rev-parse HEAD:mobile)" = "$RECOVERY_TREE"
+              git diff --exit-code --quiet HEAD --
             else
               test "$VERIFIED_REVISION" = "$MOBILE_REVISION"
             fi
