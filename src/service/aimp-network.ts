@@ -369,7 +369,7 @@ export class AimpNetwork{
         if(!binding)throw new KTeamError('aimp_permission_required',403);
         if(replyTo)thread=this.book.parent(scope,to,replyTo,thread,act,binding);
       }
-      const message=envelope(s,to,send,at,thread,act,{track:!!waitId,replyTo,files:options.attachment?.fields});
+      const message=envelope(s,to,send,at,thread,act,{track:!!waitId,replyTo,files:options.attachment?.fields,failure:options.failure});
       if(options.attachment&&Buffer.byteLength(JSON.stringify(message))>256*1024-1024)throw new KTeamError('aimp_file_envelope_limit',413);
       const active=new Set(this.book.pending(scope).map(r=>r.waitId));
       const history=s.sent??[];
@@ -588,18 +588,19 @@ export class AimpNetwork{
     if(!proposal||!ordinaryText(proposal.body,proposal.thread)||proposal.from!==source.from||!matches(grant,proposal.body,proposal.sentAt))return;
     return {proposal,peers,to:session.address,rule:grant.rule};
   }
-  async deliverAutomatically(source:AutoSource,answer:string,commit:(eventId:string)=>boolean){
+  async deliverAutomatically(source:AutoSource,answer:string,commit:(eventId:string)=>boolean,failure?:ReplyOptions['failure']){
     const verified=await this.automaticProposal(source);
     if(!verified)return 'blocked';
     const finish=this.beginWrite();
     try{
       const current=this.automaticSession(source);
       const {proposal,peers}=verified;
+      if(failure&&!trackedId.test(proposal.eventId))return 'blocked';
       if(!current||proposal.expiresAt<=Date.now()||!commit(proposal.eventId))return 'blocked';
       // Reuse the normal signed send and conversation history. A lost response
       // after this point is uncertain and must never cause an automatic replay.
       const {last}=await this.progress(current.session,source.from,peers,answer,proposal.thread,'deliver',
-        trackedId.test(proposal.eventId)?{replyTo:proposal.eventId,automatic:true}:{});
+        trackedId.test(proposal.eventId)?{replyTo:proposal.eventId,automatic:true,failure}:{});
       if(last?.status==='waiting'||last?.status==='delivered')return 'sent';
       if(last?.status==='unknown'||last?.status==='held_for_review')return 'uncertain';
       return 'failed';

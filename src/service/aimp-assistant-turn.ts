@@ -54,12 +54,14 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
   const stop=new AbortController();
   const deadline=AbortSignal.timeout(90_000);
   const signal=AbortSignal.any([parent,stop.signal,deadline]);
-  let text='',done=false,reasoning=false;
+  let text='',done=false,reasoning=false,requestUnknown=false;
   try{
    signal.throwIfAborted();
    const initial=scope(store);
    if(!initial)throw unavailable();
-   const proposal=purpose?validatedText(body,20000):plainAimpText(body);
+   let proposal:string;
+   try{proposal=purpose?validatedText(body,20000):plainAimpText(body);}
+   catch{throw new AimpAnswerError('input_rejected');}
    const task=purpose?JSON.parse(proposal):{};
    const review=reviewScope(typeof task.goal==='string'?task.goal:'');
    const sources=task.sourceLabels?'资料段号仅限 sourceLabels。按各段原文对应的主题分工，写明所依据的段号，不得推测其他段号。a、b 只是分工键。':'';
@@ -91,7 +93,10 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
       admitted=true;
       await check();
       store.reserveCall(budget,settings,false,witness);
-     }else store.observeRequest(budget,witness);
+     }else{
+      if(witness.phase==='unknown')requestUnknown=true;
+      store.observeRequest(budget,witness);
+     }
     }catch{stop.abort();throw unavailable();}
    };
    current();
@@ -123,6 +128,7 @@ export function createAimpAssistantTurn(store:TeamStore,_localAgents:LocalAgents
    if(!purpose&&!parent.aborted){
     if(deadline.aborted)throw new AimpAnswerError('timeout');
     if(error instanceof AimpAnswerError)throw error;
+    if(requestUnknown)throw new AimpAnswerError('request_unknown');
     if(error instanceof Error&&'code' in error&&error.code==='compaction_response_incomplete')
      throw new AimpAnswerError(reasoning&&!text.trim()?'reasoning_only':'incomplete');
    }

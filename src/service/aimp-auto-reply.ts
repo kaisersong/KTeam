@@ -5,9 +5,11 @@ import {AimpAnswerError,plainAimpText} from './aimp-assistant-turn.js';
 import type {AimpLetter,RuleTarget} from '../protocol/aimp-network.js';
 import type {AimpNetwork,AutoSource} from './aimp-network.js';
 import {KTeamError} from '../errors.js';
+import {trackedId} from './aimp-verify-proposal.js';
+import {failureText,isTaskFailure,type TaskFailure} from '../protocol/aimp-task-failure.js';
 
 type ViewState=NonNullable<AimpLetter['autoStatus']>;
-type Work={mail:string;source:string;answer:string|null;event:string|null;attempts:number};
+type Work={mail:string;source:string;answer:string|null;event:string|null;attempts:number;report:string|null};
 type Turn=(body:string,signal:AbortSignal)=>Promise<string>;
 type Network=Pick<AimpNetwork,'automaticProposal'|'deliverAutomatically'>;
 
@@ -32,15 +34,20 @@ export class AimpAutoReply{
   const columns=this.db.prepare('PRAGMA table_info(proposals)').all();
   if(!columns.some(col=>col.name==='target'))this.db.exec('ALTER TABLE proposals ADD COLUMN target TEXT');
   if(!columns.some(col=>col.name==='failure'))this.db.exec('ALTER TABLE proposals ADD COLUMN failure TEXT');
+  if(!columns.some(col=>col.name==='report'))this.db.exec('ALTER TABLE proposals ADD COLUMN report TEXT');
+  if(!columns.some(col=>col.name==='notice'))this.db.exec('ALTER TABLE proposals ADD COLUMN notice TEXT');
+  this.db.exec("UPDATE proposals SET state='failed',notice='uncertain' WHERE state='uncertain' AND report IS NOT NULL");
  }
- projection(mail:string):Pick<AimpLetter,'autoStatus'|'autoTarget'|'autoFailure'>{
-  const row=this.db.prepare('SELECT state,target,failure FROM proposals WHERE mail=?').get(mail);
+ projection(mail:string):Pick<AimpLetter,'autoStatus'|'autoTarget'|'autoFailure'|'failureNotice'>{
+  const row=this.db.prepare('SELECT state,target,failure,notice FROM proposals WHERE mail=?').get(mail);
   if(!row)return {};
   const autoStatus:ViewState=row.state==='sending'?'ready':row.state as ViewState;
   const failure=row.failure;
   const detail=autoStatus==='failed'&&row.target==='assistant'&&
-   (failure==='reasoning_only'||failure==='incomplete'||failure==='empty'||failure==='timeout');
-  return {autoStatus,...(row.target?{autoTarget:row.target as RuleTarget}:{}),...(detail?{autoFailure:failure}:{})};
+   (failure==='reasoning_only'||failure==='incomplete'||failure==='empty'||failure==='timeout'||failure==='input_rejected'||failure==='request_unknown');
+  const n=row.notice;
+  return {autoStatus,...(row.target?{autoTarget:row.target as RuleTarget}:{}),...(detail?{autoFailure:failure}:{}),
+   ...(n==='sent'||n==='failed'||n==='blocked'||n==='uncertain'?{failureNotice:n}:{})};
  }
  status(mail:string){
   return this.projection(mail).autoStatus;
@@ -60,7 +67,7 @@ export class AimpAutoReply{
  }
  private async processBatch(){
   // One model call at a time. Polls and user interaction continue independently.
-  const rows=this.db.prepare(`SELECT mail,source,event,answer,attempts FROM proposals
+  const rows=this.db.prepare(`SELECT mail,source,event,answer,attempts,report FROM proposals
     WHERE state IN ('queued','ready') AND due<=? ORDER BY due,rowid LIMIT 8`).all(this.now()) as Work[];
   for(const work of rows){
    if(this.stop.signal.aborted)return;
@@ -68,7 +75,10 @@ export class AimpAutoReply{
   }
  }
  private finish(mail:string,state:ViewState,failure?:AimpLetter['autoFailure']){
-  this.db.prepare('UPDATE proposals SET state=?,source=NULL,answer=NULL,failure=? WHERE mail=?').run(state,failure??null,mail);
+  // Sending a failure notice does not turn a failed job into a success.
+  this.db.prepare(`UPDATE proposals SET state=CASE WHEN report IS NULL THEN ? ELSE 'failed' END,
+    notice=CASE WHEN report IS NOT NULL THEN ? END,source=NULL,answer=NULL,
+    failure=COALESCE(?,failure) WHERE mail=?`).run(state,state,failure??null,mail);
   this.changed();
  }
  private async process(work:Work){
@@ -78,6 +88,11 @@ export class AimpAutoReply{
   try{
    const source:AutoSource=JSON.parse(work.source);
    let {answer,event}=work;
+   let report:TaskFailure|undefined;
+   if(work.report!==null){
+    if(!isTaskFailure(work.report)||answer!==failureText[work.report])return this.finish(mail,'blocked');
+    report=work.report;
+   }
    if(!answer){
     const verified=await this.network.automaticProposal(source);
     if(signal.aborted)return;
@@ -92,19 +107,31 @@ export class AimpAutoReply{
     phase='running';
     this.changed();
     const budget=AbortSignal.any([signal,AbortSignal.timeout(120000)]);
-    if(!rule||rule.target==='assistant')answer=await this.turn(proposal.body,budget);
-    else{
-     // The sender supplies only the signed proposal. Never accept a URL, target
-     // or executable from incoming text, and never persist secrets in the queue.
-     const result=await this.dispatch({
-      target:rule.target,id:event,body:plainAimpText(proposal.body),thread:proposal.thread,from:proposal.from,to,signal:budget,
-      ...(rule.target==='webhook'?{url:rule.url,secret:rule.secret}:{})
-     });
+    let detail:AimpLetter['autoFailure'];
+    try{
+     if(!rule||rule.target==='assistant')answer=await this.turn(proposal.body,budget);
+     else{
+      // The sender supplies only the signed proposal. Never accept a URL,
+      // target or executable from the incoming text.
+      const result=await this.dispatch({
+       target:rule.target,id:event,body:plainAimpText(proposal.body),thread:proposal.thread,from:proposal.from,to,signal:budget,
+       ...(rule.target==='webhook'?{url:rule.url,secret:rule.secret}:{})
+      });
+      answer=plainAimpText(result);
+     }
      budget.throwIfAborted();
-     answer=plainAimpText(result);
+     if(!answer.trim()||answer.length>4000)throw new AimpAnswerError('incomplete');
+    }catch(error){
+     // No partial answers, model diagnostics or untracked external messages.
+     // Service shutdown leaves an ambiguous turn for local review only.
+     if(signal.aborted||!trackedId.test(event))throw error;
+     detail=error instanceof AimpAnswerError?error.reason:undefined;
+     report=detail==='input_rejected'?'input_rejected':budget.aborted||detail==='timeout'?'timeout':
+      detail&&detail!=='request_unknown'?'invalid_result':'unavailable';
+     answer=failureText[report];
     }
-    if(!answer.trim()||answer.length>4000)return this.finish(mail,'failed');
-    this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0 WHERE mail=?").run(answer,mail);
+    this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0,report=?,failure=? WHERE mail=?")
+     .run(answer,report??null,detail??null,mail);
     phase='checking';
     this.changed();
    }
@@ -114,7 +141,7 @@ export class AimpAutoReply{
     const changed=this.db.prepare("UPDATE proposals SET state='sending' WHERE mail=? AND state='ready'").run(mail);
     if(changed.changes!==1)return false;
     return true;
-   });
+   },report);
    this.finish(mail,outcome);
   }catch(error){
    // Only a read-only preflight is safe to repeat. Never retry an ambiguous
