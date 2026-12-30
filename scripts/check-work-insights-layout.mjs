@@ -152,6 +152,16 @@ try{
   await page.getByRole('button',{name:'开启工作回顾'}).waitFor();
   assert.equal(stats.read('all').usage.requests,0);
   assert.equal(calls.filter(x=>x==='lookupWorkInsights').length,1);
+  db.exec('UPDATE summary_control SET version=version+1');
+  await click('开启工作回顾');
+  await confirm('开启统计');
+  await page.getByRole('alert').filter({hasText:'请更新 KTeam'}).waitFor();
+  await click('重新读取');
+  await page.getByRole('alert').filter({hasText:'请更新 KTeam'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'开启工作回顾'}).count(),0);
+  db.exec('UPDATE summary_control SET version=version-1');
+  await click('重新读取');
+  await page.getByRole('button',{name:'开启工作回顾'}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Passed',width);
   await page.close();

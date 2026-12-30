@@ -11,7 +11,7 @@ import {queueGroupDiscussion} from '../src/service/group-conversation.js';
 import {reviewExhaustedResearch} from '../src/service/research-summary.js';
 import {submittedFrom} from '../src/service/insights/transitions.js';
 import {WorkInsights} from '../src/service/insights/collector.js';
-import {quality,type InsightControl} from '../src/protocol/work-insights.js';
+import {insightActions,quality,type InsightControl} from '../src/protocol/work-insights.js';
 import {localDay,tables} from '../src/service/insights/tables.js';
 
 const day=86400000;
@@ -112,6 +112,46 @@ test('pause, clear, clock rollback, unclean reopen and stale callbacks leave an 
  set('clear',afterCrash);
  assert.equal(afterCrash.read('all').state,'off');
  db.close();
+});
+test('an incompatible store remains untouched on read, directory refresh, control, delayed usage and shutdown',()=>{
+ for(const restart of [true,false]){
+  const {db,stats,clock}=setup();
+  try{
+   const pending=stats.begin(request)!;
+   stats.begin(request)!({input:10,output:2,cached:8});
+   const supported=stats.read('all');
+   if(restart)stats.close();
+   db.exec('UPDATE summary_control SET version=version+1');
+   const count=()=>db.prepare('SELECT total_changes() AS n').get()!.n;
+   const before=count();
+   const old=restart?new WorkInsights(db,clock):stats;
+   assert.throws(()=>old.read('all',{agent:[]}),/client_upgrade_required/);
+   old.reconcile({agent:[],model:[]});
+   for(const action of insightActions){
+    assert.throws(()=>old.change({action,confirmed:true,generation:supported.generation,
+     version:supported.version+1}),/client_upgrade_required/);
+   }
+   pending({input:22,output:1});
+   assert.equal(old.begin(request),undefined);
+   old.close();
+   assert.equal(count(),before);
+   db.exec('UPDATE summary_control SET version=version-1');
+   const recovered=new WorkInsights(db,clock);
+   const view=recovered.read('all',{agent:[{id:request.agent,name:'本机成员'}]});
+   assert.equal(view.state,restart?'running':'frozen');
+   assert.equal(view.agents[0]?.name,'本机成员');
+   assert.deepEqual(view.usage,supported.usage);
+   recovered.close();
+  }finally{db.close();}
+ }
+});
+test('shutdown cannot mark a newer running summary as clean',()=>{
+ const {db,stats}=setup();
+ try{
+  db.exec('UPDATE summary_control SET version=version+1');
+  stats.close();
+  assert.equal(db.prepare('SELECT dirty FROM summary_control').get()!.dirty,1);
+ }finally{db.close();}
 });
 test('a reopened writer fences pending and duplicate model receipts without keeping a request ledger',()=>{
  const {db,stats,advance,set,clock}=setup();

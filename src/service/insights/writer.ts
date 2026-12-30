@@ -32,7 +32,6 @@ export class InsightWriter {
    this.lock(()=>{
     install(db);
     const c=this.totals.control();
-    if(c.version!==VERSION)throw Error('incompatible');
     this.active=c.state==='running';
     if(!this.active)return;
     if(c.dirty)this.freeze(quality.crash);
@@ -97,7 +96,7 @@ export class InsightWriter {
  protected current(){
   if(this.stopped)throw new KTeamError('insight_host_changed',409);
   const c=this.totals.control();
-  if(this.broken||c.version!==VERSION){c.state='frozen';return c;}
+  if(this.broken){c.state='frozen';return c;}
   if(c.state==='running'){
    if(!this.advance(c))return this.totals.control();
   }
@@ -110,7 +109,6 @@ export class InsightWriter {
    const c=this.totals.control();
    if(generation!==c.generation||version!==c.version)throw new KTeamError('insight_revision_changed',409);
    if(action==='clear'){
-    if(c.version!==VERSION)throw new KTeamError('client_upgrade_required',409);
     this.totals.clear();
     this.db.exec(`UPDATE summary_control SET state='off',since=0,segment=0,zone='',salt='',
      highDay=0,asOf=0,dirty=0,generation=generation+1 WHERE id=1`);
@@ -123,7 +121,7 @@ export class InsightWriter {
     this.db.exec("UPDATE summary_control SET state='paused',generation=generation+1,dirty=0 WHERE id=1");
     return 'paused';
    }
-   if(c.version!==VERSION||this.broken||!(action==='enable'&&c.state==='off'||
+   if(this.broken||!(action==='enable'&&c.state==='off'||
       action==='resume'&&(c.state==='paused'||c.state==='frozen')))throw new KTeamError('insight_revision_changed',409);
    const now=this.clock(),zone=c.zone||Intl.DateTimeFormat().resolvedOptions().timeZone;
    const today=localDay(now,zone);
@@ -143,7 +141,7 @@ export class InsightWriter {
  }
  close(){
   if(this.running){
-   try{this.lock(()=>this.db.exec("UPDATE summary_control SET dirty=0 WHERE id=1 AND state='running'"));}
+   try{this.lock(()=>this.totals.prepare("UPDATE summary_control SET dirty=0 WHERE id=1 AND version=? AND state='running'").run(VERSION));}
    catch{/* A retained dirty marker forces an explicit restart boundary. */}
   }
   this.stopped=true;

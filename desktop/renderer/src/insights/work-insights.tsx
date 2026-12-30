@@ -10,6 +10,10 @@ import {at,coverage,number,rangeNames,stamp,tokens,total,type View} from './form
 import './work-insights.css';
 
 type Action=InsightControl['action'];
+function notice(error:unknown,fallback:string){
+ return String(error).includes('client_upgrade_required')
+  ?'统计数据与当前版本不兼容，请更新 KTeam 后再打开工作回顾。':fallback;
+}
 const controls={
  enable:['开启统计','从现在起，只在本机累计分类数量和用量。不会记录消息、任务或请求明细，也不会补算过去的工作。删除会话后汇总仍会保留，可在此单独清空。'],
  resume:['从现在继续','此前的统计会保留，中断期间不补算。从现在开始统计新工作和请求，原先封存的结果不再更正。'],
@@ -105,7 +109,11 @@ export function WorkInsights(){
     const expired=result.peers.some(row=>row.kind==='named')&&!(Number(result.peerNamesUntil)>Date.now());
     setView(expired?hidePeers(result):result);
    }
-  }catch{if(ticket===seq.current){setView(undefined);fail('暂时无法读取工作回顾，请检查本机服务后重试。');}}
+  }catch(error){
+   if(ticket===seq.current){
+    setView(undefined);fail(notice(error,'暂时无法读取工作回顾，请检查本机服务后重试。'));
+   }
+  }
   finally{if(ticket===seq.current)working(false);}
  },[range]);
  useEffect(()=>{
@@ -132,10 +140,10 @@ export function WorkInsights(){
   try{
    await api.changeWorkInsights({...stamp(view),action,confirmed:true});
    if(ticket===seq.current){setView(undefined);await load();}
-  }catch{
+  }catch(error){
    if(ticket===seq.current){
     ask(undefined);setView(undefined);working(false);
-    fail('操作结果尚未确认，请重新读取统计状态。');
+    fail(notice(error,'操作结果尚未确认，请重新读取统计状态。'));
    }
   }
  };

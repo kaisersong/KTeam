@@ -1,4 +1,5 @@
 import type {DatabaseSync,StatementSync} from 'node:sqlite';
+import {KTeamError} from '../../errors.js';
 import {activities,exchanges,meters,origins,outcomes,purposes,reasons,subjects} from '../../protocol/work-insights.js';
 import type {InsightState} from '../../protocol/work-insights.js';
 
@@ -76,7 +77,12 @@ export class Totals {
   if(!statement){statement=this.db.prepare(sql);this.statements.set(sql,statement);}
   return statement;
  }
- control(){return this.prepare('SELECT * FROM summary_control WHERE id=1').get() as Control;}
+ // Reading a view can also prune revoked identities. Gate even those reads before resolving a directory.
+ control(){
+  const c=this.prepare('SELECT * FROM summary_control WHERE id=1').get() as Control|undefined;
+  if(!c||c.version!==VERSION)throw new KTeamError('client_upgrade_required',409);
+  return c;
+ }
  mark(day:number,flags:number){
   this.prepare(`INSERT INTO summary_quality VALUES(?,?) ON CONFLICT(day)
    DO UPDATE SET flags=flags|excluded.flags`).run(day,flags);

@@ -230,3 +230,43 @@ test('one authenticated briefing with multiple items produces exactly one proact
   assert.deepEqual(store.startInsights().read('all').work,view.work);
  }finally{await daily?.close();store.close();await f.close();}
 });
+
+test('newer summary data is gated for the whole desktop API while the normal host stays available',async()=>{
+ const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'config');
+ const previous=process.env.KTEAM_MODEL_CONFIG_DIR;
+ let host:Awaited<ReturnType<typeof proofHost>>|undefined;
+ try{
+  for(const dir of [root,configRoot])mkdirSync(dir,{mode:0o700});
+  process.env.KTEAM_MODEL_CONFIG_DIR=configRoot;
+  initProofHost(root,f.upstream.options);
+  const store=new TeamStore(root);
+  store.setState('assistant-proactivity',{enabled:false});
+  const stats=store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  stats.begin({purpose:'dialog',retry:false,agent:'fixture'})!({input:12,output:3,cached:7});
+  const view=stats.read('today');
+  store.close();
+  const db=new DatabaseSync(join(root,'team-extensions.sqlite'));
+  try{db.exec('UPDATE summary_control SET version=version+1');}finally{db.close();}
+  host=await proofHost(root,configRoot);
+  const api=createDesktopAPI((p,v)=>hostRequest(root,'kteam-main',p,v));
+  const {instanceId,ownerEpoch}=await hostRequest(root,'kteam-main','/v1/handshake');
+  const stamp={instanceId,ownerEpoch,generation:view.generation,version:view.version+1};
+  await assert.rejects(api.workInsights('today'),/client_upgrade_required/);
+  await assert.rejects(api.lookupWorkInsights({...stamp,range:'today',subject:'unknown',outcome:'success'}),/client_upgrade_required/);
+  await assert.rejects(api.changeWorkInsights({...stamp,action:'pause',confirmed:true}),/client_upgrade_required/);
+  await assert.rejects(hostRequest(root,'kteam-companion','/v1/work-insights/read',{...stamp,range:'week'}),/insight_forbidden/);
+  assert.ok(await api.inbox());
+  await host.close();host=undefined;
+  const restored=new DatabaseSync(join(root,'team-extensions.sqlite'));
+  try{restored.exec('UPDATE summary_control SET version=version-1');}finally{restored.close();}
+  host=await proofHost(root,configRoot);
+  const recovered=await api.workInsights('all') as WorkInsightsSnapshot;
+  assert.equal(recovered.state,'running');
+  assert.deepEqual(recovered.usage,view.usage);
+ }finally{
+  await host?.close();
+  if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;
+  await f.close();
+ }
+});
