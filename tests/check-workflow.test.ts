@@ -199,3 +199,49 @@ test('release diagnostics use fixed categories and never echo log text or workfl
  assert.deepEqual(classify('** ARCHIVE FAILED **\nerror: No signing certificate'),['archive_failed','signing_certificate']);
  assert.deepEqual(classify('** EXPORT SUCCEEDED **\nUpload succeeded'),['export_succeeded','upload_reported']);
 });
+
+test('the read-only upload query is restricted to the exact iOS app, version and build',async()=>{
+ const {uploadHistory}=await import(pathToFileURL(join(root,'scripts/testflight-upload-history.mjs')).href);
+ const app={version:'1.2.3',ios:{buildNumber:'41',bundleIdentifier:'example.test'}};
+ const apps=[{id:'1234',attributes:{bundleId:'example.test'}}];
+ const upload={platform:'IOS',cfBundleVersion:'41',cfBundleShortVersionString:'1.2.3',
+  state:{state:'FAILED',errors:[{code:'ITMS-90161',description:'Invalid provisioning profile private@example.test'}]}};
+ const check=(rows:unknown[],identities=apps)=>uploadHistory(app,async(path:string,q:Record<string,string>)=>{
+  if(path==='apps'){
+   assert.equal(q['filter[bundleId]'],'example.test');
+   return identities;
+  }
+  assert.equal(path,'apps/1234/buildUploads');
+  assert.equal(q['filter[cfBundleShortVersionString]'],'1.2.3');
+  assert.equal(q['filter[cfBundleVersion]'],'41');
+  assert.equal(q['filter[platform]'],'IOS');
+  return rows;
+ });
+ assert.deepEqual(await check([]),[]);
+ const record={type:'buildUploads',attributes:upload};
+ assert.deepEqual(await check([record]),['FAILED, no_upload_date, profile, ITMS-90161']);
+ for(const state of ['PROCESSING','AWAITING_UPLOAD','COMPLETE']){
+  const a={...upload,state:{state},uploadedDate:'2026-12-01'};
+  assert.deepEqual(await check([{type:'buildUploads',attributes:a}]),[state+', uploaded']);
+ }
+ for(const mismatch of [{platform:'MAC_OS'},{cfBundleVersion:'42'},{cfBundleShortVersionString:'1.2.4'},{state:{state:'bad'}}]){
+  await assert.rejects(check([{type:'buildUploads',attributes:{...upload,...mismatch}}]),/unexpected_upload/);
+ }
+ await assert.rejects(check([record],[]),/app_mismatch/);
+ await assert.rejects(check([record],[...apps,...apps]),/app_mismatch/);
+ await assert.rejects(check([], [{attributes:{bundleId:"example.test"},id:'../apps'}]),/app_mismatch/);
+ await assert.rejects(uploadHistory(app,async()=>{throw Error('denied');}),/denied/);
+});
+
+test('Xcode failures preserve nonzero status and never proceed to the next release phase',()=>{
+ const {inspect,testflight}=yaml.load(read('.github/workflows/mobile.yml')).jobs;
+ const sign=testflight.steps.at(-1).run as string;
+ assert.match(sign,/set -euo pipefail/);
+ assert.match(sign,/report_xcode_failure\(\)[\s\S]*?local code=\$\?[\s\S]*?exit "\$code"/);
+ assert.match(sign,/ensure-new[\s\S]*?xcodebuild -workspace[\s\S]*?archive -quiet[^\n]+report_xcode_failure archive[\s\S]*?xcodebuild -exportArchive[\s\S]*?report_xcode_failure export[\s\S]*?testflight-status\.mjs wait/);
+ assert.doesNotMatch(sign,/testflight-upload-history/);
+ assert.match(inspect.steps.at(-1).run,/ensure-new[\s\S]*?testflight-upload-history\.mjs/);
+ const lookup=read('scripts/testflight-upload-history.mjs');
+ assert.match(lookup,/method:'GET',redirect:'error'/);
+ assert.doesNotMatch(lookup,/method:'(?:POST|PUT|DELETE|PATCH)'/);
+});
