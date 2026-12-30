@@ -45,6 +45,8 @@ export interface StreamOptions extends ModelInvocationOptions {
 }
 
 export interface RunInvocationContext {
+  /** Project only into this invocation's provider view, never the durable session. */
+  turnOnlyImages?: Extract<Message['content'][number], { type: 'image' }>[];
   rawMemory?: { sessionId: string; source: import('../memory/store.js').MemorySource; content?: string };
   cacheKey?: string;
 }

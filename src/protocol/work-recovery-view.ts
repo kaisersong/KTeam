@@ -7,7 +7,9 @@ type RecoveryCandidate = {
  groupResponse?:unknown;
  groupInput?:unknown;
  afterJobId?:string;
+ needsReview?:boolean|number;
 };
+type RecoveryView={jobId?:string;memberApprovalExpired?:boolean};
 
 const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
@@ -40,20 +42,25 @@ export function dependentWork(job:RecoveryCandidate) {
 }
 
 /** Receipts and dependent messages do not own the current conversation work. */
-export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[]):T|undefined {
+export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[],keepReview?:(prior:T,discussions:readonly T[])=>boolean):T|undefined {
  const roots=jobs.filter(job=>!job.groupResponse&&!job.groupInput&&!dependentWork(job)&&!background.has(job.trigger??''));
  const latest=roots[0];
  if(!latest||!dispatchedDiscussion(latest))return latest;
  const prior=roots.find(job=>!dispatchedDiscussion(job));
+ // A progress reply can be newer than the owner's blocked summary. Only look
+ // past consecutive discussions, never past a different unit of work.
+ if(prior?.state==='delivered'&&prior.needsReview&&keepReview?.(prior,roots.slice(0,roots.indexOf(prior))))return prior;
  // A discussion can finish while an interrupted workflow still owns queued messages.
  return prior&&interrupted.has(prior.state)&&jobs.some(job=>job.roomId===prior.roomId&&dependentWork(job)&&job.afterJobId===prior.id)?prior:latest;
 }
 
 /** Require both the current root and a matching recovery projection from the host. */
-export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:{jobId?:string}|null):T|undefined{
+export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:RecoveryView|null):T|undefined{
  if(!roomId||!recovery?.jobId)return;
- const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId));
- if(job?.id===recovery.jobId&&interrupted.has(job.state))return job;
+ const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId),prior=>
+  recovery.memberApprovalExpired===true&&recovery.jobId===prior.id);
+ if(job?.id===recovery.jobId&&(interrupted.has(job.state)||
+    job.state==='delivered'&&job.needsReview&&recovery.memberApprovalExpired===true))return job;
 }
 
 export function confirmedManualWorkStop(job?:{stopNotice?:{confirmed?:boolean;cause?:string}}){
@@ -61,7 +68,7 @@ export function confirmedManualWorkStop(job?:{stopNotice?:{confirmed?:boolean;ca
 }
 
 /** Phone notice uses the same root as the desktop. The newest job is not the root. */
-export function mobileRecoveryNotice<T extends RecoveryCandidate>(roomId:string|undefined,work?:{jobs?:readonly T[];recovery?:{jobId?:string}|null}|null):T|undefined{
+export function mobileRecoveryNotice<T extends RecoveryCandidate>(roomId:string|undefined,work?:{jobs?:readonly T[];recovery?:RecoveryView|null}|null):T|undefined{
  if(!work?.jobs)return;
  return currentRecoveryJob(roomId,work.jobs,work.recovery);
 }

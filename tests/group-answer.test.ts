@@ -40,6 +40,35 @@ function fixture(){
   close(){store.close();rmSync(root,{recursive:true,force:true});}};
 }
 
+test('only one verified owner continuation can follow a delivered approval timeout summary',async()=>{
+ const f=fixture();
+ try{
+  const {source}=f.plan('group','review','work');
+  const summary='成员审批超时，仍未完成核对。';
+  assert('sent' in await f.send(source,summary));
+  const receipt={botId:'owner',messageId:'m0',taskRef:source.task.taskRef};
+  source.state='delivered';source.results=[receipt];f.store.save(source);
+  const id='resume-review';
+  f.store.enqueueFollowup({id,trigger:'recovery',roomId:source.roomId,originId:source.originId,recoveryOf:source.id});
+  const next={...f.store.job(id),activeBotId:'owner',task:{taskRef:'resume-task'},state:'running',
+   recoveryContext:{memberApprovalExpired:true},groupPlan:source.groupPlan};
+  f.store.save(next);
+  const proof={sourceJobId:source.id,sourceState:'delivered',completedReplies:[receipt],memberApprovalExpired:true,limited:false};
+  const publish=(text:string,review=proof)=>publishGroupAnswer(f.store,next,'owner',text,false,async()=>{},
+   async body=>{f.sent.push(body);return {message:{messageId:'new',roomId:next.roomId,text:body,sender:{kind:'agent',logicalAgentId:'owner'},
+    sourceRef:{kind:'aimp_reply',taskRef:next.task.taskRef}}};},review);
+  const result='本次核对已完成，原图可用。';
+  assert('denied' in await publish(result));
+  f.store.saveOperation({id:'work-recovery:'+source.id,jobId:id,sourceJobId:source.id},0);
+  assert('denied' in await publish(summary));
+  assert('denied' in await publish(result,{...proof,limited:true}));
+  assert('denied' in await publish(result,{...proof,completedReplies:[{...receipt,messageId:'foreign'}]}));
+  const sent=await Promise.all([publish(result),publish('另一个结果。')]);
+  assert.equal(sent.filter(value=>'sent' in value).length,1);
+  assert.deepEqual(f.sent,[summary,result]);
+ }finally{f.close();}
+});
+
 test('room and origin elect one answer across parallel claims, restart and additional routing',async()=>{
  const f=fixture();try{
   const {replies}=f.plan();

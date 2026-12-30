@@ -28,3 +28,46 @@ test('recovery and successful handoff continuations accept repeated steering aft
   context.close(true);assert.equal(f.store.jobs(f.a.roomId).length,1);assert.equal(f.inputs.receipts(f.a.roomId).filter(op=>op.status==='injected').length,4);
  }finally{await f.close();}
 });
+
+test('resumed ports recheck earlier inputs, including receipts outside the latest page',async()=>{
+ const f=await fixture();
+ try{
+  const open=()=>f.inputs.context(f.job,f.a.bot.id,new AbortController().signal,async()=>{});
+  const first=open();await first.ready();
+  const cap=f.inputs.capability(f.job);
+  const {receipt}=await f.inputs.submit(message(f,'a',{token:cap.token}));
+  first.checkpoint([{role:'user',content:first.take()}]);first.close(true);
+  const op=f.store.operation(receipt.id);
+  assert.equal(op.status,'injected');
+  for(let i=0;i<101;i++)f.store.saveOperation({id:'work-input:archive-'+i,roomId:f.a.roomId,jobId:f.job.id,
+   botId:f.a.bot.id,status:'completed',createdAt:op.createdAt+i+1},0);
+  const resumed=open();await resumed.ready();await resumed.validate();
+  const changed=f.store.saveOperation({...op,bodyHash:'mismatch'},op.revision);
+  await assert.rejects(resumed.validate(),/work_input_source_changed/);
+  f.store.saveOperation(op,changed.revision);
+  f.inputs.delivered(f.job,f.b.bot.id,'wrong-bot','wrong-task');
+  assert.equal(f.store.operation(op.id).status,'injected');
+  f.inputs.delivered(f.job,f.a.bot.id,'same-bot','same-task');
+  assert.equal(f.store.operation(op.id).resultMessageId,'same-bot');
+  resumed.close(true);
+ }finally{await f.close();}
+});
+
+test('an abort without a matching handoff cannot retain or replay a checkpointed correction',async()=>{
+ const f=await fixture();
+ try{
+  const controller=new AbortController();
+  const port=f.inputs.context(f.job,f.a.bot.id,controller.signal,async()=>{});
+  await port.ready();
+  const cap=f.inputs.capability(f.job);
+  const {receipt}=await f.inputs.submit(message(f,'b',{token:cap.token}));
+  port.checkpoint([{role:'user',content:port.take()}]);
+  controller.abort(new KTeamError('work_waiting_for_members',409));port.close(false);
+  f.store.save({...f.job,state:'stopped'});
+  await f.inputs.recover();
+  const op=f.store.operation(receipt.id);
+  assert.equal(op.status,'needs_review');
+  assert.equal(op.reason,'work_failed_after_injection');
+  assert.equal(f.store.job('job-'+op.messageId),null);
+ }finally{await f.close();}
+});
