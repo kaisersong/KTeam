@@ -27,6 +27,7 @@ test('group handoff projects only current verified images to the assigned member
  const forbidden=join(f.root,'expired-action.txt');
  const requests:any[]=[],errors:string[]=[],targets:string[]=[];
  let automation:TeamAutomation|undefined,release!:()=>void;
+ let steer:(()=>Promise<void>)|undefined;
  const paused=new Promise<void>(resolve=>{release=resolve;});
  const provider=createServer(async(req,res)=>{try{
   let raw='';for await(const chunk of req)raw+=chunk;
@@ -37,9 +38,13 @@ test('group handoff projects only current verified images to the assigned member
   const tools=body.tools?.map((t:any)=>t.function.name)??[];
   requests.push({model:body.model,prompt,images,tools});
   if(prompt?.sourceConversation)await paused;
-  const delegate=prompt?.currentMessage&&!prompt.sourceConversation&&!prompt.handoff&&!prompt.recovery&&tools.includes('delegate_work');
+  const original=prompt?.currentMessage&&!prompt.sourceConversation&&!prompt.handoff&&!prompt.recovery;
+  const inject=original&&steer;
+  if(inject){steer=undefined;await inject();}
+  const steered=prompt?.kind==='current_user_work_instructions'&&text.includes('STEER_HANDOFF');
+  const delegate=!inject&&(original||steered)&&tools.includes('delegate_work');
   const write=body.model==='vision'&&prompt?.sourceConversation?.userMessage?.text.includes('等待测试审批')&&tools.includes('write');
-  if(delegate&&prompt.currentMessage.includes('原图被替换')){
+  if(delegate&&prompt.currentMessage?.includes('原图被替换')){
    const {fileId}=JSON.parse(prompt.currentMessage).attachments[0];
    const current=await conversations.file(prompt.team.roomId,fileId);
    writeFileSync(current.path,Buffer.alloc(current.body.length));
@@ -116,7 +121,37 @@ test('group handoff projects only current verified images to the assigned member
   const privateFiles=files.filter(name=>readFileSync(join(hostRoot,'harness',name),'utf8').includes('sourceConversation'));
   assert.ok(privateFiles.length);
   for(const name of privateFiles)assert.equal(readFileSync(join(hostRoot,'harness',name),'utf8').includes(png.toString('base64')),false);
-  await send('next','@负责人 再委派两位成员核对这段纯文字。');await complete('next');
+  // A deliberate pause for members must preserve an already checkpointed correction.
+  const envelopeId='msg_'+randomBytes(16).toString('hex'),inputId='work-input:'+envelopeId;
+  steer=async()=>{
+   const cap=automation!.inputs!.capability(store.job('next'));
+   const {receipt}=await automation!.inputs!.submit({id:envelopeId,roomId,jobId:'next',token:cap.token,
+    mode:'append',text:'请两位成员分别核对 STEER_HANDOFF。'});
+   assert.equal(receipt.status,'waiting_boundary');
+  };
+  await send('next','@负责人 再委派两位成员核对这段纯文字。');
+  const correction=()=>store.operation(inputId);
+  assert.equal(correction().status,'injected',correction().reason);
+  await automation.inputs!.recover();
+  assert.equal(correction().status,'injected');
+  await complete('next');
+  assert.equal(correction().status,'completed');
+  assert.equal(correction().resultMessageId,store.job('next').results[0].messageId);
+  assert.equal(store.job('job-'+correction().messageId),null);
+  const delivered=correction(),legacy={...delivered,status:'needs_review',previousStatus:'injected',
+   reason:'work_failed_after_injection',resultMessageId:undefined,completedAt:undefined,taskRef:undefined};
+  store.saveOperation({...legacy,bodyHash:'changed'},correction().revision);
+  await automation.inputs!.recover();
+  assert.equal(correction().status,'needs_review');
+  store.saveOperation(legacy,correction().revision);
+  await automation.inputs!.recover();
+  const reconciled=correction();
+  assert.equal(reconciled.status,'completed');
+  assert.equal(reconciled.resultMessageId,delivered.resultMessageId);
+  assert.equal(reconciled.taskRef,delivered.taskRef);
+  await automation.inputs!.recover();
+  assert.deepEqual(correction(),reconciled);
+  assert.equal(store.job('job-'+correction().messageId),null);
   assert.deepEqual(requests.filter(r=>r.model==='vision').map(r=>r.images.length),[1,0]);
 
   // Expire a real parked tool approval without executing or replaying it.

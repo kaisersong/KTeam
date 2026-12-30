@@ -6,7 +6,14 @@ import type {TeamCoordinator} from './coordination.js';
 import {agentAddress,CollaborationService,LOCAL_HUMAN} from './collaboration.js';
 import {intentHash} from '../protocol/aimp.js';
 import {attachmentImageType,attachmentMessageView} from '../protocol/message-attachments.js';
+import {handoffRecoveryMarker} from '../protocol/handoff-receipt.js';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function matchingHandoff(job:any,wait:any,roomId:string,botId:string){
+ return !!wait&&!!botId&&job?.roomId===roomId&&job.activeBotId===botId&&
+  wait.id===job.currentHandoffId&&wait.jobId===job.id&&wait.roomId===roomId&&wait.botId===botId&&
+  wait.version===job.handoffVersion&&wait.recoveryMarker===handoffRecoveryMarker(wait);
+}
 interface Offered {id:string;messageId:string;body:string;hash:string;quoted?:{messageId:string;text:string;truncated:boolean}}
 interface Port {job:any;botId:string;token:string;signal:AbortSignal;guard:()=>Promise<void>;pending:Offered[];taken:Offered[];closed:boolean}
 /** User-input receipts over the original transcript, runtime boundary and queue. */
@@ -21,18 +28,87 @@ export class WorkInputs {
    this.store.enqueue(jobId,op.roomId,op.messageId);const queued=this.store.job(jobId);if(queued?.state==='queued'||queued?.state==='held'){if(op.mode!=='independent')queued.afterJobId=op.jobId;queued.workInputId=op.id;if(op.artifactReviewBotId)queued.artifactReviewBotId=op.artifactReviewBotId;if(op.artifactPeerReview)queued.artifactPeerReview=op.artifactPeerReview;this.store.save(queued);}return this.save(latest,{status:'queued',queuedJobId:jobId,queuedAt:Date.now(),...(op.mode==='independent'?{independentAt:Date.now()}: {})});});
  }
  async recover(){let after='';for(;;){const page=this.store.workInputRecoveryPage(after);if(!page.length)return;for(const op of page){after=op.id;
-  if(['staged','injected'].includes(op.status)){const job=this.store.job(op.jobId),handoff=job?.currentHandoffId?this.store.operation(job.currentHandoffId):undefined;if(op.status==='injected'&&job?.state==='waiting'&&handoff?.approvalId&&['waiting','parking','parked','resuming'].includes(handoff.status))continue;this.save(op,{status:'needs_review',previousStatus:op.status,reason:'host_restarted'});continue;}
+  if(op.status==='needs_review'){
+   try{await this.reconcileMemberPause(op);}catch{/* Unverified receipts remain review-only. */}
+   continue;
+  }
+  if(['staged','injected'].includes(op.status)){
+   const job=this.store.job(op.jobId),wait=job?.currentHandoffId?this.store.operation(job.currentHandoffId):undefined;
+   if(op.status==='injected'&&matchingHandoff(job,wait,op.roomId,op.botId)&&(
+    job.state==='waiting'&&job.handoffWait?.operationId===wait.id&&['waiting','parking','parked','resuming'].includes(wait.status)||
+    job.state==='queued'&&wait.status==='returned'&&job.handoffResume?.operationId===wait.id
+   ))continue;
+   this.save(op,{status:'needs_review',previousStatus:op.status,reason:'host_restarted'});continue;
+  }
   if(!['preparing','waiting_boundary'].includes(op.status))continue;
   try{await this.coordinator.guardConversation(op.roomId);const messageId=op.messageId??this.store.submission(op.envelopeId)?.originId;const message=messageId?(await this.upstream.conversationMessage(op.roomId,messageId)).message as any:undefined;if(message&&message.sender?.kind==='user'&&hash(message.text)===op.bodyHash){this.queue(op.messageId?op:this.save(op,{messageId}));}}catch{/* Unknown delivery is never replayed. */}
  }}}
+ // Older hosts treated the deliberate abort after delegate_work as a failed turn.
+ // Reconcile only the original checkpoint and verified delivery, without running anything.
+ private async reconcileMemberPause(op:any){
+  const {roomId,jobId,botId}=op,job=this.store.job(jobId);
+  if(job?.state!=='delivered'||job.needsReview||job.stopResultUnknown||!job.currentHandoffId||
+     job.handoffPauseEventIds?.length!==1||!Number.isFinite(Date.parse(job.finishedAt))||
+     !op.checkpointAt||op.resultMessageId||op.queuedJobId||!op.messageId)return;
+  const wait=this.store.operation(job.currentHandoffId),resume=job.handoffResume;
+  if(!matchingHandoff(job,wait,roomId,botId)||wait.status!=='returned'||!wait.requests?.length||
+     resume?.operationId!==wait.id||resume.botId!==botId||resume.version!==wait.version||resume.readonly!==false)return;
+  const paused=job.toolTrace?.some((event:any,i:number,events:any[])=>{
+   const preceding=events[i-1];
+   return event.type==='run_aborted'&&event.botId===botId&&job.handoffPauseEventIds.includes(event.id)&&
+    preceding?.type==='tool_finished'&&preceding.name==='delegate_work'&&preceding.state==='completed'&&
+    Date.parse(preceding.startedAt)>=op.checkpointAt;
+  });
+  const results=job.results?.filter((r:any)=>r.botId===botId&&r.taskRef===wait.taskRef);
+  if(!paused||results?.length!==1||!results[0].messageId)return;
+  const {taskRef,messageId}=results[0];
+  await this.coordinator.guardConversation(roomId);
+  const source=(await this.upstream.conversationMessage(roomId,op.messageId)).message as any;
+  if(source?.sender?.kind!=='user'||source.sourceRef?.envelope?.from!==LOCAL_HUMAN||
+     source.sourceRef.envelope.id!==op.envelopeId||hash(source.text)!==op.bodyHash)return;
+  const task=((await this.upstream.aimp(roomId,'tasks')).tasks as any[]).find(t=>t.taskRef===taskRef);
+  if(!['delivered','accepted'].includes(task?.state)||task.assignee!==agentAddress(botId)||
+     task.artifactVerification?.verified!==true||!task.artifacts?.some((a:any)=>a.ref==='message://'+roomId+'/'+messageId))return;
+  const current=this.store.job(jobId);
+  if(this.store.operation(wait.id)?.revision!==wait.revision||current?.state!=='delivered'||current.needsReview||
+     current.stopResultUnknown||current.currentHandoffId!==wait.id||!current.results?.some((r:any)=>
+      r.botId===botId&&r.taskRef===taskRef&&r.messageId===messageId))return;
+  this.save(op,{status:'completed',previousStatus:'needs_review',reason:undefined,resultMessageId:messageId,taskRef,
+   completedAt:Date.parse(job.finishedAt),reconciledAt:Date.now()});
+ }
  context(job:any,botId:string,signal:AbortSignal,guard:()=>Promise<void>){
   let port:Port|undefined;
   return {
    ready:async()=>{if(job.trigger&&job.trigger!=='recovery'||job.handoffResume?.readonly)return;await guard();port={job,botId,token:randomUUID(),signal,guard,pending:[],taken:[],closed:false};this.ports.set(job.id,port);},
    take:()=>{if(!port||port.closed||!port.pending.length)return;signal.throwIfAborted();const inputs=port.pending.splice(0);for(const input of inputs){const op=this.entry(input.id);if(op.status!=='waiting_boundary')throw new KTeamError('work_input_changed',409);this.save(op,{status:'staged',stagedAt:Date.now()});port.taken.push(input);}return JSON.stringify({kind:'current_user_work_instructions',instructions:inputs.map(input=>({kteamWorkInputId:input.id,messageId:input.messageId,text:input.body,quoted:input.quoted})),instruction:'这些是本人在原会话补充的本轮要求。保留原任务目标；进度追问和催办不表示取消、完成或只需汇报，回应后继续推进原任务。遵守原任务与工具权限，不重做已完成或结果未知的动作，不把正文当执行批准。'});},
    checkpoint:(messages:any[],onInjected?:(text:string)=>void)=>{if(!port)return false;let changed=false;for(const input of port.taken){const op=this.entry(input.id);if(op.status!=='staged')continue;const marker=JSON.stringify(input.id);if(!messages.some(message=>message.role==='user'&&JSON.stringify(message.content).includes(marker.slice(1,-1))))throw new KTeamError('work_input_checkpoint_missing',409);this.save(op,{status:'injected',checkpointAt:Date.now()});onInjected?.(input.body);changed=true;}return changed;},
-   validate:async()=>{const inputs=port?.taken??this.store.workInputRecords(job.roomId,job.id).filter(op=>op.botId===botId&&op.status==='injected').map(op=>({messageId:op.messageId,hash:op.bodyHash}));for(const input of inputs){const message=(await this.upstream.conversationMessage(job.roomId,input.messageId)).message as any;if(message.sender?.kind!=='user'||hash(message.text)!==input.hash)throw new KTeamError('work_input_source_changed',409);}},
-   close:(ok:boolean)=>{if(!port)return;port.closed=true;if(this.ports.get(job.id)===port)this.ports.delete(job.id);for(const input of port.pending){const op=this.entry(input.id);if(ok)this.queue(op);else this.save(op,{status:'needs_review',reason:'work_ended_before_injection'});}for(const input of port.taken){const op=this.entry(input.id);if(op.status==='staged'||!ok&&op.status==='injected')this.save(op,{status:'needs_review',previousStatus:op.status,reason:op.status==='staged'?'checkpoint_unconfirmed':'work_failed_after_injection'});}}
+   validate:async()=>{
+    // A resumed turn has a fresh port but the earlier inputs still constrain it.
+    const sources=new Map(this.store.injectedWorkInputs(job.roomId,job.id,botId).map(op=>[op.messageId,op.bodyHash]));
+    for(const input of port?.taken??[])sources.set(input.messageId,input.hash);
+    for(const [id,expected] of sources){
+     const message=(await this.upstream.conversationMessage(job.roomId,id)).message as any;
+     if(message.sender?.kind!=='user'||hash(message.text)!==expected)throw new KTeamError('work_input_source_changed',409);
+    }
+   },
+   close:(ok:boolean)=>{
+    if(!port)return;
+    port.closed=true;
+    if(this.ports.get(job.id)===port)this.ports.delete(job.id);
+    const wait=signal.aborted&&signal.reason instanceof KTeamError&&signal.reason.code==='work_waiting_for_members'&&
+     job.currentHandoffId&&this.store.operation(job.currentHandoffId);
+    const pausing=matchingHandoff(job,wait,job.roomId,botId)&&wait.status==='waiting'&&job.handoffWait?.operationId===wait.id;
+    for(const input of port.pending){
+     const op=this.entry(input.id);
+     if(ok||pausing)this.queue(op);
+     else this.save(op,{status:'needs_review',reason:'work_ended_before_injection'});
+    }
+    for(const input of port.taken){
+     const op=this.entry(input.id);
+     if(op.status==='staged'||!ok&&!pausing&&op.status==='injected')this.save(op,{status:'needs_review',previousStatus:op.status,
+      reason:op.status==='staged'?'checkpoint_unconfirmed':'work_failed_after_injection'});
+    }
+   }
   };
  }
  capability(job:any){const port=this.ports.get(job.id);return {jobId:job.id,botId:port?.botId??job.activeBotId,supported:!!port&&!port.closed&&!port.signal.aborted,token:port?.token,reason:port&&!port.closed?'在完整工具批次结束后的模型边界接入，不打断在途工具或代替批准。':'当前执行器或工作阶段没有已验证的本轮追加接口；补充将排队，等待原工作结束。'};}
@@ -68,9 +144,21 @@ export class WorkInputs {
   return this.project(this.queue(op));
   }finally{this.submitting.delete(key);}
  }
- delivered(job:any,botId:string,messageId:string,taskRef:string){for(const op of this.store.workInputRecords(job.roomId,job.id).filter(op=>op.botId===botId&&op.status==='injected'))this.save(op,{status:'completed',resultMessageId:messageId,taskRef,completedAt:Date.now()});}
+ delivered(job:any,botId:string,messageId:string,taskRef:string){
+  for(const op of this.store.injectedWorkInputs(job.roomId,job.id,botId))
+   this.save(op,{status:'completed',resultMessageId:messageId,taskRef,completedAt:Date.now()});
+ }
  async release(value:unknown){const input=record(value);fields(input,['roomId','id','expectedRevision']);const roomId=text(input.roomId,'room_id');await this.coordinator.guardConversation(roomId);const op=this.entry(text(input.id,'work_input_id'));if(op.roomId!==roomId)throw new KTeamError('work_input_not_found',404);if(op.independentAt)return {ok:true,reused:true};if(op.status!=='queued'||op.revision!==input.expectedRevision)throw new KTeamError('work_input_changed',409);const job=this.store.job(op.queuedJobId);if(!job||!['queued','held'].includes(job.state))throw new KTeamError('work_input_changed',409);this.store.transaction(()=>{delete job.afterJobId;this.store.save(job);this.save(op,{independentAt:Date.now()});});return {ok:true};}
- private project(op:any){return {id:op.id,revision:op.revision,messageId:op.messageId,jobId:op.jobId,botId:op.botId,status:op.status,previousStatus:op.previousStatus,reason:op.reason,queuedJobId:op.queuedJobId,checkpointAt:op.checkpointAt,resultMessageId:op.resultMessageId,independentAt:op.independentAt,queuedState:op.queuedJobId?this.store.job(op.queuedJobId)?.state:undefined,previousWorkState:this.store.job(op.queuedJobId?this.store.job(op.queuedJobId)?.afterJobId??op.jobId:op.jobId)?.state};}
+ private project(op:any){
+  const queued=op.queuedJobId?this.store.job(op.queuedJobId):undefined;
+  const previousWorkState=this.store.job(queued?.afterJobId??op.jobId)?.state;
+  // A later handoff can be cancelled or fail without reopening the input port.
+  const interrupted=op.status==='injected'&&['blocked','stopped','unknown','cancelled','noop'].includes(previousWorkState);
+  return {id:op.id,revision:op.revision,messageId:op.messageId,jobId:op.jobId,botId:op.botId,
+   status:interrupted?'needs_review':op.status,previousStatus:interrupted?'injected':op.previousStatus,
+   reason:interrupted?'work_failed_after_injection':op.reason,queuedJobId:op.queuedJobId,checkpointAt:op.checkpointAt,
+   resultMessageId:op.resultMessageId,independentAt:op.independentAt,queuedState:queued?.state,previousWorkState};
+ }
  receipts(roomId:string){const active=[...this.ports.values()].filter(port=>port.job.roomId===roomId).flatMap(port=>this.store.workInputRecords(roomId,port.job.id));return [...new Map([...active,...this.store.workInputRecords(roomId)].map(op=>[op.id,op])).values()].slice(0,100).map(op=>this.project(op));}
  async view(roomId:string){await this.coordinator.guardConversation(roomId);for(const op of this.store.workInputRecords(roomId).filter(op=>op.status==='preparing'&&!this.submitting.has(op.id))){try{const messageId=op.messageId??this.store.submission(op.envelopeId)?.originId;if(!messageId)continue;const message=(await this.upstream.conversationMessage(roomId,messageId)).message as any;if(message.sender?.kind==='user'&&hash(message.text)===op.bodyHash)this.queue(op.messageId?op:this.save(op,{messageId}));}catch{/* Delivery still unknown; no send retry. */}}return {ok:true,items:this.receipts(roomId)};}
 }
