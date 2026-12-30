@@ -21,8 +21,12 @@ import type {TeamCoordinator} from './coordination.js';
 import type {TeamStore} from './team-store.js';
 
 const interrupted = (job: any) => job && !job.codexWorkspaceRequest && !job.codexDispatch && !job.groupResponse&&!job.groupInput&& ['stopped','unknown','blocked'].includes(job.state) && !['peer','followup','assistant-notice','regenerate'].includes(job.trigger);
-function latestWork(jobs:any[]){
- const latest=latestWorkRoot(jobs);
+function latestWork(jobs:any[],reviewStore?:TeamStore){
+ // The same dispatch reason also covers research. Only plain discussion can
+ // preserve a review, and only while the cancelled approval still matches.
+ const latest=latestWorkRoot(jobs,(prior,discussions)=>!!reviewStore&&discussions.every(job=>
+  job.roomId===prior.roomId&&!job.trigger&&job.groupPlan?.mode==='discussion'&&job.groupPlan.discussionQueued===true
+ )&&!!expiredMemberReview(reviewStore,prior));
  return routingAcknowledgementDelivered(latest,jobs)?undefined:latest;
 }
 const active = (job: any) => !dependent(job)&&['queued','held','routing','running','stopping'].includes(job.state);
@@ -413,7 +417,7 @@ export class WorkRecovery {
   }
  }
  view(roomId: string, tasks: any[]) {
-  const jobs = this.store.jobs(roomId), job = latestWork(jobs);
+  const jobs = this.store.jobs(roomId), job = latestWork(jobs,this.store);
   const reviewTask=expiredMemberReview(this.store,job);
   if (!interrupted(job)&&!reviewTask) return null;
   const continuation = this.store.operation('work-recovery:' + job.id);
@@ -456,7 +460,7 @@ export class WorkRecovery {
   const stagedFence=prior.stagedDelivery?this.store.operation('staged-interrupt:'+jobId):undefined;
   const operationId = 'work-recovery:' + jobId, existing = this.store.operation(operationId);
   if (existing) return {ok: true, jobId: existing.jobId, reused: true};
-  if (latestWork(this.store.jobs(roomId))?.id !== jobId) throw new KTeamError('recovery_superseded', 409);
+  if (latestWork(this.store.jobs(roomId),reviewTask?this.store:undefined)?.id !== jobId) throw new KTeamError('recovery_superseded', 409);
   if (this.store.workPaused() || this.store.settings(roomId)?.paused) throw new KTeamError('team_paused', 409);
   if (this.store.jobs(roomId).some(active)) throw new KTeamError('recovery_in_progress', 409);
   const tasks = (await this.upstream.aimp(roomId, 'tasks')).tasks as any[];
@@ -484,7 +488,8 @@ export class WorkRecovery {
    if(reviewTask&&(expiredMemberReview(this.store,this.store.job(jobId))!==reviewTask||
       this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_unavailable',409);
    if(prior.stagedDelivery&&this.store.operation('staged-interrupt:'+jobId)?.revision!==stagedFence?.revision)throw new KTeamError('recovery_in_progress',409);
-   if (latestWork(this.store.jobs(roomId))?.id !== jobId || this.store.jobs(roomId).some(active)) throw new KTeamError('recovery_in_progress', 409);
+   const jobs=this.store.jobs(roomId);
+   if (latestWork(jobs,reviewTask?this.store:undefined)?.id !== jobId || jobs.some(active)) throw new KTeamError('recovery_in_progress', 409);
    if (this.store.workPaused() || this.store.settings(roomId)?.paused) throw new KTeamError('team_paused', 409);
    if(routine)new Routines(this.upstream,this.store).assertJob({...prior,trigger:'recovery',routine});
    if(unresolvedLocalExecution(this.store,this.store.job(jobId)))throw new KTeamError('recovery_waiting_stop',409);

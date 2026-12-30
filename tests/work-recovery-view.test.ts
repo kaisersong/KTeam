@@ -10,6 +10,22 @@ test('a delivered summary needs both current review status and an expired member
  assert.equal(currentRecoveryJob(job.roomId,[{...job,needsReview:false}],recovery),undefined);
  assert.equal(currentRecoveryJob(job.roomId,[{...job,id:'new'},job],recovery),undefined);
 });
+test('progress replies keep a verified member review visible without reviving older work',()=>{
+ const roomId='room-pm',job={...stopped,state:'delivered',needsReview:1};
+ const recovery={jobId:job.id,memberApprovalExpired:true};
+ const inquiry={id:'progress',roomId,state:'noop',reason:'group_discussion_dispatched'};
+ const reply={id:'answer',roomId,state:'delivered',trigger:'group-response',groupResponse:true};
+ const jobs=[reply,inquiry,{...inquiry,id:'earlier-progress'},job];
+ assert.equal(currentRecoveryJob(roomId,jobs,recovery),job);
+ assert.equal(mobileRecoveryNotice(roomId,{jobs,recovery}),job);
+ assert.equal(currentRecoveryJob(roomId,jobs,{jobId:job.id}),undefined);
+ assert.equal(currentRecoveryJob('other',jobs,recovery),undefined);
+ for(const state of ['delivered','running','waiting','blocked','noop']){
+  const task={id:'other',roomId,state};
+  assert.equal(currentRecoveryJob(roomId,[reply,inquiry,task,job],recovery),undefined);
+ }
+ assert.equal(currentRecoveryJob(roomId,[reply,inquiry,stopped],{jobId:stopped.id}),undefined);
+});
 test('completed work suppresses historical interruptions even when a stale recovery projection remains',()=>{
  const jobs=[{id:'completed',roomId:'room-pm',state:'delivered'},stopped];
  assert.equal(currentRecoveryJob('room-pm',jobs,null),undefined);

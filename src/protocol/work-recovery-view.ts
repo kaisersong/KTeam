@@ -42,11 +42,14 @@ export function dependentWork(job:RecoveryCandidate) {
 }
 
 /** Receipts and dependent messages do not own the current conversation work. */
-export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[]):T|undefined {
+export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[],keepReview?:(prior:T,discussions:readonly T[])=>boolean):T|undefined {
  const roots=jobs.filter(job=>!job.groupResponse&&!job.groupInput&&!dependentWork(job)&&!background.has(job.trigger??''));
  const latest=roots[0];
  if(!latest||!dispatchedDiscussion(latest))return latest;
  const prior=roots.find(job=>!dispatchedDiscussion(job));
+ // A progress reply can be newer than the owner's blocked summary. Only look
+ // past consecutive discussions, never past a different unit of work.
+ if(prior?.state==='delivered'&&prior.needsReview&&keepReview?.(prior,roots.slice(0,roots.indexOf(prior))))return prior;
  // A discussion can finish while an interrupted workflow still owns queued messages.
  return prior&&interrupted.has(prior.state)&&jobs.some(job=>job.roomId===prior.roomId&&dependentWork(job)&&job.afterJobId===prior.id)?prior:latest;
 }
@@ -54,7 +57,8 @@ export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[]):T
 /** Require both the current root and a matching recovery projection from the host. */
 export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:RecoveryView|null):T|undefined{
  if(!roomId||!recovery?.jobId)return;
- const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId));
+ const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId),prior=>
+  recovery.memberApprovalExpired===true&&recovery.jobId===prior.id);
  if(job?.id===recovery.jobId&&(interrupted.has(job.state)||
     job.state==='delivered'&&job.needsReview&&recovery.memberApprovalExpired===true))return job;
 }

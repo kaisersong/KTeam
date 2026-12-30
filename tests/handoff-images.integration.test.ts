@@ -7,6 +7,8 @@ import {randomBytes} from 'node:crypto';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
 import {WorkRecovery} from '../src/service/work-recovery.js';
+import {queueGroupDiscussion} from '../src/service/group-conversation.js';
+import {currentRecoveryJob,mobileRecoveryNotice} from '../src/protocol/work-recovery-view.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ConversationService} from '../src/service/conversation.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
@@ -140,6 +142,25 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(recovery.view(roomId,tasks)?.memberApprovalExpired,true);
   assert.equal(recovery.view(roomId,[])?.canContinue,false);
   assert.equal(recovery.view(roomId,tasks)?.canContinue,true);
+  // A progress inquiry owns a discussion and a separate answer, not a new execution.
+  const question=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+randomBytes(16).toString('hex'),room_id:roomId,
+   thread_id:'timeout',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'进展怎样？'});
+  store.enqueue('progress',roomId,String(question.messageId));
+  queueGroupDiscussion(store,store.job('progress'),{mode:'discussion',members:[members[0]!],reason:'汇报进展',stages:[]});
+  await automation.tick();
+  const discussion=store.job('progress');
+  assert.equal(store.jobs(roomId).find(j=>j.groupResponse?.sourceJobId==='progress')?.state,'delivered');
+  await recovery.wakeSafe();
+  assert.equal(store.operation('work-recovery:timeout'),null);
+  const view=recovery.view(roomId,tasks),jobs=store.workPage(roomId).jobs;
+  assert.equal(view?.jobId,root.id);
+  assert.equal(view?.canContinue,true);
+  assert.equal(currentRecoveryJob(roomId,jobs,view)?.id,root.id);
+  assert.equal(mobileRecoveryNotice(roomId,{jobs,recovery:view})?.id,root.id);
+  store.save({...discussion,groupPlan:{...discussion.groupPlan,mode:'research'}});
+  assert.equal(recovery.view(roomId,tasks),null);
+  await assert.rejects(recovery.continue(roomId,{jobId:root.id,requestId:'later-research'}),/recovery_superseded/);
+  store.save(discussion);
   const cancelled=store.operation(approval.id);
   const different=store.saveOperation({...cancelled,jobId:'unrelated'},cancelled.revision);
   assert.equal(recovery.view(roomId,tasks),null);
