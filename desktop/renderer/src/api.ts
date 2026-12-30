@@ -39,11 +39,8 @@ export interface KTeamAPI {
  changeOntology(input:OntologyChange):Promise<{ok:true}>;
  openVoiceAssist?(roomId?:string):Promise<{ok:boolean;code?:string}>;
  assistVisible?(visible:boolean):void;
- openAssistantPhone?(roomId:string):Promise<{ok:boolean;code?:string}>;
- onPhoneCommand?(callback:(command:import('../../voice-phone-contract').PhoneCommand)=>void):()=>void;
- sendPhoneFrame?(frame:import('../../voice-phone-contract').PhoneFrame):void;
  setVoiceTheme?(theme:string):void;
- mainMicrophone?(token?:string,phoneId?:string):Promise<string|undefined>;
+ mainMicrophone?(token?:string):Promise<string|undefined>;
  assistPreferences(input?:Omit<AssistPreferences,'ok'|'revision'>&{expectedRevision:number}):Promise<AssistPreferences>;
  screenAssist(input:AssistRequest):Promise<AssistView>;
  assistWrite(input:AssistWriteRequest):Promise<AssistWriteResult>;
@@ -111,7 +108,7 @@ export interface KTeamAPI {
  toolPermissions():Promise<any>;revokeToolPermission(input:{id:string}):Promise<any>;
  testLocalModel(input:{modelId:string;expectedRevision:string}):Promise<{ok:true;elapsedMs:number}>;
  discoverModels(input:any):Promise<any>;removeModel(input:any):Promise<any>;importMcpServers(input:any):Promise<any>;
- integrationSettings():Promise<any>;saveIntegrationSettings(input:any):Promise<any>;testIntegration(input:any):Promise<any>;importProviderModels(input:any):Promise<any>;voiceOptions():Promise<any>;previewVoice():Promise<any>;voiceDuplex(input:{action:'start';expectedRevision:string;roomId:string;botId:string}|{action:'audio';id:string;sequence:number;pcm:string;muted:boolean}|{action:'end';id:string}):Promise<{id:string;audio:string;user:string;reply:string;interrupt:number}>;
+ integrationSettings():Promise<any>;saveIntegrationSettings(input:any):Promise<any>;testIntegration(input:any):Promise<any>;importProviderModels(input:any):Promise<any>;voiceOptions():Promise<any>;previewVoice():Promise<any>;
  voiceDictation(input:unknown):Promise<{id:string;text:string}>;
  voiceStream(input:{action:'start';expectedRevision:string}|{action:'audio'|'finish';id:string;sequence:number;pcm:string}|{action:'cancel';id:string}):Promise<{id:string;text:string}>;transcribeAudio(input:any):Promise<any>;
  plugins():Promise<PluginRegistryView>;

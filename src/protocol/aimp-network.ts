@@ -49,6 +49,7 @@ export type NetworkAction =
   | {action:'confirm'; handle:string; share:boolean};
 
 export type ReplyStatus={
+ failure?:import('./aimp-task-failure.js').TaskFailure;
  waitId:string;
  state:'pending'|'replied'|'blocked'|'closed';
  deadline:number;
@@ -70,7 +71,7 @@ export type AimpMessageRequest={revision:string;to:string}&(
  | {action:'allowFiles';id:string;fileBinding:string}
  | {action:'stopFiles';id:string}
  | {action:'read';waitId?:string}
- | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string;files?:MailUpload;fileBinding?:string}
+ | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string;files?:MailUpload;fileBinding?:string;expectedOwnerId?:string}
 );
 
 export type AimpLetter={
@@ -85,7 +86,9 @@ export type AimpLetter={
  thread?:string;
  body:string;
  autoTarget?:RuleTarget;
- autoFailure?:'reasoning_only'|'incomplete'|'empty'|'timeout';
+ autoFailure?:'reasoning_only'|'incomplete'|'empty'|'timeout'|'input_rejected'|'request_unknown';
+ failureNotice?:'sent'|'blocked'|'failed'|'uncertain';
+ taskFailure?:import('./aimp-task-failure.js').TaskFailure;
  autoStatus?:'queued'|'running'|'ready'|'sent'|'blocked'|'failed'|'uncertain';
  status?:NonNullable<AimpProgress['last']>['status'];
 };

@@ -8,6 +8,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const read=(file:string)=>readFileSync(join(root,file),'utf8');
 const yaml=createRequire(import.meta.url)('js-yaml') as {load:(text:string)=>any};
+const {FULL_CORE_MATRIX,SLIM_CORE_MATRIX}=await import(new URL('../../scripts/ci-matrix.mjs',import.meta.url).href) as {FULL_CORE_MATRIX:Array<{os:string;arch:string;node:string;shard:string;suite:string}>;SLIM_CORE_MATRIX:Array<{os:string;arch:string;node:string;shard:string;suite:string}>};
 
 const SELF_HOSTED_MAC=['self-hosted','macOS','ARM64','kmm-push'] as const;
 const RUNS_ON="${{ matrix.os == 'macos-15' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository || contains(github.event.pull_request.labels.*.name, 'kmm-approved')))) && fromJSON('[\"self-hosted\", \"macOS\", \"ARM64\", \"kmm-push\"]') || matrix.os }}";
@@ -37,19 +38,22 @@ test('macOS check jobs keep macos-15 matrix labels and route trusted events plus
  const workflow=yaml.load(read('.github/workflows/check.yml'));
  const core=workflow.jobs.core;
  assert.equal(core['runs-on'],RUNS_ON);
- const macEntries=core.strategy.matrix.include.filter((entry:{os:string})=>entry.os==='macos-15');
+ const macEntries=FULL_CORE_MATRIX.filter((entry:{os:string})=>entry.os==='macos-15');
  assert.deepEqual(macEntries.map((entry:{node:string})=>entry.node).sort(),['22.24.0','24.24.0']);
  for(const entry of macEntries)assert.equal(entry.arch,'arm64');
+ assert.deepEqual(SLIM_CORE_MATRIX.filter((entry:{os:string})=>entry.os==='macos-15').map((entry:{node:string})=>entry.node),['24.24.0']);
+ assert.equal(SLIM_CORE_MATRIX.some((entry:{node:string})=>entry.node==='22.24.0'),false);
+ assert.equal(core.strategy.matrix,'${{ fromJSON(needs.plan.outputs.matrix) }}');
  assert.match(read('.github/workflows/check.yml'),/name: test-report-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.node \}\}-\$\{\{ strategy\.job-index \}\}/);
- assert.match(read('scripts/aggregate-test-reports.mjs'),/verifyReports\(reports,revision\)/);
+ assert.match(read('scripts/aggregate-test-reports.mjs'),/verifyReports\(reports,revision,groupsForMode\(mode\)\)/);
  assert.deepEqual(workflow.on.pull_request.types,['opened','synchronize','reopened','labeled','unlabeled']);
  assert.ok(workflow.on.push);
- assert.equal(workflow.on.workflow_dispatch,null);
+ assert.equal(workflow.on.workflow_dispatch.inputs.mode.default,'full');
  assert.ok(workflow.on.workflow_call);
  assert.match(RUNS_ON,/github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
  assert.match(RUNS_ON,/contains\(github\.event\.pull_request\.labels\.\*\.name, 'kmm-approved'\)/);
 
- const systems=[...new Set(core.strategy.matrix.include.map((entry:{os:string})=>entry.os))] as string[];
+ const systems=[...new Set(FULL_CORE_MATRIX.map((entry:{os:string})=>entry.os))] as string[];
  const cases:Array<RouteInput&{selfHosted:boolean}>=[
   {os:'macos-15',eventName:'push',selfHosted:true},
   {os:'macos-15',eventName:'workflow_dispatch',selfHosted:true},
@@ -86,6 +90,7 @@ test('desktop release signing stays on hosted macos-15 and still calls the share
  const release=yaml.load(read('.github/workflows/release.yml'));
  assert.equal(release.jobs['build-mac']['runs-on'],'macos-15');
  assert.equal(release.jobs['release-checks'].uses,'./.github/workflows/check.yml');
+ assert.equal(release.jobs['release-checks'].with.mode,'full');
  assert.doesNotMatch(read('.github/workflows/release.yml'),/self-hosted|kmm-push/);
 });
 

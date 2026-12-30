@@ -24,6 +24,7 @@ async function fixture(t:TestContext){
   for await(const chunk of req)bytes+=chunk;
   calls.push(JSON.parse(bytes));
   response.before();
+  if(!response.status){res.destroy();return;}
   if(response.status!==200){res.writeHead(response.status);res.end('private diagnostic');return;}
   res.writeHead(200,{'content-type':'text/event-stream'});
   const piece=(delta:object,finish_reason:string|null)=>'data: '+JSON.stringify({id:'turn',object:'chat.completion.chunk',model:'fixture-chat',choices:[{index:0,delta,finish_reason}]})+'\n\n';
@@ -98,6 +99,16 @@ test('rejects disabled, unverified, changed, paused, unsafe and unsupported turn
  await assert.rejects(ask('',AbortSignal.abort()));
  for(const text of [' ','x'.repeat(4001),'password=fixture','aimp_own_example'])await assert.rejects(ask(text));
  assert.equal(calls.length,0);
+});
+
+test('keeps unknown model transport and safe input rejection distinct without exposing details or replay',async t=>{
+ const {calls,ask,response}=await fixture(t);
+ await assert.rejects(ask('Review this empty field label “password: ”'),(error:unknown)=>
+  error instanceof AimpAnswerError&&error.reason==='input_rejected');
+ assert.equal(calls.length,0);
+ response.status=0;
+ await assert.rejects(ask(),(error:unknown)=>error instanceof AimpAnswerError&&error.reason==='request_unknown');
+ assert.equal(calls.length,1);
 });
 
 test('suppresses unsafe, incomplete, stale and cancelled results without replay',async t=>{

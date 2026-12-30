@@ -1,4 +1,5 @@
 import {MailStore} from './aimp-mail-store.js';
+import {readFailure,isTaskFailure,type TaskFailure} from '../protocol/aimp-task-failure.js';
 import type {FileFields,MailFile} from '../protocol/aimp-mail-files.js';
 import {createHash} from 'node:crypto';
 import {chmodSync} from 'node:fs';
@@ -10,13 +11,13 @@ import {redactSecrets} from '../../runtime-core/src/shared/stream-safety/redact.
 import {trackedId,verifyText} from './aimp-verify-proposal.js';
 import type {SentLetter} from './aimp-receipts.js';
 
-export type ReplyOptions={attachment?:{fields:FileFields;files:MailFile[]};waitId?:string;replyTo?:string;automatic?:boolean};
+export type ReplyOptions={attachment?:{fields:FileFields;files:MailFile[]};waitId?:string;replyTo?:string;automatic?:boolean;failure?:TaskFailure};
 type Request={scope:string;room:string;peer:string;waitId:string;innerId:string;act:string;thread:string;
  digest:string;binding:string;deadline:number};
 type Stored=Request&{state:ReplyStatus['state'];mail:string|null};
 type Reference={peer:string;thread:string;act:string;innerId:string;replyTo?:string;
  expires:number;digest:string;nonce:string;binding:string};
-export type IncomingReference=Reference&{scope:string};
+export type IncomingReference=Reference&{scope:string;failure?:TaskFailure};
 type Item=Reference&{mail:string;room:string|null};
 export const replyHash=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const noWait=()=>new KTeamError('aimp_wait_not_found',404);
@@ -51,8 +52,10 @@ export function verifyReference(scope:string,contact:NetworkContact|undefined,se
     (!p.replyTo&&(!trackedId.test(p.eventId)||act==='deliver')))return;
  const binding=replyBinding(contact,self,peer,keys,act==='deliver'||act==='propose');
  const e=outer as {payload_hash:string;nonce:string};
+ const failure=act==='deliver'&&p.replyTo?readFailure(p.eventId,p.body):undefined;
+ if(p.eventId.startsWith('evt_f1_')&&!failure)return;
  return {scope,peer,act,thread:p.thread,innerId:p.eventId,replyTo:p.replyTo,expires:p.expiresAt,
-  digest:e.payload_hash,nonce:e.nonce,binding:binding??''};
+  digest:e.payload_hash,nonce:e.nonce,binding:binding??'',...(failure?{failure}:{})};
 }
 
 // Only correlation metadata lives here. Text, receipts, read state and
@@ -79,6 +82,9 @@ export class AimpReplyBook{
     act TEXT NOT NULL,thread TEXT NOT NULL,replyTo TEXT,expires INTEGER NOT NULL,
     digest TEXT NOT NULL,nonce TEXT NOT NULL,binding TEXT NOT NULL,room TEXT,
     PRIMARY KEY(scope,peer,innerId),UNIQUE(scope,mail),UNIQUE(scope,peer,nonce));
+   CREATE TABLE IF NOT EXISTS wait_failures(
+    scope TEXT NOT NULL,waitId TEXT NOT NULL,mail TEXT NOT NULL,code TEXT NOT NULL,
+    PRIMARY KEY(scope,waitId,mail));
    PRAGMA user_version=1;`);
  }
  close(){this.db.close();}
@@ -94,7 +100,8 @@ export class AimpReplyBook{
  }
  reserve(r:Request){
   if(this.origin()!==r.room)throw noWait();
-  if(!this.db.prepare(`INSERT OR IGNORE INTO waits VALUES(?,?,?,?,?,?,?,?,?,?,'pending',NULL)`)
+  if(!this.db.prepare(`INSERT OR IGNORE INTO waits(scope,room,peer,waitId,innerId,act,thread,digest,binding,deadline,state,mail)
+   VALUES(?,?,?,?,?,?,?,?,?,?,'pending',NULL)`)
    .run(r.scope,r.room,r.peer,r.waitId,r.innerId,r.act,r.thread,r.digest,r.binding,r.deadline).changes)
    throw new KTeamError('aimp_wait_conflict',409);
  }
@@ -120,7 +127,11 @@ export class AimpReplyBook{
  }
  private status(r:Stored,letter:SentLetter):ReplyStatus{
   const closed=r.deadline<=Date.now()||letter.last.status==='rejected'||letter.last.status==='expired';
-  return {waitId:r.waitId,deadline:r.deadline,state:r.state==='pending'&&closed?'closed':r.state,...(r.mail?{mail:r.mail}:{})};
+  // Keep the original wait table layout for clients rolling back to an older app.
+  const failure=r.state==='replied'&&r.mail?this.db.prepare('SELECT code FROM wait_failures WHERE scope=? AND waitId=? AND mail=?')
+   .get(r.scope,r.waitId,r.mail)?.code:undefined;
+  return {waitId:r.waitId,deadline:r.deadline,state:r.state==='pending'&&closed?'closed':r.state,...(r.mail?{mail:r.mail}:{}),
+   ...(isTaskFailure(failure)?{failure}:{})};
  }
  progress(scope:string,letter:SentLetter){
   if(!letter.waitId)return;
@@ -159,6 +170,8 @@ export class AimpReplyBook{
     else if(wait.binding!==r.binding||wait.room!==this.room())this.stop(wait.scope,wait.waitId,'blocked');
     else replied=!!this.db.prepare("UPDATE waits SET state='replied',mail=? WHERE scope=? AND waitId=? AND state='pending'")
       .run(mail,r.scope,wait.waitId).changes;
+    if(replied&&r.failure)this.db.prepare('INSERT INTO wait_failures(scope,waitId,mail,code) VALUES(?,?,?,?)')
+     .run(r.scope,wait.waitId,mail,r.failure);
    }
    this.db.exec('COMMIT');
    return replied&&wait?{waitId:wait.waitId}:!!result.changes;
@@ -184,7 +197,8 @@ export class AimpReplyBook{
    if(!ref)return [m];
    if(ref.room&&ref.room!==room)return [];
    if(ref.peer!==m.address||ref.thread!==m.thread||!ref.binding)return [m];
-   return [{...m,innerId:ref.innerId,...(ref.replyTo?{replyTo:ref.replyTo}:{})}];
+   const failure=ref.replyTo&&ref.act==='deliver'?readFailure(ref.innerId,m.body):undefined;
+   return [{...m,innerId:ref.innerId,...(ref.replyTo?{replyTo:ref.replyTo}:{}),...(failure?{taskFailure:failure}:{})}];
   });
  }
 }

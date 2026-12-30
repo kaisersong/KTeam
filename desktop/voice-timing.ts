@@ -1,8 +1,6 @@
 import type {StepEvent} from './voice-computer.js';
-import type {VoiceMedia} from '../src/service/voice-media.js';
 import type {VoicePerformance} from './voice-performance.js';
 
-type Stats=VoiceMedia['stats'];
 const refreshFields={initial:'videoInitial',window:'videoWindow',geometry:'videoGeometry',depth:'videoDepth',
  spread:'videoSpread',ax:'videoAx',oversize:'videoOversize',delta:'videoDelta',multi:'videoMulti'} as const;
 // Stable numeric codes in the order in which the bounded observer
@@ -16,15 +14,13 @@ const failures=new Map<string,number>([
  ['assist_capture_sensitive',13],['assist_permission',14],['assist_timeout',15],
 ]);
 const videoFields={reused:'videoReused',deferred:'videoDeferred',moving:'videoMoving',key:'videoKeyFrames',tile:'videoTiles',same:'videoDuplicates',near:'videoSimilar',skipped:'videoSkipped'} as const;
-type Mark={frames?:number;video?:Record<string,number>;start:number;hintAt?:number;stop?:number;quiet?:number;kind?:number;base:Stats};
-const empty=()=>({audioBytes:0,screenBytes:0,audioPackets:0,screenFrames:0,fallbacks:0});
+type Mark={frames?:number;video?:Record<string,number>;start:number;hintAt?:number;stop?:number;quiet?:number;kind?:number};
 
 export class VoiceTiming{
  private utterance?:Mark;
- private previous=empty();
  constructor(private now:()=>number,private monitor?:VoicePerformance){monitor?.start();}
  close(){this.monitor?.stop();}
- start(media?:VoiceMedia){this.utterance={start:this.now(),base:{...(media?.stats??empty())}};}
+ start(){this.utterance={start:this.now()};}
  visionStart(at:unknown){
   if(!this.utterance||typeof at!=='number'||!Number.isSafeInteger(at)||at<=0)return;
   (this.utterance.video??={}).visionStartMs=at;
@@ -62,12 +58,8 @@ export class VoiceTiming{
   this.utterance.quiet=quiet;
   if(kind)this.utterance.kind=['default','navigation','sequence','sentence','open'].indexOf(kind);
  }
- turn(sequence:number,media?:VoiceMedia){
-  const {start,stop,base,quiet,kind,hintAt,video}=this.utterance??{start:this.now(),base:this.previous};
-  // A correction can finish ASR while the old action is suspended. Freeze
-  // the current utterance's audio counters before accepting another onset.
-  const audio=media?.stats??empty();
-  const audioBytes=audio.audioBytes-base.audioBytes,audioPackets=audio.audioPackets-base.audioPackets;
+ turn(sequence:number){
+  const {start,stop,quiet,kind,hintAt,video}=this.utterance??{start:this.now()};
   this.utterance=undefined;
   const since=()=>Math.max(0,this.now()-(stop??start));
   const values:Record<string,number>={...video,sequence,spokenMs:(stop??start)-start};
@@ -173,17 +165,13 @@ export class VoiceTiming{
    done=true;
    if(streamPending)n.usageReported=0;
    if(failed&&!interrupted)values.failureKind=error instanceof Error?failures.get(error.message)??0:0;
-   const current=media?.stats??empty();
-   for(const key of Object.keys(current) as (keyof Stats)[])values[key]=current[key]-this.previous[key];
-   values.audioBytes=audioBytes;values.audioPackets=audioPackets;
-   this.previous={...current};
    if(!failed)values.stopToAnswerMs=since();
    // Keep stopToEffectMs as the first effect, including on partial turns.
    if(!failed&&!interrupted&&dispatch===undefined&&lastVerified!==undefined)values.stopToVerifiedMs=lastVerified;
    const local=(values.localPlans??0)>0,model=n.calls>0;
    values.routeKind=local&&model?2:model?1:local?0:3;
    this.monitor?.record({...values,...n,elapsedMs:this.now()-start,failed:Number(failed),interruptions:Number(interrupted),
-    rtc:Number((values.screenFrames??0)+(values.audioPackets??0)>0)});
+    rtc:0});
   };
   return {metric,usage,finish};
  }

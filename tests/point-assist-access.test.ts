@@ -52,14 +52,15 @@ test('主窗和协作浮窗互斥，过期的释放通知不能终止新录音',
  assert.equal(mic.active,false);
 });
 
-test('随处问协作请求去重，原通话和其他协作占用时保留输入，解除后可重试',async()=>{
+test('随处问协作请求去重，录音和其他协作占用时保留输入，解除后可重试',async()=>{
  for(const code of ['voice_busy','assist_busy']){
   const events:any[]=[],api={
    bots:async()=>({bots:[{id:'bot',name:'助理',binding:{revision:1},isAssistant:true}]}),
    ensureAssistant:async()=>({ok:true,state:'ready',roomId:'private',botId:'bot'}),
   };
   let attempts=0;
-  const session=new PointSession(api as any,event=>events.push(event),(roomId,member)=>{
+  const session=new PointSession(api as any,event=>events.push(event),async(roomId,member)=>{
+   await Promise.resolve();
    assert.deepEqual({roomId,...member},target);
    if(!attempts++)throw Error(code);
   });
@@ -68,7 +69,7 @@ test('随处问协作请求去重，原通话和其他协作占用时保留输�
   await Promise.all([session.receive(request),session.receive(request)]);
   assert.equal(attempts,1);
   assert.equal(events.at(-1).type,'error');
-  assert.match(events.at(-1).text,code==='voice_busy'?/通话/:/已有/);
+  assert.match(events.at(-1).text,code==='voice_busy'?/录音/:/已有/);
   await session.receive(request);
   assert.equal(events.at(-1).type,'dismiss');
   assert.equal(attempts,2);

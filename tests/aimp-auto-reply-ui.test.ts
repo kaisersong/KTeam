@@ -88,6 +88,10 @@ test('unattended statuses update the incoming proposal only and never claim succ
  assert.ok(autoReplyRefreshMs([mail])>0);
  assert.equal(autoReplyRefreshMs([mail],Date.parse(mail.at)+60001),0);
  const failed={...mail,autoTarget:'assistant',autoStatus:'failed'} as const;
+ assert.match(aimpMailLabel({...failed,autoFailure:'request_unknown',failureNotice:'sent'},false),/未能确认.*失败通知已发出.*切换模型/);
+ assert.doesNotMatch(aimpMailLabel({...failed,autoFailure:'input_rejected',failureNotice:'sent'},false),/切换模型|已回传/);
+ assert.match(aimpMailLabel({...mail,act:'deliver',taskFailure:'timeout'},false),/失败通知/);
+ assert.match(aimpMailLabel({...mail,status:'waiting',reply:{state:'replied',failure:'timeout',deadline:1,waitId:'test'}},false),/核对投递回执.*失败/);
  for(const [autoFailure,hint] of [['reasoning_only','没有生成答复'],['incomplete','不完整'],['empty','空答复'],['timeout','超时']] as const){
   const item={...failed,autoFailure};
   assert.ok(aimpMailLabel(item,false).includes(hint));

@@ -12,10 +12,12 @@ const autoLabels:Record<NonNullable<AimpLetter['autoStatus']>,string>={
 };
 
 const failureLabels:Record<NonNullable<AimpLetter['autoFailure']>,string>={
+ input_rejected:'输入未通过本机的安全检查',
+ request_unknown:'未能确认模型请求的结果',
  reasoning_only:'模型只返回了推理，没有生成答复',
- incomplete:'模型回复不完整，未回传',
+ incomplete:'模型回复不完整',
  empty:'模型返回空答复',
- timeout:'模型处理超时，未回传',
+ timeout:'模型处理超时',
 };
 
 export function autoReplyRefreshMs(incoming:AimpLetter[],now=Date.now()){
@@ -67,9 +69,16 @@ export function permissionError(reason:unknown){
 const labels={waiting:'等待投递',delivered:'已投递',held_for_review:'待审核',expired:'已过期',unknown:'结果未知，请核对后再操作',rejected:'发送被拒绝'};
 export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt?:AimpLetter['status']){
  if(!letter.status){
-  if(letter.act==='deliver')return '已收到对方交付';
+  if(letter.act==='deliver')return letter.taskFailure?'已收到对方的失败通知':'已收到对方交付';
   if(letter.act==='propose'&&letter.autoStatus){
    const target=letter.autoTarget&&letter.autoTarget!=='assistant'?' → '+ruleLabels[letter.autoTarget]:'';
+   if(letter.failureNotice){
+    const detail=letter.autoFailure&&Object.hasOwn(failureLabels,letter.autoFailure)?failureLabels[letter.autoFailure]:'处理失败';
+    const progress={sent:'失败通知已发出',failed:'失败通知发送失败',uncertain:'失败通知发送结果待核对',blocked:'已停止发送失败通知'};
+    return '小K'+target+' · '+detail+' · '+progress[letter.failureNotice]+
+     (letter.autoTarget==='assistant'&&letter.autoFailure&&letter.autoFailure!=='input_rejected'?'。可在小K设置中切换模型。':'');
+   }
+   if(letter.autoFailure==='input_rejected'&&letter.autoStatus==='failed')return '小K · '+failureLabels.input_rejected;
    if(letter.autoTarget==='assistant'&&letter.autoStatus==='failed'&&letter.autoFailure&&Object.hasOwn(failureLabels,letter.autoFailure))
     return '小K · 处理失败 · '+failureLabels[letter.autoFailure]+'。可在小K设置中切换模型。';
    return '小K'+target+' · '+autoLabels[letter.autoStatus];
@@ -80,6 +89,8 @@ export function aimpMailLabel(letter:AimpLetter,receivedDelivery:boolean,receipt
  const status=letter.status==='delivered'?'delivered':receipt??letter.status;
  if(letter.reply){
   const state=letter.reply.state;
+  if(state==='replied'&&letter.reply.failure)
+   return (status==='waiting'?'正在核对投递回执':labels[status])+' · 对方处理失败，已收到通知';
   if(state==='replied'&&status==='waiting')return '已回信 · 正在核对投递回执';
   const reply=state==='replied'?'已回信':state==='blocked'?'授权或身份已变化，已停止等待':
    state==='closed'?'已结束等待':Date.now()-Date.parse(letter.at)>=10000?'短等已超时，后台仍在收信':'等待回信';

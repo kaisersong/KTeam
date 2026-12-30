@@ -1,38 +1,57 @@
 name: KTeam checks
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
+    tags: ['v*']
   pull_request:
     # labeled/unlabeled retrigger so a maintainer can grant or revoke kmm-approved
     # on a fork PR and have macOS jobs pick up the new runner on the next run.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Check matrix mode. full runs the complete Node 22/24 matrix including Windows x64 and Arm shards; slim keeps Node 24 POSIX full suites plus Windows x64 smoke.
+        type: choice
+        options: [full, slim]
+        default: full
   workflow_call:
     inputs:
       revision:
         type: string
         required: true
+      mode:
+        description: Release checks default to the full Windows matrix.
+        type: string
+        required: false
+        default: full
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - id: plan
+        env:
+          KTEAM_CI_EVENT: ${{ github.event_name }}
+          KTEAM_CI_REF: ${{ github.ref }}
+          KTEAM_CI_MODE: ${{ inputs.mode || github.event.inputs.mode }}
+        run: node scripts/ci-matrix.mjs
+
   core:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, arch: arm64, node: '22.24.0', shard: '1/1'}
-          - {os: macos-15, arch: arm64, node: '24.24.0', shard: '1/1'}
-          - {os: ubuntu-latest, arch: x64, node: '22.24.0', shard: '1/1'}
-          - {os: ubuntu-latest, arch: x64, node: '24.24.0', shard: '1/1'}
-          - {os: windows-2022, arch: x64, node: '22.24.0', shard: '1/2'}
-          - {os: windows-2022, arch: x64, node: '22.24.0', shard: '2/2'}
-          # Bound per-runner test duration on Windows x64 while retaining the full inventory.
-          - {os: windows-2022, arch: x64, node: '24.24.0', shard: '1/4'}
-          - {os: windows-2022, arch: x64, node: '24.24.0', shard: '2/4'}
-          - {os: windows-2022, arch: x64, node: '24.24.0', shard: '3/4'}
-          - {os: windows-2022, arch: x64, node: '24.24.0', shard: '4/4'}
-          - {os: windows-11-arm, arch: arm64, node: '24.24.0', shard: '1/2'}
-          - {os: windows-11-arm, arch: arm64, node: '24.24.0', shard: '2/2'}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
-    # Trusted main push, workflow_dispatch, and release workflow_call (event_name is
+    # Trusted main/release/tag push, workflow_dispatch, and release workflow_call (event_name is
     # still push or workflow_dispatch) send macOS matrix jobs to the self-hosted
     # Apple Silicon runner. Same-repository pull_request jobs do the same.
     # Fork pull_request jobs stay on GitHub-hosted macos-15 unless a maintainer
@@ -45,7 +64,7 @@ jobs:
     # suite has already passed. The job limit must outlast setup, Arm64
     # packaging, and that check so a late step is not cancelled before it can
     # upload its coverage report.
-    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 120 || (matrix.os == 'windows-2022' && 95 || 55) }}
+    timeout-minutes: ${{ matrix.suite == 'smoke' && 40 || (matrix.os == 'windows-11-arm' && 120 || (matrix.os == 'windows-2022' && 95 || 55)) }}
     # All platforms are blocking, including Windows.
     env:
       KTEAM_TEST_SHARD: ${{ matrix.shard }}
@@ -153,8 +172,13 @@ jobs:
         shell: pwsh
         timeout-minutes: 75
         working-directory: kteam
+      - name: Windows x64 smoke
+        if: matrix.suite == 'smoke'
+        run: node scripts/windows-smoke.mjs
+        timeout-minutes: 25
+        working-directory: kteam
       - run: npm run check
-        if: runner.os != 'Windows' || matrix.arch != 'arm64'
+        if: matrix.suite != 'smoke' && (runner.os != 'Windows' || matrix.arch != 'arm64')
         # macOS runs the full suite on one runner and can exceed ten minutes.
         # Windows shards also need time for build and CLI cleanup. A slow
         # runner has passed the suite and then lost the last minutes of this step.
@@ -166,7 +190,7 @@ jobs:
         timeout-minutes: 3
         working-directory: kteam
       - name: Preserve test coverage report
-        if: always()
+        if: always() && matrix.suite != 'smoke'
         uses: actions/upload-artifact@v4
         with:
           name: test-report-${{ matrix.os }}-${{ matrix.node }}-${{ strategy.job-index }}
@@ -174,7 +198,7 @@ jobs:
           if-no-files-found: error
 
   verify-test-coverage:
-    needs: core
+    needs: [plan, core]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -191,3 +215,5 @@ jobs:
           path: .artifacts/test-reports
           merge-multiple: true
       - run: node scripts/aggregate-test-reports.mjs .artifacts/test-reports
+        env:
+          KTEAM_CI_MODE: ${{ needs.plan.outputs.mode }}

@@ -15,7 +15,7 @@ export function Collaboration({view}:{view:View}){
     {pairs([['单聊',a.direct],['群聊',a.group],['成员委派',a.delegated],['随处问',a.point]])}
    </div>
    <div><h3><Mic/>语音协作<strong>起草与控制 {number(a.draft+a.control)} 轮</strong></h3>
-    {pairs([['语音起草',a.draft],['语音控制',a.control],['输入框听写',a.dictation],['接通电话',a.phone],['看屏问答',a.screen]])}
+    {pairs([['语音起草',a.draft],['语音控制',a.control],['输入框听写',a.dictation],...(a.phone>0?[['接通电话',a.phone] as [string,number]]:[]),['看屏问答',a.screen]])}
    </div>
    <div><h3><Network/>AIMP Network</h3>
     {pairs([['新收',a.received],['外发尝试',a.sent],['已受理',a.accepted],['已拒绝',a.rejected],['未确认',a.uncertain]])}

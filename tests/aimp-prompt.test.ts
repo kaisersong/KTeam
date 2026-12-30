@@ -3,10 +3,101 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {attachmentHints,jointPrompt as match,promptPeers,vocabulary} from '../desktop/renderer/src/aimp-prompt.js';
 import type {Collaborator} from '../desktop/renderer/src/aimp-collab-model.js';
+import {singleRequest,resolveSingle} from '../desktop/renderer/src/aimp-delegate.js';
+import type {NetworkView} from '../src/protocol/aimp-network.js';
 
 const asset=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
 const words=vocabulary(asset)!;
 const jointPrompt=(text:string)=>match(text,words);
+
+test('spoken requests can omit punctuation, but mentions and requests to wait stay local',()=>{
+ const parse=(s:string)=>singleRequest(s,words);
+ for(const [draft,body] of [
+  ['帮我问问Beta怎么关掉提醒','怎么关掉提醒'],
+  ['小k问下 beta明天要带什么','明天要带什么'],
+  ['替我问Beta消息到了没有','消息到了没有'],
+  ['问下Beta这样行不行','这样行不行'],
+  ['帮我问一下Beta周四能开会吗','周四能开会吗']
+ ] as const)assert.deepEqual(parse(draft),{label:/Beta/.test(draft)?'Beta':'beta',agent:'beta',body},draft);
+ assert.equal(singleRequest('问下beta怎么开始',{...words,delegateQuestions:undefined}),undefined);
+ assert.equal(vocabulary({...asset,delegateQuestions:['\\d+']}),undefined);
+ for(const draft of [
+  '问问Beta，怎么处理？先别真发','请Beta拟个标题只写草稿','问问Beta，怎么处理不用发出去',
+  '问问 Beta，周一可以吗？不用发出去','让 beta 帮我写一段等我确认后再发','问问beta今天去吗 先不联系',
+  '让Beta整理行程，先给我过目','问问beta，明天还去吗? 别 真 的 发','问下beta怎么处理？只问小k',
+  '问问beta 的价格是多少','问问beta是什么意思','问问beta怎么用','问问beta，是什么产品',
+  '问问beta是谁','问问Beta和Alpha谁更快','帮我问Beta，明天去不去，顺便问Alpha后天呢'
+ ])assert.equal(parse(draft),undefined,draft);
+});
+
+test('single delegation uses Skill phrases, preserves the question and does not intercept mentions or discussions',()=>{
+ const parse=(s:string)=>singleRequest(s,words);
+ assert.deepEqual(parse('小K，帮我问问 Alpha Lab，晚上离线还能收到吗？'),
+   {label:'Alpha Lab',agent:'alphalab',body:'晚上离线还能收到吗？'});
+ assert.equal(parse('请 Beta 帮我想个开头')?.body,'帮我想个开头');
+ assert.equal(parse('让 beta 把这句写短些')?.agent,'beta');
+ assert.equal(parse('问下 Beta：为什么收不到？')?.body,'为什么收不到？');
+ assert.equal(singleRequest('替我问问 beta，明天几点？',{...words,ask:[]}),undefined);
+ assert.equal(vocabulary({...asset,delegateActions:['.*']}),undefined);
+ for(const text of ['Beta 说过什么？','问问 Beta 是什么意思','帮我看看 Beta 的回答','请介绍一下 Beta',
+  '如果让 Beta 写文案','不要让 beta 给建议','问问 Beta，先别联系别人','“问问 Beta，明天几点？”',
+  '让 Beta 和 Alpha 一起写','问问 Beta、Alpha，明天几点？','请 beta 把这句话改好，再让 Alpha 复核',
+  '问问 Beta，明天几点？\n> 原消息 [a/b]','问下 beta，@someone 何时到？'])
+   assert.equal(parse(text),undefined,text);
+});
+
+test('a short name is never sufficient for a duplicate, unbound, restricted or revoked contact',()=>{
+ const request=singleRequest('问问 beta，如何开始？',words)!;
+ const own='desk@local.example.org',peer='beta@local.example.org';
+ const network:NetworkView={revision:'v',address:own,handle:'local',status:'connected',autoReply:[peer],
+  rules:[{address:peer,target:'assistant',ownerBound:true}],
+  directory:{pending:[],contacts:[{own:true,handle:'local',agents:[peer],grants:[
+   {mine:true,address:own,peer:'local',agent:'desk',tier:'L3'},
+   {mine:false,address:peer,peer:'local',agent:'beta',tier:'L3'},
+  ]}]}};
+ const resolve=(local:string[]=[])=>resolveSingle(request,network,local.map(name=>({id:'local',name})));
+ assert.deepEqual(resolve(),{to:peer,owner:'self',revision:'v',body:'如何开始？'});
+ assert.ok(resolve(['Beta'])?.blocked);
+ const dir=network.directory!;
+ dir.contacts.push({handle:'another',agents:['beta@another.example.org']});
+ assert.ok(resolve()?.blocked);dir.contacts.pop();
+ network.rules![0]!.keyword='only';assert.ok(resolve()?.blocked);
+ delete network.rules![0]!.keyword;
+ dir.contacts[0]!.grants![0]!.tier='L2';assert.ok(resolve()?.blocked);
+ dir.contacts[0]!.grants![0]!.tier='L3';network.autoReply=[];assert.ok(resolve()?.blocked);
+ network.rules=[];assert.ok(resolve()?.blocked);
+});
+
+test('prefer one owner route only for a dormant external session of the exact application',()=>{
+ const request=singleRequest('问问 Muse，明天几点？',words)!;
+ const own='desk@local.example.org',to='muse@local.example.org';
+ const net:NetworkView={revision:'r',address:own,handle:'local',status:'connected',autoReply:[to],
+  rules:[{address:to,target:'assistant',ownerBound:true}],
+  directory:{pending:[],contacts:[{own:true,handle:'local',agents:[to],grants:[
+   {mine:true,address:own,peer:'local',agent:'desk',tier:'L3'},
+   {mine:false,address:to,peer:'local',agent:'muse',tier:'L3'},
+  ]}]}};
+ const connection={driver:'muse',id:'link',name:'Muse',botId:'local',status:'connected',receiving:false,revision:4};
+ const bot={id:'local',name:'Muse',runtimeSource:'kteam-external-agent',connection,directoryMember:true,
+  isAssistant:false,binding:null,status:'offline'};
+ const pick=()=>resolveSingle(request,net,[bot]);
+ assert.deepEqual(pick(),{to,body:'明天几点？',owner:'self',revision:'r',dormant:{link:'link',bot:'local',revision:4}});
+ for(const edit of [{receiving:true},{receiving:undefined},{id:''},{driver:'lingee'},{name:'Another'},
+  {status:'revoked'},{revision:NaN},{botId:'other'}])
+  assert.ok(resolveSingle(request,net,[{...bot,connection:{...connection,...edit} as typeof connection}])?.blocked);
+ for(const edit of [{isAssistant:true},{status:'online'},{directoryMember:false},{binding:{}},
+  {runtimeSource:'kteam-native-agent'},{connection:null}])
+  assert.ok(resolveSingle(request,net,[{...bot,...edit}])?.blocked);
+ assert.ok(resolveSingle(request,net,[bot,{...bot,id:'another'}])?.blocked);
+ const contacts=net.directory!.contacts;
+ contacts.push({handle:'remote',agents:['muse@remote.example.org']});
+ assert.ok(pick()?.blocked);contacts.pop();
+ contacts[0]!.grants![1]!.tier='L2';
+ assert.ok(pick()?.blocked);
+ contacts[0]!.grants![1]!.tier='L3';
+ net.rules![0]!.ownerBound=false;
+ assert.ok(pick()?.blocked);
+});
 
 test('only literal phrases from a valid Skill activate a joint preview',()=>{
  const custom=vocabulary({...asset,labels:['双人复核','a.*'],actions:['携手']})!;
