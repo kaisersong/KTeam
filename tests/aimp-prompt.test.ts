@@ -10,6 +10,26 @@ const asset=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.js
 const words=vocabulary(asset)!;
 const jointPrompt=(text:string)=>match(text,words);
 
+test('spoken requests can omit punctuation, but mentions and requests to wait stay local',()=>{
+ const parse=(s:string)=>singleRequest(s,words);
+ for(const [draft,body] of [
+  ['帮我问问Beta怎么关掉提醒','怎么关掉提醒'],
+  ['小k问下 beta明天要带什么','明天要带什么'],
+  ['替我问Beta消息到了没有','消息到了没有'],
+  ['问下Beta这样行不行','这样行不行'],
+  ['帮我问一下Beta周四能开会吗','周四能开会吗']
+ ] as const)assert.deepEqual(parse(draft),{label:/Beta/.test(draft)?'Beta':'beta',agent:'beta',body},draft);
+ assert.equal(singleRequest('问下beta怎么开始',{...words,delegateQuestions:undefined}),undefined);
+ assert.equal(vocabulary({...asset,delegateQuestions:['\\d+']}),undefined);
+ for(const draft of [
+  '问问Beta，怎么处理？先别真发','请Beta拟个标题只写草稿','问问Beta，怎么处理不用发出去',
+  '问问 Beta，周一可以吗？不用发出去','让 beta 帮我写一段等我确认后再发','问问beta今天去吗 先不联系',
+  '让Beta整理行程，先给我过目','问问beta，明天还去吗? 别 真 的 发','问下beta怎么处理？只问小k',
+  '问问beta 的价格是多少','问问beta是什么意思','问问beta怎么用','问问beta，是什么产品',
+  '问问beta是谁','问问Beta和Alpha谁更快','帮我问Beta，明天去不去，顺便问Alpha后天呢'
+ ])assert.equal(parse(draft),undefined,draft);
+});
+
 test('single delegation uses Skill phrases, preserves the question and does not intercept mentions or discussions',()=>{
  const parse=(s:string)=>singleRequest(s,words);
  assert.deepEqual(parse('小K，帮我问问 Alpha Lab，晚上离线还能收到吗？'),

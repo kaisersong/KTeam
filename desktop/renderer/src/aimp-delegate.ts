@@ -10,6 +10,15 @@ function take(value:string,words:string[]){
 const punctuation=(s:string)=>s.replace(/^[，,:：][ \t]*/u,'');
 const key=(s:string)=>s.replace(/[ \t]+/g,'').replace(/^灵基/u,'lingee').toLowerCase();
 
+// A hold anywhere in the composer overrides an apparent request, even
+// when the user appends it after a question mark or without punctuation.
+function hold(body:string){
+ const compact=body.replace(/\s+/gu,'');
+ return /(?:别|不要|不用|不许|不必|禁止|无需|不需要|先不|暂不|暂时不|不想|不能|不准)(?:真的?|直接|实际|对外|现在|着急|急着|去|再){0,3}(?:发|转发|传给|联系|提交|提问|委托|问|找|通知|派单|执行)/u.test(compact)||
+  /(?:只在本地|仅在本地|仅供预览|只问小K|(?:先|仅|只)(?:是|用|需要|需)?(?:帮我)?(?:写|拟|打|做|起草)?(?:个|一份|一个)?(?:草稿|草案|预览)|(?:等|经|待)我(?:先)?(?:确认|同意|批准|看过|过目)|先给我(?:看|确认|过目)|确认后再发)/iu.test(compact)||
+  /(?:^|[，,。；;！!？?、.])(?:先别|别|不要|不用|取消|不必|无需|不想|暂时不|先不|暂不)/u.test(compact);
+}
+
 // Only parse the start of an explicit instruction in the user's own composer.
 // The Skill contains literal vocabulary only. Resolve names from the directory,
 // never from a quoted message, profile description or generated response.
@@ -17,7 +26,7 @@ export function singleRequest(value:string,words:Vocabulary){
  if(!words.ask?.length||!words.delegateActions?.length||value.length>4000||
      /[\r\n\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069@＠]/u.test(value)||messageAnchors(value).length)return;
  let rest=value.trim();
- const addressed=take(rest,words.names);
+ const addressed=take(rest,words.names.flatMap(name=>[name,name.toLowerCase()]));
  if(addressed!==undefined)rest=punctuation(addressed);
  const polite=take(rest,words.polite);
  rest=polite??rest;
@@ -33,11 +42,14 @@ export function singleRequest(value:string,words:Vocabulary){
  const clause=rest.slice(label.length).trimStart(),body=punctuation(clause).trim();
  if(body.length<2||/^[、，,:：;；。？！?!]/u.test(body)||
     /^(?:和|及|跟|与|还有|以及|或|再让|一起|共同|分别|同时|[+&])/u.test(body)||
-    /(?:别|不要|不用|不许|不必|禁止|无需)(?:真的|直接|实际|对外)?(?:发送|转发|发给|联系|提问|委托|问他|问她|问对方)|只在本地/u.test(body)||
-    /(?:^|[，,。；;！!])\s*(?:先别|别|不要|不用|取消|不必|无需|不想|只问小K|暂时不|不要发|仅在本地)/u.test(body)||
+    hold(body)||
     /(?:顺便|然后|并且|再|同时)\s*(?:让|请|问|联系|找)\s*(?:灵基|[a-z0-9])/iu.test(body))return;
- // A bare question about an agent ("问问 Muse 是什么") is not a handoff.
- if((question===undefined||!/^[:：,，]/u.test(clause))&&take(body,words.delegateActions)===undefined)return;
+ // A question can follow an agent name directly in ordinary speech. Keep
+ // questions about the name or product local, even when an ask verb appears.
+ const asking=question!==undefined;
+ if(asking&&/^(?:的|是(?:什么|谁|哪|啥|怎么|不是)|什么意思|怎么样[？?。!！]*$|怎么(?:用|读|拼|念|写)[？?。!！]*$)/u.test(body))return;
+ const inquiry=asking&&(/^[:：,，]/u.test(clause)||words.delegateQuestions?.some(w=>body.includes(w)));
+ if(!inquiry&&take(body,words.delegateActions)===undefined)return;
  return {label,agent,body};
 }
 
