@@ -10,7 +10,7 @@ const short=(date:string)=>date.slice(5).replace('-','/');
 export type Plot='tokens'|'requests';
 export function UsageTrend({view,plot,choose}:{view:View;plot:Plot;choose:(p:Plot)=>void}){
  const days=view.trend,last=days.length-1;
- const [highlight,pick]=useState(last);
+ const [highlight,highlightDate]=useState<string>();
  const [width,resize]=useState(700);
  const svg=useRef<SVGSVGElement>(null);
  useEffect(()=>{
@@ -22,7 +22,10 @@ export function UsageTrend({view,plot,choose}:{view:View;plot:Plot;choose:(p:Plo
  if(!days.length)return <section className="wi-panel" id="wi-trend" tabIndex={-1}>
   <h2>每日用量</h2><p className="wi-empty">当前没有可用的日统计。</p>
  </section>;
- const index=Math.max(0,Math.min(highlight,last)),selected=days[index]!;
+ const match=highlight?days.findIndex(d=>d.date===highlight):-1;
+ const index=match<0?last:match,selected=days[index]!;
+ const pick=(i:number)=>highlightDate(i===last?undefined:days[i]?.date);
+ const interrupted=!!(selected.flags&(quality.gap|quality.paused));
  const request=plot==='requests';
  const all=days.map(d=>request?(d.requests||!(d.flags&(quality.gap|quality.paused))?d.requests:null):tokens(d));
  const reuse=days.map(d=>request?null:cached(d));
@@ -73,7 +76,7 @@ export function UsageTrend({view,plot,choose}:{view:View;plot:Plot;choose:(p:Plo
   <div className="wi-plot">
    <svg ref={svg} viewBox={`0 0 ${width} ${height}`} onPointerMove={select} onPointerDown={select}
     role="slider" aria-label="选择日期查看用量" tabIndex={0} aria-valuemin={1} aria-valuemax={days.length}
-    aria-valuenow={index+1} aria-valuetext={selected.date+' '+selection}
+    aria-valuenow={index+1} aria-valuetext={selected.date+' '+selection+(interrupted?'，当日统计有中断':'')}
     onKeyDown={event=>{
      if(!['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
      event.preventDefault();
@@ -86,16 +89,16 @@ export function UsageTrend({view,plot,choose}:{view:View;plot:Plot;choose:(p:Plo
     {!bars&&<line x1={x(index)} x2={x(index)} y1={top} y2={base} stroke="var(--quiet)" opacity=".55" strokeDasharray="3 4"/>}
     {line(all,false)}{!request&&line(reuse,true)}
    </svg>
-   {!all.some(n=>n!=null)&&<p>这段时间没有完整的用量回报</p>}
+   {!all.some(n=>n!=null)&&<p>{request?'这段时间的请求统计已中断':'这段时间没有完整的用量回报'}</p>}
   </div>
   <div className="wi-readout">
    <time>{selected.date}</time>
-   {request?<><strong>{number(all[index])} 次请求</strong><span>含重试 {number(selected.retries)} 次</span></>:
+   {request?<><strong>{number(all[index])} 次请求</strong><span>含重试 {number(all[index]==null?null:selected.retries)} 次</span></>:
     <><strong className="wi-primary">{number(all[index])} Token</strong>
      <strong className="wi-reused">命中 {number(reuse[index])}</strong>
      <span>用量回报 {coverage(selected.reported,selected.requests)}</span>
      <span>缓存回报 {coverage(selected.reads,selected.requests)}</span></>}
-   {!!(selected.flags&(quality.gap|quality.paused))&&<span>当日统计有中断</span>}
+   {interrupted&&<span>当日统计有中断</span>}
   </div>
   {(view.first!==days[0]?.date||!request)&&<p className="wi-note">
    {view.first!==days[0]?.date&&`趋势从 ${days[0]?.date} 开始，仅保留最近 366 天。`}

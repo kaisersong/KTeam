@@ -14,7 +14,7 @@ export function Collaboration({view}:{view:View}){
    <div><h3><MessagesSquare/>日常协作</h3>
     {pairs([['单聊',a.direct],['群聊',a.group],['成员委派',a.delegated],['随处问',a.point]])}
    </div>
-   <div><h3><Mic/>语音协作<strong>{number(a.draft+a.control)} 轮</strong></h3>
+   <div><h3><Mic/>语音协作<strong>起草与控制 {number(a.draft+a.control)} 轮</strong></h3>
     {pairs([['语音起草',a.draft],['语音控制',a.control],['输入框听写',a.dictation],['接通电话',a.phone],['看屏问答',a.screen]])}
    </div>
    <div><h3><Network/>AIMP Network</h3>

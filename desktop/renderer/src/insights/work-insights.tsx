@@ -62,7 +62,7 @@ function Overview({view}:{view:View}){
    </button>
    <button onClick={()=>work('proactive')}><span><Sparkles/>小K主动交付</span>
     <strong>{number(proactive.success)}<em>件</em></strong>
-    <small>已送达的主动提醒</small>
+    <small>已确认送达，计入已结事项</small>
    </button>
    <button onClick={()=>chart('requests')}><span><Activity/>AI 请求</span>
     <strong>{number(u.requests)}<em>次</em></strong><small>含重试 {number(u.retries)} 次</small>
