@@ -543,3 +543,27 @@ jobs:
           fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" = false
           echo "Published verified release $RELEASE_TAG."
+
+  retain-releases:
+    needs: [create-release, finalize-release]
+    if: ${{ success() && github.repository == 'kaisersong/KTeam' && !contains(needs.create-release.outputs.tag, '-') }}
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-release-retention
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/retain-releases.mjs
+          sparse-checkout-cone-mode: false
+      - name: Keep the five latest verified desktop releases
+        env:
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/retain-releases.mjs --apply
