@@ -55,7 +55,7 @@ test('a short name is never sufficient for a duplicate, unbound, restricted or r
    {mine:true,address:own,peer:'local',agent:'desk',tier:'L3'},
    {mine:false,address:peer,peer:'local',agent:'beta',tier:'L3'},
   ]}]}};
- const resolve=(local:string[]=[])=>resolveSingle(request,network,local);
+ const resolve=(local:string[]=[])=>resolveSingle(request,network,local.map(name=>({id:'local',name})));
  assert.deepEqual(resolve(),{to:peer,owner:'self',revision:'v',body:'如何开始？'});
  assert.ok(resolve(['Beta'])?.blocked);
  const dir=network.directory!;
@@ -66,6 +66,37 @@ test('a short name is never sufficient for a duplicate, unbound, restricted or r
  dir.contacts[0]!.grants![0]!.tier='L2';assert.ok(resolve()?.blocked);
  dir.contacts[0]!.grants![0]!.tier='L3';network.autoReply=[];assert.ok(resolve()?.blocked);
  network.rules=[];assert.ok(resolve()?.blocked);
+});
+
+test('prefer one owner route only for a dormant external session of the exact application',()=>{
+ const request=singleRequest('问问 Muse，明天几点？',words)!;
+ const own='desk@local.example.org',to='muse@local.example.org';
+ const net:NetworkView={revision:'r',address:own,handle:'local',status:'connected',autoReply:[to],
+  rules:[{address:to,target:'assistant',ownerBound:true}],
+  directory:{pending:[],contacts:[{own:true,handle:'local',agents:[to],grants:[
+   {mine:true,address:own,peer:'local',agent:'desk',tier:'L3'},
+   {mine:false,address:to,peer:'local',agent:'muse',tier:'L3'},
+  ]}]}};
+ const connection={driver:'muse',id:'link',name:'Muse',botId:'local',status:'connected',receiving:false,revision:4};
+ const bot={id:'local',name:'Muse',runtimeSource:'kteam-external-agent',connection,directoryMember:true,
+  isAssistant:false,binding:null,status:'offline'};
+ const pick=()=>resolveSingle(request,net,[bot]);
+ assert.deepEqual(pick(),{to,body:'明天几点？',owner:'self',revision:'r',dormant:{link:'link',bot:'local',revision:4}});
+ for(const edit of [{receiving:true},{receiving:undefined},{id:''},{driver:'lingee'},{name:'Another'},
+  {status:'revoked'},{revision:NaN},{botId:'other'}])
+  assert.ok(resolveSingle(request,net,[{...bot,connection:{...connection,...edit} as typeof connection}])?.blocked);
+ for(const edit of [{isAssistant:true},{status:'online'},{directoryMember:false},{binding:{}},
+  {runtimeSource:'kteam-native-agent'},{connection:null}])
+  assert.ok(resolveSingle(request,net,[{...bot,...edit}])?.blocked);
+ assert.ok(resolveSingle(request,net,[bot,{...bot,id:'another'}])?.blocked);
+ const contacts=net.directory!.contacts;
+ contacts.push({handle:'remote',agents:['muse@remote.example.org']});
+ assert.ok(pick()?.blocked);contacts.pop();
+ contacts[0]!.grants![1]!.tier='L2';
+ assert.ok(pick()?.blocked);
+ contacts[0]!.grants![1]!.tier='L3';
+ net.rules![0]!.ownerBound=false;
+ assert.ok(pick()?.blocked);
 });
 
 test('only literal phrases from a valid Skill activate a joint preview',()=>{

@@ -560,7 +560,7 @@ function App(){
  const opening=!room&&!initialized.current;
  const running=jobs.find(job=>['routing','running','stopping'].includes(job.state));
  const delegation=useDelegation({
-  room:roomId,value:draft,skill:aimpSkill,network:aimp.network,local:bots.map(b=>b.name),
+  room:roomId,value:draft,skill:aimpSkill,network:aimp.network,local:bots,
   enabled:room?.kind==='assistant'&&!joint&&!aimp.composing&&!reply&&!attachments.claimed&&!attachments.rows.length&&
     !!roomId&&sendIdentity.current.get(roomId)?.text!==draft,
   busy:busy||sending||!!running,notice:setNotice,refresh:aimp.afterDelegate,

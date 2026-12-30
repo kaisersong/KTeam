@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import type {NetworkView} from '../../../src/protocol/aimp-network';
-import {resolveSingle,singleRequest} from './aimp-delegate';
+import {resolveSingle,singleRequest,type LocalTarget} from './aimp-delegate';
 import type {useAimpSkill} from './aimp-skill';
 import {api} from './api';
 
 type Input={
- room?:string;value:string;skill:ReturnType<typeof useAimpSkill>;network?:NetworkView;local:string[];
+ room?:string;value:string;skill:ReturnType<typeof useAimpSkill>;network?:NetworkView;local:LocalTarget[];
  enabled:boolean;busy:boolean;notice:(message:string)=>void;refresh:()=>Promise<void>;consumed:()=>void;
 };
 
@@ -26,12 +26,19 @@ export function useDelegation(input:Input){
  if(!skill||!route||!stamp||plain===stamp)return;
  const disabled=busy||posting||!!route.blocked;
  async function send(){
-  if(!skill||!stamp||!route?.to||disabled||active.current||current.current!==stamp)return;
+  if(!skill||!stamp||!request||!route?.to||disabled||active.current||current.current!==stamp)return;
   active.current=true;setPosting(true);
   try{
    if(!await skill.current()||current.current!==stamp){
     input.notice('委托条件已变化，未发送。请重新核对。');
     skill.reload();return;
+   }
+   // A local client may resume taking work after the preview was rendered.
+   // Also check for newly added, removed or replaced names. Never reroute.
+   const list=await api.bots().catch(()=>undefined);
+   if(!Array.isArray(list?.bots)||current.current!==stamp||
+      JSON.stringify(resolveSingle(request,network,list.bots))!==JSON.stringify(route)){
+    input.notice('本地收件状态已变化或无法核对，未发送。请重新核对收件人。');return;
    }
    if(attempt.current?.stamp!==stamp)
     attempt.current={stamp,waitId:'w_'+crypto.randomUUID().replaceAll('-','')};
@@ -62,6 +69,7 @@ export function useDelegation(input:Input){
  return {disabled,send:()=>void send(),label:route.to?'委托 '+route.to:'请核对收件人',
   preview:<div className="pending-note" role="status">
    <span>{route.blocked??('委托 '+route.to+' · 双向 L3 · 仅发送本次问题')}</span>
+   {route.dormant&&<span>本地连接近期未收件，本次通过 AIMP 发送</span>}
    <button type="button" disabled={posting} onClick={()=>setPlain(stamp)}>只问小K</button>
   </div>};
 }

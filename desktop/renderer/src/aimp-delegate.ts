@@ -1,4 +1,5 @@
 import {taskOwner} from '../../../src/protocol/aimp-task-access.js';
+import {isSessionAgentSource} from '../../../src/session-agent-sources.js';
 import type {NetworkView} from '../../../src/protocol/aimp-network.js';
 import {messageAnchors} from '../../../src/protocol/message-reference.js';
 import type {Vocabulary} from './aimp-prompt.js';
@@ -53,18 +54,38 @@ export function singleRequest(value:string,words:Vocabulary){
  return {label,agent,body};
 }
 
-export function resolveSingle(request:NonNullable<ReturnType<typeof singleRequest>>,network:NetworkView|undefined,local:string[]){
+export type LocalTarget={
+ id:string;name:string;runtimeSource?:string;status?:string;directoryMember?:boolean;isAssistant?:boolean;
+ binding?:unknown;connection?:{id:string;botId:string;name:string;driver:string;status:string;receiving:boolean;revision:number}|null;
+};
+
+// Only a verified external-session driver for this exact app can yield to
+// the owner's AIMP route. An offline local bot alone is not sufficient.
+function dormantSession(bot:LocalTarget,agent:string){
+ const c=bot.connection;
+ if(bot.runtimeSource!=='kteam-external-agent'||bot.directoryMember!==true||bot.isAssistant!==false||
+    bot.status!=='offline'||bot.binding!==null||!bot.id||!c||c.status!=='connected'||c.receiving!==false||
+    c.botId!==bot.id||c.name!==bot.name||!c.id||!Number.isSafeInteger(c.revision)||
+    c.driver!==agent||c.driver==='other'||!isSessionAgentSource(c.driver))return;
+ return {bot:bot.id,link:c.id,revision:c.revision};
+}
+
+type SingleRoute={to:string;owner:string;revision:string;body:string;dormant?:ReturnType<typeof dormantSession>;blocked?:never}
+ |{blocked:string;to?:never;dormant?:never};
+export function resolveSingle(request:NonNullable<ReturnType<typeof singleRequest>>,network:NetworkView|undefined,local:LocalTarget[]):SingleRoute|undefined{
  if(network?.status!=='connected'||!network.directory)return;
  const {agent}=request;
  const matches=network.directory.contacts.flatMap(c=>c.agents).filter(a=>a.split('@')[0]===agent);
  const to=matches[0];
  if(!to)return;
- if(matches.length!==1||local.some(s=>key(s)===agent))
+ const same=local.filter(bot=>key(bot.name)===agent);
+ const dormant=same.length===1?dormantSession(same[0]!,agent):undefined;
+ if(matches.length!==1||(same.length>0&&!dormant))
   return {blocked:'有多个同名联系人，请用完整地址选择收件人。'} as const;
  const owner=taskOwner(network.directory.contacts,network.address,to);
  const rules=network.rules?.filter(r=>r.address===to);
  const rule=rules?.[0];
  if(network.issue||!owner||!network.autoReply?.includes(to)||!rule?.ownerBound||rule.blocked||rule.keyword||rules?.length!==1)
   return {blocked:'请先核对本人关联、双向 L3 和自动处理规则。'} as const;
- return {to,owner,revision:network.revision,body:request.body} as const;
+ return {to,owner,revision:network.revision,body:request.body,...(dormant?{dormant}:{})} as const;
 }

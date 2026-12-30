@@ -348,6 +348,7 @@ test('normal composer only sends the named question once and lets the user keep 
    consumed:()=>consumed++,refresh:async()=>{refreshes++;},notice:(s:string)=>alerts.push(s)});
   return entry?.preview??null;
  }
+ api.bots=async()=>({bots:[]});
  api.aimpMessage=async(input:any)=>{writes.push(input);return {last:{status:'waiting'}};};
  await withClickDom(async dom=>{
   await dom.mount(createElement(Fixture));
@@ -360,8 +361,13 @@ test('normal composer only sends the named question once and lets the user keep 
   enabled=true;current=false;await dom.mount(createElement(Fixture));
   await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,1);
   current=true;
+  api.bots=async()=>({bots:[{name:'Agent',id:'new'}]});
+  await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,2);
+  api.bots=async()=>{throw Error('offline');};
+  await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,3);
+  api.bots=async()=>({bots:[]});
   await act(async()=>{entry.send();entry.send();});
-  assert.equal(consumed,1);assert.equal(refreshes,2);
+  assert.equal(consumed,1);assert.equal(refreshes,4);
   assert.equal(writes.length,1);const {waitId,...sent}=writes[0];
   assert.match(waitId,/^w_[a-f0-9]{32}$/);
   assert.deepEqual(sent,{action:'send',act:'propose',revision:'rev',expectedOwnerId:'self',to,body:'帮我改一下标题'});
