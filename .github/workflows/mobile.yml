@@ -7,6 +7,7 @@ on:
       - 'src/protocol/**'
       - 'src/service/assistant-daily*.ts'
       - 'scripts/inspect-testflight.mjs'
+      - 'scripts/testflight-upload-history.mjs'
       - '.github/workflows/mobile.yml'
   workflow_dispatch:
     inputs:
@@ -181,11 +182,19 @@ jobs:
           PLIST
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$APPLE_AUTH_KEY_PATH"
             -authenticationKeyID "$APPLE_API_KEY_ID" -authenticationKeyIssuerID "$APPLE_API_ISSUER")
+          report_xcode_failure() {
+            local code=$?
+            echo "::error title=TestFlight::Xcode $1 failed with exit $code."
+            if [[ -f ../scripts/inspect-testflight.mjs ]]; then
+              node ../scripts/inspect-testflight.mjs --xcode-summary < "$signing_dir/$1.log" || true
+            fi
+            exit "$code"
+          }
           xcodebuild -workspace ios/KTeam.xcworkspace -scheme KTeam -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
-            "${auth[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive -quiet
+            "${auth[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive -quiet 2>&1 | tee "$signing_dir/archive.log" || report_xcode_failure archive
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
-            -exportPath "$RUNNER_TEMP/kteam-testflight" -exportOptionsPlist "$signing_dir/export.plist" "${auth[@]}"
+            -exportPath "$RUNNER_TEMP/kteam-testflight" -exportOptionsPlist "$signing_dir/export.plist" "${auth[@]}" 2>&1 | tee "$signing_dir/export.log" || report_xcode_failure export
           node scripts/testflight-status.mjs wait
 
   inspect:
@@ -223,6 +232,7 @@ jobs:
           unset APPLE_API_KEY_P8_BASE64
           if node scripts/testflight-status.mjs ensure-new 2>"$directory/status"; then
             echo '::notice title=TestFlight::No matching Apple build at query time. Nothing uploaded by this check.'
+            node ../scripts/testflight-upload-history.mjs
           elif grep -q '^Error: testflight_build_number_already_present$' "$directory/status"; then
             node scripts/testflight-status.mjs wait
           else
