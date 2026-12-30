@@ -522,6 +522,24 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(lease.localNavigation,true);
     return (request:object)=>call(route,{...auth,...request});
    };
+   // Long conversations have a visible panel even while a model is replying.
+   // Keep the bare lease for tests that deliberately stop sending heartbeats.
+   const startPanel=async()=>{
+    const send=await start();
+    let pending:Promise<void>|undefined,failure:unknown;
+    const timer=setInterval(()=>{
+     if(pending||failure)return;
+     pending=send({action:'heartbeat'}).then(()=>{},error=>{failure=error;})
+      .finally(()=>{pending=undefined;});
+    },750);
+    const disconnect=async()=>{
+     clearInterval(timer);
+     await pending;
+     if(failure)throw failure;
+    };
+    const close=async()=>{try{await disconnect();}finally{await send({action:'stop'});}};
+    return Object.assign(send,{disconnect,close});
+   };
    const controls=[{id:7,role:'AXButton',label:'查看明细',actions:['click']}];
    const frame={action:'controlStep',sequence:1,step:1,app:'项目',controls,png:png.toString('base64'),results:[],controlId:randomUUID()};
    const stopTurn={...interrupt,kind:'controlStep'};
@@ -650,7 +668,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      await assert.rejects(session({...clip(3),tentative:true}),/assist_stale/);
     }finally{beforeRecognition=async()=>{};controlReply=undefined;client.close();await session({action:'stop'});}
    });
-   const voice=await start();
+   const voice=await startPanel();
    const rtc=new VoiceMedia();
    try{
     await rtc.offer(async offer=>{
@@ -729,12 +747,13 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.deepEqual((await voice({...frame,sequence:6,controlId:replacement.controlId})).plan,JSON.parse(reply));
     }finally{rtc.close();resume();await old;}
     const final=await voice(clip(7));
+    await voice.disconnect();
     await setting(false);
     await assert.rejects(voice({...frame,sequence:7,controlId:final.controlId}),/assist_expired/);
     assert.deepEqual(await history(),before);
    }finally{
     beforeReply=async()=>{};controlReply=undefined;
-    await voice({action:'stop'});await setting(true);
+    await voice.close();await setting(true);
    }
 
    await controlTest.test('打开会话只接受跟随前台的最终口述，不能伪造目标、改用应用授权或重放',async()=>{
@@ -1425,13 +1444,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    }
 
    // Only the unissued plan is correctable. A repeated action or its outcome is never replayed.
-   const correcting=await start();
+   const correcting=await startPanel();
    try{
     let sequence=0;
-    // This scenario spans eight separate utterances. The real panel keeps its
-    // authorization alive between them, even when the provider is slow.
     const next=async()=>{
-     await correcting({action:'heartbeat'});
      const {controlId}=await correcting(clip(++sequence));
      return {...frame,sequence,controlId};
     };
@@ -1482,15 +1498,14 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.deepEqual(restored.plan,JSON.parse(reply));
    }finally{
     beforeReply=async()=>{};recognizedSpeech='核实范围';controlReply=undefined;
-    await correcting({action:'stop'});
+    await correcting.close();
    }
 
    // No automatic regeneration after duplicate keys or a failed HTTP request.
-   const recover=await start();
+   const recover=await startPanel();
    try{
     let sequence=0;
     const next=async()=>{
-     await recover({action:'heartbeat'});
      sequence++;
      return {...frame,sequence,controlId:(await recover(clip(sequence))).controlId};
     };
@@ -1514,7 +1529,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     failedPlan(await recover(retry),2,true);
     await assert.rejects(recover(retry),/assist_stale/);
     assert.equal(calls.length,started+2);
-   }finally{beforeReply=async()=>{};providerDown=false;controlReply=undefined;await recover({action:'stop'});}
+   }finally{beforeReply=async()=>{};providerDown=false;controlReply=undefined;await recover.close();}
 
    await controlTest.test('语音多步、纠错和起草独立于后台次数上限，保留逐次计量和暂停保护',async over=>{
     const {policy,limit,charged}=exhaustCalls(over);
