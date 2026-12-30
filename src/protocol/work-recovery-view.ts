@@ -7,7 +7,9 @@ type RecoveryCandidate = {
  groupResponse?:unknown;
  groupInput?:unknown;
  afterJobId?:string;
+ needsReview?:boolean|number;
 };
+type RecoveryView={jobId?:string;memberApprovalExpired?:boolean};
 
 const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
@@ -50,10 +52,11 @@ export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[]):T
 }
 
 /** Require both the current root and a matching recovery projection from the host. */
-export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:{jobId?:string}|null):T|undefined{
+export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:RecoveryView|null):T|undefined{
  if(!roomId||!recovery?.jobId)return;
  const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId));
- if(job?.id===recovery.jobId&&interrupted.has(job.state))return job;
+ if(job?.id===recovery.jobId&&(interrupted.has(job.state)||
+    job.state==='delivered'&&job.needsReview&&recovery.memberApprovalExpired===true))return job;
 }
 
 export function confirmedManualWorkStop(job?:{stopNotice?:{confirmed?:boolean;cause?:string}}){
@@ -61,7 +64,7 @@ export function confirmedManualWorkStop(job?:{stopNotice?:{confirmed?:boolean;ca
 }
 
 /** Phone notice uses the same root as the desktop. The newest job is not the root. */
-export function mobileRecoveryNotice<T extends RecoveryCandidate>(roomId:string|undefined,work?:{jobs?:readonly T[];recovery?:{jobId?:string}|null}|null):T|undefined{
+export function mobileRecoveryNotice<T extends RecoveryCandidate>(roomId:string|undefined,work?:{jobs?:readonly T[];recovery?:RecoveryView|null}|null):T|undefined{
  if(!work?.jobs)return;
  return currentRecoveryJob(roomId,work.jobs,work.recovery);
 }
