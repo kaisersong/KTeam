@@ -211,6 +211,11 @@ type GroupPortraits = Record<string, { ids?: string[]; revision?: number; checke
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const fileSizeMessage = "单个文件最多 4 MB，请压缩或拆分后再添加。";
 const names: Record<string, string> = {
+  recovery_unavailable: "原工作状态已变化，请刷新工作记录后重试。",
+  recovery_in_progress: "当前会话还有工作进行中，完成后可从原工作详情继续。",
+  recovery_waiting_stop: "电脑正在核对原执行结果，请稍后再试。",
+  recovery_superseded: "已有更新的工作。确认过期的任务可从原工作详情继续。",
+  tool_approval_expired: "确认已过期。可从原工作详情继续，需要权限时会重新申请。",
   invalid_file_name: "文件名为空或过长，请将文件名缩短到 256 个字符以内。",
   library_file_type_unsupported: "暂不支持这种文件。请选择图片、PDF、Office 文档或文本文件。",
   library_file_too_large: fileSizeMessage,
@@ -244,7 +249,6 @@ const names: Record<string, string> = {
   mobile_method_forbidden: "请更新配对电脑上的 KTeam",
   invalid_text: "电脑无法接收这段文字。请检查消息长度或更新电脑端，草稿已保留。",
   invalid_body: "消息未获受理，请检查正文内容和长度，草稿已保留。",
-  recovery_superseded: "原工作已更新，请查看最新工作记录",
   review_delivery_changed:"任务已更新，请核对最新交付。",
   review_delivery_unavailable:"交付凭据暂未核实，请在电脑核对原任务。",
   mobile_review_not_granted:"这台设备未获任务验收权限，请在电脑上验收。",
@@ -2749,6 +2753,9 @@ function AppBody() {
   const selectedReceipt=attentionSelection?.kind==="approval"&&!attentionItem
     ? inbox?.recentApprovals?.find((item:any)=>item.id===attentionSelection.id) : undefined;
   const receipt=selectedReceipt?approvalReceiptSummary(selectedReceipt):undefined;
+  const receiptRoomId=selectedReceipt?.workJobId&&selectedReceipt?.rootSourceRoomId?
+    selectedReceipt.rootSourceRoomId:selectedReceipt?.sourceRoomId??selectedReceipt?.roomId;
+  const receiptJobId=selectedReceipt?.workJobId??selectedReceipt?.jobId;
   const waitingForExecution = selectedReceipt?.status === "allowed" &&
     ["allowed","executing"].includes(selectedReceipt.execution) ? selectedReceipt.id : undefined;
   useEffect(() => {
@@ -3115,23 +3122,31 @@ function AppBody() {
   const liveWork = !offline && !staleWork && historyState === "ready";
   const recoveryJob = mobileRecoveryNotice(room?.roomId, work);
   const canResume = recoveryJob && work?.recovery?.canContinue && liveWork && !busy && !writesLocked;
-  const confirmResume = () => {
-    if (!recoveryJob || !canResume) return;
-    const {id,roomId}=recoveryJob;
+  const confirmWork = (roomId:string,id:string,context:string,expiredApproval?:string) => {
+    if(offline||busy||writesLocked)return;
     const owner=computer;
-    const context=workInterruption(recoveryJob.reason)??"请先核对已有结果。";
+    const currentRoom=roomRef.current?.roomId;
     showDialog("继续这项工作？",context+"\n将从原工作 "+id.slice(-8).toUpperCase()+" 继续，保留原记录。",[
       { text: "取消", style: "cancel" },
       { text: "继续", onPress: () => {
-        if(roomRef.current?.roomId!==roomId||!owner||owner.secret!==computerRef.current?.secret)return;
+        if(roomRef.current?.roomId!==currentRoom||!owner||owner.secret!==computerRef.current?.secret)return;
         setToolPanel(undefined);
         setBusy(true);
-        void mutateTool("work.recover",{roomId,jobId:id}).catch(tell).finally(()=>{
+        void mutateTool("work.recover",{roomId,jobId:id,...(expiredApproval?{expiredApproval}:{})}).then(()=>{
+          const target=rooms.find(row=>row.roomId===roomId);
+          if(target&&currentRoom!==roomId&&roomRef.current?.roomId===currentRoom&&owner.secret===computerRef.current?.secret)openRoom(target);
+        }).catch(tell).finally(()=>{
           setBusy(false);
           void refresh();
         });
       }},
     ]);
+  };
+  const expiredContext="确认已过期。将先核对已有结果，需要权限时会重新申请。";
+  const confirmResume=()=>{
+    if(!recoveryJob||!canResume||roomRef.current?.roomId!==recoveryJob.roomId)return;
+    confirmWork(recoveryJob.roomId,recoveryJob.id,work?.recovery?.approvalExpired?expiredContext:
+      workInterruption(recoveryJob.reason)??"请先核对已有结果。");
   };
   const allowMotion = foreground && motionAllowed;
   const liveMotion = allowMotion && liveWork && latest && !toolPanel && !preview && !pairing && !scan;
@@ -3761,6 +3776,7 @@ function AppBody() {
                 >
                   {recoveryJob && !modelMessage && work?.recovery?.memberApprovalExpired
                     ? "成员审批已超时并取消。继续后将核对剩余工作，需要权限时会重新申请。"
+                    : recoveryJob && !modelMessage && work?.recovery?.approvalExpired ? expiredContext
                     : failure && modelMessage
                     ? `${member}${failure.model ? " · " + failure.model : ""}：${modelMessage.reason}${failure.httpStatus ? "（HTTP " + failure.httpStatus + "）" : ""}。`
                     : workInterruption(recoveryJob?.reason) ?? names[recoveryJob?.reason ?? ""] ?? "电脑上的执行已停止或结果待核对。"}
@@ -4077,8 +4093,8 @@ function AppBody() {
                 closeAttention();
                 openRoom(sourceRoom(selectedReceipt),selectedReceipt);
               })}
-              {selectedReceipt.jobId && rooms.some(row => row.roomId === (selectedReceipt.sourceRoomId ?? selectedReceipt.roomId)) &&
-                button("工作详情", () => openWork(selectedReceipt.sourceRoomId ?? selectedReceipt.roomId,selectedReceipt.jobId), undefined,offline||writesLocked)}
+              {receiptJobId && rooms.some(row => row.roomId === receiptRoomId) &&
+                button("工作详情", () => openWork(receiptRoomId,receiptJobId), undefined,offline||writesLocked)}
               {attentionOrigin && button("全部待办",closeAttention)}
             </View>
           </View>}
@@ -4152,7 +4168,7 @@ function AppBody() {
               </Text>}
               {card.expiresAt ? (
                 <Text style={[s.caption, { color: colors.muted, marginBottom: 8 }]}>
-                  有效期至 {new Date(card.expiresAt).toLocaleString()}
+                  有效期至 {new Date(card.expiresAt).toLocaleString()}。过期后仍可从工作详情继续。
                 </Text>
               ) : null}
               {sourceRoom(a) && button("原会话", () => openInboxRoom(sourceRoom(a).roomId), undefined, offline)}
@@ -4668,6 +4684,7 @@ function AppBody() {
             ?<WorkDetailPanel key={toolPanel.jobId} roomId={toolPanel.roomId} jobId={toolPanel.jobId} bots={bots} {...toolProps}
               onFollow={id=>openWork(toolPanel.roomId,id)}
               onContinue={canResume&&recoveryJob?.id===toolPanel.jobId?confirmResume:undefined}
+              onExpired={witness=>confirmWork(toolPanel.roomId,toolPanel.jobId!,expiredContext,witness)}
               onMessage={room?.roomId===toolPanel.roomId?(id,label)=>locate(id,label):undefined}
               {...workContext} onAttention={() => {setToolPanel(undefined);showInbox(workAttention(toolPanel.jobId!));}}/>
             :<WorkListPanel key={toolPanel.roomId} roomId={toolPanel.roomId} {...workContext} onOpen={id=>openWork(toolPanel.roomId,id)}

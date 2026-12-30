@@ -487,7 +487,7 @@ export class MobileFacade {
         const {job,viewRevision}=await d.conversationUpdates.detail({roomId,jobId:text(i.jobId,"job_id"),part:"summary"});
         return {ok:true,viewRevision,work:{
           originId:job.originId,state:job.state,createdAt:job.createdAt,finishedAt:job.finishedAt,
-          interruption:workInterruption(job.reason),continued:job.continued,
+          interruption:workInterruption(job.reason),continued:job.continued,expiredApproval:job.expiredApproval,
           activity:mobileMilestones(job),resultMessageIds:(job.results??[])
             .flatMap((result:any)=>typeof result.messageId==="string"?[result.messageId]:[]),
           groupPlan:job.groupPlan,workEvidence:job.workEvidence,workEvidenceLimited:job.workEvidenceLimited,
@@ -868,11 +868,11 @@ export class MobileFacade {
         return d.sidebar.control(roomId, input, () => this.assert(p));
       }
       case "work.recover": {
-        fields(i, ["roomId", "jobId"]);
+        fields(i, ["roomId", "jobId", "expiredApproval"]);
         const roomId = text(i.roomId, "room_id");
         await d.conversations.owner(roomId);
         const result = await d.workRecovery.continue(roomId, {
-          jobId: i.jobId, requestId,
+          jobId:i.jobId,requestId,expiredApproval:i.expiredApproval,
         }, undefined, () => this.assert(p));
         void d.automation.tick();
         return result;

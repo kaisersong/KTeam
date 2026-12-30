@@ -69,6 +69,40 @@ test('only one verified owner continuation can follow a delivered approval timeo
  }finally{f.close();}
 });
 
+test('a second expired confirmation can be continued without admitting unrelated previous deliveries',async()=>{
+ const f=fixture();
+ try{
+  let prior=f.plan('group','repeat-expiry','work').source;
+  assert('sent' in await f.send(prior,'第一项确认已过期。'));
+  for(let i=1;i<=2;i++){
+   const receipt={botId:'owner',messageId:'m'+(i-1),taskRef:prior.task.taskRef};
+   Object.assign(prior,{state:'delivered',needsReview:true,results:[receipt]});f.store.save(prior);
+   const id='retry-'+i,roomId=prior.roomId,originId=prior.originId;
+   f.store.enqueueFollowup({id,trigger:'recovery',roomId,originId,recoveryOf:prior.id,recoveryAutomatic:false});
+   const next={...f.store.job(id),activeBotId:'owner',task:{taskRef:'task-'+id},state:'running',
+    recoveryContext:{memberApprovalExpired:true,sourceJobId:prior.id},groupPlan:prior.groupPlan};
+   f.store.save(next);
+   f.store.saveOperation({id:'work-recovery:'+prior.id,jobId:id,sourceJobId:prior.id},0);
+   const proof={sourceJobId:prior.id,sourceState:'delivered',completedReplies:[receipt],memberApprovalExpired:true,limited:false};
+   const publish=()=>publishGroupAnswer(f.store,next,'owner',i===1?'第二项确认已过期。':'两项已核对完成。',false,async()=>{},
+    async body=>{f.sent.push(body);return {message:{messageId:'m'+i,roomId,text:body,sender:{kind:'agent',logicalAgentId:'owner'},
+     sourceRef:{kind:'aimp_reply',taskRef:next.task.taskRef}}};},proof);
+   if(i===2){
+    f.store.enqueue('other-answer',roomId,originId);
+    const other=f.store.job('other-answer');
+    f.store.save({...other,state:'unknown',execution:{phase:'delivery'}});
+    assert('denied' in await publish());
+    f.store.save({...other,state:'noop'});
+    f.restart();
+   }
+   assert('sent' in await publish());
+   assert('denied' in await publish());
+   prior=next;
+  }
+  assert.equal(f.sent.length,3);
+ }finally{f.close();}
+});
+
 test('room and origin elect one answer across parallel claims, restart and additional routing',async()=>{
  const f=fixture();try{
   const {replies}=f.plan();

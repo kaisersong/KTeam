@@ -90,7 +90,7 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
   if(!primary){
    // The actual work owner must close the turn with the execution receipts.
    if(parent.groupPlan?.mode==='work'&&(reply||parent.groupPlan.ownerId!==botId))return {denied:'not_primary_answer'};
-   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair||continuation?parent.recoveryOf:undefined))return {denied:'duplicate_answer'};
+   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair||continuation?parent.recoveryOf:undefined,!!continuation))return {denied:'duplicate_answer'};
    if(reply&&content.empty)return {denied:'not_primary_answer'};
   }else{
    if(!primary.messageId||primary.botId===botId||record.supplement||content.body===primary.content.body)

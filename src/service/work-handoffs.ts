@@ -1,7 +1,7 @@
 import {finishHandoffWaits} from './contact-waits.js';
 import {memberCheck,readMemberResult,retryCheck,type HandoffCheck} from './handoff-reconciliation.js';
 import {peerExchangeId} from './peer-exchanges.js';
-import {memberHandoffDeadline} from './work-deadlines.js';
+import {memberHandoffDeadline,newWorkDeadline} from './work-deadlines.js';
 import {executionFailure} from '../protocol/execution-failure.js';
 import {originalMessage} from './room-reads.js';
 import {WorkConditions} from './work-conditions.js';
@@ -144,7 +144,10 @@ export class WorkHandoffs {
   if(existing){await this.guard({...job,currentHandoffId:id});if(existing.status==='returned')return JSON.stringify({completed:true,results:existing.results});if(existing.status==='waiting'){job.currentHandoffId=id;this.store.save(job);return JSON.stringify({completed:false,waiting:true});}throw new KTeamError('handoff_result_unknown',409);}
   if(this.store.waitingJobs().length>=100)throw new KTeamError('handoff_capacity_exceeded',409);
   const captured=await this.capture(job,scope.botId,requests.map(request=>request.botId));await scope.assertCurrent();
-  const version=(job.handoffVersion??0)+1,deadline=memberHandoffDeadline(job.task,minutes as number|undefined,this.now());
+  const version=(job.handoffVersion??0)+1,now=this.now();
+  // Reserve the extra day for linked confirmations only. An ordinary
+  // delegation still has its normal stage budget, even on a long contract.
+  const deadline=Math.min(memberHandoffDeadline(job.task,minutes as number|undefined,now),Date.parse(newWorkDeadline(job,now)));
   let op=this.store.transaction(()=>{
    const reserved=this.store.saveOperation({id,jobId:job.id,roomId:job.roomId,botId:scope.botId,requests,doneWhen,deadline,captured,version,status:'creating',children:[]},0);
    job.currentHandoffId=id;job.handoffVersion=version;this.store.save(job);
@@ -239,7 +242,7 @@ export class WorkHandoffs {
    job.handoffWait={...job.handoffWait,reconciliation:check};
    job.needsReview=true;
   }
-  if(op?.approvalId){const approval=this.store.operation(op.approvalId);if(approval&&['pending','allowed','denied'].includes(approval.status))this.store.saveOperation({...approval,status:'cancelled',reason:code},approval.revision);}if(op?.questionId)this.chats.cancelQuestion(op.questionId,code);if(op&&!['cancelled','failed'].includes(op.status))this.store.saveOperation({...op,status:'failed',reason:code,...(check?{reconciliation:check}:{})},op.revision);
+  if(op?.approvalId){const approval=this.store.operation(op.approvalId);if(approval&&['pending','allowed','denied'].includes(approval.status))this.store.saveOperation({...approval,status:'cancelled',reason:code,cancelledAt:this.now()},approval.revision);}if(op?.questionId)this.chats.cancelQuestion(op.questionId,code);if(op&&!['cancelled','failed'].includes(op.status))this.store.saveOperation({...op,status:'failed',reason:code,...(check?{reconciliation:check}:{})},op.revision);
   finishHandoffWaits(this.store,op);job.state='blocked';job.reason=code;this.store.save(job);this.invalidateChildren(job.id);
   if(job.task){const task=((await this.upstream.aimp(job.roomId,'tasks')).tasks as any[]).find(task=>task.taskRef===job.task.taskRef);if(task&&['committed','working','blocked'].includes(task.state))await this.upstream.aimp(job.roomId,'event',{id:eventId(job.currentHandoffId+':stop'),roomId:job.roomId,threadId:task.threadId,taskRef:task.taskRef,act:'stop',body:'交接的原范围已失效或已超时，等待核对后继续。',targetEvent:{id:task.headId,hash:task.headHash},payload:{kind:'task.stop@1',must_understand:true,reason:code}});}
  }

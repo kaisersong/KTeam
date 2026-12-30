@@ -29,9 +29,11 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
  const provider=createServer(async(req,res)=>{let raw='';for await(const chunk of req)raw+=chunk;requests++;history=raw;
   const call=(index:number,id:string,file_path:string,content:string)=>({index,id,type:'function',function:{name:'write',arguments:JSON.stringify({file_path,content})}});
   const routine=scenario==='directory-routine'?[...Array.from({length:8},(_,index)=>call(index+2,'routine-'+index,join(workspace,'nested','file-'+index+'.txt'),'ROUTINE_'+index)),{index:10,id:'routine-git',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'git status --porcelain',workdir:workspace})}}]:[];
-  const delta=requests===1?{role:'assistant',tool_calls:[call(0,'first',first,'ACTUAL_FIRST'),call(1,'second',second,'ACTUAL_SECOND'),...routine]}:{role:'assistant',content:'已核对实际工具结果。'};
+  const delta=requests===1?{role:'assistant',tool_calls:[call(0,'first',first,'ACTUAL_FIRST'),call(1,'second',second,'ACTUAL_SECOND'),...routine]}:
+   scenario==='expiry'&&requests===2?{role:'assistant',tool_calls:[call(0,'fresh',second,'FRESH_REVIEW')]}:
+   {role:'assistant',content:'已核对实际工具结果。'};
   res.writeHead(200,{'content-type':'text/event-stream'});
-  for(const chunk of [{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:requests===1?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}}])res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',...chunk})+'\n\n');res.end('data: [DONE]\n\n');
+  for(const chunk of [{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}}])res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',...chunk})+'\n\n');res.end('data: [DONE]\n\n');
  });await new Promise<void>(resolve=>provider.listen(0,'127.0.0.1',resolve));
  const cleanup=async()=>{
   try{
@@ -61,6 +63,7 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   await host.close();host=await proofHost(root,configRoot,f.upstream.options);
   const restored=await until(async()=>(await api.toolApprovals()).approvals[0]);assert.equal(restored.id,approval.id);assert.equal(restored.hash,approval.hash);assert.equal(requests,1);
   if(scenario==='allow_once'){
+   assert.ok(restored.expiresAt-restored.createdAt>=24*3600000-60_000,'a durable confirmation survives overnight');
    const notification=(name:string,value?:unknown):Promise<any>=>hostRequest(root,'kteam-main','/v1/desktop-notifications/'+name,value);
    await notification('settings',{expectedRevision:0,enabled:true});
    await notification('pending');
@@ -88,6 +91,49 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
    }
    await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision:'allow_always'}),/tool_approval_changed|tool_approval_expired|handoff_scope_changed|model_binding_changed/);
    await host.close();host=await proofHost(root,configRoot,f.upstream.options);
+   if(scenario==='expiry'){
+    const work=await until(async()=>{const current=await api.work(member.roomId);return current.recovery?.canContinue&&current;});
+    assert.equal(work.recentApprovals.find((item:any)=>item.id===approval.id)?.status,'expired');
+    assert.equal(work.recovery.approvalExpired,true);
+    assert.equal(work.recovery.jobId,approval.jobId);
+    assert.equal(requests,1);assert.equal(existsSync(second),false);
+    const roomId=member.roomId,jobId=approval.jobId;
+    const detail=async()=>(await api.workRecord({roomId,jobId,part:'summary'})).job;
+    const {expiredApproval}=await detail();
+    assert.match(expiredApproval,/^[a-f0-9]{64}$/);
+    await host.close();
+    const historyStore=new TeamStore(root);
+    try{
+     // Move the original beyond both the 20-row page and the 100 latest roots.
+     for(let i=0;i<102;i++){
+      const id='subsequent-'+i;
+      historyStore.enqueue(id,roomId,'message-'+i);
+      historyStore.save({...historyStore.job(id),state:'delivered'});
+     }
+    }finally{historyStore.close();}
+    host=await proofHost(root,configRoot,f.upstream.options);
+    assert.ok(!(await api.workRecords({roomId})).jobs.some((job:any)=>job.id===jobId));
+    assert.equal((await detail()).expiredApproval,expiredApproval);
+    const request={roomId,jobId,requestId:'history-recovery'};
+    await assert.rejects(api.recoverWork(request),/recovery_superseded/);
+    await assert.rejects(api.recoverWork({...request,expiredApproval:'unrelated'}),/recovery_unavailable/);
+    const [one,two]=await Promise.all(['first','second'].map(requestId=>api.recoverWork({...request,requestId,expiredApproval})));
+    assert.equal(one.jobId,two.jobId);assert.notEqual(one.reused,two.reused);
+    const fresh=await until(async()=>{
+     const current=await api.work(roomId),job=current.jobs.find((item:any)=>item.id===one.jobId);
+     if(['blocked','unknown','stopped','delivered'].includes(job?.state))throw Error(JSON.stringify([job.state,job.reason,job.failure,requests]));
+     return job?.state==='waiting'&&current.approvals.find((item:any)=>item.jobId===one.jobId);
+    });
+    assert.notEqual(fresh.id,approval.id);assert.notEqual(fresh.hash,approval.hash);
+    assert.equal(existsSync(second),false);assert.equal(readFileSync(hooks,'utf8'),'P');
+    await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision:'allow_once'}),/tool_approval_expired/);
+    assert.equal(existsSync(second),false);
+    await api.decideToolApproval({id:fresh.id,expectedHash:fresh.hash,decision:'allow_once'});
+    await until(async()=>(await detail()).continued?.state==='delivered');
+    assert.equal((await detail()).expiredApproval,undefined);
+    assert.equal(readFileSync(first,'utf8'),'ACTUAL_FIRST');assert.equal(readFileSync(second,'utf8'),'FRESH_REVIEW');
+    assert.equal(requests,3);assert.equal((await api.toolApprovals()).approvals.length,0);return;
+   }
    assert.equal(requests,1);assert.equal(readFileSync(first,'utf8'),'ACTUAL_FIRST');if(scenario==='target')assert.equal(readFileSync(second,'utf8'),'MANUAL_CHANGE_BEFORE_DECISION');else assert.equal(existsSync(second),false);assert.equal(readFileSync(hooks,'utf8'),'P');assert.equal((await api.toolPermissions()).permissions.length,0);return;
   }
   if(scenario==='context-window'){

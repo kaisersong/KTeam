@@ -91,7 +91,7 @@ function Feedback({colors,state}:{colors:Colors;state:Failure}){
 
 type WorkDetail={work:{
  originId?:string;state?:string;createdAt?:string;finishedAt?:string;
- interruption?:string;continued?:RecoveryLink;
+ interruption?:string;continued?:RecoveryLink;expiredApproval?:string;
  activity?:{steps:{label:string;status:string;at?:number}[];limited:boolean};resultMessageIds?:string[];
  diagnostic?:{phase:string;code:string;mode:string;evidence:string;next:string};
  dispatchEvidence?:WorkDispatchEvidence;
@@ -165,9 +165,9 @@ export function WorkListPanel({colors,call,roomId,onOpen,onMail,originText,atten
   {cursor!==undefined&&<ToolButton colors={colors} disabled={pending.busy} onPress={()=>void pending.run(()=>load(cursor))}>读取更早工作</ToolButton>}
  </ScrollView>;
 }
-export function WorkDetailPanel({colors,call,mutate,disabled,roomId,jobId,bots,originText,attentionPrompt,onAttention,onMessage,onContinue,onFollow}:ToolProps&WorkContext&{
+export function WorkDetailPanel({colors,call,mutate,disabled,roomId,jobId,bots,originText,attentionPrompt,onAttention,onMessage,onContinue,onExpired,onFollow}:ToolProps&WorkContext&{
  roomId:string;jobId:string;bots:Person[];onAttention:()=>void;onMessage?:(id:string,label:string)=>void;
- onContinue?:()=>void;onFollow:(id:string)=>void;
+ onContinue?:()=>void;onExpired?:(witness:string)=>void;onFollow:(id:string)=>void;
 }){
  const read=useRead<WorkDetail>(call,"work.detail",roomId,jobId);
  const work=read.data?.work;
@@ -197,6 +197,9 @@ export function WorkDetailPanel({colors,call,mutate,disabled,roomId,jobId,bots,o
     {work.continued?<View style={{gap:8}}>
       <Body colors={colors}>{continuationText(work.continued)}</Body>
       <ToolButton colors={colors} onPress={()=>onFollow(work.continued!.id)}>查看后续工作</ToolButton>
+    </View>:work.expiredApproval&&onExpired?<View style={{gap:8}}>
+      <Body colors={colors}>确认已过期，工作尚未完成。继续后会核对已有结果，需要权限时会重新申请。</Body>
+      <ToolButton colors={colors} onPress={()=>onExpired(work.expiredApproval!)} disabled={disabled||busy}>继续这项工作</ToolButton>
     </View>:onContinue&&<ToolButton colors={colors} onPress={onContinue} disabled={disabled}>继续这项工作</ToolButton>}
     {waiting?<ToolButton colors={colors} onPress={onAttention}>{waiting.action}</ToolButton>:
       work.state==="waiting"&&<Body colors={colors}>如有待处理项，请返回会话查看。</Body>}
