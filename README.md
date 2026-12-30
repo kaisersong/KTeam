@@ -10,25 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.19.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.19.0](#whats-new-in-0190) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.19.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.19.1](#whats-new-in-0191) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.19.0
+## What's new in 0.19.1
 
-### Review replies in your own style
+### A lighter desktop app
 
-Go to **Settings → 决策与主动性 (Decisions and initiative) → 回复建议 (Reply suggestions)** and turn on 自动按我的风格起草. The assistant uses your knowledge graph and recent collaboration to prioritize Yunzhijia messages. Simple acknowledgments stay on your device. For other eligible messages, the assistant sends the current message and a short style summary to its assigned model. Cloud charges may apply. Review or edit each draft in your briefing before sending.
+This version reduces the desktop app's size and simplifies the interface. Point-and-ask and screen assistance load only when you use them, and voice input remains available on demand.
 
-### Attach files and copy text in AIMP replies
+### Delegate tasks and review your work
 
-In **小 K 助理 (Assistant)**, click 回复 (Reply) under a message. Use the paperclip, drag in files or paste them. Review the recipient, text and files before sending. Copy a received message, a sent message or a draft, or select part of the text and right-click to copy it.
+Delegate tasks directly from the assistant's standard input box and see clearer AIMP collaboration status. Open **工作回顾 (Work insights)** in the sidebar and confirm to start tracking work results, collaboration, and AI usage on your device.
 
-### Follow the team in group chat
-
-Bots in the group header move as they use tools, respond to teammates and exchange confirmed messages. Open **Settings → 调用预算 (Call budgets)** to set separate limits on model requests for background tasks, group collaboration and delegation. Leave a limit blank for unlimited requests.
-
-[Full 0.19.0 release notes](release-notes/0.19.0.md)
+[Full 0.19.1 release notes](release-notes/0.19.1.md)
 
 ## Voice control on Mac
 
@@ -289,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.19.0** — [Reply suggestions, AIMP attachments, and group chat activity](release-notes/0.19.0.md)
 - **0.18.0** — [Collaboration graph, source checks across messages and meetings, and voice controls](release-notes/0.18.0.md)
 - **0.17.3** — [Questions about chats and meetings, citations and collaboration requests](release-notes/0.17.3.md)
 - **0.17.2** — [Notification levels, a persistent peer inbox and incoming message alerts](release-notes/0.17.2.md)
