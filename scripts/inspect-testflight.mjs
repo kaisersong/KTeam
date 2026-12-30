@@ -1,7 +1,6 @@
 // 只核对同仓库、同一份 mobile 源码的失败发布。原始日志和签名信息不进入摘要。
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {fileURLToPath} from 'node:url';
 
 const knownErrors=[
   ['agreement', /agreement|contract.*(?:missing|expired|pending|invalid|in effect)|license.*(?:accept|updated)/i],
@@ -95,15 +94,22 @@ async function logSummary(args){
   return [status?'http_'+status[1]:code===0?'empty_log':'log_unavailable'];
 }
 
-async function inspect(){
+async function inspect(sourceOnly){
   const repo=process.env.GITHUB_REPOSITORY;
   const options={encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:60000,maxBuffer:32*1024*1024};
   const git=(...args)=>execFileSync('git',args,options).trim();
   const get=path=>execFileSync('gh',['api','repos/'+repo+'/actions/'+path],options);
+  let revision;
   const job=failedJob(process.env.FAILED_RUN,repo,path=>JSON.parse(get(path)),sha=>{
     git('merge-base','--is-ancestor',sha,'HEAD');
+    revision=sha;
     return git('rev-parse',sha+':mobile')===git('rev-parse','HEAD:mobile');
   });
+  if(sourceOnly){
+    // Only the full commit from a verified failed main run may select source.
+    process.stdout.write(revision);
+    return;
+  }
   let result=await logSummary(['api','repos/'+repo+'/actions/jobs/'+job+'/logs']);
   if(/^(http_|empty_log|log_unavailable|unclassified)/.test(result[0])){
     const fallback=await logSummary(['run','view','-R',repo,'--job',String(job),'--log-failed']);
@@ -112,11 +118,11 @@ async function inspect(){
   console.log('::notice title=TestFlight::Previous attempt: '+result.join(', '));
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)){
+if(import.meta.main){
   try{
     if(process.argv[2]==='--xcode-summary'){
       console.log('::notice title=TestFlight::Xcode diagnostics: '+classify(await tail(process.stdin)).join(', '));
-    }else await inspect();
+    }else await inspect(process.argv[2]==='--recovery-source');
   }
   catch{
     console.log('::error title=TestFlight::Cannot verify this failed release against the selected build.');
