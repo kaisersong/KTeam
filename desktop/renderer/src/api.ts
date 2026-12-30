@@ -90,7 +90,7 @@ export interface KTeamAPI {
  teamRoles(roomId:string):Promise<{roles:TeamRolesState|null}>;ensureTeamRoles(input:{roomId:string;force?:boolean}):Promise<any>;assignTeamCoordinator(input:{roomId:string;coordinatorBotId:string;expectedRevision:number;requestId:string}):Promise<{roles:TeamRolesState}>;
  skillLearning(input:{botId:string;roomId?:string}):Promise<any>;saveLearnedSkill(input:any):Promise<any>;undoLearnedSkill(input:any):Promise<any>;dismissLearnedSkill(input:any):Promise<any>;
  botCapabilities(input:string|{botId:string;roomId:string}):Promise<any>;previewBotSkill(input:any):Promise<any>;pinBotSkill(input:any):Promise<any>;saveBotSkills(input:{botId:string;expectedRevision:number;disabledSkills:string[]}):Promise<any>;botFollowups(input:string|{botId:string;roomId:string}):Promise<any>;cancelBotFollowup(input:{botId:string;id:string;expectedRevision:number}):Promise<any>;
- recoverWork(input:{roomId:string;jobId:string;requestId:string}):Promise<any>;
+ recoverWork(input:{roomId:string;jobId:string;requestId:string;expiredApproval?:string}):Promise<any>;
  requestPeerReview(input:{roomId:string;toolCallId:string;expectedSha256:string;botId:string;requestId:string}):Promise<{messageId:string;jobId?:string}>;
  artifactReview(input:{roomId:string;toolCallId:string}):Promise<ArtifactReviewView>;
  submitArtifactReview(input:{roomId:string;toolCallId:string;expectedSha256:string;action:ArtifactReviewDecision['action'];notes:ArtifactReviewNote[]}):Promise<{ok:true;decision:ArtifactReviewDecision}>;

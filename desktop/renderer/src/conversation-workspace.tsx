@@ -80,7 +80,7 @@ type Props={fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;t
  </>}
  {tab==='routines'&&<RoomRoutines allowConversationReview={room.kind==='direct'&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')} roomId={room.roomId} bots={bots} onBack={()=>setTab('details')} onLocate={locate}/>}
  {(tab==='activity'||tab==='inspector')&&<>
-  {tab==='inspector'&&<><WorkRecoveryNotice recovery={p.recovery} job={jobs[0]} bots={bots} busy={busy} reconnecting={p.reconnecting} onContinue={p.onContinue}/><ExecutionFailureDetails job={jobs[0]} bots={bots}/></>}
+  {tab==='inspector'&&<>{!p.recovery?.approvalExpired&&<WorkRecoveryNotice recovery={p.recovery} job={jobs[0]} bots={bots} busy={busy} reconnecting={p.reconnecting} onContinue={p.onContinue}/>}<ExecutionFailureDetails job={jobs[0]} bots={bots}/></>}
   <ConversationActivity attention={p.attention} focusJobId={p.focusJobId} roomId={room.roomId} jobs={jobs} tasks={tasks} bots={bots} mode={tab}
    onBack={()=>setTab('details')} onInspect={()=>setTab('inspector')} onLocate={locate} onReview={p.onReview}/>
   {tab==='inspector'&&jobs.filter(job=>(job.answerDraftAvailable||job.answerDraft||job.partialText)&&['unknown','blocked','stopped'].includes(job.state)).map(job=><WorkDraft key={job.id} roomId={room.roomId} job={job}/>)}

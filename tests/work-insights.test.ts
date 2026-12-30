@@ -386,7 +386,8 @@ test('group evidence is transactional and a resumed researcher changes one resul
    const botId=j.groupResponse.botId;
    store.save({...j,state:'delivered',finishedAt:new Date().toISOString(),results:[{botId,messageId:'answer-'+botId,taskRef:'task-'+botId}]});
   };
-  finish(job('reviewer'));
+  const reviewer=job('reviewer');
+  finish(reviewer);
   assert.equal(stats.read('all').work.length,0);
   const at=new Date().toISOString(),code='iteration_budget_exhausted';
   const failed={...job('reader'),state:'blocked',reason:code,activeBotId:'reader',finishedAt:at,
@@ -416,6 +417,14 @@ test('group evidence is transactional and a resumed researcher changes one resul
   assert.equal(result.work[0]?.success,1);
   assert.equal(result.activities.group,1);
   assert.ok(result.flags&quality.corrected);
+  // Erasing a confirmed receipt differs from resuming the same work.
+  // Freeze at the last verified totals instead of subtracting or replaying.
+  store.save({...store.job(reviewer.id),state:'blocked',reason:'handoff_wait_expired',results:[],failure:undefined});
+  const frozen=stats.read('all');
+  assert.equal(frozen.state,'frozen');
+  assert.ok(frozen.flags&quality.storage);
+  assert.deepEqual(frozen.work,result.work);
+  assert.equal(frozen.activities.group,1);
  }finally{store.close();rmSync(root,{recursive:true,force:true});}
 });
 

@@ -51,14 +51,38 @@ function fingerprints(text:string){
 
 type Fingerprints=ReturnType<typeof fingerprints>;
 type Claim={jobId:string;botId:string;taskRef:string;content:Fingerprints;messageId?:string;correctedMessageId?:string;continuedMessageId?:string};
-type ClaimRecord={id:string;revision:number;primary?:Claim;supplement?:Claim};
+type ClaimRecord={id:string;revision:number;primary?:Claim;supplement?:Claim;discussion?:Claim[]};
 type Answer={role:'primary'|'supplement';primaryBotId:string;basis?:'evidence'|'conclusion'};
 type Denial='not_primary_answer'|'duplicate_answer';
 type Recovery=Awaited<ReturnType<typeof readRecoveryContext>>;
 
+// A legacy owner could be silenced after a parallel discussion answered first.
+// Only the exact, completed discussion claims can be set aside for a user-selected review.
+export function priorDiscussion(store:TeamStore,job:any){
+ if(job?.state!=='noop'||job.reason!=='duplicate_answer'||job.delivery!=='suppressed'||job.results?.length||
+    job.trigger||job.groupResponse||job.groupInput||job.groupPlan?.mode!=='work'||job.groupPlan.ownerId!==job.activeBotId)return;
+ const record:ClaimRecord=store.operation(answerKey(job.roomId,job.originId));
+ if(!record?.primary||record.discussion)return;
+ const claims=[record.primary,...(record.supplement?[record.supplement]:[])];
+ const references=[];
+ for(const {jobId,botId,taskRef,messageId} of claims){
+  if(!jobId||!botId||!taskRef||!messageId)return;
+  const reply=store.job(jobId),response=reply?.groupResponse;
+  const source=response?.sourceJobId&&store.job(response.sourceJobId);
+  const result=reply?.results?.[0];
+  if(reply?.state!=='delivered'||reply.trigger!=='group-response'||reply.roomId!==job.roomId||reply.originId!==job.originId||
+     response?.mode!=='discussion'||response.botId!==botId||response.planningBlocked||reply.activeBotId!==botId||
+     source?.trigger!=='group-discussion'||source.groupPlan?.mode!=='discussion'||source.roomId!==job.roomId||
+     source.originId!==job.originId||reply.results?.length!==1||result?.botId!==botId||result.taskRef!==taskRef||
+     result.messageId!==messageId)return;
+  references.push({jobId,botId,taskRef,messageId});
+ }
+ if(!store.groupAnswerAlreadySent(job.roomId,job.originId,undefined,false,references.map(r=>r.jobId)))return references;
+}
+
 function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,closure:boolean,recovery?:Recovery){
  const content=fingerprints(text);
- return store.transaction(():{denied:Denial}|{answer:Answer;record:ClaimRecord;previous?:Claim}=>{
+ return store.transaction(():{denied:Denial}|{answer:Answer;record:ClaimRecord;previous:ClaimRecord}=>{
   const current=store.job(job.id),reply=current?.groupResponse;
   const parent=reply?store.job(reply.sourceJobId):current;
   if(!parent||parent.roomId!==job.roomId||parent.originId!==job.originId||
@@ -68,6 +92,21 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
       ['blocked','unknown','stopped','stopping','cancelled'].includes(parent.state))))
    throw new KTeamError('group_response_scope_changed',409);
   const record:ClaimRecord=store.operation(id)??{id,revision:0};
+  if(parent.recoveryContext?.reviewDiscussion){
+   const prior=parent.recoveryOf&&store.job(parent.recoveryOf);
+   const refs=priorDiscussion(store,prior),verified=recovery?.completedReplies;
+   if(reply||parent.trigger!=='recovery'||parent.recoveryAutomatic!==false||prior?.roomId!==job.roomId||
+      prior.originId!==job.originId||prior.activeBotId!==botId||parent.groupPlan?.ownerId!==botId||
+      store.operation('work-recovery:'+prior.id)?.jobId!==parent.id||!refs||!verified||refs.length!==verified.length||
+      !recovery?.memberApprovalExpired||recovery.limited||recovery.sourceJobId!==prior.id||content.empty||
+      refs.some((ref,i)=>verified[i]?.messageId!==ref.messageId||verified[i]?.taskRef!==ref.taskRef||verified[i]?.botId!==ref.botId))
+    return {denied:'duplicate_answer'};
+   const discussion=[record.primary!,...(record.supplement?[record.supplement]:[])];
+   if(discussion.some(claim=>claim.content.body===content.body))return {denied:'duplicate_answer'};
+   const primary={jobId:job.id,botId,taskRef:job.task.taskRef,content};
+   return {answer:{role:'primary',primaryBotId:botId},previous:record,
+    record:store.saveOperation({id,discussion,primary},record.revision)};
+  }
   // Only the verified artifact from an explicitly requested repair can be superseded.
   // Matching text or a model's own assertion does not grant a new publication.
   const marker=recovery?.unexecutedReply;
@@ -90,7 +129,8 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
   if(!primary){
    // The actual work owner must close the turn with the execution receipts.
    if(parent.groupPlan?.mode==='work'&&(reply||parent.groupPlan.ownerId!==botId))return {denied:'not_primary_answer'};
-   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair||continuation?parent.recoveryOf:undefined))return {denied:'duplicate_answer'};
+   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair||continuation?parent.recoveryOf:undefined,
+      !!continuation,continuation?record.discussion?.map(claim=>claim.jobId):undefined))return {denied:'duplicate_answer'};
    if(reply&&content.empty)return {denied:'not_primary_answer'};
   }else{
    if(!primary.messageId||primary.botId===botId||record.supplement||content.body===primary.content.body)
@@ -103,7 +143,7 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
   }
   const claim:Claim={jobId:job.id,botId,taskRef:job.task.taskRef,content,...(repair?{correctedMessageId:marker.messageId}:{}),
     ...(continuation?{continuedMessageId:previous.messageId}:{})};
-  return {answer,previous:record[answer.role],record:store.saveOperation({...record,[answer.role]:claim},record.revision)};
+  return {answer,previous:record,record:store.saveOperation({...record,[answer.role]:claim},record.revision)};
  });
 }
 
@@ -128,7 +168,7 @@ export async function publishGroupAnswer<T extends Record<string,unknown>>(
   try{sent=await publish(answer.role==='supplement'?'【差异补充】'+text:text);}
   catch(error){
    if(error instanceof KTeamError&&error.status>=400&&error.status<500&&error.code!=='upstream_operation_unknown')
-    store.saveOperation({...record,[answer.role]:claim.previous},record.revision);
+    store.saveOperation(claim.previous,record.revision);
    throw error;
   }
   const message=sent.message as any;

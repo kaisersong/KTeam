@@ -83,6 +83,8 @@ test("one creation stays visible for each exact request, and interrupted and unk
   assert.match(notices[1]!.hint,/未知/);
   assert.match(notices[2]!.hint,/尚未派发/);
   assert.equal(workCategory("blocked",continued),"已结束");
+  assert.equal(workCategory("delivered",undefined,true),"需核对");
+  assert.equal(workCategory("delivered",continued,true),"已结束");
   assert.equal(workCategory("unknown",continued),"需核对");
   assert.equal(workCategory("waiting"),"进行中");
   assert.equal(workCategory("blocked"),"需核对");

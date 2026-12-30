@@ -25,7 +25,7 @@ export function fileOperationLabel(operation:unknown){
 export function approvalReceiptSummary(approval:{status?:string;execution?:string;cancelledBeforeExecution?:boolean;policyAllowed?:boolean;policyDeferred?:boolean;windowScope?:boolean;windowAppScope?:boolean;windowAppName?:unknown;applicationGrant?:boolean;fileGrant?:unknown}){
  if(approval.policyDeferred)return {title:'原步骤未执行',detail:'影响无法核对，任务可以换用可验证的方式继续。'};
  if(approval.status==='denied')return {title:'已拒绝',detail:'已拒绝这项操作。'};
- if(approval.status==='expired')return {title:'确认已过期',detail:'可以从工作记录查看当前状态。'};
+ if(approval.status==='expired')return {title:'确认已过期',detail:'原操作未获批准。可在工作详情中继续未完成的任务，需要权限时会重新申请。'};
  if(approval.cancelledBeforeExecution||approval.status==='cancelled')return {title:'操作已取消',detail:'原请求已关闭。'};
  if(approval.status!=='allowed')return;
  const savedApplication='已保存应用的长期授权。可在设置中撤销。';

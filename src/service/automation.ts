@@ -586,7 +586,9 @@ export class TeamAutomation {
     if(continuation){task=((await this.upstream.aimp(job.roomId,'tasks')).tasks as any[]).find(task=>task.taskRef===job.task?.taskRef);if(!task||task.state!=='committed')throw new KTeamError('handoff_resume_blocked',409);job.task=task;this.store.save(job);}
     else{
     const created=await this.upstream.aimp(job.roomId,'event',{id:id(job.id+botId+'request'),roomId:job.roomId,threadId:origin.threadId,act:'request',body:`请 ${bot.name} 处理这条团队消息：${origin.text}`,
-     payload:{kind:'task.request@1',must_understand:true,description:String(origin.text).slice(0,8192),deadline:newWorkDeadline(job),expires:new Date(Date.now()+300000).toISOString(),budget:'none',
+     payload:{kind:'task.request@1',must_understand:true,description:String(origin.text).slice(0,8192),
+      deadline:newWorkDeadline(job,Date.now(),binding.kind==='xiaok-hosted'&&!!this.approvals&&!!this.handoffs&&this.turn===nativeTurn),
+      expires:new Date(Date.now()+300000).toISOString(),budget:'none',
       acceptance:{predicates:['artifact_hash'],subjective:'答复符合当前团队目标，有依据并明确缺口；不把计划表述为已执行。',trust_root:LOCAL_HUMAN},assignee:agentAddress(botId),reviewer:LOCAL_HUMAN}});
     task=created.task as any;
     job.task=task;this.store.save(job);this.current(team,signal);

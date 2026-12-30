@@ -1,8 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {deliveryTiming,newWorkDeadline,executionWindowMs,memberHandoffDeadline} from '../src/service/work-deadlines.js';
+import {confirmationDeadline,decisionDeadline,deliveryTiming,newWorkDeadline,executionWindowMs,memberHandoffDeadline} from '../src/service/work-deadlines.js';
 const now=Date.parse('2026-11-17T00:00:00Z'),hour=3600000;
 const task=(hours:number)=>({terms:{deadline:new Date(now+hours*hour).toISOString()}});
+test('a day for human confirmation is separate from execution, grant and unattended deadlines',()=>{
+ const contract=(job:any)=>Date.parse(newWorkDeadline(job,now,true));
+ assert.equal(contract({}),now+25*hour);
+ assert.equal(contract({trigger:'peer'}),now+25*hour);
+ assert.equal(contract({groupPlan:{mode:'work',stages:[{},{}]}}),now+27*hour);
+ assert.equal(contract({trigger:'recovery'}),now+25*hour);
+ for(const job of [{routine:{}},{groupResponse:{}},{trigger:'followup'},{peer:{consultation:true}}])assert.equal(contract(job),now+hour);
+ const due=confirmationDeadline(now,contract({}),false);
+ assert.equal(due,now+24*hour);
+ assert.equal(confirmationDeadline(now,contract({}),true),now+hour);
+ assert.equal(confirmationDeadline(now,contract({}),false,now+12*hour),now+12*hour);
+ assert.equal(confirmationDeadline(now,now+500,false),now+500);
+ assert.equal(confirmationDeadline(now,undefined,false),now+hour);
+ for(const limit of [NaN,now,now-1])assert.throws(()=>confirmationDeadline(now,limit,false),/tool_approval_expired/);
+ assert.equal(decisionDeadline(due,now),now+hour);
+ assert.equal(decisionDeadline(due,due-1),due);
+ assert.equal(executionWindowMs(task(25),now),hour);
+});
 test('a five-stage group contract includes member windows and final review while independent executions remain bounded',()=>{
  const plan={groupPlan:{mode:'work',stages:Array.from({length:5},()=>({requests:[{}]}))}};
  assert.equal(Date.parse(newWorkDeadline(plan,now)),now+6*hour);

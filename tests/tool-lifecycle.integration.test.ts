@@ -95,6 +95,11 @@ test('timeouts, explicit cancellations and execution outcomes remain distinct wi
  const f=fixture();
  try{
   const now=Date.now(),base={...scope,createdAt:now-5000,expiresAt:now+60000,status:'pending',durable:true};
+  const hour=60*60*1000;
+  const day=f.store.saveOperation({...base,id:'tool-approval:human',expiresAt:now+24*hour},0);
+  const decided=f.store.saveOperation({...day,status:'allowed',decision:'allow_once',decidedAt:now+2*hour},day.revision);
+  assert.equal(decided.expiresAt,now+3*hour);
+  assert.deepEqual(decided.approvalHistory.map((e:any)=>e.to),['pending','allowed']);
   const timeout=f.store.saveOperation({...base,id:'tool-approval:timeout',expiresAt:now-1000},0);
   const expired=f.read(timeout.id);
   assert.equal(expired.status,'expired');assert.equal(expired.history.at(-1)!.at,timeout.expiresAt);
