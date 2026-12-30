@@ -71,7 +71,7 @@ export type AimpMessageRequest={revision:string;to:string}&(
  | {action:'allowFiles';id:string;fileBinding:string}
  | {action:'stopFiles';id:string}
  | {action:'read';waitId?:string}
- | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string;files?:MailUpload;fileBinding?:string}
+ | {action:'send';act?:AimpAct;body:string;thread?:string;waitId?:string;replyTo?:string;files?:MailUpload;fileBinding?:string;expectedOwnerId?:string}
 );
 
 export type AimpLetter={

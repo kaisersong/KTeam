@@ -313,6 +313,38 @@ test('desktop signs both ends of explicit pairing, never caches the pairing code
  f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
 });
 
+test('a short-name delegation rechecks the bound owner, both grants and the local rule before one tracked send',async t=>{
+ const f=await fixture(t);
+ const owner={id:'9'.repeat(32),status:'active' as const,requester:'sender',expires_at:null};
+ f.ctl.owner=owner;f.ctl.mine=f.ctl.theirs='L3';
+ const goal='写一句提示';
+ const send=(patch:Record<string,unknown>={})=>f.network.message({action:'send',act:'propose',body:goal,
+  to:address,revision:f.network.conversation().revision,expectedOwnerId:owner.id,waitId:'w_'+'c'.repeat(32),...patch});
+ await assert.rejects(send(),/permission_required/);
+ await f.rule({target:'assistant',keyword:'only'});
+ await assert.rejects(send(),/permission_required/);
+ await f.rule({target:'assistant'});
+ for(const patch of [{act:'chat'},{waitId:undefined},{thread:'other'},{replyTo:'old'},{files:{}},{expectedOwnerId:''}])
+  await assert.rejects(send(patch),/invalid_action/);
+ await assert.rejects(send({body:'password=demo'}),/assistant_unavailable/);
+ await assert.rejects(send({expectedOwnerId:'self'}),/permission_required/);
+ f.ctl.owner={...owner,id:'a'.repeat(32)};
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.owner=owner;f.ctl.mine='L2';
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.mine='L3';f.ctl.theirs='L2';
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.theirs='L3';
+ assert.equal(f.ctl.send,0);
+ const sent=await send();
+ assert.ok(sent.last?.id);
+ assert.equal((await send()).last?.id,sent.last.id);
+ assert.equal(f.ctl.send,1);
+ assert.equal(f.ctl.outbound[0].payload.body,goal);
+ assert.equal(f.ctl.outbound[0].payload.act,'propose');
+ assert.match(f.ctl.outbound[0].payload.id,/^evt_r1_/);
+});
+
 test('own agents require authenticated exact addresses, are L3 and still require a local rule',async t=>{
  const f=await fixture(t);
  const other='other@receiver.aimp.space';

@@ -3,10 +3,50 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {attachmentHints,jointPrompt as match,promptPeers,vocabulary} from '../desktop/renderer/src/aimp-prompt.js';
 import type {Collaborator} from '../desktop/renderer/src/aimp-collab-model.js';
+import {singleRequest,resolveSingle} from '../desktop/renderer/src/aimp-delegate.js';
+import type {NetworkView} from '../src/protocol/aimp-network.js';
 
 const asset=JSON.parse(readFileSync('desktop/skills/aimp/assets/joint-prompts.json','utf8'));
 const words=vocabulary(asset)!;
 const jointPrompt=(text:string)=>match(text,words);
+
+test('single delegation uses Skill phrases, preserves the question and does not intercept mentions or discussions',()=>{
+ const parse=(s:string)=>singleRequest(s,words);
+ assert.deepEqual(parse('小K，帮我问问 Alpha Lab，晚上离线还能收到吗？'),
+   {label:'Alpha Lab',agent:'alphalab',body:'晚上离线还能收到吗？'});
+ assert.equal(parse('请 Beta 帮我想个开头')?.body,'帮我想个开头');
+ assert.equal(parse('让 beta 把这句写短些')?.agent,'beta');
+ assert.equal(parse('问下 Beta：为什么收不到？')?.body,'为什么收不到？');
+ assert.equal(singleRequest('替我问问 beta，明天几点？',{...words,ask:[]}),undefined);
+ assert.equal(vocabulary({...asset,delegateActions:['.*']}),undefined);
+ for(const text of ['Beta 说过什么？','问问 Beta 是什么意思','帮我看看 Beta 的回答','请介绍一下 Beta',
+  '如果让 Beta 写文案','不要让 beta 给建议','问问 Beta，先别联系别人','“问问 Beta，明天几点？”',
+  '让 Beta 和 Alpha 一起写','问问 Beta、Alpha，明天几点？','请 beta 把这句话改好，再让 Alpha 复核',
+  '问问 Beta，明天几点？\n> 原消息 [a/b]','问下 beta，@someone 何时到？'])
+   assert.equal(parse(text),undefined,text);
+});
+
+test('a short name is never sufficient for a duplicate, unbound, restricted or revoked contact',()=>{
+ const request=singleRequest('问问 beta，如何开始？',words)!;
+ const own='desk@local.example.org',peer='beta@local.example.org';
+ const network:NetworkView={revision:'v',address:own,handle:'local',status:'connected',autoReply:[peer],
+  rules:[{address:peer,target:'assistant',ownerBound:true}],
+  directory:{pending:[],contacts:[{own:true,handle:'local',agents:[peer],grants:[
+   {mine:true,address:own,peer:'local',agent:'desk',tier:'L3'},
+   {mine:false,address:peer,peer:'local',agent:'beta',tier:'L3'},
+  ]}]}};
+ const resolve=(local:string[]=[])=>resolveSingle(request,network,local);
+ assert.deepEqual(resolve(),{to:peer,owner:'self',revision:'v',body:'如何开始？'});
+ assert.ok(resolve(['Beta'])?.blocked);
+ const dir=network.directory!;
+ dir.contacts.push({handle:'another',agents:['beta@another.example.org']});
+ assert.ok(resolve()?.blocked);dir.contacts.pop();
+ network.rules![0]!.keyword='only';assert.ok(resolve()?.blocked);
+ delete network.rules![0]!.keyword;
+ dir.contacts[0]!.grants![0]!.tier='L2';assert.ok(resolve()?.blocked);
+ dir.contacts[0]!.grants![0]!.tier='L3';network.autoReply=[];assert.ok(resolve()?.blocked);
+ network.rules=[];assert.ok(resolve()?.blocked);
+});
 
 test('only literal phrases from a valid Skill activate a joint preview',()=>{
  const custom=vocabulary({...asset,labels:['双人复核','a.*'],actions:['携手']})!;

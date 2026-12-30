@@ -9,7 +9,7 @@ import {authorized,matches,newGrant,ruleViews,type AutoGrant} from './aimp-rules
 import {AimpReplyBook,noWait,ordinaryText,replyBinding,replyHash,verifyReference,type ReplyOptions,type IncomingReference} from './aimp-replies.js';
 import {plainAimpText} from './aimp-assistant-turn.js';
 import {trackedId,verifyDelivery,verifyFileLetter,verifyProposal} from './aimp-verify-proposal.js';
-import {taskAccess,outcome} from '../protocol/aimp-task-access.js';
+import {taskAccess,taskOwner,outcome} from '../protocol/aimp-task-access.js';
 import {grants,permissionChange,bilateralRequests} from './aimp-permissions.js';
 import {createHash, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
@@ -467,6 +467,9 @@ export class AimpNetwork{
   }
   async message(input:unknown):Promise<AimpProgress&{revision:string}>{
     const args=record(input);
+    if(args.expectedOwnerId!==undefined&&(args.action!=='send'||args.act!=='propose'||!args.waitId||
+        args.files!==undefined||args.replyTo!==undefined||args.thread!==undefined||
+        typeof args.expectedOwnerId!=='string'||!args.expectedOwnerId))throw new KTeamError('aimp_invalid_action');
     if(args.action==='reviewFiles'||args.action==='allowFiles'||args.action==='stopFiles'||args.action==='send'&&args.files!==undefined){
       if(this.writing||this.revision!==args.revision)throw new KTeamError('aimp_stale',409);
       const session=this.session();
@@ -474,7 +477,7 @@ export class AimpNetwork{
       const finish=args.action==='reviewFiles'?undefined:this.beginWrite();
       try{return {...await this.fileAction(session,args),revision:this.revision};}finally{finish?.();}
     }
-    fields(args,['revision','action','to','waitId',...(args.action==='send'?['body','thread','act','replyTo']:[])]);
+    fields(args,['revision','action','to','waitId',...(args.action==='send'?['body','thread','act','replyTo','expectedOwnerId']:[])]);
     if(args.action!=='read'&&args.action!=='send')throw new KTeamError('aimp_invalid_action');
     if(this.writing||this.revision!==args.revision)throw new KTeamError('aimp_stale',409);
     const s=this.session();
@@ -493,6 +496,14 @@ export class AimpNetwork{
     const finish=sending?this.beginWrite():undefined;
     try{
       const friends=await this.request('/aimp/v1/friends',undefined,s);
+      if(args.expectedOwnerId!==undefined){
+        const live=directory(friends,s.handle,s.address);
+        const grants=s.autoReply?.filter(g=>g.address===to);
+        const grant=grants?.[0];
+        if(!grant||grants?.length!==1||grant.rule?.keyword||grant.ownerId!==args.expectedOwnerId||
+            taskOwner(live.contacts,s.address,to)!==grant.ownerId||!authorized(live,s.address,grant))
+          throw new KTeamError('aimp_permission_required',403);
+      }
       const progress=await this.progress(s,to,friends,body,thread,act,{waitId,replyTo});
       if(!sending&&args.revision!==this.revision)throw new KTeamError('aimp_stale',409);
       return {...progress,revision:this.revision};

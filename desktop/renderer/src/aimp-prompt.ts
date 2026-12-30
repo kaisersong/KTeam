@@ -3,7 +3,7 @@ import {canSelect,type Collaborator} from './aimp-collab-model.js';
 export type JointPrompt={goal:string;recipients?:[string,string]};
 const fields=['commands','names','labels','services','polite','assist','create','units','assign',
  'join','separators','actions','pairedActions','optional','ambiguous','exclude','question'] as const;
-type Vocabulary=Record<typeof fields[number],string[]>&Partial<Record<'attachments'|'lan'|'tailscale'|'r2'|'verifyRoutes'|'privateTransfer'|'onlyRoute'|'forbidRoute'|'viaRoute',string[]>>;
+export type Vocabulary=Record<typeof fields[number],string[]>&Partial<Record<'ask'|'delegateActions'|'attachments'|'lan'|'tailscale'|'r2'|'verifyRoutes'|'privateTransfer'|'onlyRoute'|'forbidRoute'|'viaRoute',string[]>>;
 
 export function attachmentHints(words:Vocabulary,goal:string,configured=false){
  const normalize=(s:string)=>s.toLowerCase().replace(/\s+/gu,'');
@@ -28,6 +28,10 @@ export function attachmentHints(words:Vocabulary,goal:string,configured=false){
 export function vocabulary(input:unknown):Vocabulary|undefined{
  if(!input||typeof input!=='object'||!('version' in input)||input.version!==1)return;
  const data=input as unknown as Vocabulary;
+ for(const key of ['ask','delegateActions'] as const){
+  const terms=data[key];
+  if(terms!==undefined&&(!Array.isArray(terms)||terms.length>64||terms.some(t=>typeof t!=='string'||!/^\p{Script=Han}{1,12}$/u.test(t))))return;
+ }
  if(!fields.every(key=>Array.isArray(data[key])&&data[key].length<=64&&data[key].every(
   word=>typeof word==='string'&&word.length>0&&word.length<=48&&word.trim()===word&&!/[\r\n]/u.test(word))))return;
  return data;

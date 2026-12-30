@@ -23,6 +23,18 @@ export function taskAccess(person:NetworkContact,own:string,peer:string,enabled=
  return {own,peer,outbound,inbound,allowed,linked,canPair,pending,pairs,code,signature};
 }
 export type TaskAccess=ReturnType<typeof taskAccess>;
+
+// Only a unique directory identity can be addressed by a short name. Apply
+// this check on both the preview and the fresh directory read before signing.
+export function taskOwner(contacts:NetworkContact[],own:string,address:string){
+ const id=address.split('@')[0];
+ const matches=contacts.flatMap(c=>c.agents.filter(a=>a.split('@')[0]===id).map(a=>({a,c})));
+ if(matches.length!==1||matches[0]!.a!==address)return;
+ const contact=matches[0]!.c;
+ const access=taskAccess(contact,own,address);
+ if(!access.allowed||!access.linked||access.pending||access.inbound?.tier!=='L3'||access.outbound?.tier!=='L3')return;
+ return contact.own?'self':contact.ownerLink?.id;
+}
 export function accessFor(network:NetworkView|undefined,address?:string){
  if(network?.status!=='connected'||!network.directory||!address)return;
  const peers=network.directory.contacts.filter(c=>c.agents.includes(address));
