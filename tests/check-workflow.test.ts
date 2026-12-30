@@ -114,18 +114,43 @@ test('a TestFlight-only build verifies the requested main revision and pins sign
  assert.deepEqual(mobile.permissions,{contents:'read'});
  assert.equal(mobile.on.push,undefined);
  const {verify,testflight}=mobile.jobs;
- assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run");
+ assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && !inputs.recovery_run");
  assert.equal(testflight.needs,'verify');
  const [guard,checkout]=verify.steps;
- assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '')");
+ assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '')");
  assert.equal(guard.env.MOBILE_REVISION,'${{ inputs.mobile_revision }}');
  assert.ok(guard.run.includes('test "$GITHUB_REF" = refs/heads/main'));
  assert.ok(guard.run.includes('test "$MOBILE_REVISION" = "$GITHUB_SHA"'));
  assert.equal(checkout.id,'source');
  assert.equal(checkout.with.ref,"${{ github.event_name == 'workflow_dispatch' && !inputs.mobile_revision && format('refs/tags/{0}', inputs.tag) || github.sha }}");
- assert.equal(verify.outputs.revision,'${{ steps.source.outputs.commit }}');
+ assert.equal(verify.outputs.revision,'${{ !inputs.recovery_run && steps.source.outputs.commit || steps.recovery.outputs.revision }}');
  assert.equal(testflight.steps[0].with.ref,'${{ needs.verify.outputs.revision }}');
  assert.equal(testflight.steps[0].with['fetch-depth'],0);
+});
+
+test('recovery uses a protected, single-attempt signing job and checks the failed source before building',()=>{
+ const mobile=yaml.load(read('.github/workflows/mobile.yml'));
+ const {verify,testflight,recover_testflight:recover,inspect}=mobile.jobs;
+ assert.equal(mobile.on.workflow_dispatch.inputs.recovery_run.type,'string');
+ assert.equal(recover.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && inputs.recovery_run != ''");
+ assert.equal(recover.needs,'verify');
+ assert.deepEqual(recover.environment,{name:'ios-testflight-recovery',deployment:false});
+ for(const job of [verify,testflight,inspect])assert.equal(job.environment,undefined);
+ assert.deepEqual(recover.steps,testflight.steps);
+ const [guard,checkout,,restore,bundles]=verify.steps;
+ assert.match(guard.run,/test -z "\$INSPECT_RUN"[\s\S]+test "\$GITHUB_RUN_ATTEMPT" = 1/);
+ assert.equal(checkout.with['fetch-depth'],"${{ inputs.recovery_run && '0' || '1' }}");
+ assert.equal(restore.id,'recovery');
+ assert.equal(restore.env.FAILED_RUN,'${{ inputs.recovery_run }}');
+ assert.match(restore.run,/--recovery-source[\s\S]+git checkout --detach "\$revision"[\s\S]+GITHUB_OUTPUT/);
+ assert.match(bundles.run,/npm run typecheck[\s\S]+--platform ios --platform android/);
+ const gate=recover.steps[1];
+ assert.equal(gate.env.RECOVERY_SOURCE,'${{ vars.IOS_RECOVERY_SOURCE }}');
+ assert.match(gate.run,/test "\$GITHUB_RUN_ATTEMPT" = 1[\s\S]+test "\$RECOVERY_SOURCE" = "\$RECOVERY_RUN:\$VERIFIED_REVISION"[\s\S]+git diff --exit-code --quiet HEAD "\$MOBILE_REVISION" -- mobile/);
+ const sign=recover.steps.at(-1);
+ assert.equal(sign.env.APPLE_API_KEY_ID,"${{ secrets[inputs.recovery_run && format('IOS_KEY_ID_{0}', github.run_id) || 'APPLE_API_KEY_ID'] }}");
+ assert.equal(sign.env.APPLE_API_KEY_P8_BASE64,"${{ secrets[inputs.recovery_run && format('IOS_KEY_P8_{0}', github.run_id) || 'APPLE_API_KEY_P8_BASE64'] }}");
+ assert.match(sign.run,/Missing App Store Connect key[\s\S]+check_available\n[\s\S]+archive -quiet[\s\S]+CFBundleIdentifier[\s\S]+CFBundleShortVersionString[\s\S]+CFBundleVersion[\s\S]+check_available\n[\s\S]+-exportArchive/);
 });
 
 test('TestFlight keeps the published version, ancestry, identity and Apple processing checks in both paths',()=>{
@@ -224,7 +249,8 @@ test('the read-only upload query is restricted to the exact iOS app, version and
   const a={...upload,state:{state},uploadedDate:'2026-12-01'};
   assert.deepEqual(await check([{type:'buildUploads',attributes:a}]),[state+', uploaded']);
  }
- for(const mismatch of [{platform:'MAC_OS'},{cfBundleVersion:'42'},{cfBundleShortVersionString:'1.2.4'},{state:{state:'bad'}}]){
+ for(const mismatch of [{platform:'MAC_OS'},{cfBundleVersion:'42'},{cfBundleShortVersionString:'1.2.4'},{state:{state:'bad'}},
+  {uploadedDate:false},{uploadedDate:''},{state:{state:'AWAITING_UPLOAD',errors:{}}}]){
   await assert.rejects(check([{type:'buildUploads',attributes:{...upload,...mismatch}}]),/unexpected_upload/);
  }
  await assert.rejects(check([record],[]),/app_mismatch/);
@@ -233,13 +259,25 @@ test('the read-only upload query is restricted to the exact iOS app, version and
  await assert.rejects(uploadHistory(app,async()=>{throw Error('denied');}),/denied/);
 });
 
+test('recovery stops on a received file, Apple errors, unknown or ambiguous upload history',async()=>{
+ const {requireAvailable}=await import(pathToFileURL(join(root,'scripts/testflight-upload-history.mjs')).href);
+ const waiting='AWAITING_UPLOAD, no_upload_date';
+ requireAvailable([]);
+ requireAvailable([waiting]);
+ for(const rows of [undefined,{},[waiting,waiting],[waiting+', unclassified'],['AWAITING_UPLOAD, uploaded'],
+  ['FAILED, no_upload_date'],['PROCESSING, uploaded'],['COMPLETE, uploaded'],['UNKNOWN']]){
+  assert.throws(()=>requireAvailable(rows),/upload_not_available/);
+ }
+});
+
 test('Xcode failures preserve nonzero status and never proceed to the next release phase',()=>{
  const {inspect,testflight}=yaml.load(read('.github/workflows/mobile.yml')).jobs;
  const sign=testflight.steps.at(-1).run as string;
  assert.match(sign,/set -euo pipefail/);
  assert.match(sign,/report_xcode_failure\(\)[\s\S]*?local code=\$\?[\s\S]*?exit "\$code"/);
  assert.match(sign,/ensure-new[\s\S]*?xcodebuild -workspace[\s\S]*?archive -quiet[^\n]+report_xcode_failure archive[\s\S]*?xcodebuild -exportArchive[\s\S]*?report_xcode_failure export[\s\S]*?testflight-status\.mjs wait/);
- assert.doesNotMatch(sign,/testflight-upload-history/);
+ assert.doesNotMatch(sign,/\btee\b|\.log\b/);
+ assert.match(sign,/if \[\[ -n "\$RECOVERY_RUN" \]\]; then\s+node "[^"]*testflight-upload-history\.mjs" --ensure-available/);
  assert.match(inspect.steps.at(-1).run,/ensure-new[\s\S]*?testflight-upload-history\.mjs/);
  const lookup=read('scripts/testflight-upload-history.mjs');
  assert.match(lookup,/method:'GET',redirect:'error'/);

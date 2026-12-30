@@ -2,7 +2,6 @@
 // This read-only query is limited to the app, iOS version and build number in the verified checkout.
 import {createPrivateKey,sign} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
 import {classify} from './inspect-testflight.mjs';
 
 const states=new Set(['AWAITING_UPLOAD','PROCESSING','FAILED','COMPLETE']);
@@ -18,11 +17,19 @@ export async function uploadHistory(app,get){
   return rows.map(row=>{
     const a=row.attributes;
     if(row.type!=='buildUploads'||a?.cfBundleShortVersionString!==app.version||a.cfBundleVersion!==app.ios.buildNumber||
-       a.platform!=='IOS'||!states.has(a.state?.state))throw Error('unexpected_upload');
+       a.platform!=='IOS'||!states.has(a.state?.state)||
+       (a.uploadedDate!=null&&(typeof a.uploadedDate!=='string'||!a.uploadedDate.trim())))throw Error('unexpected_upload');
     const errors=a.state.errors??[];
+    if(!Array.isArray(errors))throw Error('unexpected_upload');
     const categories=errors.length?classify(errors.slice(0,20).map(item=>'error: '+item.code+' '+item.description).join('\n')):[];
     return [a.state.state,a.uploadedDate?'uploaded':'no_upload_date',...categories].join(', ');
   });
+}
+
+export function requireAvailable(rows){
+  if(!Array.isArray(rows)||rows.length>1||(rows.length===1&&rows[0]!=='AWAITING_UPLOAD, no_upload_date')){
+    throw Error('upload_not_available');
+  }
 }
 
 async function check(){
@@ -44,13 +51,18 @@ async function check(){
   });
   if(!result.length)console.log('::notice title=TestFlight::No matching iOS upload records at query time.');
   for(const row of result)console.log('::notice title=TestFlight::Apple upload: '+row);
+  if(process.argv[2]==='--ensure-available')requireAvailable(result);
 }
 
-if(process.argv[1]===fileURLToPath(import.meta.url)){
+if(import.meta.main){
   try{await check();}
   catch(error){
-    const status=/^HTTP [45]\d\d$/.test(error?.message)?' ('+error.message+')':'';
-    console.log('::error title=TestFlight::Apple upload history unknown'+status+'.');
+    if(error?.message==='upload_not_available'){
+      console.log('::error title=TestFlight::Existing or ambiguous Apple upload. Upload stopped.');
+    }else{
+      const status=/^HTTP [45]\d\d$/.test(error?.message)?' ('+error.message+')':'';
+      console.log('::error title=TestFlight::Apple upload history unknown'+status+'.');
+    }
     process.exitCode=1;
   }
 }
