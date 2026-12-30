@@ -207,6 +207,9 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(recovery.view(roomId,tasks),null);
   await assert.rejects(recovery.continue(roomId,{jobId:root.id,requestId:'later-research'}),/recovery_superseded/);
   const witness=(await detail()).expiredApproval;
+  const listed=async()=>(await updates.records({roomId})).jobs.find((row:any)=>row.id===root.id) as any;
+  assert.equal((await listed()).approvalExpired,true);
+  assert.equal((await listed()).expiredApproval,undefined,'the list never carries the continuation witness');
   assert.equal(witness,recovery.expiredApproval(root));
   assert.match(witness??'',/^[a-f0-9]{64}$/);
   // If the host wakes after both deadlines, the parent may be blocked
@@ -251,6 +254,8 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(recovery.view(roomId,tasks),null);
   assert.equal((await detail()).continued?.id,next);
   assert.equal((await detail()).expiredApproval,undefined);
+  assert.equal((await listed()).continued.id,next);
+  assert.equal((await listed()).approvalExpired,undefined);
   assert.equal(store.operation(approval.id).status,'cancelled');
   assert.deepEqual(store.job(root.id).results,root.results);
   assert.equal(approvals.list().length,0);assert.equal(existsSync(forbidden),false);

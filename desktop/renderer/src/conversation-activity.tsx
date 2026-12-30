@@ -53,7 +53,7 @@ export function ConversationActivity({attention=[],focusJobId,roomId,jobs,tasks,
  useEffect(()=>{if(focusJobId)setSelected(focusJobId);},[focusJobId]);
  useEffect(()=>{const id=++sequence.current;setLoading(true);setError('');void api.workRecords({roomId,before}).then(value=>{if(sequence.current===id)setPage(value);}).catch(error=>{if(sequence.current===id)setError(explain(error));}).finally(()=>{if(sequence.current===id)setLoading(false);});return()=>{sequence.current++;};},[roomId,before,attempt,before===undefined?jobs[0]?.id:undefined]);
  const items=new Map<string,any>((page?.jobs??jobs).map((job:any)=>[job.id,job]));
- for(const job of jobs){const prior=items.get(job.id);if(prior&&Number(job.viewRevision)>=Number(prior.viewRevision))items.set(job.id,job);}
+ for(const job of jobs){const prior=items.get(job.id);if(prior&&Number(job.viewRevision)>Number(prior.viewRevision))items.set(job.id,job);}
  const selectedId=selected||focusJobId||[...items.keys()][0],base=items.get(selectedId),read=useRecord({roomId,jobId:selectedId,part:'summary'},mode==='inspector'&&!!selectedId,base?.viewRevision);
  if(read.data?.job&&(!base||read.data.viewRevision>=Number(base.viewRevision??0)))items.set(read.data.job.id,read.data.job);
  const uid=useId(),records=activityRecords([...items.values()],roomId),record=records.find(item=>item.id===selectedId)??(!selectedId?records[0]:undefined),steps=record?messageRecordEvents(record).steps:[];
@@ -63,7 +63,8 @@ export function ConversationActivity({attention=[],focusJobId,roomId,jobs,tasks,
  const pendingByJob=new Map<string,WorkAttention>();
  for(const item of attention)for(const id of attentionJobIds(item))if(!pendingByJob.has(id))pendingByJob.set(id,item);
  const statusLabel=(record:ActivityRecord)=>{
-  const continued=items.get(record.id)?.continued;
+  const item=items.get(record.id),continued=item?.continued;
+  if(!continued&&(item?.approvalExpired||item?.expiredApproval))return "确认已过期，待继续";
   if(record.state==="blocked"&&continued)return "中断后已继续 · "+continuationText(continued);
   const pending=pendingByJob.get(record.id);
   return pending&&['waiting','running'].includes(record.state)?workAttentionLabel(pending):activityStateLabels[record.state]??record.state;

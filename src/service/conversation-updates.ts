@@ -245,7 +245,14 @@ export class ConversationUpdates {
   const input=record(value);fields(input,['roomId','before']);
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   const page=this.store.workPage(roomId,input.before===undefined?undefined:sequence(input.before));
-  await this.sameScope(roomId,scope,true);return {ok:true,...page};
+  // Only resolve candidate rows on this page. The list gets a label, the
+  // matching work detail supplies the witness for an explicit continuation.
+  const jobs=page.jobs.map(row=>{
+   if('continued' in row||!(row.needsReview||row.reason==='handoff_wait_expired'||row.reason==='tool_approval_expired'))return row;
+   const job=this.store.job(row.id);
+   return job?.roomId===roomId&&this.recovery.expiredApproval(job)?{...row,approvalExpired:true}:row;
+  });
+  await this.sameScope(roomId,scope,true);return {ok:true,...page,jobs};
  }
  private async visibleGroupPlan(job:any){
   const plan=projectGroupPlan(this.store,job);

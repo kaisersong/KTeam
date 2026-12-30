@@ -476,8 +476,8 @@ export class MobileFacade {
         fields(i, ["roomId","before"]);
         const result=await d.conversationUpdates.records(i);
         return {ok:true,nextBefore:result.nextBefore,jobs:result.jobs
-          .map(({id,originId,createdAt,state,continued,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}:any)=>
-            ({id,originId,createdAt,state,continued,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}))};
+          .map(({id,originId,createdAt,state,continued,approvalExpired,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}:any)=>
+            ({id,originId,createdAt,state,continued,approvalExpired,groupPlanAvailable,workEvidenceAvailable,peerReviewVersion}))};
       }
       case "work.stageEvidence":
         return d.conversationUpdates.stageEvidence(i);
