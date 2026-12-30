@@ -87,11 +87,11 @@ test('failure notice starts collapsed and offers independent dismissal, settings
    const props={notice:currentModelFailure('direct',[job]),onSettings:(bot:unknown)=>{target=bot;}};
    const element=ModelFailureNotice({...props,bots:[{id:'other',name:'其他成员'},developer]});
    assert.match(renderToStaticMarkup(element),/开发.*账号不支持所选模型/);
-   findButton(element,'调整 Codex 模型').props.onClick();
+   findButton(element,'查看成员设置').props.onClick();
    assert.equal(target,developer);
    for(const bots of [[],[{...developer,binding:null}]]){
     const stale=ModelFailureNotice({...props,bots});
-    assert.doesNotMatch(renderToStaticMarkup(stale),/调整 Codex 模型|打开模型设置/);
+    assert.doesNotMatch(renderToStaticMarkup(stale),/查看成员设置|打开模型设置/);
    }
   }
   const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');

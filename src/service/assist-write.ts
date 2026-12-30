@@ -2,8 +2,7 @@ import {createHmac,randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import {KTeamError} from '../errors.js';
 import type {AssistWriteResult} from '../protocol/assist-write.js';
-import type {FollowupView} from '../protocol/business-followup.js';
-import type {BusinessFollowups} from './business-followup.js';
+import type {AssistNoteRecords,NoteRecord} from './assist-note-records.js';
 import type {TeamStore} from './team-store.js';
 
 const lifetime=30_000,retention=7*24*60*60*1000;
@@ -13,6 +12,7 @@ const bound={...target,expectedRevision:z.number().int().positive().max(256)};
 const prepare=z.strictObject({action:z.literal('prepare'),...bound,assistId:id,text:z.string().trim().min(1).max(1000)});
 const request=z.discriminatedUnion('action',[
  prepare,
+ z.strictObject({action:z.literal('list'),assistId:id,roomId:id}),
  z.strictObject({action:z.literal('confirm'),ticket,assistId:id}),
  z.strictObject({action:z.literal('cancel'),ticket,assistId:id}),
  z.strictObject({action:z.literal('check'),...bound,ticket}),
@@ -28,11 +28,11 @@ const random=()=>randomBytes(32).toString('hex');
 const unavailable=()=>new KTeamError('assist_write_changed',409);
 const unknown={ok:true,status:'unknown'} as const;
 
-function note(item:FollowupView,index:number,offset:number){
+function note(item:NoteRecord,index:number,offset:number){
  const action=item.events[offset]?.action;
  return action?.kind==='update'&&action.index===index&&action.change.kind==='note'?action.change.text:undefined;
 }
-function eligible(item:FollowupView,index:number){
+function eligible(item:NoteRecord,index:number){
  const row=item.outcomes[index];
  if(!row||item.stopped||row.closed||row.accepted||!row.allowed.includes('note'))throw unavailable();
  return row;
@@ -43,7 +43,7 @@ function eligible(item:FollowupView,index:number){
 export class AssistWrites{
  private review?:Approval;
  constructor(
-  private records:BusinessFollowups,private store:TeamStore,
+  private records:AssistNoteRecords,private store:TeamStore,
   private active:(assistId:string,roomId:string)=>boolean,
   private monotonic=()=>performance.now(),private now=()=>Date.now()
  ){}
@@ -92,10 +92,10 @@ export class AssistWrites{
   const key=this.store.state<string>('assist-note-key')??this.store.stateOnce('assist-note-key',random());
   return createHmac('sha256',key).update(JSON.stringify(values)).digest('hex');
  }
- private receiptId(item:FollowupView,index:number,offset:number){
+ private receiptId(item:NoteRecord,index:number,offset:number){
   return 'assist-note:'+this.mac('target',item.id,index,offset);
  }
- private record(item:FollowupView,approval:Approval){
+ private record(item:NoteRecord,approval:Approval){
   const {index,expectedRevision:offset,text}=approval.input;
   this.requireApproval(approval);
   eligible(item,index);
@@ -104,7 +104,7 @@ export class AssistWrites{
   const proof=this.mac('proof',id,ticketHash,savedAt,item.events[offset]);
   this.store.saveOperation({id,proof,ticketHash,savedAt},0);
  }
- private receipt(item:FollowupView,index:number,offset:number){
+ private receipt(item:NoteRecord,index:number,offset:number){
   const text=note(item,index,offset);
   if(!text)return;
   const id=this.receiptId(item,index,offset);
@@ -125,6 +125,12 @@ export class AssistWrites{
   if(!parsed.success)throw new KTeamError('assist_write_invalid');
   const input=parsed.data;
   this.store.expireAssistNoteReceipts(this.now()-retention);
+  if(input.action==='list'){
+   if(!this.active(input.assistId,input.roomId))throw unavailable();
+   const {items}=await this.records.list(input.roomId);
+   if(!this.active(input.assistId,input.roomId))throw unavailable();
+   return {ok:true,status:'targets',items:items.map(({id:_,events:__,...item})=>item)};
+  }
   if(input.action==='prepare')return this.prepare(input);
   if(input.action==='check')return this.check(input);
   if(input.action==='recent'){
@@ -147,8 +153,7 @@ export class AssistWrites{
   const {roomId,messageId,index,text,expectedRevision}=approval.input;
   try{
    this.requireApproval(approval);
-   await this.records.change({roomId,messageId,expectedRevision,action:{kind:'update',index,change:{kind:'note',text}}},
-    item=>this.record(item,approval));
+   await this.records.append({roomId,messageId,expectedRevision,index,text},item=>this.record(item,approval));
   }finally{
    if(this.review===approval)this.cancelAssist(input.assistId);
   }

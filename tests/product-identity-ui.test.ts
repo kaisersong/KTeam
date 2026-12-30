@@ -22,21 +22,21 @@ const ui=(async()=>{
  return import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0]!.contents).toString('base64'));
 })();
 
-test('小 K 的简报和本体星云只显示图标，保留名称、提示和独立的弹窗操作',async()=>{
+test('小 K 的本体星云只显示图标，保留名称、提示和独立的弹窗操作',async()=>{
  const {AssistantHeaderActions}=await ui;
  const opened:string[]=[];
  await withClickDom(async dom=>{
   await dom.mount(h(AssistantHeaderActions,{open:(panel:string)=>opened.push(panel)}));
   const html=dom.markup();
-  assert.equal(html.match(/class="icon-button"/g)?.length,2);
-  assert.equal(html.match(/aria-haspopup="dialog"/g)?.length,2);
-  for(const label of ['简报','本体星云']){
+  assert.equal(html.match(/class="icon-button"/g)?.length,1);
+  assert.equal(html.match(/aria-haspopup="dialog"/g)?.length,1);
+  for(const label of ['本体星云']){
    assert.ok(html.includes('title="'+label+'"'));
    assert.ok(html.includes('aria-label="'+label+'"'));
    assert.ok(!html.includes('>'+label+'<'));
    await dom.click(label);
   }
-  assert.deepEqual(opened,['assistant-today','ontology-orbit']);
+  assert.deepEqual(opened,['ontology-orbit']);
  });
 });
 

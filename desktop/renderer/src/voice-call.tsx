@@ -11,7 +11,7 @@ type Props={
  roomId:string;botId:string;name:string;messages:Message[];refresh:()=>Promise<void>;
  assistant?:boolean;external?:boolean;openVoiceSettings?:()=>void;openModelSettings?:()=>void;
  requestAssist?:string;consumeRequest:()=>void;openComputerSettings:()=>void;notice:(message:string)=>void;
- onGoal?:(messageId:string,title:string)=>void;
+ allowNotes?:boolean;
 };
 
 export function VoiceCall(props:Props){
@@ -95,7 +95,7 @@ export function VoiceCall(props:Props){
  const name=props.name;
  return <>
   {supported&&<VoiceAssistEntry notice={props.notice} roomId={props.external?undefined:props.roomId} open={!props.external&&!window.kteam?.openVoiceAssist?()=>void collaborate():undefined}/>}
-  {assist&&<ScreenAssist roomId={props.roomId} botId={props.botId} name={name} messages={props.messages} fromCall={open} openComputerSettings={props.openComputerSettings} openVoiceSettings={props.openVoiceSettings} openModelSettings={props.openModelSettings} onGoal={props.onGoal}
+  {assist&&<ScreenAssist roomId={props.roomId} botId={props.botId} name={name} fromCall={open} openComputerSettings={props.openComputerSettings} openVoiceSettings={props.openVoiceSettings} openModelSettings={props.openModelSettings} allowNotes={props.allowNotes}
    onClose={(hangup,message)=>{
     setAssist(false);
     if(hangup||!open)close();else setPaused(true);

@@ -68,8 +68,6 @@ test('loopback fixture creates a real read-only approval, allow once leaves the 
     assert.ok(visible,'the phone inbox reads this same approval list');
     const beforePhone=await phone.call('inbox.read');
     assert.ok(beforePhone.approvals.some((row:any)=>row.id===first.id));
-    const board=await phone.call('statusBoard.refresh');
-    assert.ok(board.blocks.needsYou.some((item:any)=>item.kind==='approval'&&item.roomId===first.roomId));
     const card=mobileApprovalCard(visible);
     assert.equal(card.hash,first.hash);
     assert.deepEqual(card.decisions,['deny','allow_once']);
@@ -78,9 +76,6 @@ test('loopback fixture creates a real read-only approval, allow once leaves the 
     const afterPhone=await phone.call('inbox.read');
     assert.ok(afterPhone.attentionCursor.sequence>beforePhone.attentionCursor.sequence);
     assert.ok(!afterPhone.approvals.some((row:any)=>row.id===first.id));
-    assert.deepEqual(await phone.call('statusBoard.view'),board);
-    const refreshedBoard=await phone.call('statusBoard.refresh');
-    assert.ok(!refreshedBoard.blocks.needsYou.some((item:any)=>item.kind==='approval'&&item.roomId===first.roomId));
     assert.equal(latestMobileInbox(afterPhone,beforePhone),afterPhone);
     await until(async()=>fixture.requests()>=2||undefined);
     assert.equal(readFileSync(fixture.file,'utf8'),FIXTURE_TEXT);

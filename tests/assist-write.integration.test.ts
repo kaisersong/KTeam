@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {join} from 'node:path';
@@ -5,7 +6,7 @@ import {realUpstreams} from './helpers/real-upstreams.js';
 import {initConfig} from '../src/service/config.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
-import {BusinessFollowups} from '../src/service/business-followup.js';
+import {AssistNoteRecords} from '../src/service/assist-note-records.js';
 import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
 import {ConversationService} from '../src/service/conversation.js';
 import {AssistWrites} from '../src/service/assist-write.js';
@@ -30,18 +31,25 @@ test('assist notes use the original private follow-up transaction, revocable one
   });
   const messageId=String(message.messageId);
   const original=await f.upstream.messages(roomId,0,30);
-  const service=()=>new BusinessFollowups(new ConversationService(root,f.upstream,store),f.upstream,store);
+  const service=()=>new AssistNoteRecords(new ConversationService(root,f.upstream,store),f.upstream,store);
   const records=service();
   const title='按客户回执核验范围',assistId='synthetic-session',text='客户尚未确认，需核实模块范围';
-  await records.change({roomId,messageId,expectedRevision:0,action:{kind:'create',plans:[
-   {title,obstacle:'facts',dueAt:Date.now()+3_600_000,leadMinutes:15}
-  ]}});
+  const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const source=original.messages.find((m:any)=>m.messageId===messageId);
+  const sourceHash=hash([roomId,messageId,source.roomSequence,source.sender.kind,source.sender.userId,
+   source.sender.logicalAgentId,source.sourceRef?.kind,source.text]);
+  store.saveOperation({id:'business-followup:'+hash(roomId)+':'+hash(messageId),roomId,messageId,sourceHash,
+   events:[{at:Date.now(),action:{kind:'create',plans:[{title,obstacle:'facts',dueAt:Date.now()+3_600_000,leadMinutes:15}]}}]},0);
   const target={roomId,messageId,index:0};
   const prepare={...target,action:'prepare',assistId,expectedRevision:1,text};
   let mono=1234,now=Date.now(),remaining=Infinity;
   const active=(id:string,room:string)=>id===assistId&&room===roomId&&--remaining>=0;
   const open=()=>new AssistWrites(service(),store,active,()=>mono,()=>now);
   let writes=open();
+  await assert.rejects(writes.invoke({action:'list',roomId,assistId:'revoked'}),/assist_write_changed/);
+  const list=await writes.invoke({action:'list',roomId,assistId});
+  assert.equal(list.status,'targets');
+  assert.equal(list.items[0]?.outcomes[0]?.plan.title,title);
   const review=async(input=prepare)=>{
    const response=await writes.invoke(input);
    assert.equal(response.status,'review');
@@ -93,7 +101,7 @@ test('assist notes use the original private follow-up transaction, revocable one
   const check={action:'check',...target,expectedRevision:1,ticket:confirmed.ticket};
   assert.equal((await writes.invoke({...check,ticket:expired.ticket})).status,'unknown');
   const stale=await review({...prepare,text:'第二条',expectedRevision:2});
-  await records.change({roomId,messageId,expectedRevision:2,action:{kind:'update',index:0,change:{kind:'note',text:'人工补充'}}});
+  await records.append({roomId,messageId,expectedRevision:2,index:0,text:'人工补充'},()=>{});
   await assert.rejects(writes.invoke(stale),/followup_conflict/);
   assert.equal((await writes.invoke(check)).status,'saved');
   assert.equal(store.operationsWithPrefix('assist-note:').length,1);
@@ -106,7 +114,7 @@ test('assist notes use the original private follow-up transaction, revocable one
   assert.equal((await read()).revision,3);
   store.close();
   host=await startHost({root,upstream:f.upstream.options});
-  const endpoint='/v1/business-followups/assist-write';
+  const endpoint='/v1/assist-notes';
   const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
   await assert.rejects(hostRequest(root,'kteam-companion',endpoint,check),/user_action_required/);
   await assert.rejects(api.assistWrite(prepare),/assist_write_changed/);
