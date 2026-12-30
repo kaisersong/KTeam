@@ -5,9 +5,23 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  assetContentKey, assetIndexKey, recentArtifactRooms, resolveMobileAsset,
+  assetContentKey, assetIndexKey, recentArtifactRooms, resolveMobileAsset, messagePhotoPreview,
   type AssetPreview, type AssetTarget,
 } from "../src/protocol/mobile-offline-asset.js";
+
+test("a message photo never falls back to a filename during loading, offline cache misses or a version change", () => {
+  const target: AssetTarget = { roomId: "room", messageId: "message", fileId: "photo", name: "sample.jpg", extension: "jpg", sha256: "v1" };
+  const photo: AssetPreview = { name: target.name, kind: "image", content: "/9j/AA==", mediaType: "image/jpeg", sha256: "v1" };
+  assert.deepEqual(messagePhotoPreview(target), { kind: "loading" });
+  assert.deepEqual(messagePhotoPreview(target, photo), { kind: "image", uri: "data:image/jpeg;base64,/9j/AA==" });
+  for (const failed of [null, { ...photo, content: "" }, { ...photo, sha256: "v0" }, { ...photo, mediaType: "text/plain" },
+    { ...photo, kind: "unsupported" as const }]) {
+    assert.deepEqual(messagePhotoPreview(target, failed), { kind: "unavailable" });
+  }
+  const document = { ...target, extension: "txt", name: "notes.txt" };
+  assert.deepEqual(messagePhotoPreview(document), { kind: "file" });
+  assert.deepEqual(messagePhotoPreview(document, photo), { kind: "file" });
+});
 
 test("an offline app can open a persisted asset and loses it when the remote receipt changes", async () => {
   const folder = mkdtempSync(join(tmpdir(), "kteam-mobile-offline-assets-"));

@@ -25,7 +25,7 @@ import { attentionMessageExcerpt } from "../src/protocol/assistant-daily-card";
 import { readMobileAsset } from "./src/offline-asset";
 import { discardDraftPhoto, DraftPhoto, makeDraftThumbnail, retirePhotos, type ReadingPhoto } from "./src/draft-photo";
 import { draftPhotoKey, draftPhotoType, pickedPhotoName } from "../src/protocol/mobile-draft-photo";
-import { assetIndexKey, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions } from "../src/protocol/mobile-offline-asset";
+import { assetIndexKey, messagePhotoPreview, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions, type AssetPreview } from "../src/protocol/mobile-offline-asset";
 import { attentionDeadline } from "../src/protocol/attention-order";
 import type { ArtifactReviewView } from "../src/protocol/artifact-review";
 import React, {
@@ -85,6 +85,7 @@ import {
   ChevronRight,
   FileText,
   FolderOpen,
+  ImageOff,
   ImagePlus,
   Monitor,
   Mic,
@@ -421,9 +422,10 @@ const MessageRow = memo(function MessageRow({
               style={[s.button, { borderColor: colors.line, alignSelf: "flex-start", marginTop: 8 }]}>
               <Text style={{ color: colors.green }}>回答已收到 · {item.status} · 查看原工作</Text>
             </TouchButton>)}
-          {attachmentMessageView(m)?.attachments.map((file) => (
+          {attachmentMessageView(m)?.attachments.map((file, index) => (
             <Attachment
               key={file.fileId}
+              position={index + 1}
               message={m}
               file={file}
               readAsset={readAsset}
@@ -4884,34 +4886,50 @@ function FileLabel({name, color, heading}: {name: string; color: string; heading
     </View>
   );
 }
-function Attachment({ message, file, readAsset, onOpen, offline, colors }: any) {
+function Attachment({ message, file, position, readAsset, onOpen, offline, colors }: any) {
   const target = useMemo<AssetTarget>(() => ({
     roomId: message.roomId, messageId: message.messageId, fileId: file.fileId,
     name: file.name, sha256: file.sha256, extension: file.extension,
   }), [message.roomId, message.messageId, file.fileId, file.name, file.sha256, file.extension]);
-  const [image, setImage] = useState<{ mime?: string; content: string }>();
+  const [resolved, setResolved] = useState<{
+    target: AssetTarget; photo: ReturnType<typeof messagePhotoPreview>; decoded?: boolean;
+  }>();
   useEffect(() => {
     let current = true;
-    setImage(undefined);
-    void readAsset(target, { preferCached: true }).then(({ preview }: any) => {
-      if (current && preview.kind === "image") setImage({ mime: preview.mediaType, content: preview.content });
-    }).catch(() => {});
+    setResolved(undefined);
+    const done = (preview: AssetPreview | null) => {
+      const photo = messagePhotoPreview(target, preview);
+      if (current && photo.kind !== "file") setResolved({ target, photo });
+    };
+    void readAsset(target, { preferCached: true }).then(({ preview }: { preview: AssetPreview }) => done(preview))
+      .catch(() => done(null));
     return () => { current = false; };
   }, [readAsset, target, offline]);
+  const photo = resolved?.target === target ? resolved.photo : messagePhotoPreview(target);
+  const loading = photo.kind === "loading" || photo.kind === "image" && !resolved?.decoded;
+  const label = photo.kind === "file" ? "打开附件 " + file.name :
+    "打开第 " + position + " 个附件，图片" + (loading ? "，正在读取" : photo.kind === "unavailable" ? "，预览不可用" : "");
   return (
     <TouchButton
       onPress={() => void onOpen(target)}
       accessibilityRole="button"
-      accessibilityLabel={"打开附件 " + file.name}
-      style={image ? s.fileImage : [s.file, { borderColor: colors.line }]}
+      accessibilityLabel={label}
+      accessibilityState={{busy:loading}}
+      style={photo.kind === "file" ? [s.file, { borderColor: colors.line }] : s.fileImage}
     >
-      {image ? (
-        <Image
-          accessibilityLabel={file.name}
-          source={{ uri: "data:" + image.mime + ";base64," + image.content }}
-          resizeMode="contain"
-          style={{ width: 180, height: 120 }}
-        />
+      {photo.kind !== "file" ? (
+        <View style={{ width: 180, height: 120, alignItems: "center", justifyContent: "center" }}>
+          {photo.kind === "image" && <Image
+            source={{ uri: photo.uri }} resizeMode="contain" style={StyleSheet.absoluteFill}
+            onLoad={() => setResolved(prev => prev && prev === resolved ? { ...prev, decoded: true } : prev)}
+            onError={() => setResolved(prev => prev && prev === resolved ? { ...prev, photo: { kind: "unavailable" } } : prev)}
+          />}
+          {loading && <ActivityIndicator color={colors.green} />}
+          {photo.kind === "unavailable" && <>
+            <ImageOff color={colors.muted} size={20} />
+            <Text style={{ color: colors.text, marginTop: 4 }}>预览不可用</Text>
+          </>}
+        </View>
       ) : (
         <>
           <FileText size={16} color={colors.green} style={{ flexShrink: 0 }} />

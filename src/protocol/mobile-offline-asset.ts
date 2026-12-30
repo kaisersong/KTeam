@@ -1,3 +1,5 @@
+import { attachmentImageType } from "./message-attachments.js";
+
 export type AssetTarget = { roomId: string; name: string; sha256?: string } & (
   { toolCallId: string } | { messageId: string; fileId: string; extension: string }
 );
@@ -28,6 +30,17 @@ export function assetContentKey(target: AssetTarget) {
 export function matchesAssetVersion(preview: AssetPreview | undefined, target: AssetTarget) {
   return !!preview && preview.kind !== "unsupported" &&
     (!target.sha256 || preview.sha256 === target.sha256);
+}
+
+// Reserve the image area before the first cache read. Null means the read failed.
+export function messagePhotoPreview(target: AssetTarget, preview?: AssetPreview | null) {
+  const mime = "extension" in target && attachmentImageType(target.extension);
+  if (!mime) return { kind: "file" } as const;
+  if (preview === undefined) return { kind: "loading" } as const;
+  if (preview?.kind !== "image" || preview.mediaType !== mime || !preview.content || !matchesAssetVersion(preview, target)) {
+    return { kind: "unavailable" } as const;
+  }
+  return { kind: "image", uri: "data:" + mime + ";base64," + preview.content } as const;
 }
 
 export function assetConnectionFailure(code: string) {
