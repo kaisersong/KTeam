@@ -5,7 +5,6 @@ import {MailAccountStore} from './mail/mail-account-store.js';
 import {createHash,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {sharedRuntime} from '../runtime/native.js';
-import type {MailAccountDto,MailSearchResult,MailReadResult} from './shared/mail-connectors-ipc-contract.js';
 import type {MailCapabilityAccount} from '../protocol/mail-capability.js';
 import {KTeamError,fields,record} from '../errors.js';
 /** KTeam owns mail protocols, authorization fences and durable send receipts. */
@@ -31,12 +30,9 @@ export class MailConnectors{
  {permission:'safe',definition:{name:'draft_mail_reply',description:'选定一封邮件所在线程，保存回复草稿。不会发送，不会标记已读，也不能代替发送批准。外发仍须用户逐次批准。收件人只取一个地址；若它来自 Reply-To 且与 From 的邮箱不同，结果会标明收件人来源和原发件人。',inputSchema:schema({accountId,messageId:{type:'string'},text:{type:'string',minLength:1,maxLength:30000}},['accountId','messageId','text'])},execute:async(input:any)=>JSON.stringify(await service.draftReply(input,'agent'))},
  {readSendReceipt:async(requestId:string)=>service.getSendReceipt(requestId,'user'),permission:'write',definition:{name:'send_connected_mail',description:'发送已连接邮箱邮件。每次都必须人工确认完整收件人、主题、正文。requestId必须复用，结果未知不得重发。',inputSchema:schema({accountId,requestId:{type:'string',format:'uuid'},to:{type:'array',items:{type:'string'},minItems:1,maxItems:20},subject:{type:'string',maxLength:200},text:{type:'string',maxLength:30000}},['accountId','requestId','to','subject','text'])},execute:async(input:any)=>JSON.stringify(await service.send(input,'user'))}];
  }
- async dailyAccounts():Promise<MailAccountDto[]>{return (await this.get()).list();}
  async capabilityAccounts():Promise<MailCapabilityAccount[]>{return (await this.get()).capabilityAccounts();}
  async sendAuthority(id:string):Promise<{revision:number;verifiedAt?:number;email:string}|undefined>{return (await this.get()).sendAuthority(id);}
  async replyApprovalNote(input:Record<string,unknown>){return (await this.get()).replyApprovalNote(input);}
- async dailySearch(accountId:string,since:string,cursor?:string):Promise<MailSearchResult>{return (await this.get()).search({accountId,since,limit:30,cursor},'scheduler');}
- async dailyRead(accountId:string,messageId:string):Promise<MailReadResult>{return (await this.get()).read({accountId,messageId},'user');}
  async close(){const key=this.ownerKey;if(!key)return;this.ownerKey=undefined;this.service=undefined;const owner=mailOwners.get(key);if(owner&&--owner.references===0){mailOwners.delete(key);(await owner.service).dispose();}}
 
 }

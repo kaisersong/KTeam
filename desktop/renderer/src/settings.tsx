@@ -21,12 +21,12 @@ import {NotificationSettings} from './notification-settings';
 import {PointAskSettings} from './point-ask-settings';
 import {settingsAutosave} from './autosave-api';
 import React,{useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,BookOpen,Check,ChevronDown,Cpu,FolderOpen,Gauge,Info,LoaderCircle,Palette,RefreshCw,Search,Server,Settings,Shield,SlidersHorizontal,Smartphone,Network,Users} from 'lucide-react';
+import {ArrowLeft,ArrowRight,BookOpen,Check,Cpu,FolderOpen,Gauge,Info,LoaderCircle,Palette,RefreshCw,Search,Settings,Shield,SlidersHorizontal,Smartphone,Network,Users} from 'lucide-react';
 import {api,explain,type Bot} from './api';
 import type {AppPreferences} from '../../../src/service/app-preferences';
 import {ensureBuiltinAgent,ensureLocalAgent} from './local-agents';
 import './settings.css';
-import {ModelSettingsPanel,DecisionModelSettings,ReplyStyleSettings} from './model-settings';
+import {ModelSettingsPanel,DecisionModelSettings} from './model-settings';
 import {MemorySettings,MailSettings} from './integration-settings';
 import {ProfileSettings} from './profile-settings';
 import type {SpaceSettings} from '../../../src/service/kteam-space';
@@ -163,7 +163,7 @@ function Services(){const value=useResource('status');return <Section title="服
 function ModelsPanel({needsAssistant,onSaved,onFinished}:{needsAssistant?:boolean;onSaved?:()=>Promise<void>;onFinished?:()=>void}){return <Section title="模型设置" description="模型与凭证独立保存在 KTeam。添加、编辑和测试已保存的模型；支持导入已有 API 配置，或选择服务商添加模型。"><ModelSettingsPanel needsAssistant={needsAssistant} onSaved={onSaved} onFinished={onFinished}/></Section>;}
 function DecisionPanel(){
  const state=useResource('assistantState'),[busy,setBusy]=useState(false),[error,setError]=useState('');
- return <><Section title="决策模型" description="小 K 结合知识本体判断云之家消息的轻重缓急。辅助模型只参与判断，不能替你发送、审批或承诺。"><DecisionModelSettings/></Section><Section title="回复建议" description="云之家消息只起草，不会自动发送。"><ReplyStyleSettings/></Section><Section title="小K主动跟进" description="关注团队进展，有重要交付、阻塞或待决策事项时在小K会话提醒。相同进展不重复提醒，每日最多 4 条。">{state.loading?<Loading/>:state.error?<Failure error={state.error} retry={state.reload}/>:<label className="settings-field"><span>关注团队工作<small>关闭后停止新提醒；不会中断已经授权的工作。</small></span><button role="switch" aria-label="小K主动跟进" aria-checked={state.data?.enabled!==false} disabled={busy} className={'settings-switch '+(state.data?.enabled!==false?'on':'')} onClick={()=>{setBusy(true);setError('');void api.setAssistantProactivity({enabled:state.data?.enabled===false}).then(state.setData).catch(e=>setError(explain(e))).finally(()=>setBusy(false));}}><span/></button></label>}{error&&<p className="settings-error" role="alert">{error}</p>}</Section></>;
+ return <><Section title="决策模型" description="辅助模型只参与判断，不能替你发送、审批或承诺。"><DecisionModelSettings/></Section><Section title="小K主动跟进" description="关注团队进展，有重要交付、阻塞或待决策事项时在小K会话提醒。相同进展不重复提醒，每日最多 4 条。">{state.loading?<Loading/>:state.error?<Failure error={state.error} retry={state.reload}/>:<label className="settings-field"><span>关注团队工作<small>关闭后停止新提醒；不会中断已经授权的工作。</small></span><button role="switch" aria-label="小K主动跟进" aria-checked={state.data?.enabled!==false} disabled={busy} className={'settings-switch '+(state.data?.enabled!==false?'on':'')} onClick={()=>{setBusy(true);setError('');void api.setAssistantProactivity({enabled:state.data?.enabled===false}).then(state.setData).catch(e=>setError(explain(e))).finally(()=>setBusy(false));}}><span/></button></label>}{error&&<p className="settings-error" role="alert">{error}</p>}</Section></>;
 }
 
 function SkillSettings({preferences,onSaved}:{preferences?:AppPreferences;onSaved?:(value:AppPreferences)=>void}){

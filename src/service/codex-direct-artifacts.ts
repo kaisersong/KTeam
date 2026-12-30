@@ -4,8 +4,7 @@ import {join,relative,resolve,sep} from 'node:path';
 import {inspectOperation} from '../protocol/operation-inspection.js';
 import {recordGeneratedFile} from '../runtime/generated-file-receipts.js';
 import {captureGeneratedFile} from '../runtime/generated-files.js';
-import {assertDirectCodexSpace,directCodexSpace} from './codex-space-write.js';
-import {directoryContains} from './codex-write-grants.js';
+import {assertDirectCodexSpace,directCodexSpace,directoryContains} from './codex-space-write.js';
 import {effectiveWorkspace} from './kteam-space.js';
 import type {TeamStore} from './team-store.js';
 

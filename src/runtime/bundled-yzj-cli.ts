@@ -1,8 +1,7 @@
-import { accessSync, constants, copyFileSync, chmodSync, lstatSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, chmodSync, lstatSync, linkSync, mkdirSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { delimiter as pathDelimiter, dirname, join, resolve } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { getConfigDir } from './connector-paths.js';
 
 interface YzjCliOptions {
@@ -15,49 +14,6 @@ interface YzjCliOptions {
 export interface BundledYzjCli {
   binaryPath: string;
   binDir: string;
-}
-
-export function getYzjCliLaunchArgs(cli: BundledYzjCli, packageRoot?: string): string[] {
-  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? process.env.KTEAM_DESKTOP_RESOURCES;
-  const here = dirname(typeof __filename==='string'?__filename:fileURLToPath(import.meta.url));
-  const candidates = [
-    ...(resources ? [join(resources, 'yzj-cli', 'runner.cjs')] : []),
-    ...['../..', '../../..', '../../../../..'].map(up => resolve(here, up, 'desktop', 'yzj-cli', 'runner.cjs')),
-  ];
-  const runner = candidates.find(candidate => existsSync(candidate));
-  if (!runner) throw new Error('云之家 CLI runner 缺失，请重新安装 KTeam');
-  const root = packageRoot ?? bundledYzjPackageRoot();
-  return [runner, cli.binaryPath, join(root, 'scripts', 'install.js')];
-}
-
-function launcherDefinition(cli: BundledYzjCli, packageRoot?: string) {
-  const windows = cli.binaryPath.endsWith('.exe');
-  const args = [process.execPath, ...getYzjCliLaunchArgs(cli, packageRoot)];
-  if (args.some(arg => /[\r\n\0]/.test(arg))) throw new Error('云之家 CLI launcher 路径无效');
-  const command = windows
-    ? args.map(arg => `"${arg.replace(/%/g, '%%')}"`).join(' ')
-    : args.map(arg => `'${arg.replace(/'/g, `'"'"'`)}'`).join(' ');
-  const content = windows
-    ? `@echo off\r\nsetlocal DisableDelayedExpansion\r\nset ELECTRON_RUN_AS_NODE=1\r\n${command} %*\r\nexit /b %errorlevel%\r\n`
-    : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${command} "$@"\n`;
-  const id = createHash('sha256').update(content).digest('hex').slice(0, 16);
-  const directory = join(cli.binDir, 'launchers', id);
-  const launcher = join(directory, windows ? 'yzj-cli.cmd' : 'yzj-cli');
-  return { launcher, directory, content };
-}
-
-function prepareLauncher(cli: BundledYzjCli, packageRoot?: string): string {
-  const {launcher,directory,content}=launcherDefinition(cli,packageRoot);
-  if (!regularFile(launcher)) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const staged = join(directory, `.launcher-${randomUUID()}`);
-    try {
-      writeFileSync(staged, content, { flag: 'wx', mode: 0o755 });
-      try { linkSync(staged, launcher); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !regularFile(launcher)) throw error; }
-    } finally { rmSync(staged, { force: true }); }
-  }
-  return directory;
 }
 
 function regularFile(path: string): boolean {
@@ -78,8 +34,6 @@ function managedYzjCli(options: YzjCliOptions = {}): BundledYzjCli {
   return {binDir,binaryPath:join(binDir,platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli')};
 }
 
-/** Resolve the first executable as a shell would, then verify its relationship
- * to the bundled launcher before routing a diagnostic to the native binary. */
 export function verifiedBundledYzjCliOnPath(pathValue:string,cwd:string,options:YzjCliOptions={}){
  if(process.platform==='win32'||!pathValue)return;
  try{
@@ -95,10 +49,7 @@ export function verifiedBundledYzjCliOnPath(pathValue:string,cwd:string,options:
     return;
    }
    const actual=realpathSync(candidate);
-   if(actual===cli.binaryPath)return cli.binaryPath;
-   const {launcher,content}=launcherDefinition(cli,options.packageRoot);
-   if(actual!==launcher||!regularFile(actual)||lstatSync(actual).size!==Buffer.byteLength(content))return;
-   return readFileSync(actual,'utf8')===content?cli.binaryPath:undefined;
+   return actual===cli.binaryPath?cli.binaryPath:undefined;
   }
  }catch{return;}
 }
@@ -141,8 +92,7 @@ export function configureBundledYzjCli(options: YzjCliOptions & {
   warn?: (message: string) => void;
 } = {}): BundledYzjCli | null {
   try {
-    const seeded = ensureBundledYzjCli(options);
-    const cli = { ...seeded, binDir: prepareLauncher(seeded, options.packageRoot) };
+    const cli = ensureBundledYzjCli(options);
     const env = options.env ?? process.env;
     const windows = (options.platform ?? process.platform) === 'win32';
     const key = windows ? Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH' : 'PATH';

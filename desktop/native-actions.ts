@@ -2,7 +2,6 @@ import {readOntologySnapshot} from './ontology-snapshot.js';
 import {writeSourceConfig} from './ontology-source-config.js';
 import {messageHtmlOpener} from './message-html-window.js';
 import {webLinkUrl} from '../src/protocol/web-link.js';
-import {grokBotDraftUrl} from './grok-bot-draft.js';
 import {computerPermissionSettingsUrl} from './computer-permissions.js';
 import {clipboardPaste} from './clipboard-files.js';
 import {createHash,randomBytes} from 'node:crypto';
@@ -16,7 +15,6 @@ import {writeFile} from 'node:fs/promises';
 import {hostRequest} from '../src/service/client.js';
 import {dirname,isAbsolute,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {homedir} from 'node:os';
 import {record,fields,KTeamError} from '../src/errors.js';
 import {artifactDownloadIdentity,artifactLocationRoute} from '../src/protocol/artifact-download.js';
 import {artifactSaveName,saveArtifact} from './artifact-download.js';
@@ -121,11 +119,6 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
   previewMessageAttachment:async(input:any)=>{const value=record(input);fields(value,['roomId','messageId','fileId','variant']);if(value.variant!==undefined&&!['thumbnail','full'].includes(String(value.variant)))fail('attachment_invalid');const result=await hostRequest(root,'kteam-main','/v1/composer-attachments/preview',{roomId:field(value.roomId),messageId:field(value.messageId),fileId:field(value.fileId)});if(value.variant==='thumbnail'&&result.image){const image=result.image as any,bitmap=nativeImage.createFromBuffer(Buffer.from(image.base64,'base64'));if(bitmap.isEmpty())fail('attachment_image_invalid');const size=bitmap.getSize(),scale=Math.min(1,480/size.width,360/size.height),thumbnail=bitmap.resize({width:Math.max(1,Math.round(size.width*scale)),height:Math.max(1,Math.round(size.height*scale)),quality:'good'});return {...result,image:{mediaType:'image/png',base64:thumbnail.toPNG().toString('base64')}};}return result;},
   copyMobileInvitation:async(input:unknown)=>{const value=record(input);fields(value,['link']);if(typeof value.link!=='string'||value.link.length>32768)fail('invalid_input');let url:URL;try{url=new URL(value.link as string);}catch{fail('invalid_input');}if(url!.protocol!=='kteam:'||url!.hostname!=='pair'||!url!.searchParams.get('data'))fail('invalid_input');await clipboard.writeText(value.link as string);return {ok:true};},
   openWebLink:async(input:unknown)=>{const value=record(input);fields(value,['url']);const url=webLinkUrl(value.url);if(!url)fail('web_link_invalid');await shell.openExternal(url!);return {ok:true};},
-  openGrokBotDraft:async(input:unknown)=>{
-   const url=grokBotDraftUrl(input);
-   try{await shell.openExternal(url);}catch{fail('grok_bot_unavailable');}
-   return {ok:true};
-  },
   openComputerPermissionSettings:async(input:unknown)=>{await shell.openExternal(computerPermissionSettingsUrl(input));return {ok:true};},
   pasteAttachments:async(input:any)=>{const value=record(input);fields(value,['roomId','allowFiles']);if(value.allowFiles!==undefined&&typeof value.allowFiles!=='boolean')fail('invalid_input');const roomId=field(value.roomId),view=await hostRequest(root,'kteam-main','/v1/composer-attachments?roomId='+encodeURIComponent(roomId));
    const {files,directories}=await clipboard.read().then(items=>clipboardPaste(items,process.platform,!!view.canAttach&&value.allowFiles!==false)).catch(error=>{
@@ -141,13 +134,6 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
    return {ok:true,count,directories,duplicates};
   },
   openMemberWorkspace:async(input:any)=>{const value=record(input);fields(value,['botId','roomId','expectedProfileRevision']);if(!Number.isSafeInteger(value.expectedProfileRevision))fail('member_workspace_changed');const result=await hostRequest(root,'kteam-main','/v1/member-workspace/folder?botId='+encodeURIComponent(field(value.botId))+'&roomId='+encodeURIComponent(field(value.roomId))+'&expectedProfileRevision='+String(value.expectedProfileRevision));const error=await shell.openPath(String(result.path));if(error)fail('member_workspace_unavailable');return {ok:true};},
-  openCodexWorkspace:async(input:unknown)=>{
-   const value=record(input);fields(value,['roomId','jobId']);
-   const query=new URLSearchParams({roomId:field(value.roomId),jobId:field(value.jobId)});
-   const {path}=await hostRequest(root,'kteam-main','/v1/codex/workspace?'+query);
-   if(typeof path!=='string'||!isAbsolute(path)||await shell.openPath(path))fail('codex_workspace_open_failed');
-   return {ok:true};
-  },
   voiceOptions:async()=>{if(process.platform!=='darwin')return {ok:true,voices:[],available:false};const result=await promisify(execFile)('/usr/bin/say',['-v','?'],{timeout:5000,maxBuffer:512*1024});return {ok:true,available:true,voices:parseSystemVoices(result.stdout)};},
   previewVoice:async()=>speak('你好，我是小K，准备和你一起工作。','settings-preview'),
   openSettingsLocation:async(input:any)=>{const value=record(input);fields(value,['location']);const config=process.env.KTEAM_MODEL_CONFIG_DIR??join(root,'runtime');const locations:Record<string,string>={data:root,config,skills:join(config,'skills'),logs:join(root,'host.log')};if(typeof value.location!=='string'||!Object.hasOwn(locations,value.location))fail('desktop_location_forbidden');const error=await shell.openPath(locations[value.location as string]!);if(error)fail('desktop_location_unavailable');return {ok:true};},

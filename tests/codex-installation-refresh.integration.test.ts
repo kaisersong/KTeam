@@ -7,7 +7,6 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {inspectLocalAgent,LOCAL_AGENTS,type LocalInstallation} from '../src/runtime/local-agents.js';
 import {runLocal} from '../src/runtime/local-process.js';
 import {TeamAutomation} from '../src/service/automation.js';
-import {codexModelSettings,saveCodexModelSettings} from '../src/service/codex-model-settings.js';
 import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {LocalAgents} from '../src/service/local-agents.js';
@@ -143,7 +142,7 @@ function launchers(){
  return {old,next};
 }
 
-test('a legacy Codex record migrates to a signed installation and a failed forced probe invalidates revision zero',{skip:!signed},async t=>{
+test('a legacy Codex record migrates to a signed installation and a failed refresh cannot start work',{skip:!signed},async t=>{
  const {old,next}=launchers(),f=await setup(t);
  f.select(old);
  const {botId,binding,turn}=await f.create();
@@ -154,8 +153,7 @@ test('a legacy Codex record migrates to a signed installation and a failed force
  f.server.store.setState(key,{id,label,path,target,version,fingerprint,machine:machine+'-before-rename'});
  f.select(next);
  await f.restart();
- const {local,store}=f.server;
- assert.equal(codexModelSettings(store,botId).revision,0);
+ const {store}=f.server;
  const migrated=await turn('migrate legacy binding');
  const installed=store.stateEntries('native-bound-installation:')[0]?.value as LocalInstallation;
  assert.ok(installed?.signed);
@@ -163,36 +161,33 @@ test('a legacy Codex record migrates to a signed installation and a failed force
  assert.equal(migrated.fingerprint,installed.fingerprint);
  assert.notEqual(migrated.fingerprint,binding.fingerprint);
  assert.deepEqual(f.calls.map(c=>c.probe),[true,true,false]);
- f.failProbes(true);
- await assert.rejects(local.startProbe({driver:'codex',botId,bindingRevision:binding.revision,expectedRevision:0}),/native_probe_response_invalid/);
+ store.setState('native-codex-model-probe:'+botId,null);f.failProbes(true);
  await assert.rejects(turn('no work without current proof'),/native_probe_response_invalid/);
- assert.deepEqual(f.calls.slice(3).map(c=>c.probe),[true,true]);
+ assert.deepEqual(f.calls.slice(3).map(c=>c.probe),[true]);
  f.failProbes(false);
  assert.equal((await turn('retry with successful probe')).fingerprint,installed.fingerprint);
- assert.deepEqual(f.calls.slice(5).map(c=>c.probe),[true,false]);
+ assert.deepEqual(f.calls.slice(4).map(c=>c.probe),[true,false]);
  assert.ok(installed.installationScope);
  store.setState(store.stateEntries('native-bound-installation:')[0]!.key,{...installed,installationScope:'another-installation'});
  await assert.rejects(turn('different installation'),/native_installation_changed/);
- assert.equal(f.calls.length,7);
+ assert.equal(f.calls.length,6);
  assert.deepEqual(store.binding(botId),binding);
 });
 
-test('a model change during a signed refresh invalidates the probe before work can start',{skip:!signed},async t=>{
+test('a binding change during a signed refresh invalidates the probe before work can start',{skip:!signed},async t=>{
  const {old,next}=launchers(),f=await setup(t);
  f.select(old);
  const {botId,binding,turn}=await f.create();
  const {store}=f.server;
  f.select(next);
  f.onNextProbe(async()=>{
-  await saveCodexModelSettings(store,{botId,bindingRevision:binding.revision,expectedRevision:0,model:'fixture-new-model',effort:null});
+  store.bind({...binding,revision:binding.revision+1});
  });
- await assert.rejects(turn('must not start stale work'),/codex_model_changed/);
- assert.equal(codexModelSettings(store,botId).revision,1);
+ await assert.rejects(turn('must not start stale work'),/model_binding_changed/);
  assert.deepEqual(f.calls.map(c=>c.probe),[true,true]);
  assert.equal(store.stateEntries('native-bound-installation:').length,0);
- await turn('retry with current settings');
+ store.bind(binding);await turn('retry with current binding');
  assert.deepEqual(f.calls.slice(2).map(c=>c.probe),[true,false]);
- for(const call of f.calls.slice(2))assert.ok(call.args.includes('model="fixture-new-model"'));
  assert.deepEqual(store.binding(botId),binding);
 });
 
@@ -284,8 +279,7 @@ test('real Codex executes a fresh read after migration and host restart without 
  const {old,next}=launchers(),f=await setup(t,true);
  f.select(old);
  const {binding,botId,roomId}=await f.create();
- await saveCodexModelSettings(f.server.store,{botId,bindingRevision:binding.revision,expectedRevision:0,model:null,effort:null});
- const settings=codexModelSettings(f.server.store,botId),workspace=join(f.root,'challenge');
+ const workspace=join(f.root,'challenge');
  mkdirSync(workspace,{mode:0o700});
  let requests=0;
  const turn=async()=>{
@@ -299,7 +293,6 @@ test('real Codex executes a fresh read after migration and host restart without 
   assert.equal(result.text.trim(),value);
   assert.notEqual(result.fingerprint,binding.fingerprint);
   assert.deepEqual(store.binding(botId),binding);
-  assert.deepEqual(codexModelSettings(store,botId),settings);
  };
  f.select(next);
  await turn();

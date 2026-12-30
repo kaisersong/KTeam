@@ -189,10 +189,9 @@ test('an update cancels only an unexecuted pending approval for the waiting owne
 });
 
 
-test('Yunzhijia conversion keeps scalar data, refuses partial oversized delivery and leaves valid local-only cards usable',async()=>{
- const {prepareYzjCard}=await import('../src/runtime/message-channel.js');const f=await fixture();try{
-  const local=f.core.assertRenderUiInput({title:'空表',sections:[{kind:'table',columns:[],rows:[]}]});assert.equal(prepareYzjCard(local).available,false);
-  const long=f.core.assertRenderUiInput({title:'完整资料',sections:Array.from({length:10},()=>({kind:'text',content:'资料'.repeat(900)}))});const delivery=prepareYzjCard(long);assert.equal(delivery.available,false);assert.equal(delivery.reason,'use_file_delivery');assert.equal('content' in delivery,false);
+test('local cards validate data and reject embedded actions',async()=>{
+ const f=await fixture();try{
+  assert.doesNotThrow(()=>f.core.assertRenderUiInput({title:'空表',sections:[{kind:'table',columns:[],rows:[]}]}));
   assert.throws(()=>f.core.assertRenderUiInput({title:'非法',sections:[{kind:'text',content:'X',actions:[{type:'send'}]}]}));
  }finally{f.close();}
 });

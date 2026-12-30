@@ -7,10 +7,8 @@ import {mkdirSync,readdirSync,writeFileSync,readFileSync,existsSync} from 'node:
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {ConversationService} from '../src/service/conversation.js';
 import {PeerExchanges} from '../src/service/peer-exchanges.js';
-import {commandRooms,commandRoutes} from '../src/protocol/command-map.js';
-import {StatusBoard} from '../src/service/status-board.js';
+import {commandRoutes} from '../src/protocol/command-map.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
 import {TeamAutomation} from '../src/service/automation.js';
@@ -46,30 +44,14 @@ test('the original HTTP adapter, AgentRuntime and SessionStore yield after a rea
   const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_dddddddddddddddddddddddddddddddd',room_id:roomId,thread_id:'native-source',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'@负责人 请委派两位成员核对，再生成合成交接报告并汇总。'});store.enqueue('native-handoff-root',roomId,String(origin.messageId));
   automation=new TeamAutomation(f.upstream,store,1,undefined,coordinator,undefined,undefined,approvals);
   await automation.tick();assert.equal(store.job('native-handoff-root').state,'waiting',JSON.stringify(store.job('native-handoff-root')));assert.equal(parentRequests,1,'yield must precede another parent HTTP request');const waitingRecord=activityRecords([store.job('native-handoff-root')],roomId)[0]!,steps=readableActivityEvents(waitingRecord);assert.equal(steps.filter(step=>step.name==='delegate_work').length,1);assert.ok(steps.some(step=>step.type==='run_aborted'&&step.state==='waiting'&&step.observedState==='failed'));assert.ok(waitingRecord.events.some(event=>event.type==='usage_updated'),'technical facts must stay available in Events/Raw');
-  const conversations=new ConversationService(hostRoot,f.upstream,store);
   const reader=new PeerExchanges(f.upstream,store);
-  const board=new StatusBoard({
-   store,scope:id=>conversations.scope(id),peerExchanges:reader,approvals:()=>approvals.list(),questions:()=>automation!.privateChats!.questions(),
-   proposals:()=>coordinator.proposals(),creations:()=>coordinator.pendingCreations(),workingBotIds:()=>store.workingBotIds(),
-   rooms:async()=>(await f.upstream.listTeams()).rooms,bots:async()=>(await f.upstream.listBots()).agents,now:Date.now,
-  });
-  const waiting=await board.refresh();
-  const saved=board.view(),memberIds=bots.map(bot=>bot.id);
+  const memberIds=bots.map(bot=>bot.id);
   const readRoutes=async()=>{
    const ids=store.workPage(roomId).jobs.map(job=>job.originId);
    const {exchanges}=await reader.list(roomId,{originIds:ids});
    return commandRoutes(exchanges,ids,memberIds);
   };
   assert.deepEqual((await readRoutes()).map(line=>line.kind),['request','request']);
-  const children=waiting.blocks.inProgress.filter(item=>item.jobId!=='native-handoff-root');
-  assert.equal(children.length,2);
-  assert.deepEqual(commandRooms(waiting).map(room=>[room.roomId,room.entries.length]),[[roomId,3]]);
-  for(const child of children){
-   assert.equal(child.sourceRoomId,roomId);
-   assert.equal(child.sourceRoomTitle,'原运行器交接验收');
-   assert.equal(child.roomId,store.job(child.jobId).roomId);
-   assert.notEqual(child.roomId,roomId);
-  }
   allowReplies();
   assert.equal(existsSync(prematurePath),false,'later tools in the same model response must not run while waiting');assert.equal(approvals.list().length,0);const until=Date.now()+90000;while(store.jobs().some(job=>job.trigger==='peer'&&!['delivered','blocked','unknown','stopped'].includes(job.state))&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(store.jobs().some(job=>job.trigger==='peer'&&!['delivered','blocked','unknown','stopped'].includes(job.state)),false,'original peer work must reach a known terminal state before the test ticks the waiting parent');
@@ -85,32 +67,15 @@ test('the original HTTP adapter, AgentRuntime and SessionStore yield after a rea
   const answers=memoryRows.filter(row=>row.role==='assistant');
   assert.ok(answers.length>=3);
   assert.ok(answers.every(row=>row.source==='peer'),JSON.stringify(answers));
-  assert.deepEqual(board.view(),saved);
-  const snapshot=await board.refresh();
-  assert.deepEqual(snapshot.origins,[{roomId,originIds:[origin.messageId]}]);
-  const {originIds}=snapshot.origins[0]!;
+  const originIds=[String(origin.messageId)];
   const {exchanges}=await reader.list(roomId,{originIds});
   assert.equal(exchanges.length,2);
   const ownerId=bots[0]!.id,routes=commandRoutes(exchanges,originIds,bots.map(bot=>bot.id));
-  assert.equal(snapshot.numbers.teams,1);
-  for(const child of children){
-   const delivered=snapshot.blocks.completed?.find(item=>item.jobId===child.jobId);
-   assert.equal(delivered?.sourceRoomId,roomId);
-   assert.equal(delivered?.botId,child.botId);
-  }
   assert.equal(routes.length,4);
   assert.deepEqual(routes.map(line=>line.kind),['result','result','request','request']);
   for(const target of targets){
    assert.ok(routes.some(route=>route.kind==='request'&&route.from===ownerId&&route.to===target));
    assert.ok(routes.some(route=>route.kind==='result'&&route.from===target&&route.to===ownerId));
   }
-  for(const exchange of exchanges)for(const line of exchange.handoffs??[])assert.ok(!JSON.stringify(board.view()).includes(line.text));
-  const child=store.job(children[0]!.jobId);
-  store.enqueue('unconfirmed-copy',child.roomId,child.originId);
-  store.save({...child,id:'unconfirmed-copy',state:'blocked'});
-  const unconfirmed=(await board.refresh()).blocks.blocked.find(item=>item.jobId==='unconfirmed-copy');
-  assert.ok(unconfirmed);
-  assert.equal(unconfirmed.sourceRoomId,undefined);
-  assert.equal(unconfirmed.roomTitle,undefined);
  }finally{allowReplies();approvals.close();await automation?.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));store.close();for(const[key,value]of Object.entries({KTEAM_MODEL_CONFIG_DIR:previous.config,KTEAM_DISABLE_GLOBAL_PLUGINS:previous.plugins}))if(value===undefined)delete process.env[key];else process.env[key]=value;await f.close();}
 });

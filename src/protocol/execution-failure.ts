@@ -39,7 +39,7 @@ export function executionDiagnostic(job:any){
  const code=diagnosticCodes.has(failure.code)?failure.code:'unclassified';
  const mode=job.routine?.mode==='read-only'||job.harness?.permissionMode==='read-only'?'read-only':job.harness?.permissionMode==='default'?'host-policy':'unknown';
  const next=localLimitMessage(failure)??(unsupportedCodexModel(code,failure.causeCode)?
-  (code==='native_result_unknown'?'先核对上次执行结果，再为该成员选择账号支持的 Codex 模型':'为该成员选择账号支持的 Codex 模型并测试连接'):
+  (code==='native_result_unknown'?'先核对上次执行结果，再在本机 CLI 中选择账号支持的 Codex 模型':'在本机 CLI 中选择账号支持的 Codex 模型并测试连接'):
   code==='model_authentication_failed'||code==='credential_store_unavailable'?'检查模型连接和安全凭据':
   ['model_http_429','model_rate_limited','model_provider_quota_exhausted','model_provider_balance_insufficient','model_quota_exhausted'].includes(code)?'检查供应商额度或限流状态，也可更换模型':
   code==='native_probe_required'||code==='native_probe_response_invalid'||code==='native_installation_changed'||code==='native_installation_refresh_required'?'在 Agent 设置中重新验证当前安装':

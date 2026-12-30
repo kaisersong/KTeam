@@ -26,8 +26,8 @@ export function modelFailureMessage(code:string,phase:string,causeCode?:string){
  if(unsupportedCodexModel(code,causeCode)){
   const reason='当前 Codex 账号不支持所选模型';
   return code==='native_result_unknown'
-   ?{title:'执行结果待核对',reason:'上次执行结果待核对，'+reason,guidance:'请先核对上次执行记录。为该成员更换模型后，原任务不会自动重试。'}
-   :{title:'成员暂时无法回复',reason,guidance:'请在电脑上为该成员选择可用的 Codex 模型，再测试连接。'};
+   ?{title:'执行结果待核对',reason:'上次执行结果待核对，'+reason,guidance:'请先核对上次执行记录。更换本机 CLI 默认模型后，原任务不会自动重试。'}
+   :{title:'成员暂时无法回复',reason,guidance:'请在本机 Codex CLI 中选择账号支持的默认模型，再测试连接。'};
  }
  if(phase==='routing'&&['execution_timeout','model_request_timeout'].includes(code))return {title:'成员分派超时',reason:'消息已送达，暂未派发执行',guidance:'可在执行记录中查看分派或续接状态。'};
  const providerRemedy=Object.hasOwn(providerRemedies,code)?providerRemedies[code]:undefined;
