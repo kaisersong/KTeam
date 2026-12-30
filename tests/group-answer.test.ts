@@ -69,6 +69,52 @@ test('only one verified owner continuation can follow a delivered approval timeo
  }finally{f.close();}
 });
 
+test('an explicit owner review preserves both discussion receipts and still refuses uncertain or duplicate sends',async()=>{
+ const f=fixture();
+ try{
+  const roomId='group',originId='suppressed',botId='owner',id='selected',recoveryOf='original';
+  const {source,replies}=f.plan(roomId,originId);
+  f.store.save({...source,trigger:'group-discussion'});
+  const completedReplies=[];
+  for(const [index,body] of ['初步核对已通过','建议暂停，见 https://example.org/report'].entries()){
+   const reply=replies[index];
+   assert('sent' in await f.send(reply,body));
+   const receipt={botId:reply.activeBotId,taskRef:reply.task.taskRef,messageId:'m'+index};
+   f.store.save({...reply,state:'delivered',results:[receipt],delivery:'room'});
+   completedReplies.push(receipt);
+  }
+  const groupPlan={mode:'work',ownerId:botId,members:[botId]};
+  f.store.enqueue(recoveryOf,roomId,originId);
+  f.store.save({...f.store.job(recoveryOf),activeBotId:botId,state:'noop',delivery:'suppressed',reason:'duplicate_answer',groupPlan});
+  f.store.enqueueFollowup({id,roomId,originId,trigger:'recovery',recoveryOf,recoveryAutomatic:false});
+  const next={...f.store.job(id),activeBotId:botId,task:{taskRef:'reviewed'},state:'running',groupPlan,
+   recoveryContext:{reviewDiscussion:true,memberApprovalExpired:true,sourceJobId:recoveryOf}};
+  f.store.save(next);
+  f.store.saveOperation({id:'work-recovery:'+recoveryOf,jobId:id,sourceJobId:recoveryOf},0);
+  const proof={sourceJobId:recoveryOf,sourceState:'noop',memberApprovalExpired:true,limited:false,completedReplies};
+  const send=(body:string,review=proof,fail=false)=>publishGroupAnswer(f.store,next,botId,body,false,async()=>{},async text=>{
+   if(fail)throw new KTeamError('rejected',409);
+   f.sent.push(text);return {message:{roomId,messageId:'m2',sender:{logicalAgentId:botId},sourceRef:{kind:'aimp_reply',taskRef:next.task.taskRef}}};
+  },review);
+  const result='已重新核对剩余的部分。';
+  assert('denied' in await send('初步核对已通过'));
+  assert('denied' in await send(result,{...proof,completedReplies:completedReplies.slice(0,1)}));
+  assert('denied' in await send(result,{...proof,limited:true}));
+  const other=replies[3];
+  f.store.save({...other,state:'unknown',execution:{phase:'delivery'}});
+  assert('denied' in await send(result));
+  f.store.save({...other,state:'noop'});
+  await assert.rejects(send(result,proof,true),/rejected/);
+  f.restart();
+  assert('sent' in await send(result));
+  assert('denied' in await send('另一次答复。'));
+  assert.equal(f.sent.length,3);
+  const [record]=f.store.operationsWithPrefix('group-answer:');
+  assert.deepEqual(record.discussion.map((row:any)=>row.messageId),['m0','m1']);
+  assert.equal(record.primary.messageId,'m2');
+ }finally{f.close();}
+});
+
 test('a second expired confirmation can be continued without admitting unrelated previous deliveries',async()=>{
  const f=fixture();
  try{

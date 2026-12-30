@@ -248,7 +248,7 @@ export class ConversationUpdates {
   // Only resolve candidate rows on this page. The list gets a label, the
   // matching work detail supplies the witness for an explicit continuation.
   const jobs=page.jobs.map(row=>{
-   if('continued' in row||!(row.needsReview||row.reason==='handoff_wait_expired'||row.reason==='tool_approval_expired'))return row;
+   if('continued' in row||!(row.needsReview||['handoff_wait_expired','tool_approval_expired','model_connection_failed','model_execution_failed','duplicate_answer'].includes(row.reason??'')))return row;
    const job=this.store.job(row.id);
    return job?.roomId===roomId&&this.recovery.expiredApproval(job)?{...row,approvalExpired:true}:row;
   });

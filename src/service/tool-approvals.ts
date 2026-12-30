@@ -377,8 +377,8 @@ export class ToolApprovals{
    const expired=p.approvalHistory?.at(-1)?.to==='expired'||p.status==='pending'&&p.durable&&p.expiresAt<=now;
    const time=decided?(humanDecision?p.decidedAt:Date.parse(p.policyReconciledAt)):expired?p.expiresAt:p.status==='cancelled'?p.cancelledAt:undefined;
    if(typeof time!=='number'||now-time>86400000)return [];
-   const job=includeDecisions?this.store.job(p.jobId):undefined;
-   const root=job?.roomId===p.roomId&&job?.peer?.rootJobId?this.store.job(job.peer.rootJobId):undefined;
+   const job=includeDecisions&&typeof p.jobId==='string'?this.store.job(p.jobId):undefined;
+   const root=job?.roomId===p.roomId&&typeof job?.peer?.rootJobId==='string'?this.store.job(job.peer.rootJobId):undefined;
    const workRoom=roomId??(root?.roomId??job?.roomId);
    const workJobId=root?.roomId===workRoom?root?.id:job?.roomId===workRoom?job?.id:undefined;
    return [{id:p.id,roomId:p.displayRoomId??p.roomId,sourceRoomId:p.roomId,botId:p.botId,jobId:p.jobId,workJobId,toolName:p.toolName,

@@ -264,8 +264,8 @@ export class TeamStore {
    }));
  }
  /** An upgrade cannot infer the contents of an earlier reply from a truncated job page. */
- groupAnswerAlreadySent(roomId:string,originId:string,correctedJobId?:string,reviewChain=false){
-  const replaced=new Set<string>();
+ groupAnswerAlreadySent(roomId:string,originId:string,correctedJobId?:string,reviewChain=false,discussionIds:string[]=[]){
+  const replaced=new Set<string>(discussionIds);
   if(correctedJobId)replaced.add(correctedJobId);
   // A second timeout has more than one delivered summary. Only walk the
   // verified, same-origin manual continuation links. Any other send still wins.
@@ -310,7 +310,7 @@ export class TeamStore {
  generatedFilesForJob(roomId:string,jobId:string){return projectGeneratedFiles(this.db,roomId,jobId);}
  workPage(roomId:string,before?:number,activeOnly=false){
   const page=workPage(this.db,roomId,before,activeOnly);
-  const ids=page.jobs.filter(job=>job.state==="blocked"||job.state==="unknown"||job.needsReview).map(job=>job.id);
+  const ids=page.jobs.filter(job=>job.state==="blocked"||job.state==="unknown"||job.needsReview||job.reason==='duplicate_answer').map(job=>job.id);
   if(!ids.length)return page;
   const rows=this.db.prepare(`SELECT source.id,follow.id AS recoveryId,follow.state
     FROM team_jobs source ${recoveryJoin} WHERE source.room_id=? AND follow.id IS NOT NULL
