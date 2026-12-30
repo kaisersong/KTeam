@@ -50,7 +50,7 @@ function fingerprints(text:string){
 }
 
 type Fingerprints=ReturnType<typeof fingerprints>;
-type Claim={jobId:string;botId:string;taskRef:string;content:Fingerprints;messageId?:string;correctedMessageId?:string};
+type Claim={jobId:string;botId:string;taskRef:string;content:Fingerprints;messageId?:string;correctedMessageId?:string;continuedMessageId?:string};
 type ClaimRecord={id:string;revision:number;primary?:Claim;supplement?:Claim};
 type Answer={role:'primary'|'supplement';primaryBotId:string;basis?:'evidence'|'conclusion'};
 type Denial='not_primary_answer'|'duplicate_answer';
@@ -75,12 +75,22 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
    parent.trigger==='recovery'&&parent.recoveryOf===recovery.sourceJobId&&marker.botId===botId&&
    !record.supplement&&(!record.primary||(record.primary.messageId===marker.messageId&&
     record.primary.botId===botId&&record.primary.taskRef===marker.taskRef&&record.primary.jobId===parent.recoveryOf));
-  const primary=repair?undefined:record.primary;
+  // An explicit continuation can replace a blocked summary once. The owner,
+  // original delivery and recovery link must agree; a duplicate is still denied.
+  const previous=recovery?.completedReplies?.[0];
+  const continuation=previous&&recovery?.memberApprovalExpired&&!recovery.limited&&recovery.completedReplies?.length===1&&
+   !reply&&parent.recoveryContext?.memberApprovalExpired===true&&!parent.recoveryAutomatic&&
+   parent.trigger==='recovery'&&parent.recoveryOf===recovery.sourceJobId&&
+   store.operation('work-recovery:'+parent.recoveryOf)?.jobId===parent.id&&previous.botId===botId&&
+   !content.empty&&!record.supplement&&(!record.primary||(record.primary.jobId===parent.recoveryOf&&
+    record.primary.messageId===previous.messageId&&record.primary.botId===botId&&
+    record.primary.taskRef===previous.taskRef&&record.primary.content.body!==content.body));
+  const primary=repair||continuation?undefined:record.primary;
   let answer:Answer={role:'primary',primaryBotId:botId};
   if(!primary){
    // The actual work owner must close the turn with the execution receipts.
    if(parent.groupPlan?.mode==='work'&&(reply||parent.groupPlan.ownerId!==botId))return {denied:'not_primary_answer'};
-   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair?parent.recoveryOf:undefined))return {denied:'duplicate_answer'};
+   if(store.groupAnswerAlreadySent(job.roomId,job.originId,repair||continuation?parent.recoveryOf:undefined))return {denied:'duplicate_answer'};
    if(reply&&content.empty)return {denied:'not_primary_answer'};
   }else{
    if(!primary.messageId||primary.botId===botId||record.supplement||content.body===primary.content.body)
@@ -91,7 +101,8 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
    if(content.empty||(!evidence&&!conclusion))return {denied:'not_primary_answer'};
    answer={role:'supplement',primaryBotId:primary.botId,basis:evidence?'evidence':'conclusion'};
   }
-  const claim:Claim={jobId:job.id,botId,taskRef:job.task.taskRef,content,...(repair?{correctedMessageId:marker.messageId}:{})};
+  const claim:Claim={jobId:job.id,botId,taskRef:job.task.taskRef,content,...(repair?{correctedMessageId:marker.messageId}:{}),
+    ...(continuation?{continuedMessageId:previous.messageId}:{})};
   return {answer,previous:record[answer.role],record:store.saveOperation({...record,[answer.role]:claim},record.revision)};
  });
 }

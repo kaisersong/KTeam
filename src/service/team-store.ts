@@ -270,7 +270,20 @@ export class TeamStore {
  automaticInputRooms():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.roomId') AS roomId FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided')").all().map(row=>String(row.roomId));}
  automaticInputRecords(roomId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided','needs_review')"+(roomId?" AND json_extract(value_json,'$.roomId')=?":"")+" ORDER BY CASE WHEN json_extract(value_json,'$.status')='needs_review' THEN 1 ELSE 0 END,json_extract(value_json,'$.sequence'),rowid LIMIT 1000").all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  workInputRecords(roomId?:string,jobId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*' AND "+(roomId?"json_extract(value_json,'$.roomId')=?":"json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged','injected')")+(jobId?" AND json_extract(value_json,'$.jobId')=?":"")+" ORDER BY json_extract(value_json,'$.createdAt') DESC LIMIT 100").all(...(roomId?[roomId]:[]),...(jobId?[jobId]:[])).map(row=>JSON.parse(String(row.value_json)));}
- workInputRecoveryPage(after=''):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*' AND id>? AND json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged','injected') ORDER BY id LIMIT 100").all(after).map(row=>JSON.parse(String(row.value_json)));}
+ injectedWorkInputs(roomId:string,jobId:string,botId:string):any[]{
+  return this.db.prepare(`SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*'
+   AND json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.jobId')=?
+   AND json_extract(value_json,'$.botId')=? AND json_extract(value_json,'$.status')='injected'`)
+   .all(roomId,jobId,botId).map(row=>JSON.parse(String(row.value_json)));
+ }
+ workInputRecoveryPage(after=''):any[]{
+  return this.db.prepare(`SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*' AND id>? AND (
+    json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged','injected') OR (
+     json_extract(value_json,'$.status')='needs_review' AND json_extract(value_json,'$.previousStatus')='injected'
+     AND json_extract(value_json,'$.reason')='work_failed_after_injection'
+    )
+   ) ORDER BY id LIMIT 100`).all(after).map(row=>JSON.parse(String(row.value_json)));
+ }
  workInputCount(roomId:string,jobId:string){return Number(this.db.prepare("SELECT count(*) AS n FROM product_operations WHERE id GLOB 'work-input:*' AND json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.jobId')=? AND json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged')").get(roomId,jobId)?.n??0);}
 
  seenWithin(roomId:string,sequences:number[]){if(!sequences.length)return [];return this.db.prepare('SELECT sequence FROM team_seen WHERE room_id=? AND sequence IN ('+sequences.map(()=>'?').join(',')+') ORDER BY sequence').all(roomId,...sequences).map(row=>Number(row.sequence));}
