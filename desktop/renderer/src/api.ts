@@ -109,6 +109,7 @@ export interface KTeamAPI {
  testLocalModel(input:{modelId:string;expectedRevision:string}):Promise<{ok:true;elapsedMs:number}>;
  discoverModels(input:any):Promise<any>;removeModel(input:any):Promise<any>;importMcpServers(input:any):Promise<any>;
  integrationSettings():Promise<any>;saveIntegrationSettings(input:any):Promise<any>;testIntegration(input:any):Promise<any>;importProviderModels(input:any):Promise<any>;voiceOptions():Promise<any>;previewVoice():Promise<any>;
+ voiceDictation(input:unknown):Promise<{id:string;text:string}>;
  voiceStream(input:{action:'start';expectedRevision:string}|{action:'audio'|'finish';id:string;sequence:number;pcm:string}|{action:'cancel';id:string}):Promise<{id:string;text:string}>;transcribeAudio(input:any):Promise<any>;
  plugins():Promise<PluginRegistryView>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
@@ -148,6 +149,9 @@ export interface KTeamAPI {
 
  builtinAgent(modelId?:string):Promise<any>;probeBuiltinAgent(input:{modelId:string}):Promise<any>;
  localAgents():Promise<any>;probeLocalAgent(input:any):Promise<any>;localAgentProbe(driver:string):Promise<any>;bindLocalAgent(input:any):Promise<any>;createLocalBot(input:{name:string;driver:string;requestId:string;setup?:MemberPresetSetup}):Promise<any>;saveBot(input:any):Promise<any>;onboarding():Promise<any>;saveOnboarding(input:any):Promise<any>;createFirstBot(input:any):Promise<any>;finishOnboarding(input:any):Promise<any>;agentConnections():Promise<{connections:AgentConnectionSummary[]}>;inviteAgent(input:any):Promise<any>;agentInvitation(id:string):Promise<any>;approveAgent(input:any):Promise<any>;revokeAgent(id:string):Promise<any>;useSystemAgent(input:any):Promise<any>;editGroup(input:any):Promise<any>;
+ workInsights(range:import('../../../src/protocol/work-insights').InsightRange):Promise<import('../../../src/protocol/work-insights').WorkInsightsSnapshot>;
+ changeWorkInsights(input:import('../../../src/protocol/work-insights').InsightControl):Promise<{ok:true}>;
+ lookupWorkInsights(input:import('../../../src/protocol/work-insights').InsightLookup):Promise<import('../../../src/protocol/work-insights').InsightResults>;
  resumeCreation(input:{id:string}):Promise<any>;inbox():Promise<any>;changeInbox(input:import('../../../src/protocol/inbox').InboxChange):Promise<any>;bootstrap():Promise<{roomId:string;botId:string}>;direct(input:{botId:string}):Promise<{roomId:string}>;proposals(roomId:string):Promise<any>;acceptProposal(input:{roomId:string;proposalId:string;expectedHash:string}):Promise<{roomId:string}>;
  status():Promise<any>;bots():Promise<{bots:Bot[]}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
  createBot(input:{name:string;modelId:string;requestId:string;expectedFingerprint?:string;setup?:MemberPresetSetup}):Promise<any>;

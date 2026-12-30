@@ -1,4 +1,5 @@
-import {kteamRequestFetch,kteamLogicalStream} from '../runtime/kteam-request-accounting.js';
+import {KTeamChatUsage} from '../runtime/kteam-usage.js';
+import {kteamRequestFetch,kteamLogicalStream,kteamTerminalUsage} from '../runtime/kteam-request-accounting.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import type {Stream as OriginalOpenAiStream} from 'openai/core/streaming';
 import { associateModelFailure, createModelProviderError, getModelFailure, type ModelFailureProvider } from '../runtime/model-failure.js';
@@ -1116,6 +1117,8 @@ export class OpenAIAdapter implements ModelAdapter {
     let outputChars = 0;
     let streamTextChars = 0;
     let usageReceived = false;
+    const meter = new KTeamChatUsage();
+    const confirm = () => kteamTerminalUsage(meter.final());
     let officialReasoningSeen = false;
     let pendingAdmissionText = '';
     let lastToolProgressAt = Date.now();
@@ -1139,6 +1142,7 @@ export class OpenAIAdapter implements ModelAdapter {
           break;
         }
         const chunk = iteration.value;
+        meter.observe(chunk.id,chunk.usage,!!chunk.choices?.[0]?.finish_reason,chunk.choices?.length===0);
         if (extractBufferedUsage && attemptState) {
           const usage = extractBufferedUsage(
             chunk as unknown as Record<string, unknown>,
@@ -1342,6 +1346,7 @@ export class OpenAIAdapter implements ModelAdapter {
               const next = await streamIterator.next();
               if (!next.done && next.value.id === chunk.id
                 && Array.isArray(next.value.choices) && !next.value.choices.length) {
+                meter.observe(next.value.id,next.value.usage,false,true);
                 tail = providerStreamUsage(next.value.usage);
               }
             } catch { /* Late transport failure cannot invalidate a completed choice. */ }
@@ -1352,6 +1357,7 @@ export class OpenAIAdapter implements ModelAdapter {
           }
 
           emittedDone = true;
+          confirm();
           yield { type: 'done' };
           return;
         }
@@ -1366,6 +1372,7 @@ export class OpenAIAdapter implements ModelAdapter {
           throw terminalSummaryFailure;
         }
         if (!emittedDone || incompleteSummary) throw new CompactionResponseError('provider_incomplete');
+        confirm();
         if (!attemptState) {
           if (!usageReceived) yield { type: 'usage', usage: estimateStreamUsage(messages, systemPrompt, outputChars) };
           throwIfCallerAborted(options.signal);
@@ -1373,6 +1380,7 @@ export class OpenAIAdapter implements ModelAdapter {
         }
         return;
       }
+      if (emittedDone) confirm();
       if (!emittedDone) {
         if (strictKimiK3) {
           if (toolBuffers.size === 0) {

@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {AimpNotices} from '../../src/service/aimp-notices.js';
 import {AimpNetwork} from '../../src/service/aimp-network.js';
 import {PeerInbox} from '../../src/service/peer-inbox.js';
+import {TeamStore} from '../../src/service/team-store.js';
 import {canonical} from '../../src/vendor/aimp-attachments/contract.js';
 import type {envelope} from '../../src/service/aimp-message.js';
 import {privateTempDir} from './private-temp.js';
@@ -80,15 +81,19 @@ export async function mailPeers(){
   const dir=privateTempDir(join(root,user.handle+'-'));
   writeFileSync(join(dir,'aimp-network.json'),JSON.stringify(user),{mode:0o600});
   function open(){
-   const network=new AimpNetwork(dir,origin,()=>'assistant-room');
-   const inbox=new PeerInbox(dir),notices=new AimpNotices(network,inbox,()=>{});
-   return {network,inbox,notices};
+   const store=new TeamStore(dir),insights=store.startInsights();
+   const view=insights.read('all');
+   if(view.state==='off')insights.change({...view,action:'enable',confirmed:true});
+   const network=new AimpNetwork(dir,origin,()=>'assistant-room',insights);
+   const inbox=new PeerInbox(dir),notices=new AimpNotices(network,inbox,()=>{},undefined,undefined,undefined,insights);
+   return {network,inbox,notices,store,insights};
   }
   let state=open();
-  async function close(){await state.notices.close();state.network.close();state.inbox.close();}
+  async function close(){await state.notices.close();state.network.close();state.inbox.close();state.store.close();}
   const request=(args:Record<string,unknown>)=>state.network.message({to:peer.address,revision:state.network.conversation().revision,...args});
   const review=async()=>{const {fileBinding}=await request({action:'reviewFiles'});assert.ok(fileBinding);return fileBinding;};
   return {user,peer,dir,close,request,review,get host(){return state.network;},
+   insights:()=>state.insights.read('all'),
    async restart(){await close();state=open();},
    async scan(){
     await state.notices.scan();

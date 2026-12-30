@@ -246,15 +246,28 @@ test('routine notes cite only the delivered reply, coalesce drafts and keep conc
 });
 test('a due routine uses the original AIMP queue and real file tool, delivers one answer, and rejects stale profiles',async()=>{
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await setup();let now=Date.now(),turns=0;let automation:TeamAutomation|undefined;
- try{const workspace=join(f.root,'materials');mkdirSync(workspace);writeFileSync(join(workspace,'weekly.md'),'合成周报材料：本周完成两项核对，剩余一项待确认。');await saveBotProfile(f.upstream,f.store,{botId:f.member.bot.id,expectedRevision:0,description:'核对周报',instructions:'使用真实材料',participation:'mentions',workspace,followup:false});
+ try{
+  const stats=f.store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  const workspace=join(f.root,'materials');mkdirSync(workspace);writeFileSync(join(workspace,'weekly.md'),'合成周报材料：本周完成两项核对，剩余一项待确认。');await saveBotProfile(f.upstream,f.store,{botId:f.member.bot.id,expectedRevision:0,description:'核对周报',instructions:'使用真实材料',participation:'mentions',workspace,followup:false});
   automation=new TeamAutomation(f.upstream,f.store,1,async turn=>{turns++;await turn.onRequest?.();const prompt=JSON.parse(turn.prompt);assert.equal(prompt.routine.source,'用户在KTeam设置的例行任务');assert.match(turn.system,/本轮由 KTeam 例行任务触发/);assert.equal(prompt.executionStatus.routines[0].name,'核对材料形成周报');assert.equal(prompt.executionStatus.routines[0].prompt,undefined);const tool=turn.tools!.find(tool=>tool.definition.name==='read');assert.ok(tool);const result=await tool.execute({file_path:join(workspace,'weekly.md')},{});assert.match(result,/合成周报材料/);return {text:'已核对周报材料：完成两项，剩余一项待确认。',model:'fixture',fingerprint:'fixture',usage:{inputTokens:1,outputTokens:1}};},f.coordinator,undefined,undefined,undefined,undefined,undefined,()=>now);
   await automation.routines.save({...input(f,now),schedule:{kind:'once',at:now+60000},maxRuns:1});now+=61000;await automation.tick();assert.equal(turns,1,JSON.stringify(f.store.jobs()));const job=f.store.jobs()[0];assert.equal(job.trigger,'routine');assert.equal(job.state,'delivered',JSON.stringify(job));assert.equal(job.toolTrace[0].name,'read');assert.ok(job.results[0].messageId);assert.match((await f.upstream.conversationMessage(f.member.roomId,job.results[0].messageId)).message.text,/完成两项/);await automation.tick();assert.equal(turns,1);
+  const before=stats.read('today');
+  assert.equal(before.work.length,1);
+  assert.equal(before.work[0]?.success,1);
+  assert.equal(before.work[0]?.origin,'scheduled');
+  assert.equal(before.work[0]?.subject,'unknown');
+  assert.equal(before.agents[0]?.turns,1);
   await automation.routines.save(input(f,now,'profile-fence'));now+=61000;await automation.routines.wake();await saveBotProfile(f.upstream,f.store,{botId:f.member.bot.id,expectedRevision:1,description:'新职责',instructions:'不同范围',participation:'auto',workspace,followup:false});await automation.tick();assert.equal(turns,1);assert.equal(f.store.jobs()[0].reason,'routine_scope_changed');
+  assert.deepEqual(stats.read('today').work,before.work);
  }finally{await automation?.close();await f.end();}
 });
 test('a group routine can consult a real member, requires an explicit write approval, and leaves an actual report',async()=>{
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');const f=await setup(),approvals=new ToolApprovals(f.store);let now=Date.now(),automation:TeamAutomation|undefined,turns=0;
- try{const reviewer=await f.coordinator.createMember({name:'报告审阅员',modelId:'fixture',requestId:'routine-reviewer'},{requestSource:'user'}),group=await f.coordinator.createGroup({title:'合成周报团队',memberAgentIds:[f.member.bot.id,reviewer.bot.id],requestId:'routine-team'},{requestSource:'user'}),workspace=join(f.root,'reports');mkdirSync(workspace);
+ try{
+  const stats=f.store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  const reviewer=await f.coordinator.createMember({name:'报告审阅员',modelId:'fixture',requestId:'routine-reviewer'},{requestSource:'user'}),group=await f.coordinator.createGroup({title:'合成周报团队',memberAgentIds:[f.member.bot.id,reviewer.bot.id],requestId:'routine-team'},{requestSource:'user'}),workspace=join(f.root,'reports');mkdirSync(workspace);
   await saveBotProfile(f.upstream,f.store,{botId:f.member.bot.id,expectedRevision:0,description:'周报',instructions:'按来源写报告',participation:'mentions',workspace,followup:false});
   const report=join(workspace,'weekly-report.html');
   automation=new TeamAutomation(f.upstream,f.store,1,async turn=>{await turn.onRequest?.();turns++;
@@ -272,6 +285,12 @@ test('a group routine can consult a real member, requires an explicit write appr
   const deadline=Date.now()+(process.platform==='win32'?60000:10000);while(!approvals.list().length&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));const pending=approvals.list()[0];assert.ok(pending,JSON.stringify(f.store.jobs()));assert.equal(pending.toolName,'write');assert.equal(pending.sourceRoomId,group.room.roomId);assert.equal(pending.roomId,group.room.roomId);assert.equal(approvals.permissions.list().length,0);
   await approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_once'});await work;assert.equal(turns,2);const job=f.store.jobs(group.room.roomId)[0];assert.equal(job.state,'delivered',JSON.stringify(job));assert.match(readFileSync(report,'utf8'),/合成项目周报/);assert.ok(job.results[0].messageId);assert.equal(approvals.permissions.list().length,0);
   assert.deepEqual(callBudgetView(f.store).used,{background:2,group:0,delegation:1});
+  const view=stats.read('today');
+  assert.equal(view.activities.delegated,1);
+  assert.equal(view.agents.reduce((sum,agent)=>sum+agent.turns,0),2);
+  assert.equal(view.work.length,1);
+  assert.equal(view.work[0]?.origin,'scheduled');
+  assert.equal(view.work[0]?.success,1);
  }finally{approvals.close();await automation?.close();await f.end();}
 });
 test('routine semantic routes require the KTeam user client and real Room membership',async()=>{

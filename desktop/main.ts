@@ -19,7 +19,7 @@ import {htmlPreviews} from './html-preview.js';
 import {nativeActions} from './native-actions.js';
 import {dataRoot,initConfig} from '../src/service/config.js';
 import {hostRequest} from '../src/service/client.js';
-import {createDesktopAPI,dispatchDesktop,trustedFrame} from './semantic-api.js';
+import {createDesktopAPI,dispatchDesktop,pointSubmissions,trustedFrame} from './semantic-api.js';
 import {NotificationDelivery} from './notification-delivery.js';
 import {createNotificationActivationRouter,KTEAM_APP_ID,nativeNotificationOptions} from './notification-activation.js';
 import {hostConnection} from './host-connection.js';
@@ -236,7 +236,7 @@ if(locked){
    const {installPointAsk}=await import('./point-ask.js');
    checkGeneration(ticket);
    if(pointAsk)return pointAsk;
-   pointAsk=installPointAsk(()=>api,async(roomId,member)=>{
+   pointAsk=installPointAsk(()=>({...api,...pointSubmissions(connectedRequest)}),async(roomId,member)=>{
     if(roomId&&member){
      (await ensureFloating()).open({roomId,...member});return;
     }

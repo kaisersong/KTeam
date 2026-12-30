@@ -20,11 +20,10 @@ import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
 import {calendarWindow} from '../src/runtime/calendar.js';
 import {modelIdentity,sharedRuntime} from '../src/runtime/native.js';
 import {hostRequest} from '../src/service/client.js';
-import {initConfig} from '../src/service/config.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {integrationDefaults} from '../src/service/integration-settings.js';
 import {TeamStore} from '../src/service/team-store.js';
-import {startHost} from '../src/service/server.js';
+import {initProofHost,proofHost} from './helpers/proof-host.js';
 import {parseAssistAnswer,ScreenAssistHost} from '../src/service/screen-assist.js';
 import {VoiceLocalPace} from '../src/service/voice-preparation.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
@@ -49,7 +48,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
  mkdirSync(modelRoot,{mode:0o700});
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  process.env.KTEAM_MODEL_CONFIG_DIR=modelRoot;
- let host:Awaited<ReturnType<typeof startHost>>|undefined;
+ let host:Awaited<ReturnType<typeof proofHost>>|undefined;
  const answer={suggestion:'核实范围',tradeoff:'有分歧',draft:'请确认模块',box:{x:.3,y:.2,w:.2,h:.4}};
  const calls:any[]=[],picks:any[]=[];
  let decision='none',beforeDecision=()=>{};
@@ -109,9 +108,8 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    cua:{enabled,command:'cua-driver',args:['mcp']},voice:{asrEnabled:true,model:'fixture',baseUrl,provider:'whisper',...voice}
   }),{mode:0o600});
   integrations(true);
-  const options=f.upstream.options;
-  initConfig(root,{version:1,brokerUrl:options.brokerUrl,kswarmUrl:options.kswarmUrl});
-  host=await startHost({root,upstream:options});
+  initProofHost(root,f.upstream.options);
+  host=await proofHost(root,modelRoot);
   const call=(url:string,input?:unknown)=>hostRequest(root,'kteam-main',url,input);
   let now=1000,stable=false,same=true,documentChecks=0;
   const png=await sharp({create:{width:64,height:32,channels:3,background:'#f6edd4'}}).png().toBuffer();
@@ -142,6 +140,30 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   const roomId=bot.roomId,botId=bot.bot.id,target={roomId,botId};
   const history=()=>f.upstream.messages(roomId,0,30);
   const before=await history();
+  const {version,generation,instanceId,ownerEpoch}=await api.workInsights('week');
+  await api.changeWorkInsights({version,generation,instanceId,ownerEpoch,action:'enable',confirmed:true});
+  const totals=()=>api.workInsights('all');
+  await t.test('composer dictation requires the desktop method and counts delivered speech once, excluding cancellations',async()=>{
+   const input=(value:unknown)=>dispatchDesktop(api,'voiceDictation',[value]) as Promise<{id:string;text:string}>;
+   await assert.rejects(hostRequest(root,'kteam-companion','/v1/app/voice/dictation',{action:'open'}),/app_settings_forbidden/);
+   const expectedRevision=(await api.integrationSettings()).revision;
+   const recording={mimeType:'audio/wav',expectedRevision,audioBase64:Buffer.from(encodeMonoWav(new Float32Array(1600))).toString('base64')};
+   const {id}=await input({action:'open'});
+   const final={action:'finish',id,recording};
+   assert.equal((await input(final)).text,recognizedSpeech);
+   await assert.rejects(input(final),/voice_stream_closed/);
+   let ready!:()=>void,release!:()=>void;
+   const started=new Promise<void>(done=>ready=done),pending=new Promise<void>(done=>release=done);
+   beforeRecognition=async()=>{ready();await pending;};
+   try{
+    const next=await input({action:'open'});
+    const cancelled=assert.rejects(input({...final,id:next.id}));
+    await Promise.race([started,cancelled.then(()=>{throw Error('transcription_not_started');})]);
+    await input({action:'cancel',id:next.id});
+    release();await cancelled;
+    assert.equal((await totals()).activities.dictation,1);
+   }finally{release();beforeRecognition=async()=>{};}
+  });
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/screen-assist',{action:'inspect',...target}),/user_action_required/);
   await assert.rejects(run({action:'list',...target,requestSource:'user'}),/assist_invalid/);
   await assert.rejects(run({action:'list',...target,botId:'other'}),/assist_unsupported/);
@@ -182,6 +204,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
   const out=await run({...ask,expectedRevision:2});
   assert.deepEqual(out.answer,answer);
   assert.equal(calls.length,1);
+  const screenTotals=await totals();
+  assert.equal(screenTotals.activities.screen,1);
+  assert.equal(screenTotals.activities.draft,0);
+  assert.equal(screenTotals.purposes.find((r:any)=>r.purpose==='screen').requests,1);
   assert.equal(calls[0].tools?.length??0,0);
   assert.ok(JSON.stringify(calls[0]).includes(masked.preview!.png));
   assert.ok(!JSON.stringify(calls[0]).includes(s.preview!.png));
@@ -385,9 +411,15 @@ test('isolated screen and voice turns refuse the other client, discard late resu
    const before=ordinary();
    const limit=policy.configure({...prior,maxRuns:1,dailyCalls:before+1},prior.revision);
    const voice=await launch();
+   const counters=await totals();
    try{
     await voice(draft);
     await voice({...draft,sequence:2});
+    const updated=await totals();
+    assert.equal(updated.activities.draft-counters.activities.draft,2);
+    assert.equal(updated.activities.control,counters.activities.control);
+    const count=(s:any)=>s.purposes.find((r:any)=>r.purpose==='voice').requests;
+    assert.equal(count(updated)-count(counters),2);
    }finally{await voice({action:'stop'});}
    assert.equal(ordinary(),before);
    assert.equal(charged(),2);
@@ -487,7 +519,22 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     const auth=authorize();
     const lease=await call(route,{...auth,...target,action:'beginVoice',control:true,stamp,confirmed:true,...(followFront?{followFront:true}:{})});
     assert.equal(lease.localNavigation,true);
-    return (request:object)=>call(route,{...auth,...request});
+    // Every visible control panel beats while waiting for speech, local picks or model replies.
+    // Expiry tests below drive the bare service and its clock separately.
+    const send=(request:object)=>call(route,{...auth,...request});
+    let pending:Promise<void>|undefined,failure:unknown;
+    const timer=setInterval(()=>{
+     if(pending||failure)return;
+     pending=send({action:'heartbeat'}).then(()=>{},error=>{failure=error;})
+      .finally(()=>{pending=undefined;});
+    },750);
+    const disconnect=async()=>{
+     clearInterval(timer);
+     await pending;
+     if(failure)throw failure;
+    };
+    const close=async()=>{try{await disconnect();}finally{await send({action:'stop'});}};
+    return Object.assign(send,{disconnect,close});
    };
    const controls=[{id:7,role:'AXButton',label:'查看明细',actions:['click']}];
    const frame={action:'controlStep',sequence:1,step:1,app:'项目',controls,png:png.toString('base64'),results:[],controlId:randomUUID()};
@@ -610,7 +657,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.doesNotMatch(JSON.stringify(calls.at(-1)),/旧窗口/);
      assert.deepEqual(await session({...changeWindow,sequence:2}),{ok:true});
      await assert.rejects(session({...clip(3),tentative:true}),/assist_stale/);
-    }finally{beforeRecognition=async()=>{};controlReply=undefined;await session({action:'stop'});}
+    }finally{beforeRecognition=async()=>{};controlReply=undefined;await session.close();}
    });
    const voice=await start();
    try{
@@ -677,12 +724,13 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.deepEqual((await voice({...frame,sequence:6,controlId:replacement.controlId})).plan,JSON.parse(reply));
     }finally{resume();await old;}
     const final=await voice(clip(7));
+    await voice.disconnect();
     await setting(false);
     await assert.rejects(voice({...frame,sequence:7,controlId:final.controlId}),/assist_expired/);
     assert.deepEqual(await history(),before);
    }finally{
     beforeReply=async()=>{};controlReply=undefined;
-    await voice({action:'stop'});await setting(true);
+    await voice.close();await setting(true);
    }
 
    await controlTest.test('打开会话只接受跟随前台的最终口述，不能伪造目标、改用应用授权或重放',async()=>{
@@ -694,7 +742,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      try{
       const {controlId}=await pinned(clip(1));
       await assert.rejects(pinned({...claim,controlId}),/assist_invalid/);
-     }finally{await pinned({action:'stop'});}
+     }finally{await pinned.close();}
      const run=await start(true);
      try{
       const {controlId}=await run(clip(1));
@@ -716,7 +764,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       recognizedSpeech='不要打开青禾发给我的消息。';
       await assert.rejects(run({...claim,sequence:3,controlId:(await run(clip(3))).controlId}),/assist_stale/);
       assert.equal(calls.length,initial);
-     }finally{await run({action:'stop'});}
+     }finally{await run.close();}
     }finally{recognizedSpeech=prior;}
    });
 
@@ -727,7 +775,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      recognizedSpeech='第二个';
      const pinned=await start();
      try{await assert.rejects(pinned({...claim,controlId:(await pinned(clip(1))).controlId}),/assist_invalid/);}
-     finally{await pinned({action:'stop'});}
+     finally{await pinned.close();}
      const run=await start(true);
      try{
       const request={...claim,controlId:(await run(clip(1))).controlId};
@@ -737,7 +785,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       await assert.rejects(run(request),/assist_stale/);
       await assert.rejects(run({...frame,controlId:request.controlId}),/assist_stale/);
       assert.equal(calls.length,initial);
-     }finally{await run({action:'stop'});}
+     }finally{await run.close();}
     }finally{recognizedSpeech=prior;}
    });
 
@@ -748,7 +796,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      recognizedSpeech='给青禾发送一段文字消息，说午安！消息后面带上[测试]';
      const pinned=await start();
      try{await assert.rejects(pinned({...claim,controlId:(await pinned(clip(1))).controlId}),/assist_invalid/);}
-     finally{await pinned({action:'stop'});}
+     finally{await pinned.close();}
      const run=await start(true);
      try{
       const request={...claim,controlId:(await run(clip(1))).controlId};
@@ -788,34 +836,44 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       assert.deepEqual(await run(named),{ok:true,message:{app:'星海',name:'青禾',text:'你说昨天提交了两份报告，怎么找不到？'}});
       await assert.rejects(run(named),/assist_stale/);
       assert.equal(calls.length,initial);
-     }finally{await run({action:'stop'});}
+     }finally{await run.close();}
     }finally{recognizedSpeech=prior;}
    });
 
    await controlTest.test('普通单图规划请求 JSON 对象，未知动作不修正、不派发、不能借原转写重试',async t=>{
     const prior=recognizedSpeech,initial=calls.length;
-    const {adapter}=await modelIdentity('fixture');
-    const streams=t.mock.method(Object.getPrototypeOf(adapter) as {stream:(...args:any[])=>unknown},'stream');
+    // The signed host has a separate process. Both paths assert the actual HTTP request.
+    const streams=process.env.KTEAM_PACKAGED_APP?undefined:t.mock.method(
+     Object.getPrototypeOf((await modelIdentity('fixture')).adapter) as {stream:(...args:any[])=>unknown},'stream');
     const run=await start(true);
     try{
      recognizedSpeech='请把列表向下滚动一点';
      controlReply=JSON.stringify({action:'unknown',id:8});
      const request={...frame,controlId:(await run(clip(1))).controlId,
       controls:[{id:8,role:'AXScrollArea',label:'列表',actions:['scroll']}]};
+     const counters=await totals();
      failedPlan(await run(request),1);
      await assert.rejects(run(request),/assist_stale/);
+     const updated=await totals();
+     assert.equal(updated.activities.control-counters.activities.control,1);
+     const voiceInput=(s:any)=>s.purposes.find((r:any)=>r.purpose==='voice').input;
+     assert.equal(voiceInput(updated)-voiceInput(counters),13);
      assert.equal(calls.length,initial+1);
-     assert.equal(streams.mock.calls.length,1);
-     const options=streams.mock.calls[0]!.arguments[3];
-     assert.equal(options.responseFormat,'json_object');
-     assert.equal(options.reasoningMode,'disabled');
+     if(streams){
+      assert.equal(streams.mock.calls.length,1);
+      const options=streams.mock.calls[0]!.arguments[3];
+      assert.equal(options.responseFormat,'json_object');
+      assert.equal(options.reasoningMode,'disabled');
+     }
      const body=calls.at(-1);
+     assert.equal(body.stream,true);
+     assert.equal(body.stream_options?.include_usage,true);
      assert.match(JSON.stringify(body),/请把列表向下滚动一点/);
      assert.ok(JSON.stringify(body).includes(frame.png));
      assert.equal(body.tools?.length??0,0);
      // The loopback gateway is not a provider with native JSON mode.
      assert.equal(body.response_format,undefined);
-    }finally{recognizedSpeech=prior;controlReply=undefined;await run({action:'stop'});}
+    }finally{recognizedSpeech=prior;controlReply=undefined;await run.close();}
    });
 
    await controlTest.test('语音应用纠字只接续同一前台的未派发建议，打断不能重放，换窗后清除',async()=>{
@@ -826,7 +884,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      try{
       const {controlId}=await pinned(clip(1));
       await assert.rejects(pinned({action:'voiceApplicationHint',sequence:1,controlId}),/assist_invalid/);
-     }finally{await pinned({action:'stop'});}
+     }finally{await pinned.close();}
      for(const change of [true,false]){
       const run=await start(true);
       try{
@@ -846,7 +904,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
        assert.deepEqual(await run(repair),change?{ok:true}:{ok:true,name:'青棋'});
        await assert.rejects(run(repair),/assist_stale/);
        assert.deepEqual(await run({...repair,sequence:3,controlId:(await run(clip(3))).controlId}),{ok:true});
-      }finally{await run({action:'stop'});}
+      }finally{await run.close();}
      }
      assert.equal(calls.length,initial);
     }finally{recognizedSpeech=prior;}
@@ -859,7 +917,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      const app={action:'voiceApplication',sequence:1};
      const pinned=await start();
      try{await assert.rejects(pinned({...app,controlId:(await pinned(clip(1))).controlId}),/assist_invalid/);}
-     finally{await pinned({action:'stop'});}
+     finally{await pinned.close();}
      const run=await start(true);
      try{
       const open={...app,controlId:(await run(clip(1))).controlId};
@@ -893,7 +951,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       assert.equal(forged.plan,undefined);
       recognizedSpeech='请帮我启动计算器';
       assert.equal((await run({...app,sequence:4,controlId:(await run(clip(4))).controlId})).name,'计算器');
-     }finally{await run({action:'stop'});}
+     }finally{await run.close();}
     }finally{recognizedSpeech=prior;controlReply=undefined;}
    });
 
@@ -924,7 +982,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.deepEqual(receipt.plan,{action:'answer',text:'已逐步核对 2 步操作。「报价」 → 「合同」'});
     await assert.rejects(named({...next,results}),/assist_stale/);
     assert.equal(calls.length,initial);
-   }finally{recognizedSpeech='核实范围';await named({action:'stop'});}
+   }finally{recognizedSpeech='核实范围';await named.close();}
 
    await controlTest.test('同一视觉请求逐行返回用途选项，尾包阻塞时先交付完整首步，后一步仍核对回执并重绑定',async()=>{
     const run=await start(),before=recognizedSpeech,initial=calls.length,local=picks.length;
@@ -961,7 +1019,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.partialDeepStrictEqual(done,{localNavigation:true,plan:{action:'answer'},metrics:{calls:0,inputTokens:0,outputTokens:0}});
      assert.equal(calls.length,initial+1);
      assert.equal(picks.length,local);
-    }finally{release();recognizedSpeech=before;controlReply=undefined;controlFeed=undefined;await run({action:'stop'});}
+    }finally{release();recognizedSpeech=before;controlReply=undefined;controlFeed=undefined;await run.close();}
    });
 
    await controlTest.test('明确说出用途中的完整选项名只作本地提议，要求双次绑定和真实回执',async()=>{
@@ -984,7 +1042,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.partialDeepStrictEqual(done.plan,{action:'answer'});
      assert.equal(calls.length,initial);
      assert.equal(picks.length,local);
-    }finally{recognizedSpeech=before;await run({action:'stop'});}
+    }finally{recognizedSpeech=before;await run.close();}
    });
 
    await controlTest.test('文本候选命中只计一次，弃选回到工作模型，配置变更消耗本轮且不派发',async()=>{
@@ -1020,7 +1078,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      writeFileSync(path,original);
      recognizedSpeech='核实范围';
      controlReply=undefined;
-     await run({action:'stop'});
+     await run.close();
     }
    });
 
@@ -1139,12 +1197,12 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.partialDeepStrictEqual(await pick(run,7),{metrics:{calls:1}});
      assert.equal(calls.length,initial+3);
      assert.equal(picks.length,total);
-    }finally{await run({action:'stop'});}
+    }finally{await run.close();}
     try{
      await select(false);
      const off=await start(),count=picks.length;
      try{assert.partialDeepStrictEqual(await pick(off,1),{metrics:{calls:1}});assert.equal(picks.length,count);}
-     finally{await off({action:'stop'});}
+     finally{await off.close();}
      await select(true);
      const cancel=await start();
      try{
@@ -1176,11 +1234,6 @@ test('isolated screen and voice turns refuse the other client, discard late resu
        metrics:{calls:1,localModelSkipped:1,inputTokens:13,outputTokens:4}});
       assert.equal(calls.length,priorCalls+3);
       assert.equal(picks.length,priorPicks+3);
-      recognizedSpeech='客户姓名李四问如果点击筛选按钮会怎样？';
-      const visualRead=await pick(cancel,6);
-      assert.deepEqual(visualRead.plan,JSON.parse(reply));
-      assert.equal(calls.length,priorCalls+4);
-      assert.equal(picks.length,priorPicks+3);
       recognizedSpeech=selection;
       pickerContent='{"id":7}';
       controlReply=click;
@@ -1189,16 +1242,32 @@ test('isolated screen and voice turns refuse the other client, discard late resu
       const started=new Promise<void>(resolve=>{ready=resolve;});
       const block=new Promise<void>(resolve=>{unblock=resolve;});
       beforePick=async()=>{ready();await block;};
-      const pending=assert.rejects(pick(cancel,7),/assist_cancelled|assist_changed|assist_expired/);
+      const pending=assert.rejects(pick(cancel,6),/assist_cancelled|assist_changed|assist_expired/);
       try{
        await Promise.race([started,pending.then(()=>assert.fail('未收到本地选择请求'))]);
        assert.equal(picks.length,count+1);
        assert.equal(JSON.parse(picks[count].messages[1].content).question,recognizedSpeech);
-       await cancel({...stopTurn,sequence:7});
+       await cancel({...stopTurn,sequence:6});
        await pending;
        assert.equal(calls.length,sent);
       }finally{unblock();beforePick=async()=>{};}
-     }finally{await cancel({action:'stop'});}
+     }finally{await cancel.close();}
+
+     await localTest.test('含姓名的口述在本地模型已就绪且未退避时仍不走文本选择',async()=>{
+      // A slow visual read must not age the readiness evidence used by the cancellation test.
+      await select(true);
+      const scoped=await start(),prior=recognizedSpeech;
+      try{
+       await warm(scoped,1);
+       const sent=calls.length,count=picks.length;
+       recognizedSpeech='客户姓名李四问如果点击筛选按钮会怎样？';
+       controlReply=reply;
+       const visualRead=await pick(scoped,2);
+       assert.deepEqual(visualRead.plan,JSON.parse(reply));
+       assert.equal(calls.length,sent+1);
+       assert.equal(picks.length,count);
+      }finally{recognizedSpeech=prior;controlReply=click;await scoped.close();}
+     });
 
      await localTest.test('启动预热必须有本机授权、一次独立计量，首次真实请求复用，重启有冷却时间',async()=>{
       const sent=calls.length,count=picks.length,logged=preparations().length;
@@ -1226,7 +1295,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
        assert.deepEqual(answer.plan,JSON.parse(click));
        assert.partialDeepStrictEqual(answer.metrics,{localModelCalls:1,localModelFallbacks:0,calls:1});
        assert.equal(preparations().length,logged+1);
-      }finally{await reuse({action:'stop'});}
+      }finally{await reuse.close();}
       // Change the revision to discard all in-memory readiness.
       const fresh=await select(true);
       await call(route,{...request,id:randomUUID(),expectedRevision:fresh.revision});
@@ -1254,7 +1323,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
          if(mode==='cancel')await call(route,{action:'cancelLocalPreparation',id:request.id});
          else{
           const live=await start();
-          await live({action:'stop'});
+          await live.close();
          }
          await until(()=>preparations().length===logged+1);
          await pending;
@@ -1294,7 +1363,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
        assert.equal(picks.length,count+1);
        assert.equal(calls.length,sent+2);
        assert.equal(charged(),prior+3);
-      }finally{await slow({action:'stop'});}
+      }finally{await slow.close();}
      });
     }finally{
      pickerContent='{"id":7}';recognizedSpeech='核实范围';controlReply=undefined;
@@ -1334,7 +1403,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     await quick({...stopTurn,sequence:3});
     await assert.rejects(quick({...frame,sequence:3,controlId:cancelled.controlId}),/assist_stale/);
     assert.equal(calls.length,initial+1);
-   }finally{recognizedSpeech='核实范围';controlReply=undefined;await quick({action:'stop'});}
+   }finally{recognizedSpeech='核实范围';controlReply=undefined;await quick.close();}
 
    const probing=await start();
    try{
@@ -1359,17 +1428,20 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     }finally{resume();}
    }finally{
     beforeReply=async()=>{};recognizedSpeech='核实范围';controlReply=undefined;
-    await probing({action:'stop'});
+    await probing.close();
    }
 
    // Only the unissued plan is correctable. A repeated action or its outcome is never replayed.
    const correcting=await start();
    try{
     let sequence=0;
+    const next=async()=>{
+     const {controlId}=await correcting(clip(++sequence));
+     return {...frame,sequence,controlId};
+    };
     recognizedSpeech='请点击右上角的按钮';
     for(const initialOutput of [reply,'{"action":"click","id":','先前响应中的唯一标记，请改为授权']){
-     const id=(await correcting(clip(++sequence))).controlId;
-     const request={...frame,sequence,controlId:id};
+     const request=await next();
      const initial=calls.length;
      beforeReply=async()=>{controlReply=calls.length===initial+1?initialOutput:click;};
      const result=await correcting(request);
@@ -1388,14 +1460,14 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     beforeReply=async()=>{};
     for(const [output,count] of [[reply,2],['{"action":"click","id":',2],['抱歉，不能执行此操作。',1]] as const){
      controlReply=output;
-     const request={...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId};
+     const request=await next();
      const prior=calls.length;
      failedPlan(await correcting(request),count);
      await assert.rejects(correcting(request),/assist_stale/);
      assert.equal(calls.length,prior+count);
     }
     // A failed follow-up must not reissue a step that the desktop already verified.
-    const first={...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId};
+    const first=await next();
     controlReply=click;
     assert.deepEqual((await correcting(first)).plan,JSON.parse(click));
     const after={...first,step:2,results:['明细已展开'],controls:[]};
@@ -1409,12 +1481,12 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(calls.length,prior+2);
     controlReply=reply;
     recognizedSpeech='请问这个按钮在哪里';
-    const restored=await correcting({...frame,sequence:++sequence,controlId:(await correcting(clip(sequence))).controlId});
+    const restored=await correcting(await next());
     assert.partialDeepStrictEqual(restored.metrics,{calls:1,corrected:false});
     assert.deepEqual(restored.plan,JSON.parse(reply));
    }finally{
     beforeReply=async()=>{};recognizedSpeech='核实范围';controlReply=undefined;
-    await correcting({action:'stop'});
+    await correcting.close();
    }
 
    // No automatic regeneration after duplicate keys or a failed HTTP request.
@@ -1445,7 +1517,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     failedPlan(await recover(retry),2,true);
     await assert.rejects(recover(retry),/assist_stale/);
     assert.equal(calls.length,started+2);
-   }finally{beforeReply=async()=>{};providerDown=false;controlReply=undefined;await recover({action:'stop'});}
+   }finally{beforeReply=async()=>{};providerDown=false;controlReply=undefined;await recover.close();}
 
    await controlTest.test('语音多步、纠错和起草独立于后台次数上限，保留逐次计量和暂停保护',async over=>{
     const {policy,limit,charged}=exhaustCalls(over);
@@ -1472,7 +1544,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      assert.equal(calls.length,total+2);
      await assert.rejects(limited(exhausted),/assist_stale/);
      assert.equal(charged(),5);
-    }finally{controlReply=undefined;await limited({action:'stop'});}
+    }finally{controlReply=undefined;await limited.close();}
     const voice=await launch();
     try{
      await assert.rejects(voice({...draft,skipBudget:true}),/assist_invalid/);

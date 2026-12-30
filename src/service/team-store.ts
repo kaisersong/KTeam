@@ -1,3 +1,6 @@
+import {WorkChanges,accepted} from './insights/transitions.js';
+import {proactiveTransition} from './insights/work.js';
+import {WorkInsights} from './insights/collector.js';
 import {isLocalLimit} from '../protocol/execution-failure.js';
 import {chargeWork,settleWork} from './root-budget.js';
 import {budgetExceeded,callBudgetPolicy,chargeDailyCalls,serviceScope} from './call-budgets.js';
@@ -36,7 +39,21 @@ function roomSettings(value:TeamSettings){
 }
 export class TeamStore {
  private db:DatabaseSync;private transactionDepth=0;
- transaction<T>(fn:()=>T):T{if(this.transactionDepth)return fn();this.db.exec('BEGIN IMMEDIATE');this.transactionDepth++;try{const result=fn();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}finally{this.transactionDepth--;}}
+ insights?:WorkInsights;
+ startInsights(){return this.insights??=new WorkInsights(this.db);}
+ private changes?:WorkChanges;
+ transaction<T>(fn:()=>T):T{
+  if(this.transactionDepth)return fn();
+  this.db.exec('BEGIN IMMEDIATE');this.transactionDepth++;
+  if(this.insights?.running)this.changes=new WorkChanges(this);
+  try{
+   const result=fn();
+   this.changes?.flush();
+   this.db.exec('COMMIT');
+   return result;
+  }catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error;}
+  finally{this.changes=undefined;this.transactionDepth--;}
+ }
  constructor(readonly root:string,onViewChange?:()=>void){
   this.db=new DatabaseSync(join(root,'team-extensions.sqlite'));
   this.db.exec('PRAGMA busy_timeout=3000');
@@ -121,11 +138,19 @@ export class TeamStore {
  expireAssistNoteReceipts(until:number){
   this.db.prepare("DELETE FROM product_operations WHERE id GLOB 'assist-note:*' AND json_extract(value_json,'$.savedAt')<=?").run(until);
  }
- saveOperation(value:any,expectedRevision:number){
+ saveOperation(value:any,expectedRevision:number):any{
+  const notice=this.insights?.running&&value.id.startsWith('assistant-notice:');
+  const review=this.insights?.running&&value.id.startsWith('group-stage-review:');
+  if((notice||review)&&!this.db.isTransaction)return this.transaction(()=>this.saveOperation(value,expectedRevision));
+  if(review)this.changes?.capture(this.job(value.jobId));
+  const old=notice&&expectedRevision?this.operation(value.id):undefined;
   if(value.id.startsWith('tool-approval:'))value=captureApproval(this,value,expectedRevision?this.operation(value.id):null);
   const next={...value,revision:expectedRevision+1};
   if(expectedRevision===0){const result=this.db.prepare('INSERT OR IGNORE INTO product_operations VALUES(?,?,?)').run(value.id,next.revision,JSON.stringify(next));if(result.changes!==1)throw new KTeamError('operation_conflict',409);}
   else if(this.db.prepare('UPDATE product_operations SET revision=?,value_json=? WHERE id=? AND revision=?').run(next.revision,JSON.stringify(next),value.id,expectedRevision).changes!==1)throw new KTeamError('operation_conflict',409);
+  if(old){
+   try{proactiveTransition(this,old,next);}catch{this.insights?.inconsistent();}
+  }
   return next;
  }
  proposal(id:string):any{const row=this.db.prepare('SELECT value_json FROM team_proposals WHERE id=?').get(id);return row?JSON.parse(String(row.value_json)):null;}
@@ -354,9 +379,20 @@ export class TeamStore {
  }
  pendingSubmissionFacts(){return this.db.prepare("SELECT id,room_id AS roomId,intent_hash AS intentHash,json_extract(envelope_json,'$.ts') AS timestamp FROM team_outbox WHERE state='pending' ORDER BY rowid LIMIT 100").all() as {id:string;roomId:string;intentHash:string;timestamp?:string}[];}
  pendingSubmissions(roomId?:string){return this.db.prepare("SELECT id,room_id AS roomId,intent_hash AS intentHash FROM team_outbox WHERE state='pending' "+(roomId?'AND room_id=? ':'')+'ORDER BY rowid LIMIT 100').all(...(roomId?[roomId]:[])) as {id:string;roomId:string;intentHash:string}[];}
+ insightRoots(cursor=Number.MAX_SAFE_INTEGER,focus?:number){
+  return this.db.prepare(`SELECT rowid AS position,room_id AS roomId,origin_id AS originId,id AS jobId
+   FROM team_jobs WHERE rowid<? AND (? IS NULL OR rowid=?) AND
+    (id='job-'||origin_id OR json_extract(value_json,'$.trigger')='routine')
+   ORDER BY rowid DESC LIMIT 60`).all(cursor,focus??null,focus??null) as
+   {position:number;roomId:string;originId:string;jobId:string}[];
+ }
+ confirmedSubmission(roomId:string,originId:string){
+  return this.db.prepare("SELECT id FROM team_outbox WHERE room_id=? AND origin_id=? AND state='sent' LIMIT 1")
+   .get(roomId,originId)?.id as string|undefined;
+ }
  completeSubmission(id:string,originId:string,enqueue=true,handling?:any){
-  this.db.exec('BEGIN IMMEDIATE');try{
-   const row=this.db.prepare('SELECT room_id FROM team_outbox WHERE id=?').get(id);if(!row)throw new KTeamError('submission_not_found');
+  this.transaction(()=>{
+   const row=this.db.prepare('SELECT room_id,state FROM team_outbox WHERE id=?').get(id);if(!row)throw new KTeamError('submission_not_found');
    if(handling){if(handling.id!=='message-handling:'+id||handling.roomId!==row.room_id||handling.messageId!==originId)throw new KTeamError('work_input_id_conflict',409);const previous=this.operation(handling.id);if(previous){if(previous.bodyHash!==handling.bodyHash||previous.messageId!==originId||previous.roomId!==handling.roomId)throw new KTeamError('work_input_id_conflict',409);}else this.saveOperation(handling,0);}
    if(enqueue&&!this.operation('work-input:'+id)){
     const jobId='job-'+originId;
@@ -368,10 +404,29 @@ export class TeamStore {
     }
    }
    this.db.prepare("UPDATE team_outbox SET state='sent',origin_id=?,envelope_json=NULL WHERE id=?").run(originId,id);
-   this.db.exec('COMMIT');
-  }catch(error){this.db.exec('ROLLBACK');throw error;}
+   if(this.insights?.running&&row.state==='pending')accepted(this,id,String(row.room_id));
+  });
  }
- save(job:any){this.db.prepare('UPDATE team_jobs SET state=?,value_json=? WHERE id=?').run(job.state,JSON.stringify(job),job.id);}
+ saveExecution(job:any,resuming:boolean){
+  if(!this.insights?.running){this.save(job);return;}
+  this.transaction(()=>{
+   const before=this.job(job.id);
+   this.save(job);
+   if(!before||resuming||job.recoveryOf||before.activeBotId===job.activeBotId||
+      !job.activeBotId||before.roomId!==job.roomId||before.originId!==job.originId||
+      before.results?.some((row:any)=>row.botId===job.activeBotId))return;
+   const delegated=job.trigger==='peer'&&job.peer?.toBotId===job.activeBotId&&
+    this.job(job.peer.sourceJobId)?.roomId===job.peer.sourceRoomId;
+   this.insights?.turn(job.activeBotId,delegated);
+  });
+ }
+ save(job:any):void{
+  if(this.insights?.running&&['delivered','blocked','unknown','stopped','cancelled','noop'].includes(job.state)){
+   if(!this.db.isTransaction)return this.transaction(()=>this.save(job));
+   this.changes?.capture(job);
+  }
+  this.db.prepare('UPDATE team_jobs SET state=?,value_json=? WHERE id=?').run(job.state,JSON.stringify(job),job.id);
+ }
  claim(excludedRooms:string[]=[],peerOnly=false,availability:{bots?:string[];discussions?:string[]}={}){
   if(this.workPaused())return null;
   this.db.prepare("UPDATE team_jobs SET state='blocked',value_json=json_set(value_json,'$.state','blocked','$.reason','group_dependency_failed') WHERE state='queued' AND "+visibleJobSql+" AND EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.state IN ('blocked','unknown','stopped','cancelled'))").run();
@@ -474,6 +529,9 @@ export class TeamStore {
  }
  markSeen(roomId:string,sequences:number[]){const statement=this.db.prepare('INSERT OR IGNORE INTO team_seen VALUES(?,?)');for(const seq of sequences)statement.run(roomId,seq);}
  seen(roomId:string):number[]{return this.db.prepare('SELECT sequence FROM team_seen WHERE room_id=? ORDER BY sequence').all(roomId).map(row=>Number(row.sequence));}
- recover(){this.db.prepare("UPDATE team_jobs SET state='unknown',value_json=json_set(value_json,'$.state','unknown','$.reason','host_restarted_result_unknown','$.recoveredAt',?) WHERE state IN ('routing','running','stopping')").run(new Date().toISOString());}
- close(){this.db.close();}
+ recover():void{
+  if(this.insights?.running&&!this.db.isTransaction)return this.transaction(()=>this.recover());
+  if(this.changes)for(const job of this.db.prepare("SELECT room_id AS roomId,origin_id AS originId FROM team_jobs WHERE state IN ('routing','running','stopping')").all())this.changes.capture(job);
+  this.db.prepare("UPDATE team_jobs SET state='unknown',value_json=json_set(value_json,'$.state','unknown','$.reason','host_restarted_result_unknown','$.recoveredAt',?) WHERE state IN ('routing','running','stopping')").run(new Date().toISOString());}
+ close(){this.insights?.close();this.db.close();}
 }

@@ -89,6 +89,8 @@ test('real host shutdown and restart expose recovery and complete one linked run
  try {
   const core=await sharedRuntime(),settings=await core.loadConfig();settings.providers={fixture:{protocol:'openai_legacy',baseUrl:'http://127.0.0.1:'+(model.address() as any).port+'/v1',apiKey:'FICTIONAL_RECOVERY_FIXTURE'}};settings.models={fixture:{provider:'fixture',model:'fixture-model'}};settings.defaultModelId='fixture';settings.defaultProvider='fixture';await core.saveConfig(settings);
   initConfig(root,{version:1,brokerUrl:f.upstream.options.brokerUrl,kswarmUrl:f.upstream.options.kswarmUrl});host=await startHost({root,upstream:f.upstream.options});const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+  const {version,generation,instanceId,ownerEpoch}=await api.workInsights('today');
+  await api.changeWorkInsights({version,generation,instanceId,ownerEpoch,action:'enable',confirmed:true});
   const bot=await api.createBot({name:'真实恢复验证员',modelId:'fixture',requestId:'real-recovery'});await api.send({roomId:bot.roomId,text:'完成测试答复'});await waiting;await host.close();host=undefined;
   // Simulate the original budget expiring while the host is offline.
   const offline=new TeamStore(root);
@@ -103,10 +105,24 @@ test('real host shutdown and restart expose recovery and complete one linked run
   const raw=await f.upstream.request('broker','/rooms/'+bot.roomId+'/messages?afterSequence=0&limit=100');const stop=raw.messages.find((m:any)=>m.sourceRef?.kind==='aimp_event');assert.ok(stop);
   const internalPage=await f.upstream.messages(bot.roomId,stop.roomSequence-1,1);assert.equal(internalPage.messages.length,1);assert.equal(internalPage.messages[0].sourceRef.kind,'aimp_event');const visibleInternal=await api.messages({roomId:bot.roomId,after:stop.roomSequence-1,limit:1});assert.equal(visibleInternal.messages.length,0);assert.equal(visibleInternal.nextSequence,stop.roomSequence);assert.equal(visibleInternal.previousSequence,stop.roomSequence);
   assert.equal((await f.upstream.getTeam(bot.roomId)).messages.some((m:any)=>m.sourceRef?.kind==='aimp_event'),true);
+  const beforeRecovery=await api.workInsights('all');
+  assert.equal(beforeRecovery.state,'running');
+  assert.equal(beforeRecovery.usage.requests,1);
+  assert.equal(beforeRecovery.usage.reported,0);
   const continued=await api.recoverWork({roomId:bot.roomId,jobId:source.id,requestId:'resume-click'});assert.equal((await api.recoverWork({roomId:bot.roomId,jobId:source.id,requestId:'double-click'})).jobId,continued.jobId);
   let work:any;for(let n=0;n<300;n++){work=await api.work(bot.roomId);if(work.jobs[0]?.state==='delivered')break;await new Promise(done=>setTimeout(done,20));}
   assert.equal(work.jobs[0].state,'delivered',JSON.stringify(work.jobs[0]));assert.equal(work.jobs[0].recoveryOf,source.id);assert.equal(work.jobs[1].state,'stopped');
   const messages=(await api.messages({roomId:bot.roomId})).messages;assert.equal(messages.filter((m:any)=>m.workRef).length,1);
+  const afterRecovery=await api.workInsights('all');
+  assert.equal(afterRecovery.state,'running');
+  assert.equal(afterRecovery.work.length,1);
+  assert.equal(afterRecovery.work[0].success,1);
+  assert.equal(afterRecovery.work[0].unverified,0);
+  assert.equal(afterRecovery.work[0].failed,0);
+  assert.equal(afterRecovery.usage.requests,2);
+  assert.equal(afterRecovery.usage.reported,1);
+  assert.equal(afterRecovery.usage.input,3);
+  assert.equal(afterRecovery.usage.reads,0);
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/teams/'+bot.roomId+'/recover',{jobId:source.id,requestId:'forbidden-client'}),/recovery_forbidden/);
  } finally {await host?.close();model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;await f.close();}
 });

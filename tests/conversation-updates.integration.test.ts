@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {realUpstreams} from './helpers/real-upstreams.js';
+import {submittedFrom} from '../src/service/insights/transitions.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {ConversationService} from '../src/service/conversation.js';
@@ -132,10 +133,20 @@ test('the actual desktop update projection includes verified shared-note provena
 
 test('stage acceptance is bound to returned member receipts and never rewrites execution state',async()=>{
  const f=await fixture();try{
+  const stats=f.store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  const summary=()=>{
+   const rows=stats.read('all').work;
+   assert.equal(rows.length,1);
+   return rows[0]!;
+  };
   const member=await f.coordinator.createMember({name:'Independent reviewer',modelId:'fixture',requestId:'stage-reviewer'},{requestSource:'user'});
-  const jobId='stage-parent',childId='stage-child',botId=member.bot.id,operationId='fixture-stage';
-  f.store.enqueue(jobId,f.roomId,'origin');
+  const jobId='job-origin',childId='stage-child',botId=member.bot.id,operationId='fixture-stage';
+  f.store.prepareSubmission('receipt',f.roomId,'test',{});
+  submittedFrom('receipt',false,()=>f.store.completeSubmission('receipt','origin'));
   const job=f.store.job(jobId);
+  job.results=[{botId:f.member.bot.id,messageId:'owner-result',taskRef:'owner-task'}];
+  job.finishedAt=new Date().toISOString();
   job.groupPlan={mode:'work',ownerId:f.member.bot.id,stages:[{doneWhen:'Result and check available',requests:[{botId,message:'Inspect synthetic evidence'}]}],stageOperations:[operationId]};
   job.state='delivered';f.store.save(job);
   f.store.enqueue(childId,member.roomId,'member-request');
@@ -152,10 +163,16 @@ test('stage acceptance is bound to returned member receipts and never rewrites e
   const stage=await read();assert.equal(stage.requests[0].evidence.messageId,'member-result');
   await assert.rejects(f.updates.reviewStage({...input,roomId:member.roomId,witness:stage.witness}),/stage_evidence_changed/);
   const valid={...input,witness:stage.witness};
+  assert.equal(summary().unverified,1);
   await f.updates.reviewStage(valid);
   assert.equal((await f.updates.reviewStage(valid)).reused,true);
+  assert.equal(summary().unverified,0);
+  assert.equal(summary().success,1);
   await assert.rejects(f.updates.reviewStage({...valid,decision:'rework',note:'Check again'}),/stage_review_changed/);
   await f.updates.reviewStage({...valid,expectedRevision:1,decision:'rework',note:'Check again'});
+  assert.equal(summary().success,0);
+  assert.equal(summary().failed,1);
+  assert.equal(summary().handoff,1);
   assert.deepEqual((await read()).review,{decision:'rework',note:'Check again',revision:2});
   assert.equal(f.store.job(jobId).state,'delivered');assert.deepEqual(f.store.job(childId).results,child.results);
   const childRoom=(await f.upstream.membership(member.roomId)).room;

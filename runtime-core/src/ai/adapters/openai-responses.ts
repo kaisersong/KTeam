@@ -1,4 +1,5 @@
-import {kteamRequestFetch,kteamLogicalStream} from '../runtime/kteam-request-accounting.js';
+import {kteamInclusiveUsage} from '../runtime/kteam-usage.js';
+import {kteamRequestFetch,kteamLogicalStream,kteamTerminalUsage} from '../runtime/kteam-request-accounting.js';
 import type {AdapterCredentialResolver} from '../providers/model-harness-profile.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
@@ -229,6 +230,7 @@ export class OpenAIResponsesAdapter implements ModelAdapter {
       }
     }
 
+    if(result.status==='completed')kteamTerminalUsage(kteamInclusiveUsage(result.usage,'responses'));
     if (result.usage || !options?.requireCompleteResponse) {
       yield {
         type: 'usage',

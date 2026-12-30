@@ -18,9 +18,13 @@ const models={catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({
 const answer=(text:string)=>({text,model:'fixture-model',fingerprint:'frozen',usage:{inputTokens:1,outputTokens:1}});
 const reminder='合成通知，值班交接需要核实。';
 
-async function setup(){
+async function setup(insights=false){
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  const f=await realUpstreams(),store=new TeamStore(f.root),coordinator=new TeamCoordinator(f.upstream,store,1,models);
+ if(insights){
+  const stats=store.startInsights();
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+ }
  const master=await coordinator.bootstrap(user);
  const a=await coordinator.createMember({name:'甲',modelId:'fixture',requestId:id()},user);
  const b=await coordinator.createMember({name:'乙',modelId:'fixture',requestId:id()},user);
@@ -175,7 +179,7 @@ test('a revoked team source never publishes the stale draft or consumes an attem
 
 test('lost team chat receipt recovers by the original message after restart and never replays an unknown POST',async()=>{
  for(const delivered of [true,false]){
-  const f=await setup();
+  const f=await setup(true);
   let restarted:TeamAutomation|undefined,reopened:TeamStore|undefined;
   try{
    const aimp=f.upstream.aimp.bind(f.upstream),messages=f.upstream.messages.bind(f.upstream);
@@ -194,6 +198,7 @@ test('lost team chat receipt recovers by the original message after restart and 
     return messages(...args);
    };
    await f.automation.tick();
+   assert.deepEqual(f.store.insights?.read('all').work,[]);
    const unknown=f.store.operation(f.op.id);
    assert.equal(unknown.status,'unconfirmed');
    assert.ok(unknown.taskRef&&unknown.digest);
@@ -203,6 +208,7 @@ test('lost team chat receipt recovers by the original message after restart and 
    const posted=await f.posted();
    assert.equal(posted.length,delivered?1:0);
    reopened=new TeamStore(f.root);
+   const stats=reopened.startInsights();
    const coordinator=new TeamCoordinator(f.upstream,reopened,1,models);
    let modelCalls=0;
    restarted=new TeamAutomation(f.upstream,reopened,1,async()=>{modelCalls++;return answer(reminder);},coordinator);
@@ -216,6 +222,14 @@ test('lost team chat receipt recovers by the original message after restart and 
    const receipt=reopened.operation(f.op.id);
    assert.equal(receipt.status,delivered?'sent':'unconfirmed');
    assert.equal(receipt.messageId,posted[0]?.messageId);
+   const snapshot=stats.read('all');
+   assert.equal(snapshot.state,'running');
+   assert.equal(snapshot.work.length,delivered?1:0);
+   if(delivered){
+    assert.equal(snapshot.work[0]?.origin,'proactive');
+    assert.equal(snapshot.work[0]?.subject,'messages');
+    assert.equal(snapshot.work[0]?.success,1);
+   }
    assert.equal(attempts,1);
    assert.equal(modelCalls,0);
    assert.equal((await f.posted()).length,delivered?1:0);

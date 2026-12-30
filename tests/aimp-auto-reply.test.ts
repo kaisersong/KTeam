@@ -11,6 +11,7 @@ import type {dispatchAimpTask} from '../src/service/aimp-dispatch.js';
 import {AimpAnswerError} from '../src/service/aimp-assistant-turn.js';
 import {AimpAutoReply} from '../src/service/aimp-auto-reply.js';
 import {AimpNotices} from '../src/service/aimp-notices.js';
+import {insightFixture} from './helpers/insight-fixture.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {envelope} from '../src/service/aimp-message.js';
@@ -24,10 +25,11 @@ function device(address:string){
  const fingerprint='SHA256:'+createHash('sha256').update(raw).digest('base64');
  return {address,fingerprint,key:pair.privateKey.export({format:'pem',type:'pkcs8'}).toString(),public_key_b64:raw.toString('base64')};
 }
-async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
+async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask,stats?:ReturnType<typeof insightFixture>){
  const root=privateTempDir(join(tmpdir(),'kteam-receiver-'));
  const sender=device(address),recipient=device(self);
  const ctl={owner:undefined as {id:string;status:'pending'|'active';expires_at:number|null;requester:string}|undefined,
+  directories:0,pause:undefined as (()=>Promise<void>)|undefined,
   own:[] as unknown[],links:[] as any[],reconfirm:undefined as unknown,acks:[] as string[][],wakes:0,mine:'L2',theirs:'L2',turns:0,ack:0,send:0,available:true,offline:false,broken:false,drop:false,fail:false,now:Date.now(),
   receipts:[] as string[],receipt:async(_id:string):Promise<string>=>'waiting',
   during:async()=>{},outbound:[] as any[],messages:[] as any[]};
@@ -54,7 +56,9 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
    return reply({id:input.id,status:'closed'});
   }
   if(req.url==='/aimp/v1/friends'){
+   ctl.directories++;
    if(ctl.offline)return reply({},503);
+   if(ctl.pause){const pause=ctl.pause;ctl.pause=undefined;await pause();}
    if(ctl.broken){res.writeHead(200);res.end('{');return;}
    return reply({own_agents:ctl.own,friends:[{status:'active',handle:'sender',owner_link:ctl.owner,my_exposed_agents:[{address:self,agent_id:'desk',tier:ctl.mine}],
     peer_exposed_agents:[{owner_handle:'sender',agent_id:'bot',address,tier:ctl.theirs}]}]});
@@ -90,14 +94,14 @@ async function fixture(t:TestContext,dispatch?:typeof dispatchAimpTask){
  const addr=server.address();assert.ok(addr&&typeof addr!=='string');
  const session={room:'assistant-room' as string|undefined};
  const hosts=aimpTestNetworks();
- const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port,()=>session.room);
+ const reopen=()=>hosts.open(root,'http://127.0.0.1:'+addr.port,()=>session.room,stats);
  const network=reopen(),box=new PeerInbox(root);
  const turn=async(body:string)=>{
   ctl.turns++;await ctl.during();if(ctl.fail)throw Error('private model detail');return 'reply to '+body;
  };
  const queue=()=>new AimpAutoReply(root,network,turn,()=>ctl.available,()=>{},()=>ctl.now,dispatch);
  let worker=queue();
- const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker);
+ const notices=()=>new AimpNotices(network,box,()=>{ctl.wakes++;},worker,undefined,undefined,stats);
  let listener=notices();
  t.after(async()=>{await listener.close();hosts.close();box.close();server.close();rmSync(root,{recursive:true,force:true});});
  const policy=async(enabled:boolean,target=address)=>network.run({action:'autoReply',enabled,address:target,revision:network.conversation().revision});
@@ -313,8 +317,134 @@ test('desktop signs both ends of explicit pairing, never caches the pairing code
  f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
 });
 
+test('only a first live business letter from an exposed agent counts, even if the inbox normalizes the act',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ const fresh=f.add('visible','chat');
+ f.ctl.messages.push(fresh);
+ Object.assign(f.add('retry','chat').envelope.payload,{act:'receipt'});
+ Object.assign(f.add('historical','chat'),{replay:true});
+ const other=device('hidden@sender.aimp.space');
+ f.ctl.messages.push({id:'hidden',status:'waiting',envelope:envelope(other,self,'fixture',new Date().toISOString())});
+ f.ctl.messages.push({id:'control',status:'waiting',envelope:envelope(f.sender,self,'AIMP-FILE/1\nfixture',new Date().toISOString(),'file_control','deliver')});
+ await f.scan();await f.restart();await f.scan();
+ assert.equal(stats.read('all').activities.received,1);
+ assert.equal(stats.read('all').peers[0]?.kind,'unknown');
+ assert.equal(f.ctl.send+f.ctl.turns,0);
+});
+
+test('an unsolicited proposal and its automatic answer cannot claim a named peer slot',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ f.ctl.owner={id:'7'.repeat(32),status:'active',requester:'sender',expires_at:null};
+ f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ f.add('unsolicited');
+ await f.scan();
+ assert.equal(f.status('unsolicited'),'sent');
+ const read=()=>stats.read('all',{peer:f.network.insightDirectory()});
+ assert.deepEqual(read().peers.map(row=>[row.kind,row.received,row.sent]),[['unknown',1,1]]);
+ await f.network.message({action:'send',to:address,body:'fixture',revision:f.network.conversation().revision});
+ f.add('followup','chat');await f.scan();
+ assert.deepEqual(read().peers.map(row=>[row.kind,row.received,row.sent]).sort(),[['named',1,1],['unknown',1,1]]);
+});
+
+test('an aggregate write failure after inbox commit never reclaims or recounts the letter',async t=>{
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
+ const db=stats.totals.db;
+ db.exec("CREATE TRIGGER full BEFORE INSERT ON peer_totals BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+ f.add('once','chat');
+ await f.scan();
+ assert.equal(f.box.listInboxItems(200,f.network.noticeScope()).length,1);
+ assert.deepEqual(f.ctl.acks,[['once']]);
+ assert.equal(stats.read('all').state,'frozen');
+ db.exec('DROP TRIGGER full');
+ stats.change({...stats.read('all'),action:'resume',confirmed:true});
+ await f.restart();await f.scan();
+ assert.equal(stats.read('all').activities.received,0);
+ assert.equal(f.ctl.wakes,1);
+ f.add('next','chat');
+ await f.scan();
+ assert.equal(stats.read('all').activities.received,1);
+ assert.equal(f.ctl.send+f.ctl.turns,0);
+});
+
+test('work insights never fetch contacts and require recent bilateral authority before naming a peer',async t=>{
+ const stats=insightFixture(t);
+ const f=await fixture(t,undefined,stats);
+ const read=(host=f.network)=>stats.read('all',{peer:host.insightDirectory()});
+ const id='9'.repeat(32);
+ const owner={id,status:'active' as const,requester:'sender',expires_at:null};
+ f.ctl.owner=owner;f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ await f.network.message({action:'send',to:address,revision:f.network.conversation().revision,body:'fixture'});
+ const requests=f.ctl.directories;
+ assert.equal(read().peers[0]?.name,'bot');
+ assert.equal(read(f.reopen()).peers[0]?.kind,'unknown');
+ assert.equal(f.ctl.directories,requests);
+ assert.equal(read().peers[0]?.accepted,1);
+ f.ctl.offline=true;
+ assert.equal((await f.view()).issue,'offline');
+ assert.equal(read().peers[0]?.kind,'unknown');
+ f.ctl.offline=false;f.ctl.broken=true;
+ assert.equal((await f.view()).issue,'invalid');
+ assert.equal(read().peers[0]?.kind,'unknown');
+ f.ctl.broken=false;
+ await f.view();
+ assert.equal(read().peers[0]?.name,'bot');
+ const old=f.network.insightDirectory()!;
+ const pending=stats.outgoing(old[0]!.id);
+ // Losing the owner link retires the category even before reopening the dashboard.
+ f.ctl.owner=undefined;
+ assert.equal((await f.view()).rules?.[0]?.blocked,true);
+ pending?.('accepted');
+ assert.equal(stats.read('all',{peer:old}).peers[0]?.kind,'unknown');
+ f.ctl.owner=owner;
+ await f.view();
+ assert.deepEqual(read().peers.map(r=>[r.kind,r.sent,r.accepted,r.uncertain]),[['unknown',2,1,1]]);
+ assert.equal(f.ctl.send,1);
+ assert.equal(f.ctl.ack,0);
+});
+
+test('stale directory replies, expiry and a local unlink during an outage cannot restore an AIMP label',async t=>{
+ const stats=insightFixture(t);
+ const f=await fixture(t,undefined,stats);
+ const id='8'.repeat(32);
+ f.ctl.owner={id,status:'active',requester:'sender',expires_at:null};
+ f.ctl.mine=f.ctl.theirs='L3';
+ await f.policy(true);
+ const labels=f.network.insightDirectory()!;
+ assert.equal(labels[0]?.name,'bot');
+ stats.outgoing(labels[0]!.id)?.('accepted');
+ const requests=f.ctl.directories;
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ t.mock.timers.tick(60_001);
+ assert.equal(f.network.insightDirectory(),undefined);
+ for(const range of ['today','week','month','quarter','all'] as const){
+  const view=stats.read(range,{peer:f.network.insightDirectory()});
+  assert.equal(view.peers[0]?.kind,'unknown');
+  assert.equal(view.peers[0]?.accepted,1);
+ }
+ assert.equal(f.ctl.directories,requests);
+ t.mock.timers.reset();
+ await f.view();
+ assert.equal(f.network.insightDirectory()?.[0]?.name,'bot');
+ let started!:()=>void,release!:()=>void;
+ const ready=new Promise<void>(resolve=>{started=resolve;});
+ const queued=new Promise<void>(resolve=>{release=resolve;});
+ f.ctl.pause=async()=>{started();await queued;};
+ const delayed=f.view();
+ try{
+  await ready;
+  f.ctl.offline=true;
+  assert.equal((await f.view()).issue,'offline');
+ }finally{release();}
+ await delayed;
+ assert.equal(f.network.insightDirectory(),undefined);
+ await f.owner({action:'revoke',id});
+ assert.equal(stats.read('all',{peer:labels}).peers[0]?.kind,'unknown');
+});
+
 test('a short-name delegation rechecks the bound owner, both grants and the local rule before one tracked send',async t=>{
- const f=await fixture(t);
+ const stats=insightFixture(t),f=await fixture(t,undefined,stats);
  const owner={id:'9'.repeat(32),status:'active' as const,requester:'sender',expires_at:null};
  f.ctl.owner=owner;f.ctl.mine=f.ctl.theirs='L3';
  const goal='写一句提示';
@@ -336,10 +466,13 @@ test('a short-name delegation rechecks the bound owner, both grants and the loca
  await assert.rejects(send(),/permission_required/);
  f.ctl.theirs='L3';
  assert.equal(f.ctl.send,0);
+ assert.equal(stats.read('all').activities.sent,0);
  const sent=await send();
  assert.ok(sent.last?.id);
  assert.equal((await send()).last?.id,sent.last.id);
  assert.equal(f.ctl.send,1);
+ assert.equal(stats.read('all').activities.sent,1);
+ assert.equal(stats.read('all').activities.accepted,1);
  assert.equal(f.ctl.outbound[0].payload.body,goal);
  assert.equal(f.ctl.outbound[0].payload.act,'propose');
  assert.match(f.ctl.outbound[0].payload.id,/^evt_r1_/);

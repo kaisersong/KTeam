@@ -69,7 +69,8 @@ async function capture(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailu
  }catch(e){release();throw e;}
 }
 
-export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown)=>void){
+export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown)=>void,dictation=false){
+ const stream=dictation?api.voiceDictation:api.voiceStream;
  const voice=config.settings.voice,profile=voice.profiles[voice.defaultProfileId];
  const live=profile?.provider==='volcengine'&&/^wss?:/.test(profile.baseUrl);
  const frames:Int16Array[]=[];
@@ -79,7 +80,7 @@ export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown
   closed=true;
   for(const frame of frames)frame.fill(0);
   frames.length=0;
-  if(id&&!cancellation)cancellation=api.voiceStream({action:'cancel',id}).then(()=>true,()=>false);
+  if(id&&!cancellation)cancellation=stream({action:'cancel',id}).then(()=>true,()=>false);
  };
  const send=(final:boolean)=>{
   const samples=new Int16Array(frames.length*320);
@@ -89,10 +90,10 @@ export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown
   pending=pending.then(async()=>{
    if(closed)return;
    if(!id){
-    id=(await api.voiceStream({action:'start',expectedRevision:config.revision})).id;
+    id=(await stream({action:'start',expectedRevision:config.revision})).id;
     if(closed){cancel();return;}
    }
-   const {text}=await api.voiceStream({action:final?'finish':'audio',id,sequence:sequence++,pcm});
+   const {text}=await stream({action:final?'finish':'audio',id,sequence:sequence++,pcm});
    if(!closed&&text&&text!==latest){latest=text;if(!final)partial(text);}
   }).catch(e=>{if(!closed){cancel();fail(e);}});
  };
@@ -111,7 +112,15 @@ export function utterance(config:any,partial:(text:string)=>void,fail:(e:unknown
    }
    const samples=new Float32Array(count*320);
    frames.forEach((frame,i)=>{for(let j=0;j<frame.length;j++)samples[i*320+j]=frame[j]!/32768;});
-   const result=await api.transcribeAudio({mimeType:'audio/wav',audioBase64:base64(new Uint8Array(encodeMonoWav(samples))),expectedRevision:config.revision});
+   const recording={mimeType:'audio/wav',audioBase64:base64(new Uint8Array(encodeMonoWav(samples))),expectedRevision:config.revision};
+   if(dictation){
+    id=(await api.voiceDictation({action:'open'})).id;
+    if(closed){cancel();throw Error('voice_stream_closed');}
+    const result=await api.voiceDictation({action:'finish',id,recording});
+    if(closed)throw Error('voice_stream_closed');
+    return result.text;
+   }
+   const result=await api.transcribeAudio(recording);
    return result.text as string;
   }
  };

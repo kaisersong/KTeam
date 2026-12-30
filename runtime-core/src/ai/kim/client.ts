@@ -12,7 +12,7 @@ export class KimDecisionClient {
  constructor(private readonly options:{timeoutMs?:number}={}){}
  private async call(origin:string,path:string,body:unknown,signal:AbortSignal,current?:()=>Promise<boolean>):Promise<unknown>{
   signal.throwIfAborted();const timeout=AbortSignal.timeout(this.options.timeoutMs??10000),combined=AbortSignal.any([signal,timeout]);
-  try{return await kteamRequestOperation('kim-local',body===undefined?'observation':'routing',async()=>{
+  try{return await kteamRequestOperation('kim-local',body===undefined?'observation':'routing',async entered=>{
    if(current&&!await current())throw Error('kim_config_changed');
    combined.throwIfAborted();
    return new Promise<unknown>((resolve,reject)=>{
@@ -25,7 +25,7 @@ export class KimDecisionClient {
     res.on('error',()=>reject(Error('kim_unavailable')));res.on('aborted',()=>reject(Error('kim_unavailable')));
     res.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(parts).toString('utf8')));}catch{reject(Error('kim_invalid_response'));}});
    });
-   req.on('error',()=>reject(Error(timeout.aborted&&!signal.aborted?'kim_timeout':signal.aborted?'kim_cancelled':'kim_unavailable')));if(data)req.write(data);req.end();
+   req.on('error',()=>reject(Error(timeout.aborted&&!signal.aborted?'kim_timeout':signal.aborted?'kim_cancelled':'kim_unavailable')));entered();if(data)req.write(data);req.end();
   });
   });}catch(e){if(timeout.aborted&&!signal.aborted)throw Error('kim_timeout');if(signal.aborted)signal.throwIfAborted();throw e;}
  }

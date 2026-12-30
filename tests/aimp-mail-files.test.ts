@@ -46,6 +46,16 @@ test('signed reply files survive a lost ACK, restart and duplicate delivery with
  await assert.rejects(first.request(request),/aimp_file_already_submitted/);
  log.push({...log[0]!,id:'msg_reused'});
  assert.equal((await second.scan()).length,1);assert.equal(ack.size,1);
+ assert.equal(first.insights().activities.sent,1);
+ assert.equal(first.insights().activities.accepted,1);
+ assert.equal(second.insights().activities.received,1);
+ assert.deepEqual(second.insights().work,[]);
+ for(const peer of [first,second]){
+  const view=peer.insights();
+  assert.equal(view.usage.requests,0);
+  for(const marker of [request.body,files.id,item().name,item().data,mail.id,copy.sha256])
+   assert.ok(!JSON.stringify(view).includes(marker));
+ }
 });
 
 test('tracked chat and task replies retain the exact parent, one text reply, and a separate signed attachment',async t=>{
@@ -73,6 +83,10 @@ test('tracked chat and task replies retain the exact parent, one text reply, and
   assert.equal(incoming.filter(m=>m.replyTo===mail.innerId).length,1);
   assert.equal(ack.size,log.length);
  }
+ // Each of the two replies has a separate file envelope and a text envelope.
+ assert.equal(second.insights().activities.sent,4);
+ assert.equal(first.insights().activities.received,4);
+ assert.equal(second.insights().activities.received,2);
 });
 
 test('only the reviewed peer and current bilateral grant can send files, and invalid posts never trigger work',async t=>{
@@ -101,8 +115,11 @@ test('only the reviewed peer and current bilateral grant can send files, and inv
  }
  control.tier='L1';
  assert.equal((await second.scan()).length,0);
+ assert.equal(second.insights().activities.received,0);
  control.tier='L2';
  assert.equal((await second.scan()).length,1);
+ assert.equal(second.insights().activities.received,1);
+ assert.equal(first.insights().activities.sent,1);
  assert.deepEqual([...ack],['msg_1']);
 });
 
@@ -124,6 +141,8 @@ test('a lost or refused file submission cannot auto-resend or silently advance a
  assert.equal(control.attempts,3);
  assert.equal(second.host.conversation().outgoing.at(-1)?.status,'unknown');
  assert.ok(!log.some(m=>m.envelope.payload.reply_to));
+ const {sent,accepted,rejected,uncertain}=second.insights().activities;
+ assert.deepEqual({sent,accepted,rejected,uncertain},{sent:2,accepted:0,rejected:1,uncertain:1});
 });
 
 test('failed second message leaves a separate file receipt, no automatic resend and no duplicate after restart',async t=>{
@@ -141,6 +160,9 @@ test('failed second message leaves a separate file receipt, no automatic resend 
  const rows=await first.scan();
  assert.equal(rows.length,1);assert.equal(rows[0]?.files?.[0]?.name,item().name);
  assert.ok(!rows[0]?.replyTo);
+ assert.equal(second.insights().activities.accepted,1);
+ assert.equal(second.insights().activities.rejected,1);
+ assert.equal(first.insights().activities.received,1);
 });
 
 test('large replies require an explicit short-lived receiver and a signed direct storage receipt',async t=>{
@@ -156,6 +178,8 @@ test('large replies require an explicit short-lived receiver and a signed direct
  await first.scan();
  const card=first.host.conversation().cards?.[0];
  assert.ok(card&&card.id===listener.id);
+ assert.equal(second.insights().activities.sent,0,'a temporary receive card is not a business message');
+ assert.equal(first.insights().activities.received,0);
  const sent=await first.request({...args,files:{...files,card:card.id}});
  assert.deepEqual(sent.transfers?.map(t=>[t.state,t.route]),[['received','local']]);
  assert.equal(sent.attachmentStatus,'sent');
@@ -166,6 +190,9 @@ test('large replies require an explicit short-lived receiver and a signed direct
  await second.restart();
  const mail=(await second.scan())[0]!;
  assert.equal(ack.size,2);
+ assert.equal(second.insights().activities.received,1);
+ assert.equal(first.insights().activities.sent,1);
+ assert.equal(first.insights().activities.accepted,1);
  const file=mail.files![0]!;
  const argsCopy={mail:mail.id,name:file.name,sha256:file.sha256};
  assert.equal(second.host.fileCopy(argsCopy).data,files.items[0]!.data);

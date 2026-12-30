@@ -4,8 +4,11 @@ import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
 import {existsSync,mkdirSync,readdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
+import {backup,DatabaseSync} from 'node:sqlite';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
+import {withInsightOwner} from '../src/runtime/insight-scope.js';
+import {submittedFrom} from '../src/service/insights/transitions.js';
 import {WorkRecovery} from '../src/service/work-recovery.js';
 import {AgentLinks} from '../src/service/agent-links.js';
 import {TeamRoles} from '../src/service/team-roles.js';
@@ -62,7 +65,10 @@ test('group handoff projects only current verified images to the assigned member
   res.end('data: [DONE]\n\n');
  }catch(error){errors.push(String(error));res.writeHead(500);res.end();}});
  await new Promise<void>(resolve=>provider.listen(0,'127.0.0.1',resolve));
+ const stats=store.startInsights();
+ return withInsightOwner(stats,async()=>{
  try{
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
   const core=await sharedRuntime(),config=await core.loadConfig();
   config.providers.fixture={protocol:'openai_legacy',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+(provider.address() as any).port+'/v1'};
   const models=['leader','vision','text'];
@@ -88,11 +94,17 @@ test('group handoff projects only current verified images to the assigned member
     attachments:[{...reference(photo),...mismatch}]},true,async()=>{});
    assert.deepEqual(changed.images,[]);assert.equal(changed.limited,true);
   }
-  const send=async(id:string,body:string)=>{
-   const origin=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+randomBytes(16).toString('hex'),room_id:roomId,thread_id:id,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body});
-   store.enqueue(id,roomId,String(origin.messageId));await automation!.tick();
-   const parent=store.job(id);
+  const send=async(id:string,body:string,confirmed=false)=>{
+   const envelope={aimp:'1.0',id:'msg_'+randomBytes(16).toString('hex'),room_id:roomId,thread_id:id,from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body} as const;
+   if(confirmed)store.prepareSubmission(envelope.id,roomId,id,envelope);
+   const origin=await new CollaborationService(f.upstream).send(envelope);
+   if(confirmed)submittedFrom(envelope.id,false,()=>store.completeSubmission(envelope.id,String(origin.messageId)));
+   else store.enqueue(id,roomId,String(origin.messageId));
+   const jobId=confirmed?'job-'+origin.messageId:id;
+   await automation!.tick();
+   const parent=store.job(jobId);
    assert.equal(parent.state,'waiting',JSON.stringify([parent.reason,requests.map(r=>[r.model,r.images.length,!!r.prompt,r.tools.includes('delegate_work')]),errors]));
+   return jobId;
   };
   automation=new TeamAutomation(f.upstream,store,1,undefined,coordinator,undefined,conversations,approvals);
   const complete=async(id:string)=>{
@@ -160,8 +172,11 @@ test('group handoff projects only current verified images to the assigned member
 
   // Expire a real parked tool approval without executing or replaying it.
   targets.pop();
-  await send('timeout',encodeAttachmentMessage('@负责人 委派核对资料，等待测试审批。',[reference(photo)]));
-  const child=()=>store.jobs().find(j=>j.peer?.sourceJobId==='timeout');
+  const prior=stats.read('all');
+  assert.equal(prior.usage.requests,requests.length);
+  assert.equal(prior.work.length,0);
+  const timeoutId=await send('timeout',encodeAttachmentMessage('@负责人 委派核对资料，等待测试审批。',[reference(photo)]),true);
+  const child=()=>store.jobs().find(j=>j.peer?.sourceJobId===timeoutId);
   const until=Date.now()+90000;
   while(child()?.state!=='waiting'&&Date.now()<until)await new Promise(r=>setTimeout(r,30));
   assert.equal(child()?.state,'waiting',JSON.stringify([child()?.reason,requests.at(-1)?.model,requests.at(-1)?.tools]));
@@ -170,22 +185,29 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(approval.status,'pending');assert.equal(approval.durable,true);
   const day=24*60*60_000;
   assert.ok(approval.expiresAt-approval.createdAt>=day-60_000,'a person can return to a member confirmation the following day');
-  assert.ok(approval.expiresAt<=Date.parse(store.job('timeout').task.terms.deadline));
+  assert.ok(approval.expiresAt<=Date.parse(store.job(timeoutId).task.terms.deadline));
   store.saveOperation({...approval,expiresAt:Date.now()-1},approval.revision);
   store.saveOperation({...wait,deadline:Date.now()-1},wait.revision);
   await automation.tick();await automation.tick();
-  const root=store.job('timeout');
+  const root=store.job(timeoutId);
   assert.equal(root.state,'delivered',JSON.stringify([root.reason,child()?.state,child()?.reason]));
   assert.equal(root.needsReview,true);
   const tasks=(await f.upstream.aimp(roomId,'tasks')).tasks as any[];
   const recovery=new WorkRecovery(f.upstream,store,coordinator);
-  const updates=new ConversationUpdates(f.upstream,store,conversations,automation,coordinator,approvals,
-   new AgentLinks(f.upstream,store,coordinator),recovery,new TeamRoles(f.upstream,store),'test-epoch');
-  const detail=async()=>(await updates.detail({roomId,jobId:root.id,part:'summary'}) as any).job;
+  const views=(source:TeamStore,read:ConversationService,work:WorkRecovery)=>new ConversationUpdates(
+   f.upstream,source,read,automation!,coordinator,approvals,new AgentLinks(f.upstream,source,coordinator),
+   work,new TeamRoles(f.upstream,source),'test-epoch');
+  const updates=views(store,conversations,recovery);
+  const detail=async(source=updates)=>(await source.detail({roomId,jobId:root.id,part:'summary'}) as any).job;
   await recovery.wakeSafe();await recovery.wakeSafe();
   assert.equal(store.operation(approval.id).status,'cancelled');
   assert.equal(approvals.recent(undefined,5,true).find(row=>row.id===approval.id)?.status,'expired');
-  assert.equal(store.operation('work-recovery:timeout'),null);
+  assert.equal(store.operation('work-recovery:'+timeoutId),null);
+  const waiting=stats.read('all');
+  assert.equal(waiting.activities.group,prior.activities.group+1);
+  assert.equal(waiting.work.length,1);
+  assert.equal(waiting.work[0]?.unverified,1);
+  assert.equal(waiting.work[0]?.success,0);
   assert.equal(recovery.view(roomId,tasks)?.memberApprovalExpired,true);
   assert.equal(recovery.view(roomId,[])?.canContinue,false);
   assert.equal(recovery.view(roomId,tasks)?.canContinue,true);
@@ -198,7 +220,7 @@ test('group handoff projects only current verified images to the assigned member
   const discussion=store.job('progress');
   assert.equal(store.jobs(roomId).find(j=>j.groupResponse?.sourceJobId==='progress')?.state,'delivered');
   await recovery.wakeSafe();
-  assert.equal(store.operation('work-recovery:timeout'),null);
+  assert.equal(store.operation('work-recovery:'+timeoutId),null);
   const view=recovery.view(roomId,tasks),jobs=store.workPage(roomId).jobs;
   assert.equal(view?.jobId,root.id);
   assert.equal(view?.canContinue,true);
@@ -208,33 +230,43 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(recovery.view(roomId,tasks),null);
   await assert.rejects(recovery.continue(roomId,{jobId:root.id,requestId:'later-research'}),/recovery_superseded/);
   const witness=(await detail()).expiredApproval;
-  const listed=async()=>(await updates.records({roomId})).jobs.find((row:any)=>row.id===root.id) as any;
+  const listed=async(source=updates)=>(await source.records({roomId})).jobs.find((row:any)=>row.id===root.id) as any;
   assert.equal((await listed()).approvalExpired,true);
   assert.equal((await listed()).expiredApproval,undefined,'the list never carries the continuation witness');
   assert.equal(witness,recovery.expiredApproval(root));
   assert.match(witness??'',/^[a-f0-9]{64}$/);
-  // If the host wakes after both deadlines, the parent may be blocked
-  // instead of having delivered a read-only summary.
+  // Waking after both deadlines is an alternative history. Do not erase an
+  // already delivered result in the timeline used to validate corrections.
   const stage=store.operation(root.currentHandoffId);
+  const alternateRoot=join(f.root,'late-wake');
+  mkdirSync(alternateRoot);
+  const db=new DatabaseSync(join(hostRoot,'team-extensions.sqlite'),{readOnly:true});
+  try{await backup(db,join(alternateRoot,'team-extensions.sqlite'));}finally{db.close();}
+  const alternate=new TeamStore(alternateRoot);
+  try{
+   const late=views(alternate,new ConversationService(alternateRoot,f.upstream,alternate),new WorkRecovery(f.upstream,alternate,coordinator));
+   const failed=alternate.saveOperation({...stage,status:'failed',reason:'handoff_wait_expired'},stage.revision);
+   const blocked={...root,state:'blocked',needsReview:undefined,reason:'handoff_wait_expired',task:{taskRef:stage.taskRef},results:[],handoffResume:undefined};
+   alternate.save(blocked);
+   assert.match((await detail(late)).expiredApproval??'',/^[a-f0-9]{64}$/);
+   assert.equal((await listed(late)).approvalExpired,true);
+   alternate.save({...blocked,reason:'handoff_result_unknown'});
+   assert.equal((await detail(late)).expiredApproval,undefined);
+   alternate.saveOperation(stage,failed.revision);
+   const interruptedOwner={...blocked,reason:'model_connection_failed',handoffResume:root.handoffResume};
+   alternate.save(interruptedOwner);
+   assert.match((await detail(late)).expiredApproval??'',/^[a-f0-9]{64}$/);
+   assert.equal((await listed(late)).approvalExpired,true);
+   alternate.save({...interruptedOwner,stopResultUnknown:true});
+   assert.equal((await detail(late)).expiredApproval,undefined);
+   alternate.save({...interruptedOwner,state:'stopped',reason:'team_stopped'});
+   assert.equal((await detail(late)).expiredApproval,undefined);
+   alternate.save({...interruptedOwner,task:{taskRef:'foreign'}});
+   assert.equal((await detail(late)).expiredApproval,undefined);
+  }finally{alternate.close();}
+  // Any intervening revision invalidates the original continuation witness.
   const failed=store.saveOperation({...stage,status:'failed',reason:'handoff_wait_expired'},stage.revision);
-  const blocked={...root,state:'blocked',needsReview:undefined,reason:'handoff_wait_expired',task:{taskRef:stage.taskRef},results:[],handoffResume:undefined};
-  store.save(blocked);
-  assert.match((await detail()).expiredApproval??'',/^[a-f0-9]{64}$/);
-  assert.equal((await listed()).approvalExpired,true);
-  store.save({...blocked,reason:'handoff_result_unknown'});
-  assert.equal((await detail()).expiredApproval,undefined);
   store.saveOperation(stage,failed.revision);
-  const interruptedOwner={...blocked,reason:'model_connection_failed',handoffResume:root.handoffResume};
-  store.save(interruptedOwner);
-  assert.match((await detail()).expiredApproval??'',/^[a-f0-9]{64}$/);
-  assert.equal((await listed()).approvalExpired,true);
-  store.save({...interruptedOwner,stopResultUnknown:true});
-  assert.equal((await detail()).expiredApproval,undefined);
-  store.save({...interruptedOwner,state:'stopped',reason:'team_stopped'});
-  assert.equal((await detail()).expiredApproval,undefined);
-  store.save({...interruptedOwner,task:{taskRef:'foreign'}});
-  assert.equal((await detail()).expiredApproval,undefined);
-  store.save(root);
   const restoredWitness=(await detail()).expiredApproval;
   assert.notEqual(restoredWitness,witness);
   const resume={jobId:root.id,requestId:'selected',expiredApproval:restoredWitness};
@@ -254,6 +286,10 @@ test('group handoff projects only current verified images to the assigned member
   await assert.rejects(recovery.continue(roomId,resume),/recovery_unavailable/);
   await assert.rejects(recovery.continue(roomId,{jobId:root.id,requestId:'auto'},'auto-timeout'),/recovery_unavailable/);
   await assert.rejects(approvals.decide({id:approval.id,expectedHash:approval.hash,decision:'allow_once'}));
+  const beforeResume=stats.read('all');
+  assert.equal(beforeResume.state,'running');
+  assert.equal(beforeResume.usage.requests,requests.length);
+  assert.deepEqual(beforeResume.work,waiting.work);
   const freshWitness=(await detail()).expiredApproval;
   const resumed=await Promise.all(['one','two'].map((requestId,index)=>recovery.continue(roomId,{jobId:root.id,requestId,...(index?{expiredApproval:freshWitness}:{})})));
   const next=resumed[0]!.jobId;
@@ -272,15 +308,28 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(store.operation(approval.id).status,'cancelled');
   assert.deepEqual(store.job(root.id).results,root.results);
   assert.equal(approvals.list().length,0);assert.equal(existsSync(forbidden),false);
+  const finished=stats.read('all');
+  assert.equal(finished.state,'running');
+  assert.equal(finished.usage.requests,requests.length);
+  // A separate memory summary may run alongside the single owner review.
+  const count=(view:typeof finished,purpose:'dialog'|'memory')=>view.purposes.find(p=>p.purpose===purpose)!.requests;
+  const extra=finished.usage.requests-beforeResume.usage.requests;
+  assert.equal(count(finished,'dialog')-count(beforeResume,'dialog'),1);
+  assert.equal(count(finished,'memory')-count(beforeResume,'memory'),extra-1);
+  assert.equal(finished.activities.group,waiting.activities.group);
+  assert.equal(finished.work.length,1);
+  assert.equal(finished.work[0]?.unverified,0);
+  assert.equal(finished.work[0]?.success,1);
+  assert.doesNotMatch(JSON.stringify(finished),/photo\.png|等待测试审批|data:image/);
 
   // Some older turns have a discussion reply before the owner can summarize
   // an expired handoff. Only an explicit work selection may reopen that turn.
-  await send('legacy',encodeAttachmentMessage('@负责人 委派核对，等待测试审批。',[reference(photo)]));
-  const oldChild=()=>store.jobs().find(j=>j.peer?.sourceJobId==='legacy');
+  const oldId=await send('legacy',encodeAttachmentMessage('@负责人 委派核对，等待测试审批。',[reference(photo)]),true);
+  const oldChild=()=>store.jobs().find(j=>j.peer?.sourceJobId===oldId);
   const waitUntil=Date.now()+90000;
   while(oldChild()?.state!=='waiting'&&Date.now()<waitUntil)await new Promise(r=>setTimeout(r,30));
   assert.equal(oldChild()?.state,'waiting');
-  const oldOwner=store.job('legacy');
+  const oldOwner=store.job(oldId);
   store.enqueueFollowup({id:'earlier-discussion',trigger:'group-discussion',roomId,originId:oldOwner.originId});
   queueGroupDiscussion(store,store.job('earlier-discussion'),{mode:'discussion',members:[members[0]!],reason:'进展',stages:[]});
   await automation.tick();
@@ -295,11 +344,11 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(store.operation(oldCard.id).reason,'expired');
   await automation.tick();await automation.tick();
   assert.deepEqual(toolLifecycle(store,{id:oldCard.id}).record,observed);
-  const suppressed=store.job('legacy');
+  const suppressed=store.job(oldId);
   assert.equal(suppressed.state,'noop',JSON.stringify([suppressed.state,suppressed.reason]));
   assert.equal(suppressed.reason,'duplicate_answer');
   store.save({...suppressed,needsReview:undefined,groupPlan:{mode:'work',ownerId:members[0],members:[members[0]],stages:[],discussionQueued:true}});
-  const oldDetail=async()=>(await updates.detail({roomId,jobId:'legacy',part:'summary'}) as any).job;
+  const oldDetail=async()=>(await updates.detail({roomId,jobId:oldId,part:'summary'}) as any).job;
   assert.equal(recovery.view(roomId,(await f.upstream.aimp(roomId,'tasks')).tasks),null);
   const oldSelection=(await oldDetail()).expiredApproval;
   assert.match(oldSelection??'',/^[a-f0-9]{64}$/);
@@ -307,8 +356,8 @@ test('group handoff projects only current verified images to the assigned member
   const mismatch=store.saveOperation({...frozen,cancelledAt:frozen.expiresAt-1},frozen.revision);
   assert.equal((await oldDetail()).expiredApproval,undefined);
   store.saveOperation(frozen,mismatch.revision);
-  await assert.rejects(recovery.continue(roomId,{jobId:'legacy',requestId:'implicit'}),/recovery_unavailable/);
-  const oldRequest={jobId:'legacy',requestId:'explicit',expiredApproval:(await oldDetail()).expiredApproval};
+  await assert.rejects(recovery.continue(roomId,{jobId:oldId,requestId:'implicit'}),/recovery_unavailable/);
+  const oldRequest={jobId:oldId,requestId:'explicit',expiredApproval:(await oldDetail()).expiredApproval};
   assert.notEqual(oldRequest.expiredApproval,oldSelection);
   const message=f.upstream.conversationMessage.bind(f.upstream);
   f.upstream.conversationMessage=async(room:string,id:string)=>{
@@ -318,7 +367,10 @@ test('group handoff projects only current verified images to the assigned member
   };
   try{await assert.rejects(recovery.continue(roomId,oldRequest),/recovery_unavailable/);}
   finally{f.upstream.conversationMessage=message;}
-  assert.equal(store.operation('work-recovery:legacy'),null);
+  assert.equal(store.operation('work-recovery:'+oldId),null);
+  const beforeExplicit=stats.read('all');
+  assert.deepEqual(beforeExplicit.work,finished.work);
+  assert.equal(beforeExplicit.usage.requests,requests.length);
   const {jobId:continued}=await recovery.continue(roomId,oldRequest);
   await automation.tick();
   assert.equal(store.job(continued).state,'delivered',JSON.stringify([store.job(continued).reason,store.job(continued).failure]));
@@ -327,6 +379,17 @@ test('group handoff projects only current verified images to the assigned member
   assert.deepEqual(store.job(existing.id).results,existing.results);
   assert.equal(store.operation(oldCard.id).status,'cancelled');
   assert.equal(existsSync(forbidden),false);
+  const afterExplicit=stats.read('all');
+  assert.equal(afterExplicit.state,'running');
+  assert.equal(afterExplicit.usage.requests,requests.length);
+  assert.equal(afterExplicit.activities.group,beforeExplicit.activities.group);
+  // The earlier reply and the manual continuation belong to one goal.
+  // A delivered owner's answer alone cannot prove acceptance of missing stages.
+  assert.equal(store.job(continued).recoveryContext.reviewDiscussion,true);
+  assert.deepEqual(store.job(continued).groupPlan.stages,[]);
+  assert.equal(afterExplicit.work.length,1);
+  assert.deepEqual({...afterExplicit.work[0]},{...finished.work[0],unverified:1});
+  assert.doesNotMatch(JSON.stringify(afterExplicit),/photo\.png|等待测试审批|data:image|expiredApproval/);
 
   await send('changed',encodeAttachmentMessage('@负责人 委派后原图被替换。',[reference(photo)]));
   const cutoff=Date.now()+90000;
@@ -342,4 +405,5 @@ test('group handoff projects only current verified images to the assigned member
   store.close();for(const [key,value]of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;
   await f.close();
  }
+ });
 });

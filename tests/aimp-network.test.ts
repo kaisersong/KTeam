@@ -11,6 +11,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {InboxState,projectInbox,inboxChangeItems} from '../src/service/inbox.js';
 import {listAttentionInbox} from '../src/service/attention-inbox.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
+import {insightFixture} from './helpers/insight-fixture.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 test('AIMP Network validates device proofs, survives restart and only shows peer grants',async t=>{
@@ -88,13 +89,14 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
    {handle:'bob',status:'pending_inviter_confirm',inviter_handle:'me',acceptor_handle:'bob'}
   ]});
  });
+ const stats=insightFixture(t);
  const hosts=aimpTestNetworks();
  t.after(()=>{hosts.close();server.close();rmSync(root,{recursive:true,force:true});});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const addr=server.address();
  assert.ok(addr&&typeof addr==='object');
  const endpoint='http://127.0.0.1:'+addr.port;
- let host=hosts.open(root,endpoint);
+ let host=hosts.open(root,endpoint,undefined,stats);
  const {revision}=await host.run();
  await assert.rejects(host.run({revision,action:'link',agent:'desk',origin:endpoint}),/unknown_field/);
  const pending=await host.run({revision,action:'link',agent:'desk'});
@@ -102,7 +104,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  if(process.platform!=='win32')assert.equal(statSync(file).mode&0o777,0o600);
  await assert.rejects(host.run({revision,action:'forget'}),/aimp_stale/);
  await assert.rejects(host.run({revision:pending.revision,action:'poll'}),/aimp_request_failed/);
- host=hosts.open(root,endpoint);
+ host=hosts.open(root,endpoint,undefined,stats);
  const paused=await host.run();
  assert.ok(paused.status==='pending'&&paused.paused);
  const resume=await host.run({revision:paused.revision,action:'poll'});
@@ -142,11 +144,12 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  send.revision=(await recover).revision;
  await assert.rejects(host.run(accept),/aimp_stale/);
  assert.equal(permissionWrites,2);
+ assert.equal(stats.read('all').activities.sent,0);
  const [observed,lost]=await Promise.all([host.run(),host.message(send)]);
  assert.equal(observed.revision,lost.revision);
  assert.equal(lost.last?.status,'unknown');
  await assert.rejects(host.message(send),/aimp_stale/);
- host=hosts.open(root,endpoint);
+ host=hosts.open(root,endpoint,undefined,stats);
  const history=host.conversation();
  assert.equal(history.outgoing.length,1);
  assert.equal(history.outgoing[0]?.body,send.body);
@@ -163,7 +166,7 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
  // The sender cannot suppress the user's notice, mark it read, or request an execution.
  let wakes=0;
  const store=new TeamStore(root),state=new InboxState(store);
- let peers=new PeerInbox(root),notices=new AimpNotices(host,peers,()=>wakes++);
+ let peers=new PeerInbox(root),notices=new AimpNotices(host,peers,()=>wakes++,undefined,undefined,undefined,stats);
  try{
   const source=()=>({peerMails:peers.listInboxItems(200,host.noticeScope())});
   await Promise.all([notices.scan(),notices.scan()]);
@@ -182,8 +185,8 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   state.change({action:'read',items:[item.inbox]},inboxChangeItems(state,source()));
   await notices.close();peers.close();
   peers=new PeerInbox(root);
-  host=hosts.open(root,endpoint);
-  notices=new AimpNotices(host,peers,()=>wakes++);
+  host=hosts.open(root,endpoint,undefined,stats);
+  notices=new AimpNotices(host,peers,()=>wakes++,undefined,undefined,undefined,stats);
   await notices.scan();
   assert.equal(projectInbox(state,source()).unreadCount,0);
   assert.equal(wakes,1);
@@ -193,6 +196,13 @@ test('AIMP Network validates device proofs, survives restart and only shows peer
   await notices.scan();
   assert.equal(projectInbox(state,source()).peerMails.length,0);
   assert.equal(wakes,1);
+  const totals=stats.read('all',{peer:host.insightDirectory()});
+  assert.equal(totals.activities.received,1);
+  assert.equal(totals.activities.sent,1);
+  assert.equal(totals.activities.uncertain,1);
+  assert.equal(totals.activities.accepted,0);
+  assert.equal(totals.work.length,0);
+  assert.doesNotMatch(JSON.stringify(totals),/alice|private text|devcode_|test-device|项目进度/);
  }finally{await notices.close();peers.close();store.close();}
  for(const [status,issue] of [[503,'offline'],[429,'offline'],[403,'invalid'],[200,'invalid']] as const){
   directoryFailure=status;

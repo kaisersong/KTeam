@@ -1,4 +1,5 @@
-import {kteamRequestFetch,kteamLogicalStream} from '../runtime/kteam-request-accounting.js';
+import {kteamSplitUsage} from '../runtime/kteam-usage.js';
+import {kteamRequestFetch,kteamLogicalStream,kteamTerminalUsage} from '../runtime/kteam-request-accounting.js';
 import type {AdapterCredentialResolver} from '../providers/model-harness-profile.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
@@ -262,6 +263,7 @@ export class ClaudeAdapter implements ModelAdapter {
       : client.messages.stream(parameters,{signal});
 
     let terminal = false;
+    let initialUsage:unknown,finalUsage:unknown;
     let incompleteSummary = false;
     let stopReason: string | undefined;
     // Buffer for tool_use arguments
@@ -272,6 +274,7 @@ export class ClaudeAdapter implements ModelAdapter {
       if (event.type === 'message_start') {
         // 输出 usage 信息
         const usage = event.message.usage;
+        initialUsage=usage;
         if (usage) {
           yield {
             type: 'usage',
@@ -323,6 +326,7 @@ export class ClaudeAdapter implements ModelAdapter {
         }
         // 更新 usage 信息
         const usage = event.usage;
+        finalUsage=usage;
         if (usage) {
           yield {
             type: 'usage',
@@ -335,11 +339,13 @@ export class ClaudeAdapter implements ModelAdapter {
         if (!options?.requireCompleteResponse && options?.maxOutputTokens !== undefined && ['max_tokens', 'model_context_window_exceeded'].includes(String(event.delta.stop_reason))) throw new Error('memory_output_incomplete');
       } else if (event.type === 'message_stop') {
         terminal = true;
+        if (stopReason && !options?.requireCompleteResponse) kteamTerminalUsage(kteamSplitUsage(initialUsage,finalUsage));
         if (!options?.requireCompleteResponse) yield { type: 'done' };
       }
     }
     if (options?.requireCompleteResponse) {
       if (!terminal || incompleteSummary || toolBuffers.size > 0 || !['end_turn', 'stop_sequence'].includes(stopReason ?? '')) throw new CompactionResponseError('provider_incomplete');
+      kteamTerminalUsage(kteamSplitUsage(initialUsage,finalUsage));
       yield { type: 'done' };
     }
     }catch(raw){originalFailure={raw};throw raw;}finally{await finishOriginalModelSdkAttempt(modelPhysical,originalFailure);}

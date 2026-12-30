@@ -1,3 +1,4 @@
+import type {WorkInsights} from './insights/collector.js';
 import type {AimpCollaboration} from './aimp-collaboration.js';
 import {normalizeAimpMessage} from '../../runtime-core/src/platform/mcp/aimp-message.js';
 import type {AimpNetwork} from './aimp-network.js';
@@ -14,7 +15,7 @@ export class AimpNotices{
  private refreshing?:Promise<void>;
  private closed=false;
  constructor(private network:AimpNetwork,private inbox:PeerInbox,private changed:()=>void,private replies?:AimpAutoReply,private collaboration?:AimpCollaboration,
-    private attachments?:{tick():Promise<void>;receiveLate?(scope:string,jobs:string[]):Promise<void>;close():Promise<void>}){}
+    private attachments?:{tick():Promise<void>;receiveLate?(scope:string,jobs:string[]):Promise<void>;close():Promise<void>},private insights?:WorkInsights){}
  start(){
   if(this.timer||this.closed)return;
   const tick=()=>void this.scan().catch(()=>{/* Offline or revoked: retry reads only on the next tick. */});
@@ -86,7 +87,11 @@ export class AimpNotices{
    }
    const {row,created}=this.inbox.claim(event,batch.scope);
    if(row.sessionId!==batch.scope)continue;
-   if(created)this.changed();
+   if(created){
+    if(!row.replay&&mail.countable&&row.envelopeId===mail.id&&row.fromAgent===mail.from&&row.toAgent===batch.address)
+     this.insights?.incoming(mail.insightPeer);
+    this.changed();
+   }
    if(row.attentionCreatedAt===null){
     this.inbox.handOffAttention(row);
     this.inbox.markAttentionCreated(row.id);

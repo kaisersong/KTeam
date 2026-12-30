@@ -56,7 +56,7 @@ export function assistantAnswer(authorize:()=>Promise<Scope|undefined>):Answer {
     let requested = false;
     const context=questionContext(question,timeline);
     const result = await nativeTurn({
-      modelId:binding.modelId,fingerprint:binding.fingerprint,requestKind:'routing',ontologyAnswer:true,signal,
+      insightAgent:binding.botId,insightPurpose:'dialog',modelId:binding.modelId,fingerprint:binding.fingerprint,requestKind:'routing',ontologyAnswer:true,signal,
       system:answerInstructions(question,context.refs.length),prompt:context.prompt,maxIterations:1,
       tools:[],disallowToolCalls:true,onRequest:async witness=>{
         if (requested) throw new KTeamError('iteration_budget_exhausted');
