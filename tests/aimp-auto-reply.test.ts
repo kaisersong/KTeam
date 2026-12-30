@@ -413,9 +413,16 @@ test('stale directory replies, expiry and a local unlink during an outage cannot
  const labels=f.network.insightDirectory()!;
  assert.equal(labels[0]?.name,'bot');
  stats.outgoing(labels[0]!.id)?.('accepted');
+ const requests=f.ctl.directories;
  t.mock.timers.enable({apis:['Date'],now:Date.now()});
  t.mock.timers.tick(60_001);
  assert.equal(f.network.insightDirectory(),undefined);
+ for(const range of ['today','week','month','quarter','all'] as const){
+  const view=stats.read(range,{peer:f.network.insightDirectory()});
+  assert.equal(view.peers[0]?.kind,'unknown');
+  assert.equal(view.peers[0]?.accepted,1);
+ }
+ assert.equal(f.ctl.directories,requests);
  t.mock.timers.reset();
  await f.view();
  assert.equal(f.network.insightDirectory()?.[0]?.name,'bot');

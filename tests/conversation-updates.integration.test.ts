@@ -6,7 +6,7 @@ import {submittedFrom} from '../src/service/insights/transitions.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {ConversationService} from '../src/service/conversation.js';
-import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
+import {agentAddress,LOCAL_HUMAN} from '../src/service/collaboration.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
 import {AgentLinks} from '../src/service/agent-links.js';
@@ -14,7 +14,6 @@ import {WorkRecovery} from '../src/service/work-recovery.js';
 import {TeamRoles} from '../src/service/team-roles.js';
 import {ConversationUpdates} from '../src/service/conversation-updates.js';
 import {conversationPage,MESSAGE_PAGE_BYTES,projectMessage} from '../src/service/conversation-pages.js';
-import {dailyBriefPublisher} from '../src/service/assistant-daily-delivery.js';
 import {intentHash} from '../src/protocol/aimp.js';
 import {KTeamError} from '../src/errors.js';
 import {initConfig} from '../src/service/config.js';
@@ -233,10 +232,24 @@ test('the conversation tail finds chat behind a full page of real internal task 
 test('agent replies advertise local work records only for their own stored results',async()=>{
  const f=await fixture();try{
   const botId=f.member.bot.id,roomId=f.roomId;
-  const publish=dailyBriefPublisher(f.upstream,f.store,f.coordinator,()=>({roomId,botId}),1);
-  const input={roomId,kind:'meeting-reminder' as const,deadline:Date.now()+120000,guard:async()=>{}};
-  const reminder=await publish({...input,id:'fixture-reminder-without-local-job',body:'Synthetic meeting reminder'});
-  const result=await publish({...input,id:'fixture-with-local-job',body:'Synthetic worked reply'});
+  const id=()=>'msg_'+crypto.randomUUID().replaceAll('-','');
+  const publish=async(text:string)=>{
+   const logicalAgentId=botId,threadId=id();
+   let task=(await f.upstream.aimp(roomId,'event',{id:id(),threadId,act:'request',body:text,
+    payload:{kind:'task.request@1',must_understand:true,description:text,deadline:new Date(Date.now()+3600000).toISOString(),
+     expires:new Date(Date.now()+300000).toISOString(),budget:'none',acceptance:{predicates:['artifact_hash']},
+     assignee:agentAddress(logicalAgentId),reviewer:LOCAL_HUMAN}})).task;
+   task=(await f.upstream.aimp(roomId,'agent-event',{logicalAgentId,id:id(),threadId,taskRef:task.taskRef,
+    act:'accept',body:'接收',targetEvent:{id:task.headId,hash:task.headHash},
+    payload:{kind:'task.accept@1',must_understand:true,terms_hash:task.termsHash,caveats:[]}})).task;
+   task=(await f.upstream.aimp(roomId,'begin-execution',{logicalAgentId,taskRef:task.taskRef,requestId:id(),
+    expectedRevision:task.revision,bindingRevision:1,hostFence:1})).task;
+   const {message}=await f.upstream.aimp(roomId,'chat',{logicalAgentId,taskRef:task.taskRef,epoch:task.epoch,
+    bindingRevision:1,hostFence:1,text});
+   return message.messageId;
+  };
+  const reminder=await publish('Synthetic historical reminder'),result=await publish('Synthetic worked reply');
+  f.store.setState('assistant-daily-card:'+reminder,{card:{brief:{attention:'obsolete'}}});
   const other=await f.coordinator.createMember({name:'Other fixture',modelId:'fixture',requestId:'record-projection-other'},{requestSource:'user'});
   for(const [id,source,messageId] of [['wrong-room',other.roomId,reminder],['matching-job',roomId,result]] as const){
    f.store.enqueue(id,source,id+'-origin');
@@ -246,6 +259,8 @@ test('agent replies advertise local work records only for their own stored resul
   for(const page of [(await f.updates.read({roomId,tail:true})).messages,await f.updates.history({roomId,tail:true})]){
    const reminderRow=page.messages.find(message=>message.messageId===reminder);
    assert.ok(reminderRow?.workRef);
+   assert.equal(reminderRow.text,'Synthetic historical reminder');
+   assert.equal('assistantDailyCard' in reminderRow,false);
    assert.equal(reminderRow.workRecordAvailable,undefined);
    assert.equal(page.messages.find(message=>message.messageId===result)?.workRecordAvailable,true);
   }

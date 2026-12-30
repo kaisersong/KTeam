@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {Activity,ArrowDownRight,BarChart3,CalendarDays,CheckCheck,ChevronDown,Cpu,Database,LockKeyhole,Pause,Play,
+import {Activity,ArrowDownRight,BarChart3,CalendarDays,CheckCheck,ChevronDown,Cpu,Database,LockKeyhole,Maximize2,Minimize2,Pause,Play,X,
  RefreshCw,Settings2,Sparkles,Trash2,UsersRound} from 'lucide-react';
 import {closedCount,insightRanges,quality,type InsightControl,type InsightRange,type WorkOrigin} from '../../../../src/protocol/work-insights';
 import {api} from '../api';
@@ -62,7 +62,7 @@ function Overview({view}:{view:View}){
    </button>
    <button onClick={()=>work('proactive')}><span><Sparkles/>小K主动交付</span>
     <strong>{number(proactive.success)}<em>件</em></strong>
-    <small>已送达的简报和提醒</small>
+    <small>已送达的主动提醒</small>
    </button>
    <button onClick={()=>chart('requests')}><span><Activity/>AI 请求</span>
     <strong>{number(u.requests)}<em>次</em></strong><small>含重试 {number(u.retries)} 次</small>
@@ -85,8 +85,8 @@ function Overview({view}:{view:View}){
   <Participants view={view}/>
   <details className="wi-panel wi-method">
    <summary>统计范围与数据说明<ChevronDown/></summary>
-   <p>工作按结论日累计，覆盖本人提交且有交付凭据的工作、可核对的群讨论、已开始的计划任务，以及小K送达的简报和独立提醒。子步骤、静默检查与通知副本不会增加已结数。审批等待、缺少唯一凭据的工作暂不统计。</p>
-   <p>小K主动交付只计已送达的非空简报、早会预告和团队提醒。滚动提醒、通知副本和未确认的尝试未纳入。其他协作只计本人已验收的跨设备独立文件检查。AIMP 联合交付单列。</p>
+   <p>工作按结论日累计，覆盖本人提交且有交付凭据的工作、可核对的群讨论、已开始的计划任务，以及小K送达的主动提醒。子步骤、静默检查与通知副本不会增加已结数。审批等待、缺少唯一凭据的工作暂不统计。</p>
+   <p>小K主动交付按已确认送达的团队提醒计数。历史版本已累计的简报和提醒仍保留。通知副本和未确认的尝试不计入。其他协作只计本人已验收的跨设备独立文件检查。AIMP 联合交付单列。</p>
    <p>一次工作可能涉及多轮执行和多次请求。请求按发起日累计。已报告 Token 是输入与输出之和，包括已命中的输入。输入 {number(u.reported?u.input:null)}，输出 {number(u.reported?u.output:null)}。有 {number(u.requests-u.reported)} 次缺少完整回报，含在途和异常请求。</p>
    <p>不计连接测试、预热、网页工具请求或独立音视频采样。外接 Agent 的内部调用、离线向量计算和其他设备直接发起的推理未覆盖。服务商内部重试可能不可见。AIMP 仅含本机可验证的实时来信、业务外发与联合交付。跨服务意外退出可能少计。</p>
    <p>统计从 {at(view.since,view.zone)} 开始，仅保留最近 366 天的日统计和启用以来的累计。删除会话不会改变历史汇总。统计不分享、不同步，也不会发给模型。</p>
@@ -94,7 +94,28 @@ function Overview({view}:{view:View}){
  </>;
 }
 
-export function WorkInsights(){
+export function WorkInsightsPage({onClose}:{onClose:()=>void}){
+ const [expanded,expand]=useState(false);
+ const page=useRef<HTMLElement>(null);
+ useEffect(()=>{page.current?.focus({preventScroll:true});},[]);
+ const label=expanded?'还原工作回顾':'展开工作回顾';
+ return <section ref={page} tabIndex={-1} className="wi-page" data-expanded={expanded} aria-label="工作回顾"
+  onKeyDown={event=>{
+   if(event.key!=='Escape'||event.defaultPrevented||event.nativeEvent.isComposing)return;
+   event.preventDefault();event.stopPropagation();
+   if(expanded)expand(false);else onClose();
+  }}>
+  <header className="wi-top drag">
+   <h1><BarChart3 size={20}/>工作回顾</h1>
+   <button className="icon-button" aria-label={label} title={label} aria-pressed={expanded}
+    onClick={()=>expand(!expanded)}>{expanded?<Minimize2 size={16}/>:<Maximize2 size={16}/>}</button>
+   <button className="icon-button" aria-label="关闭工作回顾" title="关闭工作回顾" onClick={onClose}><X size={18}/></button>
+  </header>
+  <WorkInsights/>
+ </section>;
+}
+
+function WorkInsights(){
  const [range,setRange]=useState<InsightRange>('week');
  const [view,setView]=useState<View>();
  const [error,fail]=useState(''),[busy,working]=useState(false);
@@ -153,7 +174,7 @@ export function WorkInsights(){
    !data?<div className="wi-empty" role="status">{busy?'读取工作回顾…':'返回窗口以查看个人统计'}</div>:
    data.state==='off'?<div className="wi-panel wi-welcome">
     <BarChart3 size={36}/>
-    <h2>工作回顾</h2>
+    <h2>开启本机统计</h2>
     <p>查看做完了哪些事、小K主动交付了多少，以及用过的 Agent、模型和 Token。</p>
     <p><LockKeyhole/>只在本机保留汇总。开启后开始统计，不读取历史会话补算。</p>
     <button className="wi-action" onClick={()=>ask('enable')}>开启工作回顾</button>

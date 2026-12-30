@@ -7,7 +7,7 @@ import {budgetExceeded,callBudgetPolicy,chargeDailyCalls,serviceScope} from './c
 import {captureApproval} from './tool-lifecycle.js';
 import {stagedDeliveryEnabled} from './staged-delivery.js';
 import {installViewRevisions} from './view-revisions.js';
-import {workPage,projectGeneratedFiles} from './work-projection.js';
+import {workPage,projectGeneratedFiles,visibleJobSql} from './work-projection.js';
 import {calendarWindow} from '../runtime/calendar.js';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
@@ -117,7 +117,6 @@ export class TeamStore {
  notificationAttempts():any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'desktop-notification:*' ORDER BY json_extract(value_json,'$.claimedAt') DESC LIMIT 20").all().map(row=>JSON.parse(String(row.value_json)));}
  notificationAttemptCount(since:number,kind?:string){return Number(this.db.prepare("SELECT count(*) AS n FROM product_operations WHERE id GLOB 'desktop-notification:*' AND json_extract(value_json,'$.claimedAt')>? AND (? IS NULL OR json_extract(value_json,'$.kind')=?)").get(since,kind??null,kind??null)?.n??0);}
  operationsWithPrefix(prefix:string):any[]{return this.db.prepare('SELECT value_json FROM product_operations WHERE substr(id,1,?)=? ORDER BY rowid DESC').all(prefix.length,prefix).map(row=>JSON.parse(String(row.value_json)));}
- recipeImports():any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'recipe-import:*' ORDER BY rowid DESC LIMIT 10").all().map(row=>JSON.parse(String(row.value_json)));}
  generatedFileSources(row=0,index=-1):any[]{return this.db.prepare("SELECT j.rowid AS source_row,e.key AS source_index,j.id,j.room_id,json_extract(j.value_json,'$.createdAt') AS created_at,json_extract(j.value_json,'$.activeBotId') AS bot_id,json_extract(j.value_json,'$.task.taskRef') AS task_ref,e.value AS event FROM team_jobs j,json_each(j.value_json,'$.toolTrace') e WHERE (j.rowid>? OR j.rowid=? AND e.key>?) AND json_extract(e.value,'$.state')='completed' AND json_extract(e.value,'$.name') IN ('mcp__report-renderer__render_report','mcp__slide-renderer__render_slide','write','edit') AND json_type(e.value,'$.file')='object' ORDER BY j.rowid,e.key LIMIT 100").all(row,row,index).map(r=>({...r,event:JSON.parse(String(r.event))}));}
  hasGeneratedFiles(roomId:string,jobId:string){return !!this.db.prepare("SELECT 1 FROM product_operations WHERE id GLOB 'generated-file:*' AND json_extract(value_json,'$.roomId')=? AND json_extract(value_json,'$.facts.jobId')=? LIMIT 1").get(roomId,jobId);}
  generatedFileRecords(roomId:string,before?:{at:number;id:string},botId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'generated-file:*' AND json_extract(value_json,'$.roomId')=?"+(botId?" AND json_extract(value_json,'$.botId')=?":"")+(before?" AND (json_extract(value_json,'$.createdAt')<? OR json_extract(value_json,'$.createdAt')=? AND id<?)":"")+" ORDER BY json_extract(value_json,'$.createdAt') DESC,id DESC LIMIT 21").all(roomId,...(botId?[botId]:[]),...(before?[before.at,before.at,before.id]:[])).map(r=>JSON.parse(String(r.value_json)));}
@@ -140,7 +139,7 @@ export class TeamStore {
   this.db.prepare("DELETE FROM product_operations WHERE id GLOB 'assist-note:*' AND json_extract(value_json,'$.savedAt')<=?").run(until);
  }
  saveOperation(value:any,expectedRevision:number):any{
-  const notice=this.insights?.running&&/^(assistant-daily-(brief|early-meetings)|assistant-notice):/.test(value.id);
+  const notice=this.insights?.running&&value.id.startsWith('assistant-notice:');
   const review=this.insights?.running&&value.id.startsWith('group-stage-review:');
   if((notice||review)&&!this.db.isTransaction)return this.transaction(()=>this.saveOperation(value,expectedRevision));
   if(review)this.changes?.capture(this.job(value.jobId));
@@ -196,7 +195,7 @@ export class TeamStore {
  enqueueFollowup(value:any){const parentId=value.groupResponse?.sourceJobId??value.peer?.rootJobId??value.masterRelay?.rootJobId;
   const parent=parentId?this.job(parentId):undefined;
   const job={...(parent?.stagedDelivery||parent?.stagedDraftPrivate?{stagedDraftPrivate:true}:{}),scopeRevision:this.settings(value.roomId)?.revision,...value,state:this.settings(value.roomId)?.paused?'held':'queued',calls:0,createdAt:new Date().toISOString()};this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));}
- enqueue(id:string,roomId:string,originId:string,dispatch?:unknown){const state=this.settings(roomId)?.paused?'held':'queued';this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(id,roomId,originId,state,JSON.stringify({id,roomId,originId,state,...(!dispatch&&stagedDeliveryEnabled(roomId)?{stagedDelivery:true}:{}),...(dispatch?{trigger:'codex-dispatch',codexDispatch:dispatch}:{}),scopeRevision:this.settings(roomId)?.revision,...(state==='held'?{reason:'team_paused'}:{}),calls:0,createdAt:new Date().toISOString()}));}
+ enqueue(id:string,roomId:string,originId:string){const state=this.settings(roomId)?.paused?'held':'queued';this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(id,roomId,originId,state,JSON.stringify({id,roomId,originId,state,...(stagedDeliveryEnabled(roomId)?{stagedDelivery:true}:{}),scopeRevision:this.settings(roomId)?.revision,...(state==='held'?{reason:'team_paused'}:{}),calls:0,createdAt:new Date().toISOString()}));}
  private changePausedQueue(previous:TeamSettings,next:TeamSettings){
   const from=next.paused?'queued':'held',to=next.paused?'held':'queued';
   // An untouched job may follow a pause toggle, but never inherit an intervening configuration change.
@@ -206,7 +205,7 @@ export class TeamStore {
     AND json_extract(value_json,'$.claimedAt') IS NULL AND json_extract(value_json,'$.task') IS NULL
     AND json_extract(value_json,'$.executionScope') IS NULL
     THEN json_set(value_json,'$.scopeRevision',?) ELSE value_json END,'$.state',?) AS moved
-    FROM team_jobs WHERE room_id=? AND state=?) AS affected WHERE team_jobs.id=affected.id`)
+    FROM team_jobs WHERE room_id=? AND state=? AND ${visibleJobSql}) AS affected WHERE team_jobs.id=affected.id`)
    .run(to,to,previous.revision,next.revision,to,next.roomId,from);
  }
  pause(roomId:string){
@@ -251,7 +250,7 @@ export class TeamStore {
    .all(roomId,JSON.stringify(messageIds)) as {messageId:string;roomId:string;jobId:string;status:string}[];
  }
  stagedActiveJobs(rootId:string):any[]{
-  return this.db.prepare(`SELECT value_json FROM team_jobs WHERE state IN ('queued','held','routing','running','waiting','stopping')
+  return this.db.prepare(`SELECT value_json FROM team_jobs WHERE ${visibleJobSql} AND state IN ('queued','held','routing','running','waiting','stopping')
    AND (id=? OR json_extract(value_json,'$.groupResponse.sourceJobId')=? OR json_extract(value_json,'$.peer.rootJobId')=? OR json_extract(value_json,'$.masterRelay.rootJobId')=?)`)
    .all(rootId,rootId,rootId,rootId).map(row=>JSON.parse(String(row.value_json)));
  }
@@ -267,52 +266,6 @@ export class TeamStore {
      OR json_array_length(job.value_json,'$.workEvidence')>0
      OR json_type(job.value_json,'$.artifactPeerReview')='object')`).all(roomId,JSON.stringify(messageIds));
   return new Set(rows.map(row=>String(row.message_id)));
- }
- /** Only local receipts can associate a message with original, appended or recovering work. */
- workForAnchors(roomId:string,messageIds:string[]){
-  if(!messageIds.length)return [];
-  return this.db.prepare(`WITH anchors AS (SELECT value AS message_id FROM json_each(?)),
-   appended AS (
-    SELECT b.origin_id AS message_id,json_extract(o.value_json,'$.jobId') AS job_id
-    FROM team_outbox b JOIN product_operations o ON o.id='work-input:'||b.id
-    WHERE b.room_id=? AND b.state='sent' AND b.origin_id IN anchors
-     AND json_extract(o.value_json,'$.roomId')=b.room_id AND json_extract(o.value_json,'$.messageId')=b.origin_id
-     AND json_extract(o.value_json,'$.mode')='append'
-     AND json_extract(o.value_json,'$.status') IN ('waiting_boundary','staged','injected','completed','needs_review')
-   ), origins AS (
-    SELECT message_id FROM anchors UNION
-    SELECT origin_id FROM team_jobs j WHERE room_id=? AND (id IN (SELECT job_id FROM appended) OR EXISTS (
-     SELECT 1 FROM json_each(j.value_json,'$.results') r WHERE json_extract(r.value,'$.messageId') IN anchors))
-   ), mail AS (
-    SELECT json_extract(value_json,'$.jobId') AS job_id,json_extract(value_json,'$.originId') AS source,
-     json_extract(value_json,'$.botId') AS bot_id,
-     CASE WHEN json_extract(value_json,'$.status') IN ('pending','unknown')
-      OR (json_extract(value_json,'$.status')='accepted' AND json_extract(value_json,'$.taskRef') IS NOT NULL
-       AND NOT coalesce(json_extract(value_json,'$.effectSynced'),0)) THEN 1 ELSE 0 END AS unsettled
-    FROM product_operations WHERE id GLOB 'mail-intent:*' AND json_extract(value_json,'$.roomId')=?
-   )
-   SELECT id,state,origin_id AS originId,json_extract(value_json,'$.stopResultUnknown') AS stopResultUnknown,
-    coalesce(json_extract(value_json,'$.failure.code'),json_extract(value_json,'$.reason')) AS failureCode,
-    (SELECT max(unsettled) FROM mail WHERE source=j.origin_id AND
-      (job_id=j.id OR bot_id=coalesce(json_extract(j.value_json,'$.activeBotId'),json_extract(j.value_json,'$.failure.botId')))) AS mailUnsettled,
-    json_extract(value_json,'$.needsReview') AS needsReview,json_extract(value_json,'$.recoveryOf') AS recoveryOf,
-    json_extract(value_json,'$.recoveryContext.unexecutedReply.messageId') AS recoveredReceipt,
-    json_extract(value_json,'$.currentHandoffId') AS handoffId,
-    CASE WHEN json_extract(value_json,'$.handoffReceipt.operationId')=json_extract(value_json,'$.currentHandoffId')
-     THEN (SELECT json_group_array(json_extract(m.value,'$.state'))
-      FROM json_each(j.value_json,'$.handoffReceipt.members') m) END AS memberStates,
-    (SELECT json_group_array(message_id) FROM appended WHERE job_id=j.id) AS inputs,
-    (SELECT json_group_array(json_extract(r.value,'$.messageId')) FROM json_each(j.value_json,'$.results') r) AS receipts
-   FROM team_jobs j WHERE room_id=? AND origin_id IN origins`)
-   .all(JSON.stringify(messageIds),roomId,roomId,roomId,roomId).map(row=>({
-    id:String(row.id),originId:String(row.originId),state:String(row.state),
-    stopResultUnknown:!!row.stopResultUnknown,needsReview:!!row.needsReview,
-    mailUnsettled:row.mailUnsettled===null?undefined:!!row.mailUnsettled,failureCode:String(row.failureCode??''),
-    recoveryOf:row.recoveryOf?String(row.recoveryOf):undefined,handoffId:row.handoffId?String(row.handoffId):undefined,
-    recoveredReceipt:row.recoveredReceipt?String(row.recoveredReceipt):undefined,
-    memberStates:row.memberStates?JSON.parse(String(row.memberStates)) as string[]:[],
-    inputs:JSON.parse(String(row.inputs)) as string[],receipts:JSON.parse(String(row.receipts)) as string[]
-   }));
  }
  jobForMessage(roomId:string,messageId:string){const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE room_id=? AND EXISTS(SELECT 1 FROM json_each(team_jobs.value_json,'$.results') WHERE json_extract(value,'$.messageId')=?) ORDER BY rowid DESC LIMIT 1").get(roomId,messageId);return row?JSON.parse(String(row.value_json)):null;}
  recoveryLink(roomId:string,jobId:string){
@@ -338,59 +291,7 @@ export class TeamStore {
    AND (json_extract(value_json,'$.delivery')='room' OR json_array_length(value_json,'$.results')>0
     OR (state='unknown' AND json_extract(value_json,'$.execution.phase')='delivery')) LIMIT 1`).get(roomId,originId,correctedJobId??'');
  }
- jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs '+(roomId?'WHERE room_id=? ':'')+'ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
- /** A busy history in one status must not evict another status. Rank lightweight
-  * candidates before projecting fields. Execution context and bodies stay in SQLite. */
- statusBoardJobs(roomIds?:string[]){
-  const limit=100;
-  // claim() cannot start successors of failed prerequisites. Propagate only
-  // that fact, without exposing a parent ID, changing the queue or retrying.
-  const rows=this.db.prepare(`
-   WITH RECURSIVE dependencies(child,parent) AS (
-    SELECT id,json_extract(value_json,'$.afterJobId') FROM team_jobs WHERE state='queued' AND json_extract(value_json,'$.afterJobId') IS NOT NULL
-    UNION
-    SELECT j.id,d.value FROM team_jobs j, json_each(j.value_json,'$.dependsOnJobIds') d WHERE j.state='queued'
-   ), blocked_queue(id) AS (
-    SELECT d.child FROM dependencies d LEFT JOIN team_jobs p ON p.id=d.parent
-    WHERE p.id IS NULL OR p.state IN ('blocked','unknown','stopped','cancelled')
-    UNION
-    SELECT d.child FROM dependencies d JOIN blocked_queue b ON d.parent=b.id
-   ), ranked AS (
-    SELECT j.rowid AS seq,b.id IS NOT NULL AS prerequisiteBlocked, row_number() OVER (
-     PARTITION BY CASE
-      WHEN b.id IS NOT NULL THEN 'blocked'
-      WHEN j.state IN ('queued','routing','running','stopping','waiting') THEN 'active'
-      WHEN j.state='delivered' AND json_type(j.value_json,'$.needsReview') IS NOT 'true' THEN 'completed'
-      WHEN j.state IN ('blocked','unknown','delivered') OR (j.state='stopped' AND json_type(j.value_json,'$.stopResultUnknown')='true') THEN 'blocked'
-      ELSE 'inactive' END
-     ORDER BY coalesce(json_extract(j.value_json,'$.finishedAt'),json_extract(j.value_json,'$.createdAt')) DESC,j.rowid DESC
-    ) AS position
-    FROM team_jobs j LEFT JOIN blocked_queue b ON b.id=j.id
-    WHERE j.state IN ('queued','routing','running','stopping','waiting','delivered','unknown','blocked','held','stopped','cancelled','noop')
-    AND j.room_id IN (SELECT room_id FROM team_settings WHERE ? OR room_id IN (SELECT value FROM json_each(?)))
-    AND NOT EXISTS(SELECT 1 FROM product_state WHERE key='deleted-conversation:'||j.room_id AND value_json='true')
-   )
-   SELECT ranked.position,ranked.prerequisiteBlocked,j.id,j.room_id AS roomId,j.origin_id AS originId,j.state,
-    json_extract(j.value_json,'$.createdAt') AS createdAt,json_extract(j.value_json,'$.finishedAt') AS finishedAt,
-    json_extract(j.value_json,'$.activeBotId') AS activeBotId,json_extract(j.value_json,'$.trigger') AS trigger,
-    substr(json_extract(j.value_json,'$.reason'),1,200) AS reason,
-    json_type(j.value_json,'$.needsReview')='true' AS needsReview,
-    json_type(j.value_json,'$.stopResultUnknown')='true' AS stopResultUnknown,
-    json_extract(j.value_json,'$.peer.sourceRoomId') AS sourceRoomId,
-    json_extract(j.value_json,'$.peer.sourceJobId') AS sourceJobId,
-    json_extract(j.value_json,'$.peer.rootJobId') AS rootJobId,
-    json_extract(j.value_json,'$.peer.fromBotId') AS fromBotId,
-    json_extract(j.value_json,'$.peer.toBotId') AS toBotId,
-    root.room_id AS rootRoomId,root.origin_id AS rootOriginId
-   FROM ranked JOIN team_jobs j ON j.rowid=ranked.seq
-   LEFT JOIN team_jobs root ON root.id=json_extract(j.value_json,'$.peer.rootJobId')
-   WHERE ranked.position<=? ORDER BY coalesce(finishedAt,createdAt) DESC,seq DESC
-  `).all(roomIds===undefined?1:0,JSON.stringify(roomIds??[]),limit+1);
-  const jobs=rows.filter(row=>Number(row.position)<=limit).map(row=>({
-   ...row,prerequisiteBlocked:row.prerequisiteBlocked===1,needsReview:row.needsReview===1,stopResultUnknown:row.stopResultUnknown===1,
-  }));
-  return {jobs,jobsLimited:jobs.length<rows.length};
- }
+ jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE '+visibleJobSql+(roomId?' AND room_id=?':'')+' ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  automaticInputRooms():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.roomId') AS roomId FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided')").all().map(row=>String(row.roomId));}
  automaticInputRecords(roomId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided','needs_review')"+(roomId?" AND json_extract(value_json,'$.roomId')=?":"")+" ORDER BY CASE WHEN json_extract(value_json,'$.status')='needs_review' THEN 1 ELSE 0 END,json_extract(value_json,'$.sequence'),rowid LIMIT 1000").all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  workInputRecords(roomId?:string,jobId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*' AND "+(roomId?"json_extract(value_json,'$.roomId')=?":"json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged','injected')")+(jobId?" AND json_extract(value_json,'$.jobId')=?":"")+" ORDER BY json_extract(value_json,'$.createdAt') DESC LIMIT 100").all(...(roomId?[roomId]:[]),...(jobId?[jobId]:[])).map(row=>JSON.parse(String(row.value_json)));}
@@ -463,7 +364,7 @@ export class TeamStore {
    if(handling){if(handling.id!=='message-handling:'+id||handling.roomId!==row.room_id||handling.messageId!==originId)throw new KTeamError('work_input_id_conflict',409);const previous=this.operation(handling.id);if(previous){if(previous.bodyHash!==handling.bodyHash||previous.messageId!==originId||previous.roomId!==handling.roomId)throw new KTeamError('work_input_id_conflict',409);}else this.saveOperation(handling,0);}
    if(enqueue&&!this.operation('work-input:'+id)){
     const jobId='job-'+originId;
-    this.enqueue(jobId,String(row.room_id),originId,this.operation('codex-dispatch:'+id));
+    if(!this.operation('codex-dispatch:'+id))this.enqueue(jobId,String(row.room_id),originId);
     if(handling?.chosen==='narrowed'){
      const prior=this.job(handling.targets[0].jobId),job=this.job(jobId);
      if(!prior?.stagedDelivery||prior.roomId!==job.roomId)throw new KTeamError('work_input_source_changed',409);
@@ -496,8 +397,8 @@ export class TeamStore {
  }
  claim(excludedRooms:string[]=[],peerOnly=false,availability:{bots?:string[];discussions?:string[]}={}){
   if(this.workPaused())return null;
-  this.db.prepare("UPDATE team_jobs SET state='blocked',value_json=json_set(value_json,'$.state','blocked','$.reason','group_dependency_failed') WHERE state='queued' AND EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.state IN ('blocked','unknown','stopped','cancelled'))").run();
-  const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE state='queued' AND (json_extract(value_json,'$.afterJobId') IS NULL OR json_extract(value_json,'$.afterJobId') IN (SELECT id FROM team_jobs WHERE state IN ('delivered','noop'))) AND (room_id NOT IN (SELECT value FROM json_each(?)) OR json_extract(value_json,'$.trigger') IN ('group-response','group-discussion') OR json_extract(value_json,'$.groupPlanPending')=1) AND (?=0 OR json_extract(value_json,'$.groupPlanPending')=1 OR json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion')) AND (CASE WHEN json_extract(value_json,'$.trigger')='group-discussion' OR json_extract(value_json,'$.groupPlanPending')=1 THEN '' ELSE coalesce(json_extract(value_json,'$.groupResponse.botId'),json_extract(value_json,'$.peer.toBotId'),json_extract(value_json,'$.groupPlan.ownerId'),json_extract(value_json,'$.execution.botId'),json_extract(value_json,'$.activeBotId'),'') END) NOT IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency LEFT JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.id IS NULL OR parent.state NOT IN ('delivered','noop')) ORDER BY CASE WHEN json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion') THEN 0 ELSE 1 END,rowid LIMIT 1").get(JSON.stringify(excludedRooms),peerOnly?1:0,JSON.stringify(availability.bots??[]));if(!row)return null;
+  this.db.prepare("UPDATE team_jobs SET state='blocked',value_json=json_set(value_json,'$.state','blocked','$.reason','group_dependency_failed') WHERE state='queued' AND "+visibleJobSql+" AND EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.state IN ('blocked','unknown','stopped','cancelled'))").run();
+  const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE state='queued' AND "+visibleJobSql+" AND (json_extract(value_json,'$.afterJobId') IS NULL OR json_extract(value_json,'$.afterJobId') IN (SELECT id FROM team_jobs WHERE state IN ('delivered','noop'))) AND (room_id NOT IN (SELECT value FROM json_each(?)) OR json_extract(value_json,'$.trigger') IN ('group-response','group-discussion') OR json_extract(value_json,'$.groupPlanPending')=1) AND (?=0 OR json_extract(value_json,'$.groupPlanPending')=1 OR json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion')) AND (CASE WHEN json_extract(value_json,'$.trigger')='group-discussion' OR json_extract(value_json,'$.groupPlanPending')=1 THEN '' ELSE coalesce(json_extract(value_json,'$.groupResponse.botId'),json_extract(value_json,'$.peer.toBotId'),json_extract(value_json,'$.groupPlan.ownerId'),json_extract(value_json,'$.execution.botId'),json_extract(value_json,'$.activeBotId'),'') END) NOT IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency LEFT JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.id IS NULL OR parent.state NOT IN ('delivered','noop')) ORDER BY CASE WHEN json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion') THEN 0 ELSE 1 END,rowid LIMIT 1").get(JSON.stringify(excludedRooms),peerOnly?1:0,JSON.stringify(availability.bots??[]));if(!row)return null;
   const job=JSON.parse(String(row.value_json));job.state='routing';job.claimedAt=new Date().toISOString();const changed=this.db.prepare("UPDATE team_jobs SET state='routing',value_json=? WHERE id=? AND state='queued'").run(JSON.stringify(job),job.id);return changed.changes===1?job:null;
  }
  callCount(key:string){return Number(this.db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(key)?.calls??0);}

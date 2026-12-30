@@ -43,8 +43,15 @@ export class WorkInsights extends InsightWriter {
  read(range:InsightRange,directory:InsightDirectory={}){
   return this.lock(()=>snapshot(this.totals,this.current(),this.slots,range,directory));
  }
- private receipt<T>(b:Batch,keys:[Dimension,string][],apply:(batch:Batch,day:number,value:T)=>void){
-  const {generation,highDay}=b.control;
+ private pending<T>(start:(batch:Batch)=>{keys:[Dimension,string][];apply:(batch:Batch,day:number,value:T)=>void}){
+  const pending=this.write((b,ownsTransaction)=>{
+   const receipt=start(b);
+   // A savepoint can be rolled back by its caller. No callback may outlive an uncommitted attempt.
+   if(!ownsTransaction){b.flag(b.control.highDay,quality.gap);return;}
+   return {...receipt,generation:b.control.generation,highDay:b.control.highDay};
+  });
+  if(!pending)return;
+  const {keys,apply,generation,highDay}=pending;
   let live=true;
   const release=this.slots.protect(keys,()=>{
    live=false;
@@ -60,7 +67,7 @@ export class WorkInsights extends InsightWriter {
   };
  }
  begin(attempt:Attempt){
-  return this.write(b=>{
+  return this.pending<Reading>(b=>{
    const agent=this.slots.assign(b.control,'agent',attempt.agent);
    const model=this.slots.assign(b.control,'model',attempt.model);
    const add=(batch:Batch,day:number,n:Partial<Usage>)=>{
@@ -69,10 +76,10 @@ export class WorkInsights extends InsightWriter {
     batch.add('model',day,[model],n);
    };
    add(b,b.control.highDay,{requests:1,retries:attempt.retry?1:0});
-   return this.receipt<Reading>(b,[['agent',agent],['model',model]],(batch,day,value)=>{
+   return {keys:[['agent',agent],['model',model]],apply(batch,day,value){
     const delta=reported(value);
     if(delta)add(batch,day,delta);
-   });
+   }};
   });
  }
  turn(botId:string,delegated=false){
@@ -95,16 +102,16 @@ export class WorkInsights extends InsightWriter {
   });
  }
  outgoing(id?:string,initiated=true){
-  return this.write(b=>{
+  return this.pending<'accepted'|'rejected'>(b=>{
    const peer=this.slots.assign(b.control,'peer',id,initiated);
    const add=(batch:Batch,day:number,delta:{sent?:number;uncertain:number;accepted?:number;rejected?:number})=>{
     batch.add('peer',day,[peer],delta);
     batch.add('interaction',day,[],delta);
    };
    add(b,b.control.highDay,{sent:1,uncertain:1});
-   return this.receipt<'accepted'|'rejected'>(b,[['peer',peer]],(batch,day,result)=>{
+   return {keys:[['peer',peer]],apply(batch,day,result){
     add(batch,day,{uncertain:-1,[result]:1});
-   });
+   }};
   });
  }
  joint(name:'jointSuccess'|'jointPartial'|'jointFailed'|'jointUnverified'|'jointCancelled',created:number){

@@ -4,7 +4,6 @@ import {existsSync,writeFileSync,openSync,closeSync,renameSync,unlinkSync,linkSy
 import {randomBytes,randomInt} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {ensurePrivateRoot,initConfig,privateRead,CLIENTS,loadConfig,upstreamOptions,readRawConfig,isLegacySharedConfig,type Config} from '../service/config.js';
-import {recordLegacySharedServicesDropped} from '../service/legacy-notice.js';
 import {Upstreams} from '../adapters/upstream.js';
 import {KTeamError} from '../errors.js';
 import {writeServiceEndpoints,portOf} from '../service/service-endpoints.js';
@@ -87,9 +86,8 @@ function legacySharedConfig(root:string,serviceRoot:string){
 }
 /** Move the 0.2 shared-service config (and the plan/connection files 0.2 kept in KTeam's services dir) into
  * backups/, untouched, so a fresh KTeam-owned setup can be created. Nothing outside KTeam's data dir is read,
- * moved or modified. Client credentials stay in place. The one-time 0.3 notice is recorded before the move. */
+ * moved or modified. Client credentials stay in place. */
 function archiveLegacySharedConfig(root:string,serviceRoot:string){
- recordLegacySharedServicesDropped(root);
  const backups=join(root,'backups');ensurePrivateRoot(backups);
  const target=join(backups,'legacy-0.2-shared-'+new Date().toISOString().replace(/[:.]/g,'-'));ensurePrivateRoot(target);
  for(const [from,name] of [[join(serviceRoot,'config.json'),'services-config.json'],[join(serviceRoot,'shared-connection.json'),'services-shared-connection.json'],[join(root,'service-endpoints.json'),'service-endpoints.json']] as [string,string][])if(existsSync(from))renameSync(from,join(target,name));

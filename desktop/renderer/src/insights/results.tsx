@@ -100,7 +100,7 @@ export function ResultsTable({view,origin,choose}:{view:View;origin?:WorkOrigin;
     </tr>;
    })}</tbody>
    <tfoot><tr><th>合计<small className="wi-secondary">待核实 {number(sum.unverified)} · 取消 {number(sum.cancelled)}</small></th><td>{number(closedCount(sum))}</td>{outcomes.map(key=><td className={'wi-'+key} key={key}>{number(sum[key])}</td>)}</tr></tfoot>
-  </table>:<p className="wi-empty">{origin==='collaboration'?'这段时间没有已验收的跨设备独立检查。':origin==='proactive'?'这段时间没有已送达的主动简报或提醒。':'这段时间没有可核验的工作结果。'}</p>}
+  </table>:<p className="wi-empty">{origin==='collaboration'?'这段时间没有已验收的跨设备独立检查。':origin==='proactive'?'这段时间没有已确认送达的主动工作。':'这段时间没有可核验的工作结果。'}</p>}
   {!receiptOnly&&<div className="wi-causes">
    <strong>{active?subjectNames[active.subject]+' · ':''}失败主因</strong>
    {causes.failed?reasons.filter(r=>causes[r]).map(r=><span key={r}>{reasonNames[r]} <b>{number(causes[r])}</b></span>):<span>暂无失败</span>}
@@ -108,7 +108,7 @@ export function ResultsTable({view,origin,choose}:{view:View;origin?:WorkOrigin;
    <button className="wi-link" onClick={()=>expand(!all)}>{all?'收起空类别':'查看全部类别'}</button>
   </div>}
   <p className="wi-note">{receiptOnly?
-   origin==='proactive'?'按实际送达的简报和独立提醒计数。只保留汇总，不另存原文。':'只计本人验收的跨设备独立文件检查。传输或提交报告时不计，AIMP 联合交付另列。':
+   origin==='proactive'?'按实际送达的主动提醒计数，保留历史累计值，不另存原文。':'只计本人验收的跨设备独立文件检查。传输或提交报告时不计，AIMP 联合交付另列。':
    '已结包含成功、部分完成和失败。选择类别可看失败主因，有下划线的数字可查原工作。没有明确任务类型时归入未分类。'}</p>
   {query&&<Originals view={view} query={query} close={()=>open(undefined)}/>}
  </section>;

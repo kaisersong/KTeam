@@ -16,7 +16,6 @@ test('窗口协作的预览、录音与本人跟进边界',async t=>{
    "export * from './screen-assist-settings';",
    "export * from './screen-assist-voice';",
    "export * from './screen-assist-note';",
-   "export {AssistGoal} from './screen-assist';",
    "export {api} from './api';",
    "export {utterance} from './voice-capture';"
   ].join('\n')},platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
@@ -148,18 +147,6 @@ test('窗口协作的预览、录音与本人跟进边界',async t=>{
   const answer=render('AssistPreview',{frame,canEdit:false,highlight:box});
   assert.doesNotMatch(answer,/裁剪|遮挡|<button/);
   assert.match(answer,/建议位置，距左 0%，距顶 25%/);
- });
- await t.test('只展示本房间允许关联的普通原话，默认不创建目标',()=>{
-  const original={roomId:'r',messageId:'m1',sender:{kind:'user',userId:'user.local'},text:'核对范围',roomSequence:1};
-  const messages=[
-   {...original,roomId:'other',messageId:'m2',text:'房间外'},
-   {...original,sourceRef:{kind:'bot_private_message'},messageId:'m3',text:'私下信息'},
-  ];
-  const empty=render('AssistGoal',{messages,roomId:'r'});
-  assert.match(empty,/没有可关联/);assert.doesNotMatch(empty,/<select|房间外|私下信息/);
-  const form=render('AssistGoal',{messages:[original,...messages],roomId:'r'});
-  assert.match(form,/核对范围/);assert.match(form,/<button[^>]+disabled/);
-  assert.doesNotMatch(form,/房间外|私下信息/);
  });
  await t.test('追加只面向本会话可编辑的未完成目标，进入前不显示草稿或选择目标',()=>{
   const props={roomId:'r',assistId:'s',draft:'本机核实草稿',disabled:false,onBusy:()=>{}};

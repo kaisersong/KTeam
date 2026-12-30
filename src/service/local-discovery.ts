@@ -62,26 +62,7 @@ async function readModelDocument(paths:string[]){
  }
 }
 
-const validEffort=(value:unknown):value is string=>typeof value==='string'&&/^[a-z][a-z0-9_-]{0,23}$/.test(value)&&!value.startsWith('sk-');
 const visibleModels=(models:unknown)=>Array.isArray(models)?models.map(object).filter(item=>item.visibility==='list'):[];
-
-export async function codexModelOptions(){
- const paths=localAgentConfigPaths('codex');
- const [config,cache]=await Promise.all([readModelDocument(paths),readModelDocument([join(dirname(paths[0]!),'models_cache.json')])]);
- const visible=visibleModels(cache?.models);
- const defaults={
-  model:validModelName(config?.model)?config.model:null,
-  effort:validEffort(config?.model_reasoning_effort)?config.model_reasoning_effort:null,
- };
- const efforts=['low','medium','high','xhigh','max','ultra'];
- const ids=modelNames([...configuredNames(config??{}),...visible.map(item=>item.slug)]);
- const models=ids.map(id=>{
-  const levels=visible.find(item=>item.slug===id)?.supported_reasoning_levels;
-  const supported=Array.isArray(levels)?levels.map(level=>object(level).effort).filter(validEffort):[];
-  return {id,efforts:supported.length?[...new Set(supported)]:efforts};
- });
- return {defaults,models,efforts};
-}
 
 async function scan():Promise<LocalDiscoveryCatalog>{
  await setImmediate();

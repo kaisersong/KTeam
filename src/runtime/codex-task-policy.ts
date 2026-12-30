@@ -27,16 +27,13 @@ export function codexPolicy(cwd: string, writeRoot?: string) {
  ];
 }
 
-interface CodexOverrides {model:string|null;effort:string|null}
 
-export function codexConnection(env: NodeJS.ProcessEnv, settings?: CodexOverrides) {
+export function codexConnection(env: NodeJS.ProcessEnv) {
  const file = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
  let config: any = {};
  try { config = parse(readFileSync(file, 'utf8')); }
  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new KTeamError('native_codex_config_unavailable', 409); }
  const args: string[] = [];
- config.model = settings?.model ?? config.model;
- config.model_reasoning_effort = settings?.effort ?? config.model_reasoning_effort;
  for (const key of ['model','model_reasoning_effort','cli_auth_credentials_store']) {
   if (typeof config[key] === 'string') args.push(...override(key, literal(config[key])));
  }
@@ -62,16 +59,7 @@ export function codexConnection(env: NodeJS.ProcessEnv, settings?: CodexOverride
  return args;
 }
 
-export function codexTaskArgs(cwd: string, prompt: string, env: NodeJS.ProcessEnv, writeRoot?: string, settings?: CodexOverrides) {
+export function codexTaskArgs(cwd: string, prompt: string, env: NodeJS.ProcessEnv, writeRoot?: string) {
  if (writeRoot && process.platform !== 'darwin') throw new KTeamError('native_codex_write_sandbox_unavailable',409);
- return ['exec','--strict-config','--ignore-user-config','--ignore-rules','--ephemeral','--json','--skip-git-repo-check',...codexConnection(env,settings),...codexPolicy(cwd,writeRoot),'--',prompt];
-}
-
-const filesystemDenial = /\b(?:operation not permitted|permission denied|read-only file system)\b/i;
-
-export function codexWriteDenied(tools: unknown[] = [], report = '') {
- return filesystemDenial.test(report) || tools.some(tool => {
-  const item = tool as {type?: string; exit_code?: number; aggregated_output?: string; status?: string};
-  return item.type === 'command_execution' && item.exit_code !== 0 && filesystemDenial.test(item.aggregated_output ?? '');
- });
+ return ['exec','--strict-config','--ignore-user-config','--ignore-rules','--ephemeral','--json','--skip-git-repo-check',...codexConnection(env),...codexPolicy(cwd,writeRoot),'--',prompt];
 }

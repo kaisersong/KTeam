@@ -17,12 +17,11 @@ files:
 extraResources:
   - from: build/package-identity/build-info.json
     to: build-info.json
-  - from: desktop/yzj-cli/runner.cjs
-    to: yzj-cli/runner.cjs
   - from: node_modules/@yunzhijia/cli
     to: yzj-cli/package
-  - from: node_modules/@yunzhijia/cli/skills/yzj-cli
-    to: skills/yzj-cli
+    filter:
+      - package.json
+      - bin/yzj-cli*
   - from: desktop/bin
     to: bin
   - from: desktop/skills

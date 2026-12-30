@@ -14,7 +14,7 @@ const reasons:Record<string,string>={handoff_wait_expired:'查看已交付的结
 const changed=()=>new KTeamError('work_fact_changed',409);
 
 export class WorkFacts{
- constructor(private upstream:Upstreams,private store:TeamStore,private currentEvidence?:(roomId:string,link:{projectId:string;inputDigest:string;revision:number})=>Promise<boolean>){}
+ constructor(private upstream:Upstreams,private store:TeamStore){}
  private async eligible(roomId:string){
   const snapshot=await this.upstream.membership(roomId),room=snapshot.room as any;
   if(room?.roomId!==roomId||room.status!=='active'||room.sharedWorkspaceId||this.store.settings(roomId)?.kind!=='group'||
@@ -23,10 +23,7 @@ export class WorkFacts{
   return {title:String(room.title).slice(0,120),scope:room.revision,roomId};
  }
  private async read(roomId:string){
-  const scope=await this.eligible(roomId),link=this.store.state('collaboration-link:'+roomId);
-  const s=link?(await this.upstream.projectCollaboration(link.projectId)).collaboration as any:undefined;
-  if(link&&(!s||s.inputDigest!==link.inputDigest||s.schemaVersion!==1||
-   scope.scope!==(await this.eligible(roomId)).scope||link.revision!==this.store.state('collaboration-link:'+roomId)?.revision))throw changed();
+  const scope=await this.eligible(roomId);
   const rows:any[]=[],j=latestWorkRoot(this.store.jobs(roomId)) as any;
   if(j&&labels[j.state]&&!j.stagedDraftPrivate&&!j.peer&&!j.masterRelay){
    const budget=rootBudgetView(this.store,j),check=j.handoffWait?.reconciliation;
@@ -40,24 +37,10 @@ export class WorkFacts{
     calls:budget?.calls,limit:budget?.limit,held:budget?.held,unknown:budget?.unknown,tools:budget?.tools,
     inputTokens:budget?.inputTokens,outputTokens:budget?.outputTokens});
   }
-  if(s){
-   const plan=this.store.state('commit-plan:'+link.projectId+':'+s.candidateDigest);
-   const absent=plan&&s.effects.some((e:any)=>e.acceptanceId===plan.acceptanceId&&e.status==='absent');
-   const stale=s.stale||scope.scope!==link.roomRevision||!await this.currentEvidence?.(roomId,link);
-   const unknown=s.effects.some((e:any)=>['pending','unknown'].includes(e.status))||s.budget?.frozen.calls>0;
-   const issues=s.issues?.some((i:any)=>i.critical&&!i.resolution);
-   const status=s.budget?.overrun?'已超出预留额度':unknown?'存在待核实操作':s.stopped?'评审已停止':stale?'验收依据已变化':absent?'本轮未写入本地分支':plan?.verified?'本地提交已复核':plan?'需核对本地提交':
-    s.accepted?(this.store.state('review-material:'+link.projectId+':'+link.inputDigest)?.outcome?'人工验收记录已复核':'本轮已验收'):issues?'存在关键反例':s.revealed?'待整体验收':'评审进行中';
-   const next=s.budget?.overrun?'新的请求已暂停，请核对实际用量和超额记录':unknown?'只核对原操作，禁止重放':stale||absent?'按最新目标重验':issues?'补充反证或修正候选':plan&&!plan.verified?'回到项目核对提交':
-    s.revealed&&!s.accepted&&!s.stopped?'查看评审依据后决定是否验收':'无需操作';
-   rows.push({...scope,kind:'project',id:link.projectId,status,next,owner:s.producerId,
-    confirmed:s.submittedCount,required:s.reviewers?.length,deadline:s.budget?.deadlineAt,
-    calls:s.budget?.spent.calls,held:s.budget?.held.calls,limit:s.budget?.limits.calls,unknown:s.budget?.frozen.calls,revision:s.revision});
-  }
   return rows.map(row=>({...row,requiresDecision:row.next!=='无需操作',version:version(row)}));
  }
  async list(){
-  const ids=new Set<string>(this.store.stateEntries('collaboration-link:').filter(r=>r.value?.projectId).map(r=>r.key.slice('collaboration-link:'.length)));
+  const ids=new Set<string>();
   for(const j of this.store.jobs())if(labels[j.state]&&this.store.settings(j.roomId)?.kind==='group')ids.add(j.roomId);
   const rooms=[...ids].slice(0,48),items:any[]=[];let incomplete=rooms.length<ids.size;
   for(let i=0;i<rooms.length;i+=4){

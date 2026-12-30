@@ -7,7 +7,7 @@ const color=[
  'microsoft','minimax','mistral','nvidia','obsidian','openrouter','perplexity','qwen','siliconcloud',
  'stepfun','tavily','telegram','tencentcloud','vllm','volcengine','workbuddy','zhipu',
 ] as const;
-const mono=['anthropic','apple','cursor','github','githubcopilot','grok','grokbot','groq','imessage',
+const mono=['anthropic','apple','cursor','github','githubcopilot','grok','groq','imessage',
  'jina','lmstudio','mcp','moonshot','ollama','openai','opencode','xai','xiaomimimo','zai'] as const;
 const png=['dingtalk','lingee','muse','netease163','wecom','xiaok','zcode'] as const;
 const ico=['feishu','outlook','qq','yzj'] as const;

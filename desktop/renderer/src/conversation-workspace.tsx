@@ -16,13 +16,13 @@ import type {TeamRolesState} from '../../../src/service/team-roles';
 import {ExecutionFailureDetails} from './execution-failure';
 import {useUserProfile} from './user-profile';
 import React,{useEffect,useRef,useState} from 'react';
-import {X,Share,Search,Pin,FilePlus,FileText,ExternalLink,Trash2,MessageSquarePlus,Monitor,ArrowRight,RefreshCw,Activity,Radar,Terminal} from 'lucide-react';
+import {X,Share,Search,Pin,FilePlus,FileText,ExternalLink,Trash2,MessageSquarePlus,Monitor,ArrowRight,Activity} from 'lucide-react';
 import {api,explain,type Bot,type Message,type Room} from './api';
 import {ConversationMembers} from './components';
 import {Markdown} from './Markdown';
 export type WorkspaceTab='details'|'shared'|'library'|'computer'|'search'|'activity'|'inspector'|'routines';
 const tabs:[WorkspaceTab,string][]=[['details','详情'],['shared','共享'],['library','资料库'],['computer','电脑']];
-type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDispatch?:{disabled:boolean;open:()=>void};fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;onRecipe:()=>void;onToday:()=>void;focusJobId?:string;roles?:TeamRolesState|null;attention?:WorkAttention[];recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>Promise<void>;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
+type Props={fleetPaused?:boolean;workControl?:{paused:boolean;disabled:boolean;toggle:()=>Promise<void>};sourceMessage?:Message;onClearSource?:()=>void;onMembersChanged?:()=>Promise<void>;onCreateMember?:()=>void;onGeneratedWork:(jobId:string)=>void;focusJobId?:string;roles?:TeamRolesState|null;attention?:WorkAttention[];recovery?:any;onContinue:()=>void;reconnecting:boolean;room:Room;bots:Bot[];settings:any;jobs:any[];tasks:any[];inputReceipts:any[];data:any;onData:()=>Promise<void>;onClose:()=>void;onBot:(bot:Bot)=>void;onRename:()=>void;onPause:()=>Promise<void>;onReview:(task:any)=>Promise<void>;onNew:(bot:Bot)=>Promise<void>;onDraft:(text:string)=>void;onReply:(m:Message)=>void;onMessage:(m:Message)=>void;tab:WorkspaceTab;setTab:(tab:WorkspaceTab)=>void};export function ConversationWorkspace(p:Props){
  const user=useUserProfile();
  const [memberAction,setMemberAction]=useState<"add"|Bot>();
  const {room,bots,settings,jobs,tasks,data,tab,setTab,workControl}=p;
@@ -53,23 +53,20 @@ type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDisp
  <div className="workspace-body">{error&&<p className="flow-error" role="alert">{error}<button className="text-button" onClick={()=>void run(p.onData)}>重新读取</button></p>}{notice&&<p className="workspace-notice" role="status">{notice}</p>}
  {tab==='details'&&<>
   <UpcomingWork room={room} botIds={bots.map(bot=>bot.id)} roomPaused={Boolean(settings?.paused||settings?.quiet||p.fleetPaused)}
-   onManage={()=>setTab('routines')} onToday={p.onToday} onLocate={locate}/>
+   onManage={()=>setTab('routines')} onLocate={locate}/>
   <WorkInputReceipts receipts={p.inputReceipts} onSource={locate}/>
   <ConversationMembers onAddMember={()=>setMemberAction('add')} onRemoveMember={setMemberAction} room={room} bots={bots} jobs={jobs} coordinatorBotId={p.roles?.coordinatorBotId??undefined} onBot={p.onBot}/>
  {pins.length>0&&<section className="workspace-section"><h3><Pin size={15}/>置顶消息</h3>{pins.map(m=><button className="pin-preview" key={m.messageId} onClick={()=>p.onMessage(m)}>{messageDisplayText(m).slice(0,160)||(attachmentMessageView(m)?'附件消息':'')}</button>)}{pinKey.split(',').length>50&&<p className="muted">显示最近 50 条置顶消息。</p>}</section>}
 
   <div className="workspace-actions workspace-quick-actions">
-   {p.onBusinessFollowups&&settings?.delivery!=='external-agent'&&(room.kind==='group'||room.kind==='direct')&&<button type="button" onClick={p.onBusinessFollowups}><Radar size={17}/>我的跟进<ArrowRight size={15}/></button>}
    <button onClick={()=>setTab('activity')}><Activity size={17}/>活动<ArrowRight size={15}/></button>
    <button onClick={()=>setTab('search')}><Search size={17}/>查找会话消息</button>
-   {p.codexDispatch&&<button type="button" disabled={p.codexDispatch.disabled} onClick={p.codexDispatch.open}><Terminal size={17}/>派发 Codex 任务<ArrowRight size={15}/></button>}  </div>
+  </div>
   <details className="workspace-section workspace-more">
    <summary>更多</summary>
    <div className="workspace-actions">
     {room.kind==='group'?<button onClick={p.onRename}>修改群名<ArrowRight size={15}/></button>:bots[0]&&<button disabled={busy} onClick={()=>void run(()=>p.onNew(bots[0]))}><MessageSquarePlus size={17}/>新对话</button>}
     <button disabled={busy} onClick={()=>void run(p.onPause)}>{settings?.paused?'继续回复':'暂停回复'}</button>
-    {room.kind==='group'&&<button onClick={p.onRecipe}>导出团队配方</button>}
-    {p.onOpenGrokBotDraft&&<button type="button" onClick={p.onOpenGrokBotDraft}><ExternalLink size={17}/>在 Grok Bot 打开草稿</button>}
    </div>
    {room.kind==='group'&&<TeamRolesPanel bots={bots} roles={p.roles}/>}
    <section className="workspace-section"><h3>试着这样问</h3><div className="suggested-prompts">{suggestions.map(text=><button key={text} onClick={()=>p.onDraft(text)}>{text}<ArrowRight size={14}/></button>)}</div></section>
@@ -81,7 +78,7 @@ type Props={onBusinessFollowups?:()=>void;onOpenGrokBotDraft?:()=>void;codexDisp
  <details className="workspace-section usage-details" onToggle={event=>{if(event.currentTarget.open&&!usage)void run(async()=>{const value=await api.usage(room.roomId);if(alive.current)setUsage(value);});}}><summary>用量<ArrowRight size={15}/></summary>{usage?<><p className="muted">{usage.scope}</p><dl><dt>模型调用</dt><dd>{usage.calls} 次</dd><dt>已报告输入</dt><dd>{usage.inputTokens.toLocaleString()} tokens</dd><dt>已报告输出</dt><dd>{usage.outputTokens.toLocaleString()} tokens</dd><dt>费用</dt><dd>模型未提供</dd></dl>{usage.latest&&<p className="muted">最近一次：<ProductLogo product={usage.latest.model} size={15}/>{usage.latest.model}<br/>{usage.latest.contextLimit?`输入 ${usage.latest.inputTokens.toLocaleString()} / 上下文上限 ${usage.latest.contextLimit.toLocaleString()} tokens`:'上下文上限未提供'}<br/>统计不包含原 Agent 未报告的内部调用和缓存明细。</p>}</>:<p className="muted">正在读取实际用量…</p>}</details>
   </details>
  </>}
- {tab==='routines'&&<RoomRoutines allowConversationReview={room.kind==='direct'&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')} roomId={room.roomId} bots={bots} onToday={room.kind==='assistant'?p.onToday:undefined} onBack={()=>setTab('details')} onLocate={locate}/>}
+ {tab==='routines'&&<RoomRoutines allowConversationReview={room.kind==='direct'&&bots.some(bot=>bot.binding?.kind==='xiaok-hosted')} roomId={room.roomId} bots={bots} onBack={()=>setTab('details')} onLocate={locate}/>}
  {(tab==='activity'||tab==='inspector')&&<>
   {tab==='inspector'&&<><WorkRecoveryNotice recovery={p.recovery} job={jobs[0]} bots={bots} busy={busy} reconnecting={p.reconnecting} onContinue={p.onContinue}/><ExecutionFailureDetails job={jobs[0]} bots={bots}/></>}
   <ConversationActivity attention={p.attention} focusJobId={p.focusJobId} roomId={room.roomId} jobs={jobs} tasks={tasks} bots={bots} mode={tab}

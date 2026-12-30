@@ -4,28 +4,22 @@ import type {HomePage,HomeQuery,OntologyMap} from '../../../src/ontology/home';
 import type {Definition,Candidate,PackItem,ScanSummary,EvidenceTimeline} from '../../../src/ontology/types';
 import type {OntologyChange,OntologyScan,OntologyPreview,OntologyTopic} from '../../semantic-api';
 import type {CollaborationAction,CollaborationView,AimpConversationView,AimpMessageRequest,AimpProgress,NetworkAction,NetworkView} from '../../../src/protocol/aimp-network';
-import type {FollowupList,FollowupWrite,FollowupResponse} from '../../../src/protocol/business-followup';
 import type {PointAskSettings,PointPermission,PointShortcutChange} from '../../point-shortcut';
-import type {CodexModelView} from '../../../src/service/codex-model-settings';
 import type {TeamRolesState} from '../../../src/service/team-roles';
 import type {GitHubCommand, GitHubReadResult, GitHubView, GitHubWriteReceipt} from '../../../src/service/github/contract';
 import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
 import {imessageErrors, type IMessageView} from '../../../src/service/imessage/contract';
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
-import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
 import type {MemberPresetSetup} from '../../../src/protocol/member-presets';
 import type {ArtifactReviewDecision,ArtifactReviewNote,ArtifactReviewView} from '../../../src/protocol/artifact-review';
 export interface Bot {directoryMember?:boolean;isAssistant?:boolean;id:string;name:string;binding?:{modelId:string;model:string;kind:string;revision:number}|null;connection?:any;description?:string;instructions?:string;profile?:any}
-export const isCodexMember = (bot: Bot) => bot.binding?.kind==='local-native'&&bot.binding.modelId==='local-agent:codex';
 export interface AgentConnectionSummary {id:string;name:string;driver:string;status:string;receiving?:boolean}
-export interface CodexGrantView {supported:boolean;grant:{path:string|null;revision:number}}
 export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;topicRootId?:string;topics?:{roomId:string;title:string;createdAt?:string|null}[];roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
-import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState,DailyReplyAction,DailyReplyReceipt,DailyAddressAction,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
-export interface Message {mentions?:string[];introductionSuggestions?:string[];inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;userId?:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
+export interface Message {mentions?:string[];introductionSuggestions?:string[];inlineCard?:InlineConversationCard;assistantDailyCard?:unknown;messageId:string;roomId?:string;sender:{kind:string;userId?:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/protocol/screen-assist';
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
@@ -53,10 +47,6 @@ export interface KTeamAPI {
  assistPreferences(input?:Omit<AssistPreferences,'ok'|'revision'>&{expectedRevision:number}):Promise<AssistPreferences>;
  screenAssist(input:AssistRequest):Promise<AssistView>;
  assistWrite(input:AssistWriteRequest):Promise<AssistWriteResult>;
- businessFollowupDue():Promise<import('../../../src/protocol/business-followup').FollowupDue>;
- businessFollowups(input:{roomId:string}):Promise<FollowupList>;
- changeBusinessFollowup(input:FollowupWrite):Promise<FollowupResponse>;
- businessFollowupAdvice(input:{roomId:string;messageId:string;expectedRevision:number;index:number}):Promise<{ok:true;advice:{suggestion:string;tradeoff:string;draft:string}}>;
  pointAskSettings():Promise<PointAskSettings>;
  savePointAskSettings(input:PointShortcutChange):Promise<PointAskSettings>;
  openPointAskPermission(input:{permission:PointPermission}):Promise<{ok:true}>;
@@ -73,47 +63,27 @@ export interface KTeamAPI {
  sharedGroupSettings():Promise<any>;changeSharedGroupSettings(input:unknown):Promise<any>;sharedGroupClient(input:unknown):Promise<any>;
  mobileSettings():Promise<any>;changeMobileSettings(input:any):Promise<any>;
  workFacts():Promise<any>;locateWorkFact(input:{id:string;roomId:string;version:string}):Promise<any>;
- projectReview(roomId:string):Promise<any>;changeProjectReview(input:any):Promise<any>;
  teamWorkspace(roomId:string):Promise<any>;saveTeamWorkspace(input:any):Promise<any>;
  groupMembers(roomId:string):Promise<any>;changeGroupMembers(input:any):Promise<any>;
  copyMobileInvitation(input:{link:string}):Promise<{ok:true}>;
  openWebLink(input:{url:string}):Promise<{ok:true}>;
- openGrokBotDraft(input:{target?:string;text:string}):Promise<{ok:true}>;
  openSplash(input:SplashOpenInput):Promise<SplashOpenResult>;
  controlCua(input:any):Promise<any>;openComputerPermissionSettings(input:{permission:string}):Promise<any>;
  ensureAssistant():Promise<any>;
  pasteAttachments(input:{roomId:string;allowFiles?:boolean}):Promise<{ok:boolean;count:number;directories?:string[];duplicates?:string[]}>;
  toolOutput(input:{roomId:string;jobId:string;eventId:string;offset?:number}):Promise<any>;
  watchDesktopChanges(input:{cursor?:string}):Promise<{cursor:string;changed:boolean;upstreamChanged:boolean}>;
- conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];dailyCardIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
+ conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
  memberWorkspace(input:{botId:string;roomId:string}):Promise<any>;memberLibrary(input:{botId:string;roomId:string}):Promise<any>;checkMemberWorkspace(input:{botId:string;roomId:string}):Promise<any>;recoverMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;openMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;
  botMemory(input:any):Promise<any>;botMemoryDetail(input:any):Promise<any>;previewBotMemory(input:any):Promise<any>;changeBotMemory(input:any):Promise<any>;undoBotMemory(input:any):Promise<any>;
  cancelAttachmentSend(input:any):Promise<any>;composerAttachments(roomId:string):Promise<any>;stageAttachment(input:any):Promise<any>;cancelAttachment(input:any):Promise<any>;sendAttachments(input:any):Promise<any>;previewMessageAttachment(input:{roomId:string;messageId:string;fileId:string;variant?:'thumbnail'|'full'}):Promise<any>;attachmentContent(input:{roomId:string;id:string}):Promise<any>;
  generatedFiles(input:{roomId:string;cursor?:string;botId?:string}):Promise<any>;
- teamRecipeImports():Promise<any>;exportTeamRecipe(roomId:string):Promise<any>;previewTeamRecipe(input:any):Promise<any>;importTeamRecipe(input:any):Promise<any>;
  stageEvidence(input:unknown):Promise<{text:string}>;
  reviewStage(input:unknown):Promise<any>;
  stopWork(input:{roomId:string;jobId:string}):Promise<any>;
  workInputs(roomId:string):Promise<any>;appendWorkInput(input:any):Promise<any>;releaseWorkInput(input:any):Promise<any>;
  botToolScope(input:{botId:string;roomId?:string}):Promise<any>;saveBotToolScope(input:any):Promise<any>;
  testDesktopNotification():Promise<any>;notificationSettings():Promise<any>;saveNotificationSettings(input:any):Promise<any>;notificationDeliveryState():Promise<any>;takeNotificationNavigation():Promise<any>;reportNotificationPresence(input:{typing?:boolean;foreground?:boolean}):Promise<any>;onNotificationOpen?:(listener:()=>void)=>()=>void;
- dailyWatches():Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
- changeDailyWatch(input:import('../../../src/protocol/assistant-watch').WatchCommand):Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
- dailyWorkPlan():Promise<any>;
- dailyWorkToday():Promise<any>;
- dailyWorkSources(includeYzj:boolean):Promise<any>;
- chooseDailyWorkPreset(input:DailyPresetSelection):Promise<any>;
- confirmDailyWork(input:unknown):Promise<any>;
- refreshDailyWork():Promise<any>;
- dailyWorkNews(input:{topic:string}):Promise<any>;
- snoozeDailyWork(input:{id:string}):Promise<any>;
- dailyWorkReplyDraft(input:{id:string;messageId?:string;allowModel:true}):Promise<{text:string;localFallback?:boolean}>;
- dailyReplyStyle(input?:{enabled:boolean;expectedRevision:string}):Promise<import('../../../src/protocol/assistant-daily-card').DailyReplyStyle>;
- setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
- restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
- sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
- setDailyAttention(input:DailyAttentionAction):Promise<{state:DailyAttentionState;conflict?:boolean}>;
- dailyWorkOriginal(input:{id:string}|{messageId:string;itemId:string}):Promise<any>;
  assistantWorkbench():Promise<any>;locateAttention(input:{id:string;expectedRevision:number;expectedHash?:string}):Promise<any>;
  trialRoutine(input:{roomId:string;id:string;expectedRevision:number;requestId:string}&import('../../../src/protocol/routine-execution').RoutineTrialAction):Promise<{jobId:string;reused:boolean;waiting?:boolean}>;
  pauseRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;routines(roomId:string):Promise<any>;saveRoutine(input:any):Promise<any>;removeRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;
@@ -144,7 +114,6 @@ export interface KTeamAPI {
  integrationSettings():Promise<any>;saveIntegrationSettings(input:any):Promise<any>;testIntegration(input:any):Promise<any>;importProviderModels(input:any):Promise<any>;voiceOptions():Promise<any>;previewVoice():Promise<any>;voiceDuplex(input:{action:'start';expectedRevision:string;roomId:string;botId:string}|{action:'audio';id:string;sequence:number;pcm:string;muted:boolean}|{action:'end';id:string}):Promise<{id:string;audio:string;user:string;reply:string;interrupt:number}>;
  voiceDictation(input:unknown):Promise<{id:string;text:string}>;
  voiceStream(input:{action:'start';expectedRevision:string}|{action:'audio'|'finish';id:string;sequence:number;pcm:string}|{action:'cancel';id:string}):Promise<{id:string;text:string}>;transcribeAudio(input:any):Promise<any>;
- legacySharedNotice():Promise<{ok:true;show:boolean}>;dismissLegacySharedNotice():Promise<{ok:true;show:boolean}>;
  plugins():Promise<PluginRegistryView>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
  installPlugin(input:{manifest:PluginManifest;expectedRevision:number;expectedDigest:string}):Promise<PluginRegistryView>;
@@ -156,7 +125,7 @@ export interface KTeamAPI {
  callBudgets():Promise<{ok:true;budgets:CallBudgetView}>;
  saveCallBudgets(input:CallBudgetUpdate):Promise<{ok:true;budgets:CallBudgetView}>;
  appPreferences():Promise<any>;saveAppPreferences(input:any):Promise<any>;appResources():Promise<any>;openSettingsLocation(input:any):Promise<any>;updateStatus():Promise<any>;checkForUpdates():Promise<any>;downloadUpdate():Promise<any>;installUpdate():Promise<any>;openKTeamReleases():Promise<any>;
- reconnectServices():Promise<any>;localDiscovery():Promise<import('../../../src/service/local-discovery.js').LocalDiscoveryCatalog>;modelSettings():Promise<any>;importXiaokModels(input:any):Promise<any>;saveModel(input:any):Promise<any>;setCredentialStorage(input:any):Promise<any>;saveDecisionModels(input:any):Promise<any>;
+ reconnectServices():Promise<any>;localDiscovery():Promise<import('../../../src/service/local-discovery.js').LocalDiscoveryCatalog>;modelSettings():Promise<any>;saveModel(input:any):Promise<any>;setCredentialStorage(input:any):Promise<any>;saveDecisionModels(input:any):Promise<any>;
  pinConversation(input:{roomId:string;pinned:boolean}):Promise<{ok:boolean;pinnedAt:string|null}>;
  peerExchanges(input:{roomId:string;originIds:string[]}):Promise<{exchanges:import('../../../src/service/peer-exchanges').PeerExchange[]}>;peerExchangeMessages(input:{roomId:string;exchangeId:string}):Promise<any>;
  decisionModels():Promise<any>;assistantState():Promise<any>;setAssistantProactivity(input:{enabled:boolean}):Promise<any>;
@@ -179,13 +148,6 @@ export interface KTeamAPI {
  stopSpeech(input?:any):Promise<any>;
  speechStatus(input?:any):Promise<any>;
  exportConversation(input?:any):Promise<any>;
- codexModelSettings(botId:string):Promise<CodexModelView>;
- saveCodexModelSettings(input:{botId:string;model:string|null;effort:string|null;bindingRevision:number;expectedRevision:number}):Promise<CodexModelView>;
- codexWriteGrant(botId:string):Promise<CodexGrantView>;
- saveCodexWriteGrant(input:{botId:string;path:string|null;expectedRevision:number}):Promise<CodexGrantView>;
- dispatchCodex(input:{roomId:string;botId:string;text:string;id:string;allowWrite:boolean;expectedGrantRevision?:number;replyToMessageId?:string;isolatedWorkspace?:boolean;previousJobId?:string}):Promise<{messageId:string}>;
- approveCodexWorkspace(input:{roomId:string;jobId:string;id:string}):Promise<{messageId:string}>;
- openCodexWorkspace(input:{roomId:string;jobId:string}):Promise<{ok:boolean}>;
  chooseWorkspace(input?:any):Promise<any>;
 
  builtinAgent(modelId?:string):Promise<any>;probeBuiltinAgent(input:{modelId:string}):Promise<any>;
@@ -193,7 +155,7 @@ export interface KTeamAPI {
  workInsights(range:import('../../../src/protocol/work-insights').InsightRange):Promise<import('../../../src/protocol/work-insights').WorkInsightsSnapshot>;
  changeWorkInsights(input:import('../../../src/protocol/work-insights').InsightControl):Promise<{ok:true}>;
  lookupWorkInsights(input:import('../../../src/protocol/work-insights').InsightLookup):Promise<import('../../../src/protocol/work-insights').InsightResults>;
- resumeCreation(input:{id:string}):Promise<any>;inbox():Promise<any>;statusBoard():Promise<import('../../../src/protocol/status-board').StatusBoardSnapshot|{neverRan:true}>;refreshStatusBoard():Promise<import('../../../src/protocol/status-board').StatusBoardSnapshot>;changeInbox(input:import('../../../src/protocol/inbox').InboxChange):Promise<any>;bootstrap():Promise<{roomId:string;botId:string}>;direct(input:{botId:string}):Promise<{roomId:string}>;proposals(roomId:string):Promise<any>;acceptProposal(input:{roomId:string;proposalId:string;expectedHash:string}):Promise<{roomId:string}>;
+ resumeCreation(input:{id:string}):Promise<any>;inbox():Promise<any>;changeInbox(input:import('../../../src/protocol/inbox').InboxChange):Promise<any>;bootstrap():Promise<{roomId:string;botId:string}>;direct(input:{botId:string}):Promise<{roomId:string}>;proposals(roomId:string):Promise<any>;acceptProposal(input:{roomId:string;proposalId:string;expectedHash:string}):Promise<{roomId:string}>;
  status():Promise<any>;bots():Promise<{bots:Bot[]}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
  createBot(input:{name:string;modelId:string;requestId:string;expectedFingerprint?:string;setup?:MemberPresetSetup}):Promise<any>;
  createTeam(input:{title:string;goal?:string;memberAgentIds:string[];requestId:string}):Promise<any>;
@@ -247,29 +209,6 @@ const reasons:Record<string,string>={
  splash_create_rejected:'这次创建被本机工作台拒绝，请核对空间名称后重试。',
  splash_create_unknown:'创建结果待核对。请先用 /space 查看已有空间，或再次发送同名命令。',
  splash_created_open_failed:'空间已创建，浏览器打开失败。可重新发送同名命令打开。',
- codex_workspace_approval_required:'这项工作等待独立工作区写入授权',
- codex_workspace_approval_invalid:'原任务或工作目录已变更，请重新发起任务',
- codex_workspace_already_approved:'该任务已获授权，请查看后续执行',
- codex_workspace_git_failed:'无法读取或建立任务的 Git 工作区，请检查仓库状态',
- codex_workspace_repo_required:'隔离任务需要一个已有提交的 Git 仓库根目录',
- codex_workspace_changed:'原工作区、分支或授权已变化，请查看执行记录',
- codex_workspace_dirty:'原工作区有未提交修改，请打开核对后再继续',
- codex_workspace_result_unknown:'工作区创建结果待核对，请查看执行记录',
- codex_workspace_continuation_invalid:'原任务或写入授权已变化，请核对后再继续',
- codex_workspace_already_continued:'这个任务已经提交了续作，请查看后续执行',
- codex_workspace_open_failed:'无法打开任务工作区',
- codex_write_grant_required:'该成员尚未获得目录写入授权',
- codex_task_write_required:'本任务尚未获准修改文件',
- codex_write_grant_changed:'成员目录授权已变更，请核对后重新派工',
- codex_write_directory_invalid:'无法使用这个目录，请选择有效的项目父目录',
- codex_write_target_outside:'成员工作目录超出了已授权范围',
- codex_write_sandbox_denied:'Codex 报告文件操作受限，请核对实际目标是否超出授权范围',
- codex_dispatch_member_unavailable:'执行成员已变更或不在当前群组',
- codex_dispatch_conflict:'派工提交已变化，请先核对原任务',
- codex_model_changed:'成员或模型设置已变更，请重新加载',
- codex_model_invalid:'请填写有效的 Codex 模型 ID',
- codex_effort_invalid:'这个模型不支持所选的推理强度，请重新选择',
- codex_member_required:'请选择已绑定本机 Codex 的成员',
  native_codex_write_sandbox_unavailable:'这台电脑尚不支持受限的 Codex 写入任务',
  native_codex_login_unavailable:'无法安全使用本机 Codex 登录，请检查 Codex 的登录状态',
  native_model_unsupported:'当前 Codex 账号不支持所选模型，请选择其他模型',
@@ -288,8 +227,6 @@ const reasons:Record<string,string>={
  message_html_unavailable:'原消息中的网页已不可用，请刷新会话后重试。',message_html_busy:'正在打开网页，请稍候。',
  message_html_too_large:'网页较大，请下载后查看。',message_html_open_failed:'网页未能打开，请重试或下载后查看。',
  generated_file_cursor_invalid:'文件分页位置无效，请重新读取',generated_file_receipt_invalid:'原工具文件回执不完整，不能据此打开文件',generated_file_receipt_changed:'文件回执存在冲突，请核对原工作记录',
- recipe_name_changed:'预览中的成员名已被占用，请重新预览后创建',
- recipe_invalid:'配方格式不正确，请检查成员、职责与例行任务',recipe_version_unsupported:'仅支持 KTeam 团队配方第 1 版',recipe_too_large:'配方最多 64 KiB、5 位成员和 20 项例行任务',recipe_sensitive_content:'配方包含疑似凭据，请删除后重新预览',recipe_preview_changed:'预览已变化或不存在，请重新审阅配方',recipe_preview_expired:'预览已过期，请重新预览后创建',recipe_import_busy:'这次导入正在核对，请稍后刷新回执',recipe_import_conflict:'这次导入编号对应其它预览，请核对已有导入',recipe_scope_changed:'成员或团队范围已变化，已停止导入或导出，请核对来源',recipe_profile_unknown:'成员资料写入结果尚未确认，已保留记录，不会自动重写',recipe_import_unknown:'导入结果待核对，请从最近的导入回执继续',recipe_client_forbidden:'请在 KTeam 主客户端管理团队配方',
  bot_question_changed:'问题状态已变化，请重新读取原会话',bot_question_expired:'原工作或问题已过期、暂停或离开等待阶段，请核对原工作',bot_question_answer_changed:'这道问题已有不同的回答，请查看原回答',bot_question_result_unknown:'回答发送结果待核对，不会自动重发',bot_question_source_changed:'无法核实原问题或回答来源，已停止自动接续',bot_question_invalid:'请检查问题与选项内容',bot_contact_result_unknown:'原联系发送结果待核对，不会重复发送',
  notification_desktop_unavailable:'当前环境无法显示原生通知，请在 KTeam 桌面版测试',notification_quiet:'当前通知已关闭或处于安静时段，未发送测试通知',notification_rate_limited:'测试或提醒过于频繁，请稍后再试',notification_settings_invalid:'请检查通知开关、时段和时区，开始与结束时间不能相同',notification_settings_changed:'通知设置已更新，请重新读取后保存',notification_client_forbidden:'请在 KTeam 桌面版管理系统通知',notification_source_changed:'原通知对应的事项已变化，请回原会话核对',notification_receipt_changed:'通知回执已变化，请刷新',
  internal_error:'服务暂时无法完成读取',
@@ -320,7 +257,7 @@ const reasons:Record<string,string>={
  invalid_profile_name:'请输入 1–40 个字符的名字，不含换行或控制字符',invalid_profile_avatar:'图片无法读取，请重新选择 PNG、JPG 或 WebP 图片',profile_avatar_type:'请选择 PNG、JPG 或 WebP 图片',profile_avatar_too_large:'图片过大，请选择 10 MB、4000 万像素以内的图片',
  memory_embedding_loopback_required:'请使用本机向量服务地址（localhost 或 127.0.0.1）',integration_provider_fallback:'所选服务未成功，运行时已回退到默认服务；请检查所选服务的密钥与网络',approval_settings_invalid:'请填写有效的操作条件，每组最多 20 条规则',integration_input_invalid:'请检查配置格式、端口与必填项',integration_changed:'配置已更新，请重新读取后保存；执行中的旧配置已暂停',integration_busy:'配置正在保存，请稍后重试',integration_not_found:'这个连接已被移除，请刷新',integration_test_failed:'连接检查失败，请检查已保存的地址、凭据、驱动安装与网络',mcp_probe_stop_unconfirmed:'暂时无法确认本次测试启动的 MCP 进程已全部退出',mail_password_required:'启用邮箱前请填写授权码或应用专用密码',cua_macos_required:'CUA 驱动目前仅支持 macOS',group_members_invalid:'请选择要修改的群成员',group_members_busy:'群成员正在更新，请稍后重试',group_members_changed:'群成员列表已变化，请重新读取后操作',group_member_unavailable:'所选成员已加入群聊或暂时不可添加，请重新读取',group_required:'请在群聊中管理成员',voice_credentials_required:'请填写所选语音服务的凭据；已有凭据可留空保留',voice_call_failed:'实时通话连接中断，请重新拨打',voice_context_changed:'通话成员或会话已变化，请重新打开单聊',voice_call_key_required:'请在设置 → 语音中配置实时对话 Key',voice_call_auth_failed:'请检查实时对话的 API Key 和全双工服务权限',voice_stream_closed:'语音连接已结束，请重新录音',voice_stream_busy:'已有录音正在进行',voice_auth_failed:'语音服务认证失败，请检查凭据、地域和资源开通情况',voice_quota_exceeded:'语音服务限流或额度不足，请检查服务额度后重试',voice_no_speech:'未识别到语音，请靠近麦克风后重试',voice_request_timeout:'语音转写超时，请缩短录音后重试',voice_audio_unsupported:'此服务不支持该音频格式，请使用 WAV、MP3 或 OGG OPUS',voice_audio_conversion_failed:'录音格式转换失败，请使用 WAV 音频或重新录音',voice_asr_unconfigured:'请先在语音设置中启用并配置转写接口',voice_transcription_failed:'语音转写失败，请检查接口、模型、凭据与网络',voice_audio_invalid:'录音格式无效或超过 8 MB',voice_recorder_unavailable:'当前环境不支持录音',model_import_schema_unsupported:'配置格式暂不支持，请选择 API 配置 JSON / TOML，或使用服务商预设手动添加',model_import_source_missing:'未发现这个平台的本机 API 配置，可选择导出文件',model_import_source_unsafe:'导入文件必须是当前用户拥有的普通文件',model_import_too_large:'导入配置最多 1 MB 和 128 个模型',
  invalid_call_budget:'调用上限请填写正整数，留空表示不限',
- app_settings_changed:'设置已在其它窗口更新，请重新读取后保存',app_settings_forbidden:'当前客户端不能修改 KTeam 设置',invalid_app_settings:'请检查设置值',harness_skills_changed:'技能启停已更新，当前执行已停止，请重新发起任务',desktop_location_unavailable:'这个位置尚未创建或暂时无法打开',desktop_location_forbidden:'此目录不能从设置中打开',model_settings_changed:'模型配置已变化，请关闭后重新打开设置',model_settings_busy:'模型设置正在保存，请稍后重试',model_binding_not_found:'请先在 KTeam 设置中配置模型，或导入原有模型配置',xiaok_keychain_denied:'未获得读取小K凭据的授权，可以在小K里复制 API Key 后手动填写，或者再点一次导入重试。',xiaok_import_source_missing:'未发现小K的模型配置',private_file_required:'配置文件的访问权限不符合要求，请检查后重新读取；也可以手动添加模型。',private_directory_required:'本机配置目录的访问权限不符合要求，请检查目录权限后重新启动。',credential_missing:'该密钥尚未导入，请在模型设置中重新填写',model_endpoint_invalid:'接口地址不能包含用户名、密码或查询参数',shared_service_history_missing:'原有共享服务数据不可用，已停止启动以保护历史消息',managed_services_start_timeout:'内置消息服务启动超时，请重新连接',ENOENT:'后台连接中断，正在自动重新连接',ECONNREFUSED:'后台连接中断，正在自动重新连接',ECONNRESET:'后台连接中断，正在自动重新连接',EPIPE:'后台连接中断，正在自动重新连接',host_start_timeout:'后台启动较慢，正在自动重试',host_timeout:'后台响应较慢，正在检查连接',peer_exchange_forbidden:'你暂时无法查看这段成员往来',peer_exchange_not_found:'这段消息往来已不可用',peer_exchange_scope_changed:'会话成员已变化，请重新打开',peer_exchange_message_unavailable:'这段消息暂时无法读取，请稍后重试',tool_approval_group_changed:'群成员或配置已变化，请刷新后重新确认目录授权',tool_approval_changed:'工具调用内容已变化，请读取最新请求',tool_approval_expired:'这次批准已失效，请使用当前会话中的新请求',harness_permissions_changed:'工具权限配置已变化，本轮已停止，请重试当前新请求',conversation_revision_conflict:'共享纪要已更新，请读取最新内容后再保存',regeneration_readonly_unavailable:'这个 Agent 暂不支持保证无工具执行的重新生成',regeneration_unavailable:'这条消息无法重新生成；原执行须已完成并有可核对记录',library_file_too_large:'每份资料最多 4 MB',library_file_type_unsupported:'暂不支持这种资料格式',library_file_other_host:'资料保存在另一台电脑，请在原电脑打开',conversation_service_upgrade_required:'请升级协作消息服务后使用会话资料功能',speech_unavailable:'当前电脑无法启动朗读',desktop_generation_busy:'正在完成后台更新，请稍候',desktop_generation_unconfirmed:'后台更新尚未完成，请稍后重试',desktop_action_unavailable:'请在 KTeam 桌面版中使用这个功能',builtin_runtime_unavailable:'KTeam 内置 Agent 运行时暂不可用，请重新启动 KTeam',native_probe_interrupted:'上次检测被中断，请重新检测',native_version_failed:'独立 CLI 的版本检查失败，请检查该 CLI 的安装',native_stop_unconfirmed:'旧 Agent 是否停止尚未确认，已阻止继续执行',native_platform_unverified:'当前系统的原生进程管理尚未验证',native_not_installed:'这台机器尚未安装该 Agent',native_probe_required:'请先检测这个 Agent 的真实调用',grok_bot_target_invalid:'请输入有效的 Grok Bot ID 或分享链接',grok_bot_draft_invalid:'草稿须在 1,000 字以内',grok_bot_unavailable:'暂时无法打开 Grok Bot，请检查本机应用是否可用',native_login_required:'该 Agent 尚未登录，请在它自己的设置中登录后重新检测',native_quota_exhausted:'该 Agent 的模型额度不足，请恢复额度后重新检测',native_timeout:'Agent 调用超时，已停止，不会自动重新执行',native_probe_failed:'Agent 检测失败，请检查它的本机配置',native_execution_failed:'Agent 执行失败，请检查原 Agent 的配置与日志',native_response_invalid:'Agent 没有返回有效答复，请重新检测兼容性',native_headless_approval_required:'原 Agent 的工具需要交互批准，后台运行已停止。可继续使用已有权限处理。',native_approval_required:'原 Agent 需要人工批准，本次没有自动扩大权限',native_result_unknown:'原 Agent 运行结果待核对，不会自动重放，请先检查工作目录',native_installation_changed:'无法确认本机 Agent 的原安装入口，请在设置中确认当前安装',native_installation_refresh_required:'本机 Agent 的安装或配置在验证期间有变化，请重新检测后再继续',native_probe_response_invalid:'Agent 未通过真实生成检测，请检查配置后重试',native_known_requires_direct:'这个 Agent 已支持直接调用，请在列表中选择，无需手动配对',native_readonly_unavailable:'这个 Agent 的后台只读检查尚未支持',native_start_failed:'Agent 程序无法启动，请检查安装',native_workspace_changed:'Agent 工作目录已变化，请核对目录',bot_profile_changed:'Bot 属性已被修改，请重新打开设置后保存',bot_workspace_invalid:'请选择这台机器上存在的资料目录',agent_invite_expired:'接入邀请已过期，请重新生成指令',agent_invite_claimed:'已有另一个客户端申请，请在KTeam核对或重新生成',agent_candidate_changed:'来源会话信息已变化，请刷新后重新核对',agent_approval_required:'等待你在KTeam确认接入',agent_service_upgrade_required:'消息服务需要配套升级才能接入本地Agent',agent_reply_result_unknown:'回复结果待核对，不会自动重新执行',agent_link_revoked:'连接已断开',agent_revocation_pending:'正在核对发出中的回复，核对后可切换',skill_command_private_only:'Skill 命令仅限单聊，请打开某位 Bot 的私聊',skill_command_choose:'请选择一个可用 Skill，再填写要求',skill_command_unavailable:'这个 Skill 不可用、已停用或来源发生变化，请刷新技能列表',onboarding_creation_pending:'正在恢复上次创建，请先核对其结果',conversation_identity_changed:'会话成员或目标已变化，已暂停发送。请核对会话详情',conversation_contract_changed:'会话目标或规则已变化，请核对后重新创建方案',operation_receipt_missing:'原创建结果暂不可用，已停止后续操作，请稍后核对',proposal_expired:'组队方案已过期，请让小K重新准备',proposal_changed:'方案已变化，请刷新后确认',proposal_scope_mismatch:'方案与当前会话不一致，请重新打开原会话',operation_result_unknown:'创建结果待核对，原结果确认前不会重复创建。请稍后重试核对',operation_owner_changed:'后台已更新，请刷新后核对结果',member_identity_changed:'成员信息已变化，请让小K重新准备方案',
+ app_settings_changed:'设置已在其它窗口更新，请重新读取后保存',app_settings_forbidden:'当前客户端不能修改 KTeam 设置',invalid_app_settings:'请检查设置值',harness_skills_changed:'技能启停已更新，当前执行已停止，请重新发起任务',desktop_location_unavailable:'这个位置尚未创建或暂时无法打开',desktop_location_forbidden:'此目录不能从设置中打开',model_settings_changed:'模型配置已变化，请关闭后重新打开设置',model_settings_busy:'模型设置正在保存，请稍后重试',model_binding_not_found:'请先在 KTeam 设置中配置模型，或导入原有模型配置',private_file_required:'配置文件的访问权限不符合要求，请检查后重新读取；也可以手动添加模型。',private_directory_required:'本机配置目录的访问权限不符合要求，请检查目录权限后重新启动。',credential_missing:'该密钥尚未导入，请在模型设置中重新填写',model_endpoint_invalid:'接口地址不能包含用户名、密码或查询参数',shared_service_history_missing:'原有共享服务数据不可用，已停止启动以保护历史消息',managed_services_start_timeout:'内置消息服务启动超时，请重新连接',ENOENT:'后台连接中断，正在自动重新连接',ECONNREFUSED:'后台连接中断，正在自动重新连接',ECONNRESET:'后台连接中断，正在自动重新连接',EPIPE:'后台连接中断，正在自动重新连接',host_start_timeout:'后台启动较慢，正在自动重试',host_timeout:'后台响应较慢，正在检查连接',peer_exchange_forbidden:'你暂时无法查看这段成员往来',peer_exchange_not_found:'这段消息往来已不可用',peer_exchange_scope_changed:'会话成员已变化，请重新打开',peer_exchange_message_unavailable:'这段消息暂时无法读取，请稍后重试',tool_approval_group_changed:'群成员或配置已变化，请刷新后重新确认目录授权',tool_approval_changed:'工具调用内容已变化，请读取最新请求',tool_approval_expired:'这次批准已失效，请使用当前会话中的新请求',harness_permissions_changed:'工具权限配置已变化，本轮已停止，请重试当前新请求',conversation_revision_conflict:'共享纪要已更新，请读取最新内容后再保存',regeneration_readonly_unavailable:'这个 Agent 暂不支持保证无工具执行的重新生成',regeneration_unavailable:'这条消息无法重新生成；原执行须已完成并有可核对记录',library_file_too_large:'每份资料最多 4 MB',library_file_type_unsupported:'暂不支持这种资料格式',library_file_other_host:'资料保存在另一台电脑，请在原电脑打开',conversation_service_upgrade_required:'请升级协作消息服务后使用会话资料功能',speech_unavailable:'当前电脑无法启动朗读',desktop_generation_busy:'正在完成后台更新，请稍候',desktop_generation_unconfirmed:'后台更新尚未完成，请稍后重试',desktop_action_unavailable:'请在 KTeam 桌面版中使用这个功能',builtin_runtime_unavailable:'KTeam 内置 Agent 运行时暂不可用，请重新启动 KTeam',native_probe_interrupted:'上次检测被中断，请重新检测',native_version_failed:'独立 CLI 的版本检查失败，请检查该 CLI 的安装',native_stop_unconfirmed:'旧 Agent 是否停止尚未确认，已阻止继续执行',native_platform_unverified:'当前系统的原生进程管理尚未验证',native_not_installed:'这台机器尚未安装该 Agent',native_probe_required:'请先检测这个 Agent 的真实调用',native_login_required:'该 Agent 尚未登录，请在它自己的设置中登录后重新检测',native_quota_exhausted:'该 Agent 的模型额度不足，请恢复额度后重新检测',native_timeout:'Agent 调用超时，已停止，不会自动重新执行',native_probe_failed:'Agent 检测失败，请检查它的本机配置',native_execution_failed:'Agent 执行失败，请检查原 Agent 的配置与日志',native_response_invalid:'Agent 没有返回有效答复，请重新检测兼容性',native_headless_approval_required:'原 Agent 的工具需要交互批准，后台运行已停止。可继续使用已有权限处理。',native_approval_required:'原 Agent 需要人工批准，本次没有自动扩大权限',native_result_unknown:'原 Agent 运行结果待核对，不会自动重放，请先检查工作目录',native_installation_changed:'无法确认本机 Agent 的原安装入口，请在设置中确认当前安装',native_installation_refresh_required:'本机 Agent 的安装或配置在验证期间有变化，请重新检测后再继续',native_probe_response_invalid:'Agent 未通过真实生成检测，请检查配置后重试',native_known_requires_direct:'这个 Agent 已支持直接调用，请在列表中选择，无需手动配对',native_readonly_unavailable:'这个 Agent 的后台只读检查尚未支持',native_start_failed:'Agent 程序无法启动，请检查安装',native_workspace_changed:'Agent 工作目录已变化，请核对目录',bot_profile_changed:'Bot 属性已被修改，请重新打开设置后保存',bot_workspace_invalid:'请选择这台机器上存在的资料目录',agent_invite_expired:'接入邀请已过期，请重新生成指令',agent_invite_claimed:'已有另一个客户端申请，请在KTeam核对或重新生成',agent_candidate_changed:'来源会话信息已变化，请刷新后重新核对',agent_approval_required:'等待你在KTeam确认接入',agent_service_upgrade_required:'消息服务需要配套升级才能接入本地Agent',agent_reply_result_unknown:'回复结果待核对，不会自动重新执行',agent_link_revoked:'连接已断开',agent_revocation_pending:'正在核对发出中的回复，核对后可切换',skill_command_private_only:'Skill 命令仅限单聊，请打开某位 Bot 的私聊',skill_command_choose:'请选择一个可用 Skill，再填写要求',skill_command_unavailable:'这个 Skill 不可用、已停用或来源发生变化，请刷新技能列表',onboarding_creation_pending:'正在恢复上次创建，请先核对其结果',conversation_identity_changed:'会话成员或目标已变化，已暂停发送。请核对会话详情',conversation_contract_changed:'会话目标或规则已变化，请核对后重新创建方案',operation_receipt_missing:'原创建结果暂不可用，已停止后续操作，请稍后核对',proposal_expired:'组队方案已过期，请让小K重新准备',proposal_changed:'方案已变化，请刷新后确认',proposal_scope_mismatch:'方案与当前会话不一致，请重新打开原会话',operation_result_unknown:'创建结果待核对，原结果确认前不会重复创建。请稍后重试核对',operation_owner_changed:'后台已更新，请刷新后核对结果',member_identity_changed:'成员信息已变化，请让小K重新准备方案',
 
  broker_unavailable:'协作消息服务尚未连接',broker_credential_required:'需要重新设置 KTeam 的后台服务，请重启一次 KTeam；如果仍然出现，请联系我们',kswarm_credential_required:'需要重新设置 KTeam 的后台服务，请重启一次 KTeam；如果仍然出现，请联系我们',managed_service_port_foreign:'KTeam 的后台服务端口被其它程序占用，请重启一次 KTeam',kswarm_unavailable:'项目与成员服务尚未连接',upstream_protocol_unavailable:'请先连接小K协作服务',
  aimp_unavailable:'当前协作服务需要升级以支持 KTeam',model_quota_exhausted:'模型请求受到限流或额度限制，本次工作已停止',model_tool_approval_unavailable:'当前模型暂不支持这类任务的工具执行，请更换可用模型',tool_batch_profile_unavailable:'当前模型与工具审批接口不兼容',model_authentication_failed:'模型凭据无效或没有访问权限，请在模型设置中检查',group_plan_invalid:'群聊分工方案未通过校验，成员尚未开始执行',group_dependency_cycle:'成员分工的依赖关系形成循环，暂时无法安排执行',routing_invalid:'未能识别本次成员分派结果',research_summary_scope_changed:'原查证成员、模型或资料范围已变化，暂不能整理答复',
@@ -335,10 +272,6 @@ const reasons:Record<string,string>={
  conversation_advanced:'会话有新消息，请刷新后再查看。',
 };
 Object.assign(reasons,{
- daily_invalid_input:'请核对每日工作方案中的来源和时间。',
- daily_plan_changed:'每日工作方案已更新，请重新核对当前方案。',
- daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
- daily_source_unavailable:'这个事项的原始来源暂不可用。',
  ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
  ontology_managed_domain:'共享知识的审核和授权由管理员管理。',
  ontology_requires_local_model:'关联了数据库结构，请通过已批准的本地模型链查询。',
@@ -361,12 +294,6 @@ Object.assign(reasons,{
  ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
  ontology_source_unavailable:'暂时无法读取原始来源，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
- daily_reply_draft_timeout:'模型请求超时，结果未知，未重试。可直接改写本机建议。',
- daily_reply_needs_review:'草稿可能含有未确认的内容，请改写本机建议。',
- daily_reply_already_requested:'当前消息正在起草，请稍后核对。',
- daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
- daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',
- daily_no_previous_plan:'还没有可恢复的上一份方案。',
  assistant_scope_required:'请先完成小 K 助理设置。',
 });
 export const explain=(error:unknown)=>{const code=error instanceof Error?error.message:String(error);return reasons[code]??code;};

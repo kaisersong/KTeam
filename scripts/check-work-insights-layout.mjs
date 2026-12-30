@@ -9,12 +9,11 @@ import {purposes,subjects} from '../dist/src/protocol/work-insights.js';
 
 const entry=`
  import {createRoot} from 'react-dom/client';
- import {StatusBoardPage} from './desktop/renderer/src/status-board';
+ import {WorkInsightsPage} from './desktop/renderer/src/insights/work-insights';
  import './desktop/renderer/src/styles.css';
  import './desktop/renderer/src/settings.css';
  import './desktop/renderer/src/interaction.css';
- createRoot(document.querySelector('main')).render(<StatusBoardPage rooms={[]} bots={[]}
-  onClose={()=>{}} onOpenRoom={()=>{}} onInbox={()=>{}}/>);
+ createRoot(document.querySelector('main')).render(<WorkInsightsPage onClose={()=>document.body.dataset.closed='yes'}/>);
 `;
 const bundle=await build({stdin:{contents:entry,loader:'tsx',resolveDir:process.cwd()},jsx:'automatic',bundle:true,
  loader:{'.svg':'text'},outfile:'insights.js',write:false});
@@ -55,7 +54,6 @@ try{
   page.on('pageerror',e=>errors.push(String(e)));
   const calls=[];
   const handlers={
-   statusBoard:()=>({ok:true,neverRan:true}),
    workInsights:range=>{
     const data=stats.read(range,directory);
     return {...data,instanceId:'isolated',ownerEpoch:1,peerNamesUntil:data.peers.length?Date.now()+60_000:undefined};
@@ -85,7 +83,10 @@ try{
   const snap=async(label='')=>{
    if(process.env.KTEAM_LAYOUT_OUTPUT)await page.screenshot({path:join(process.env.KTEAM_LAYOUT_OUTPUT,'work-'+width+label+'.png')});
   };
-  await click('工作回顾');
+  await page.getByRole('heading',{name:'工作回顾',exact:true}).waitFor();
+  await click('展开工作回顾');
+  await page.getByRole('button',{name:'还原工作回顾'}).press('Escape');
+  await page.getByRole('button',{name:'展开工作回顾'}).waitFor();
   await click('开启工作回顾');
   await confirm('取消');
   assert.equal(stats.running,false);
@@ -113,7 +114,7 @@ try{
   assert.equal(await page.locator('.wi-plot path').count(),2);
   const cached=await page.locator('.wi-plot .wi-reused path').getAttribute('d');
   assert.equal(cached.split('M').length,3,'a missing cache report must break the line');
-  const overflow=await page.locator('.status-board-page, .wi *, .wi-switch').evaluateAll(nodes=>
+  const overflow=await page.locator('.wi-page, .wi *, .wi-top').evaluateAll(nodes=>
    nodes.filter(n=>n.clientWidth>0&&n.scrollWidth>n.clientWidth+2).map(n=>[n.nodeName,n.className,n.scrollWidth,n.clientWidth]));
   assert.deepEqual(overflow,[],String(width)+': '+JSON.stringify(overflow));
   await page.getByRole('button',{name:/数据分析 · 成功/}).first().click();
@@ -162,6 +163,9 @@ try{
   db.exec('UPDATE summary_control SET version=version-1');
   await click('重新读取');
   await page.getByRole('button',{name:'开启工作回顾'}).waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-closed'),null);
+  await page.getByRole('button',{name:'关闭工作回顾'}).press('Escape');
+  assert.equal(await page.locator('body').getAttribute('data-closed'),'yes');
   assert.deepEqual(errors,[]);
   console.log('Passed',width);
   await page.close();

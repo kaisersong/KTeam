@@ -146,18 +146,9 @@ export function proactiveTransition(store:TeamStore,before:any,after:any){
  const owner=installation?store.operation('assistant:'+installation):null;
  if(owner?.status!=='complete'||!id(owner.receipt?.botId)||owner.receipt.roomId!==after.roomId||
     store.settings(after.roomId)?.kind!=='assistant')return;
- const brief=after.id==='assistant-daily-brief:'+after.day+':'+after.slot;
- const meeting=after.id.startsWith('assistant-daily-early-meetings:'+after.roomId+':');
- const notice=after.id.startsWith('assistant-notice:')&&after.botId===owner.receipt.botId;
- const field=brief?'delivery':'status';
- if(!['attempted','unconfirmed'].includes(before[field])||after[field]!=='sent')return;
- if(brief&&(!after.items?.length||after.missed))return;
- if(notice){
-  const job=store.job(after.jobId);
-  if(job?.trigger!=='assistant-notice'||job.originId!==after.id||job.roomId!==after.roomId)return;
- }
- if(!brief&&!meeting&&!notice)return;
- const createdAt=instant(brief?after.at:meeting?after.checkedAt:after.decidedAt);
- const subject=brief?'writing':meeting?'schedule':'messages';
- store.insights?.result(createdAt,undefined,{at:Date.now(),subject,origin:'proactive',outcome:'success'});
+ if(!after.id.startsWith('assistant-notice:')||after.botId!==owner.receipt.botId||
+    !['attempted','unconfirmed'].includes(before.status)||after.status!=='sent')return;
+ const job=store.job(after.jobId);
+ if(job?.trigger!=='assistant-notice'||job.originId!==after.id||job.roomId!==after.roomId)return;
+ store.insights?.result(instant(after.decidedAt),undefined,{at:Date.now(),subject:'messages',origin:'proactive',outcome:'success'});
 }

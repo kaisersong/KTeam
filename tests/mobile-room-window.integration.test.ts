@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { TeamCoordinator } from "../src/service/coordination.js";
-import { rememberAssistantDailyCard, setAssistantDailyAttention } from "../src/service/assistant-daily-card-receipts.js";
 import { TeamStore } from "../src/service/team-store.js";
 import { startHost } from "../src/service/server.js";
 import { hostRequest } from "../src/service/client.js";
@@ -111,14 +110,10 @@ test("encrypted phone updates compress repeated IDs without caching transcripts,
     const beforeReview = await readMobileRoomWindow(card, changed.window, read, ready);
     const receipts = new TeamStore(root);
     try {
-      rememberAssistantDailyCard(receipts, messageId, roomId, bot.id, "fixture", added.text, {
-        artifactId: "notice", content: "title", brief: { title: "title", agenda: [], notes: [], coverage: [],
-          attention: [{ id: itemId, label: "合成", title: "合成", detail: "", urgent: false, next: [], state: { handled: false, revision: 0 } }] },
-      });
-      setAssistantDailyAttention(receipts, { roomId, botId: bot.id }, { messageId, itemId, handled: true, expectedRevision: 0 });
+      receipts.setState("assistant-daily-card:"+messageId,{itemId,revision:1});
     } finally { receipts.close(); }
     const reviewed = await readMobileRoomWindow({ ...card, cursor: beforeReview.update.cursor }, beforeReview.window, read, ready);
-    assert.deepEqual(reviewed.update.attentionStates?.[itemId], { handled: true, revision: 1 });
+    assert.equal(reviewed.update.attentionStates,undefined);
     assert.ok(reviewed.window);
     phone.close();
     await host.close();

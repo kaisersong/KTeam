@@ -2,14 +2,15 @@ import {assertPrivateMode} from './helpers/private-temp.js';
 import {privateTempDir as mkdtempSync} from './helpers/private-temp.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,realpathSync,rmSync,writeFileSync,readFileSync,readdirSync,existsSync,statSync} from 'node:fs';
+import {mkdirSync,realpathSync,rmSync,writeFileSync,readFileSync,readdirSync,existsSync} from 'node:fs';
 import {join,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createServer,type Server} from 'node:http';
 import {initStandalone,readServicePlan,ownServicesReady,ensureManagedServices} from '../src/runtime/managed-services.js';
 import {KTeamError} from '../src/errors.js';
 import {initConfig,loadConfig,upstreamOptions} from '../src/service/config.js';
-import {legacySharedNoticeView} from '../src/service/legacy-notice.js';
+import {TeamStore} from '../src/service/team-store.js';
+import {projectMessage} from '../src/service/conversation-pages.js';
 import {readServiceEndpoints} from '../src/service/service-endpoints.js';
 
 const temp=()=>realpathSync(mkdtempSync(join(tmpdir(),'kteam-upgrade-')));
@@ -58,10 +59,9 @@ for(const withLegacyKey of [true,false])test(`a 0.2 shared-service install ${wit
   assert.equal(readFileSync(join(archive,'services-shared-connection.json'),'utf8'),before['services/shared-connection.json']);
   assert.equal(readFileSync(join(archive,'service-endpoints.json'),'utf8'),before['service-endpoints.json']);
   assertPrivateMode(archive,0o700);
-  // Nothing outside KTeam's data dir is touched; the client credential is kept; the one-time notice is pending.
+  // Nothing outside KTeam's data dir is touched; the client credential is kept.
   assert.equal(readFileSync(join(other,'marker'),'utf8'),'other app data');assert.deepEqual(readdirSync(other),['marker']);
   assert.equal(readFileSync(join(root,'kteam-main.token'),'utf8'),client);
-  assert.equal(legacySharedNoticeView(root).show,true);
   // A second start keeps the new setup as is.
   await initStandalone(root);assert.deepEqual(loadConfig(root),config);assert.equal(upstreamOptions(loadConfig(root)).brokerToken,options.brokerToken);
   assert.equal(readdirSync(join(root,'backups')).filter(name=>name.startsWith('legacy-0.2-shared-')).length,1);
@@ -115,9 +115,31 @@ test('upgrading a 0.2 shared config while another app\'s services hold the old p
  }finally{await services.close();rmSync(box,{recursive:true,force:true});}
 });
 
-test('the xiaoK import section starts expanded, and service credential/port errors read as plain Chinese, not codes',()=>{
- const source=readFileSync('desktop/renderer/src/model-settings.tsx','utf8');
- assert.match(source,/<details className="advanced" open><summary>从已安装的小K导入模型<\/summary>/);
+test('service credential/port errors read as plain Chinese, not codes',()=>{
  const api=readFileSync('desktop/renderer/src/api.ts','utf8');
  for(const code of ['broker_credential_required','kswarm_credential_required','managed_service_port_foreign']){const text=api.match(new RegExp('[ ,]'+code+":'([^']*)'"))?.[1];assert.ok(text,code+' has a message');assert.match(text!,/KTeam/);assert.doesNotMatch(text!,/[a-z]+_[a-z]+/);}
+});
+
+test('retired cards render as text and queued legacy requests stay inert across restart',()=>{
+ const root=temp(),roomId='existing-room',messageId='old-message',key='assistant-daily-card:'+messageId;
+ const oldCard={card:{unsupported:true}},message={roomId,messageId,sender:{kind:'agent'},text:'原消息',assistantDailyCard:oldCard};
+ let store=new TeamStore(root);
+ try{
+  store.setState(key,oldCard);
+  store.enqueueFollowup({id:'old',roomId,originId:messageId,trigger:'codex-dispatch'});
+  store.enqueueFollowup({id:'partial',roomId,originId:'partial-request',codexDispatch:{legacy:true}});
+  store.close();
+  store=new TeamStore(root);
+  const projected=projectMessage(message,store);
+  assert.equal(projected.text,message.text);
+  assert.equal('assistantDailyCard' in projected,false);
+  assert.deepEqual(store.state(key),oldCard);
+  store.enqueue('current',roomId,'new-message');
+  assert.deepEqual(store.jobs(roomId).map(job=>job.id),['current']);
+  assert.deepEqual(store.workPage(roomId).jobs.map(job=>job.id),['current']);
+  assert.equal(store.claim()?.id,'current');
+  assert.equal(store.claim(),null);
+  assert.equal(store.job('old').state,'queued');
+  assert.deepEqual(store.job('partial').codexDispatch,{legacy:true});
+ }finally{store.close();rmSync(root,{recursive:true,force:true});}
 });

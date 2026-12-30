@@ -2,9 +2,7 @@ import {ProductLogo} from './product-logo';
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ArrowRight,Copy,Monitor,PhoneOff,RefreshCw,ScanText,ShieldCheck,Square} from 'lucide-react';
 import {assistErrorMessage,type AssistBox,type AssistView} from '../../../src/protocol/screen-assist';
-import {messagePreviewText} from '../../../src/protocol/message-attachments';
 import {api,type Message} from './api';
-import {isFollowupSource} from './business-followup-command';
 import {Modal} from './components';
 import {AssistPreview} from './screen-assist-preview';
 import {AssistVoice} from './screen-assist-voice';
@@ -14,12 +12,12 @@ import {AssistVoiceOptions} from './assist-voice-options';
 import './screen-assist.css';
 
 type Props={
- roomId:string;botId:string;name:string;messages:Message[];fromCall:boolean;
+ roomId:string;botId:string;name:string;messages?:readonly Message[];fromCall:boolean;
  onClose:(hangup:boolean,notice?:string)=>void;
  choices?:{roomId:string;name:string}[];onChoose?:(roomId:string)=>void;choosing?:boolean;
  onToggle?:(callback:()=>void)=>()=>void;
  openVoiceSettings?:()=>void;openModelSettings?:()=>void;
- openComputerSettings:()=>void;onGoal?:(messageId:string,title:string)=>void;
+ openComputerSettings:()=>void;allowNotes?:boolean;
 };
 type Action='list'|'start'|'mask'|'ocr'|'ask'|'followup'|'interrupt'|'extend'|'stop';
 type Edit='crop'|'mask';
@@ -40,25 +38,6 @@ async function release(input:{action:'stop';assistId:string}|{action:'cancelStar
    new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),2200);}),
   ]);
  }finally{clearTimeout(timer);}
-}
-
-type Goal={messages:Message[];roomId:string;begin:(messageId:string,title:string)=>void;disabled:boolean};
-export function AssistGoal({messages,roomId,begin,disabled}:Goal){
- const [selected,setSelected]=useState(''),[title,setTitle]=useState('');
- const eligible=messages.filter(m=>m.roomId===roomId&&isFollowupSource(m)).reverse();
- if(!eligible.length)return <small>没有可关联的原消息，请自行保留草稿。</small>;
- return <details className="assist-goal">
-  <summary>关联原消息跟进</summary>
-  <div className="assist-fields">
-   <label>原消息<select aria-label="原消息" disabled={disabled} value={selected} onChange={e=>setSelected(e.target.value)}>
-    <option value="">选择本会话中的一条消息</option>
-    {eligible.map(m=><option key={m.messageId} value={m.messageId}>#{m.roomSequence} · {messagePreviewText(m).slice(0,64)}</option>)}
-   </select></label>
-   <label>另存的跟进目标<input placeholder="只填写可单独保留的结果和验收要求" maxLength={240} value={title} disabled={disabled} onChange={e=>setTitle(e.target.value)}/></label>
-   <small>停止协作后在个人跟进中核对并保存。画面、问题和建议不会随目标保存。</small>
-   <button className="secondary" disabled={disabled||!title.trim()||!eligible.some(m=>m.messageId===selected)} onClick={()=>begin(selected,title.trim())}>停止协作并查看目标<ArrowRight size={15}/></button>
-  </div>
- </details>;
 }
 
 export function ScreenAssist(props:Props){
@@ -347,8 +326,7 @@ export function ScreenAssist(props:Props){
      </div>
     </div>}
     {!liveBusy&&view.answer&&<>
-     {props.onGoal&&<AssistGoal roomId={roomId} messages={props.messages} disabled={busy} begin={(messageId,title)=>void stop(true,undefined,()=>callbacks.current.onGoal?.(messageId,title))}/>}
-     {props.onGoal&&id&&view.notes===true&&<div className="assist-note"><AssistNote roomId={roomId} assistId={id} draft={draft} disabled={!!pending&&pending!=='extend'||!active} onBusy={setNoteBusy}/></div>}
+     {props.allowNotes&&id&&view.notes===true&&<div className="assist-note"><AssistNote roomId={roomId} assistId={id} draft={draft} disabled={!!pending&&pending!=='extend'||!active} onBusy={setNoteBusy}/></div>}
     </>}
    </div>
   </div>}

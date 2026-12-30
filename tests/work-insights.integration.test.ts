@@ -7,9 +7,6 @@ import {DatabaseSync} from 'node:sqlite';
 import {createDesktopAPI,dispatchDesktop,pointSubmissions} from '../desktop/semantic-api.js';
 import {hostRequest} from '../src/service/client.js';
 import {initProofHost,proofHost} from './helpers/proof-host.js';
-import {AssistantDaily} from '../src/service/assistant-daily.js';
-import {defaultDaily} from '../src/protocol/assistant-daily.js';
-import {dailyBriefPublisher} from '../src/service/assistant-daily-delivery.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {integrationDefaults} from '../src/service/integration-settings.js';
 import {encodeMonoWav} from '../desktop/renderer/src/voice-audio.js';
@@ -170,8 +167,9 @@ test('private host reports actual model transport, actor, results, originals and
     for(const secret of [text,'仅供隔离听写测试',audioBase64,roomId,botId,input.id,'用量测试','127.0.0.1','计量验收员','fixture-'])assert.ok(!data.includes(secret));
    }
   }finally{db.close();}
-  const board=JSON.stringify(await desktop.statusBoard());
-  for(const field of ['workInsights','cacheCovered','eligibleInput','cached','proactiveCount'])assert.ok(!board.includes('"'+field+'":'));
+  const shared=JSON.stringify(await Promise.all([call('/v1/status'),
+   hostRequest(root,'kteam-companion','/v1/status'),desktop.inbox()]));
+  for(const field of ['workInsights','cacheCovered','eligibleInput','cached','proactiveCount'])assert.ok(!shared.includes('"'+field+'":'));
   const revoked=new TeamStore(root);
   try{revoked.setState('deleted-conversation:'+roomId,true);}finally{revoked.close();}
   assert.deepEqual((await desktop.lookupWorkInsights({...query,...version(after),focus})).items,[]);
@@ -190,45 +188,36 @@ test('private host reports actual model transport, actor, results, originals and
  }
 });
 
-test('one authenticated briefing with multiple items produces exactly one proactive delivery across refresh and reopen',async()=>{
+test('existing summaries survive removal of a publisher without replaying its legacy delivery records',async()=>{
  const f=await realUpstreams(),root=join(f.root,'host');
  mkdirSync(root,{mode:0o700});
- let store=new TeamStore(root),daily:AssistantDaily|undefined;
+ let store=new TeamStore(root);
  try{
   const stats=store.startInsights();
-  stats.change({...stats.read('today'),action:'enable',confirmed:true});
-  const coordinator=new TeamCoordinator(f.upstream,store,1,{
-   catalog:async()=>({defaultModelId:'fixture'}),identity:async()=>({model:'fixture',fingerprint:'fixture'}),
-  });
-  const agent=await coordinator.bootstrap({requestSource:'user'});
-  const source={kind:'mail' as const,id:'synthetic',account:'synthetic',label:'fixture@example.test',revision:'1'};
-  const now=Date.now(),slot=new Date(now).toISOString().slice(11,16);
-  store.setState('assistant-daily-plan',{revision:1,skips:[],changedAt:now-65000,config:{
-   ...defaultDaily('UTC'),sources:[source],schedule:{morning:slot,midday:null,evening:null},
-  }});
-  const publish=dailyBriefPublisher(f.upstream,store,coordinator,()=>agent,1);
-  const items=[1,2,3].map(i=>({source,id:'synthetic-'+i,title:'Synthetic title '+i,
-    detail:'Private fixture details',observedAt:now,urgent:true}));
-  daily=new AssistantDaily(store,{
-   catalog:async()=>({sources:[source],yzjAvailable:false}),current:async()=>true,
-   scan:async()=>({items,partial:false}),newsSource:async()=>assert.fail('not a news plan'),original:async()=>({url:undefined}),
-  },()=>agent.roomId,()=>now,async()=>{},publish);
-  await daily.refresh();
-  const second=await daily.refresh();
-  assert.equal(second.briefs[0]?.delivery,'sent');
-  assert.equal(second.briefs[0]?.items.length,3);
-  const view=stats.read('all');
+  stats.change({...stats.read('all'),action:'enable',confirmed:true});
+  const start=stats.read('all').since;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const at=Date.now(),roomId='prior-room';
+  store.setState('installation-id','old-installation');
+  store.saveOperation({id:'assistant:old-installation',status:'complete',receipt:{botId:'owner',roomId}},0);
+  store.configure({roomId,goal:'fixture',kind:'assistant',mode:'auto',paused:false,quiet:false,
+   revision:0,maxRuns:32,dailyCalls:99},0);
+  stats.result(start+1,undefined,{at,origin:'proactive',subject:'writing',outcome:'success'});
+  const legacy=store.saveOperation({id:'assistant-daily-brief:2026-09-18:morning',day:'2026-09-18',slot:'morning',
+   roomId,items:[{}],at:new Date(at).toISOString(),delivery:'attempted'},0);
+  store.close();
+  store=new TeamStore(root);
+  const next=store.startInsights();
+  store.saveOperation({...legacy,delivery:'sent',messageId:'legacy'},legacy.revision);
+  const view=next.read('all');
+  assert.equal(view.since,start);
   assert.equal(view.work.length,1);
   assert.equal(view.work[0]?.origin,'proactive');
   assert.equal(view.work[0]?.subject,'writing');
   assert.equal(view.work[0]?.success,1);
-  assert.equal(view.activities.direct,0);
   assert.equal(view.usage.requests,0);
-  assert.doesNotMatch(JSON.stringify(view),/Synthetic|Private|fixture|example/);
-  await daily.close();daily=undefined;
-  store.close();store=new TeamStore(root);
-  assert.deepEqual(store.startInsights().read('all').work,view.work);
- }finally{await daily?.close();store.close();await f.close();}
+  assert.equal(view.state,'running');
+ }finally{store.close();await f.close();}
 });
 
 test('newer summary data is gated for the whole desktop API while the normal host stays available',async()=>{

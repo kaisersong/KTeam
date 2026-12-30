@@ -41,11 +41,11 @@ export class InsightWriter {
  }
  get running(){return this.active&&!this.stopped&&!this.broken;}
  protected get db(){return this.totals.db;}
- protected lock<T>(run:()=>T):T{
-  if(this.db.isTransaction)return run();
+ protected lock<T>(run:(ownsTransaction:boolean)=>T):T{
+  if(this.db.isTransaction)return run(false);
   this.db.exec('BEGIN IMMEDIATE');
   try{
-   const result=run();
+   const result=run(true);
    this.db.exec('COMMIT');
    return result;
   }catch(error){
@@ -70,16 +70,16 @@ export class InsightWriter {
   this.slots.reset();this.active=false;this.broken=false;
  }
  /** Analytics failures never roll back an accepted message or cause a retry. */
- protected write<T>(apply:(b:Batch)=>T,generation?:number):T|undefined{
+ protected write<T>(apply:(b:Batch,ownsTransaction:boolean)=>T,generation?:number):T|undefined{
   if(!this.running)return;
   try{
-   return this.lock(()=>{
+   return this.lock(ownsTransaction=>{
     const c=this.totals.control();
     if(c.state!=='running'||generation!==undefined&&generation!==c.generation)return;
     this.db.exec('SAVEPOINT work_insights');
     try{
      const batch=this.advance(c);
-     const result=batch?apply(batch):undefined;
+     const result=batch?apply(batch,ownsTransaction):undefined;
      this.db.exec('RELEASE work_insights');
      return result;
     }catch{

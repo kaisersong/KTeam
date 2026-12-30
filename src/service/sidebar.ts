@@ -4,7 +4,6 @@ import {KTeamError,fields,record,text} from '../errors.js';
 import {Upstreams} from '../adapters/upstream.js';
 import {TeamStore} from './team-store.js';
 import {projectMessage,visibleRoomPage} from './collaboration.js';
-import {dailySidebarPreview} from './assistant-daily-card-receipts.js';
 import {groupTopicRoot,listGroupTopics,removeGroupTopic} from './group-topics.js';
 
 type SidebarState={revision:number;pinnedAt:string|null;manualUnread:boolean;readThrough:number};
@@ -25,8 +24,7 @@ export class ConversationSidebar{
   for(let page=0;page<10;page++){
    const result=await visibleRoomPage(this.upstream,roomId,0,100,before,true),last=result.messages.at(-1);
    if(last){
-    const preview=this.store.settings(roomId)?.kind==='assistant'?dailySidebarPreview(this.store,last):undefined;
-    return {messageId:last.messageId,roomSequence:last.roomSequence,text:String(preview??messagePreviewText(projectMessage(last))).replace(/\s+/g,' ').slice(0,240),sender:last.sender,createdAt:last.createdAt};
+      return {messageId:last.messageId,roomSequence:last.roomSequence,text:String(messagePreviewText(projectMessage(last))).replace(/\s+/g,' ').slice(0,240),sender:last.sender,createdAt:last.createdAt};
    }
    if(!result.hasMoreBefore||!result.previousSequence||result.previousSequence===before)break;
    before=result.previousSequence;

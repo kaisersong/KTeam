@@ -3,7 +3,7 @@ import {useState} from 'react';
 import {ChevronDown,CircleAlert,X} from 'lucide-react';
 import {currentModelFailure,modelFailureMessage} from '../../../src/protocol/model-failure-notice';
 import {executionDiagnostic,executionFailure,localLimitMessage,unsupportedCodexModel} from '../../../src/protocol/execution-failure';
-import {explain,isCodexMember,type Bot} from './api';
+import {explain,type Bot} from './api';
 const phases={routing:'选择处理成员',preparing:'准备执行环境',model:'请求模型',tool:'执行工具',delivery:'提交回复与交付',unknown:'未记录'};
 export function ExecutionFailureDetails({job,bots}:{job:any;bots:Bot[]}){
  const [copyState,setCopyState]=useState<{payload:string;message:string}>();
@@ -78,7 +78,7 @@ export function ModelFailureNotice({notice,bots,onSettings,onDetails,onDismiss}:
    <div className="model-failure-body">
     <p>{message.guidance}</p>
     <div className="model-failure-actions">
-     {!routingProblem&&(!codex||member&&isCodexMember(member))&&<button type="button" onClick={()=>onSettings(member)}>{codex?'调整 Codex 模型':member?'调整成员模型':'打开模型设置'}</button>}
+     {!routingProblem&&(!codex||member?.binding?.kind==='local-native')&&<button type="button" onClick={()=>onSettings(member)}>{codex?'查看成员设置':member?'调整成员模型':'打开模型设置'}</button>}
      <button type="button" onClick={onDetails}>查看失败详情</button>
     </div>
    </div>

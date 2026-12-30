@@ -62,6 +62,40 @@ test('one receipt, one original day, independent cache and usage coverage, no na
  }
  db.close();
 });
+test('no model or mail receipt escapes a transaction that can still roll back a matching attempt',()=>{
+ const {db,stats}=setup();
+ const account=stats.begin(request)!;
+ const delivery=stats.outgoing('peer')!;
+ db.exec('BEGIN IMMEDIATE');
+ const ghostUsage=stats.begin(request);
+ const ghostDelivery=stats.outgoing('peer');
+ db.exec('ROLLBACK');
+ ghostUsage?.({input:1234,output:123,cached:12});
+ ghostDelivery?.('accepted');
+ const open=stats.read('today');
+ assert.equal(open.flags&quality.gap,0);
+ assert.equal(open.usage.requests,1);
+ assert.equal(open.usage.reported,0);
+ assert.equal(open.activities.sent,1);
+ assert.equal(open.activities.uncertain,1);
+ account({input:22,output:3,cached:10});
+ delivery('rejected');
+ const complete=stats.read('all');
+ assert.equal(complete.state,'running');
+ assert.equal(complete.usage.input,22);
+ assert.equal(complete.activities.rejected,1);
+ db.exec('BEGIN IMMEDIATE');
+ assert.equal(stats.begin(request),undefined);
+ assert.equal(stats.outgoing('peer'),undefined);
+ db.exec('COMMIT');
+ const nested=stats.read('today');
+ assert.ok(nested.flags&quality.gap);
+ assert.equal(nested.usage.requests,2);
+ assert.equal(nested.usage.reported,1);
+ assert.equal(nested.activities.uncertain,1);
+ assert.equal(nested.activities.accepted,0);
+ db.close();
+});
 test('failed aggregation rolls back all three dimensions, keeps business transaction, freezes until explicit resume',()=>{
  const {db,stats,set,advance}=setup();
  db.exec(`CREATE TABLE accepted (n INT);CREATE TRIGGER cannot_write BEFORE INSERT ON model_totals
@@ -112,6 +146,25 @@ test('pause, clear, clock rollback, unclean reopen and stale callbacks leave an 
  set('clear',afterCrash);
  assert.equal(afterCrash.read('all').state,'off');
  db.close();
+});
+test('every interrupted date stays visible after a multi-day crash without replaying missed work',()=>{
+ const {db,stats,advance,set,clock}=setup();
+ stats.begin(request)!({input:54,output:9,cached:40});
+ const reopened=new WorkInsights(db,clock);
+ for(let i=0;i<4;i++){
+  advance(day);
+  for(let j=0;j<75;j++)assert.equal(reopened.begin(request),undefined);
+  assert.equal(reopened.read('today').state,'frozen');
+ }
+ advance(day);
+ set('resume',reopened);
+ reopened.begin(request)!({input:22,output:4,cached:11});
+ const view=reopened.read('week');
+ assert.deepEqual(view.trend.map(d=>d.requests),[1,0,0,0,0,1]);
+ assert.ok(view.trend.every(d=>d.flags&quality.gap));
+ assert.equal(view.usage.requests,2);
+ assert.equal(view.usage.cached,51);
+ reopened.close();db.close();
 });
 test('an incompatible store remains untouched on read, directory refresh, control, delayed usage and shutdown',()=>{
  for(const restart of [true,false]){
@@ -275,6 +328,16 @@ test('provider counts remain unknown for incompatible, partial, conflicting, est
  assert.deepEqual(split(first,{output_tokens:4}),{...usage,cached:17,written:2});
  assert.equal(split(first,{output_tokens:4,input_tokens:5}),undefined);
  assert.equal(split({input_tokens:20},{output_tokens:4}),undefined);
+ const intermediate=new KTeamChatUsage();
+ const differential=new KTeamChatUsage();
+ for(let i=1;i<=100;i++){
+  intermediate.observe('stream',{prompt_tokens:20,completion_tokens:10*i},false,false);
+  differential.observe('other',{prompt_tokens:20,completion_tokens_delta:10},i===100,false);
+ }
+ assert.equal(differential.final(),undefined);
+ assert.equal(intermediate.final(),undefined);
+ intermediate.observe('stream',{prompt_tokens:20,completion_tokens:1000},true,false);
+ assert.deepEqual(intermediate.final(),{input:20,output:1000});
  const partial=new KTeamChatUsage();
  partial.observe('a',full,false,false);
  partial.observe('a',null,true,false);
