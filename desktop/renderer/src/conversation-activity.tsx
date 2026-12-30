@@ -1,4 +1,4 @@
-import {EventRecord,GroupPlanRecord,WorkEvidence,useRecord} from './work-record-preview';
+import {EventRecord,ExpiredWorkAction,GroupPlanRecord,WorkEvidence,useRecord} from './work-record-preview';
 import {useEffect,useId,useState,useRef} from 'react';
 import {ArrowLeft,ArrowRight,Activity,Bug,CheckCircle2,Clock3,AlertCircle} from 'lucide-react';
 import {activityRecords,messageRecordEvents,activityStateLabels,activityEventLabel,messageRecordEventStatus,type ActivityRecord} from '../../../src/protocol/activity-records';
@@ -53,7 +53,7 @@ export function ConversationActivity({attention=[],focusJobId,roomId,jobs,tasks,
  useEffect(()=>{if(focusJobId)setSelected(focusJobId);},[focusJobId]);
  useEffect(()=>{const id=++sequence.current;setLoading(true);setError('');void api.workRecords({roomId,before}).then(value=>{if(sequence.current===id)setPage(value);}).catch(error=>{if(sequence.current===id)setError(explain(error));}).finally(()=>{if(sequence.current===id)setLoading(false);});return()=>{sequence.current++;};},[roomId,before,attempt,before===undefined?jobs[0]?.id:undefined]);
  const items=new Map<string,any>((page?.jobs??jobs).map((job:any)=>[job.id,job]));
- for(const job of jobs){const prior=items.get(job.id);if(prior&&Number(job.viewRevision)>=Number(prior.viewRevision))items.set(job.id,job);}
+ for(const job of jobs){const prior=items.get(job.id);if(prior&&Number(job.viewRevision)>Number(prior.viewRevision))items.set(job.id,job);}
  const selectedId=selected||focusJobId||[...items.keys()][0],base=items.get(selectedId),read=useRecord({roomId,jobId:selectedId,part:'summary'},mode==='inspector'&&!!selectedId,base?.viewRevision);
  if(read.data?.job&&(!base||read.data.viewRevision>=Number(base.viewRevision??0)))items.set(read.data.job.id,read.data.job);
  const uid=useId(),records=activityRecords([...items.values()],roomId),record=records.find(item=>item.id===selectedId)??(!selectedId?records[0]:undefined),steps=record?messageRecordEvents(record).steps:[];
@@ -63,7 +63,8 @@ export function ConversationActivity({attention=[],focusJobId,roomId,jobs,tasks,
  const pendingByJob=new Map<string,WorkAttention>();
  for(const item of attention)for(const id of attentionJobIds(item))if(!pendingByJob.has(id))pendingByJob.set(id,item);
  const statusLabel=(record:ActivityRecord)=>{
-  const continued=items.get(record.id)?.continued;
+  const item=items.get(record.id),continued=item?.continued;
+  if(!continued&&(item?.approvalExpired||item?.expiredApproval))return "确认已过期，待继续";
   if(record.state==="blocked"&&continued)return "中断后已继续 · "+continuationText(continued);
   const pending=pendingByJob.get(record.id);
   return pending&&['waiting','running'].includes(record.state)?workAttentionLabel(pending):activityStateLabels[record.state]??record.state;
@@ -81,6 +82,8 @@ export function ConversationActivity({attention=[],focusJobId,roomId,jobs,tasks,
   </details>}
   {error&&<p className="flow-error" role="alert">{error}<button className="text-button" onClick={()=>setAttempt(value=>value+1)}>重新读取</button></p>}{read.error&&<p className="flow-error" role="alert">{read.error}<button className="text-button" onClick={read.retry}>重新读取原工作</button></p>}{(loading||read.loading)&&<p className="muted" role="status">正在核对原记录…</p>}
   <div id={uid+'-content'} role={mode==='inspector'?'tabpanel':undefined} aria-labelledby={mode==='inspector'?uid+'-'+tab:undefined} tabIndex={mode==='inspector'?0:undefined}>
+   {mode==='inspector'&&tab==='runs'&&read.data?.job?.id===selectedId&&
+    <ExpiredWorkAction key={selectedId} roomId={roomId} record={read.data.job} reload={read.retry}/>}
    {!records.length?(loading||error?<p className="muted">原活动记录尚未核实。</p>:<div className="activity-empty"><Clock3 size={24}/><p>这段对话尚无已记录的活动。</p><small>成员开始处理消息后，运行记录会显示在这里。</small></div>):<>
     {mode==='inspector'&&<label className="activity-select">查看哪次工作<select aria-label="检查器工作" value={record?.id} onChange={event=>setSelected(event.target.value)}>{records.map(item=><option key={item.id} value={item.id}>{time(item.createdAt)} · {statusLabel(item)}</option>)}</select></label>}
     {mode==='activity'?<ol className="activity-runs">{records.map(item=><li key={item.id}><RunSummary record={item} status={statusLabel(item)} names={names(item)} onLocate={onLocate}/><button className="text-button" onClick={()=>{setSelected(item.id);setTab('runs');onInspect();}}>查看运行记录<ArrowRight size={14}/></button></li>)}</ol>:record&&<>

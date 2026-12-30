@@ -180,6 +180,7 @@ export class ConversationUpdates {
    if(stamp!==taskStamp){
     work={ok:true,jobs,tasks,answerReceipts:this.automation.privateChats?.answerReceipts?.(roomId,ids)??[],stagedInputReceipts:this.store.stagedInputReceipts(roomId,[...ids]),recordCursor,activeLimited,tasksLimited:allTasks.length>tasks.length,
      workingBotIds:this.store.workingBotIds(),questions:this.automation.privateChats?.questions(roomId)??[],approvals:this.approvals.list(roomId),connection:this.links.forRoom(roomId),groupPickups:this.links.groupPickups(roomId,ids),
+     recentApprovals:this.approvals.recent(roomId,5,true).filter(item=>item.status==='expired'),
      recovery:jobs.some(job=>['unknown','blocked','stopped'].includes(job.state)||job.needsReview)?this.recovery.view(roomId,allTasks):undefined,
      pendingSubmissions:this.store.pendingSubmissions(roomId),inputReceipts:[...this.automation.automatic?.receipts(roomId)??[],...this.automation.inputs?.receipts(roomId)??[]],
      inputCapabilities:jobs.filter(job=>['routing','running','waiting'].includes(job.state)).map(job=>this.automation.inputs?.capability(job))};
@@ -244,7 +245,14 @@ export class ConversationUpdates {
   const input=record(value);fields(input,['roomId','before']);
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   const page=this.store.workPage(roomId,input.before===undefined?undefined:sequence(input.before));
-  await this.sameScope(roomId,scope,true);return {ok:true,...page};
+  // Only resolve candidate rows on this page. The list gets a label, the
+  // matching work detail supplies the witness for an explicit continuation.
+  const jobs=page.jobs.map(row=>{
+   if('continued' in row||!(row.needsReview||['handoff_wait_expired','tool_approval_expired','model_connection_failed','model_execution_failed','duplicate_answer'].includes(row.reason??'')))return row;
+   const job=this.store.job(row.id);
+   return job?.roomId===roomId&&this.recovery.expiredApproval(job)?{...row,approvalExpired:true}:row;
+  });
+  await this.sameScope(roomId,scope,true);return {ok:true,...page,jobs};
  }
  private async visibleGroupPlan(job:any){
   const plan=projectGroupPlan(this.store,job);
@@ -335,6 +343,7 @@ export class ConversationUpdates {
    catch{peerReviewStale=true;}
   }
   const summary={peerReviewStale,...projectWork(job,version),continued:this.store.recoveryLink(roomId,job.id),
+   expiredApproval:this.recovery.expiredApproval(job),
    diagnostic:executionDiagnostic(job),groupPlan:await this.visibleGroupPlan(job),workEvidence:job.workEvidence??[],workEvidenceLimited:job.workEvidenceLimited===true,generatedFiles:this.store.generatedFilesForJob(roomId,job.id),toolTrace:(job.toolTrace??[]).map(projectWorkEvent),toolTraceLimited:(job.toolTrace??[]).length>=100};
   const selected=input.part==='summary'?summary:input.part==='draft'?{id:job.id,state:job.state,answerDraft:job.answerDraft??job.partialText}:input.part==='cards'?{id:job.id,cards:job.cards??[]}:{...summary,toolTrace:(job.toolTrace??[]).map((event:any)=>({...event,output:undefined,outputAvailable:event.type==='tool_output_saved'&&!!event.output})),answerDraft:job.answerDraft,cards:job.cards??[],harness:job.harness?{toolNames:job.harness.toolNames,memoryBackend:job.harness.memoryBackend}:undefined};
   const result=bounded(event?{...event,output:undefined,outputAvailable:event.type==='tool_output_saved'&&!!event.output}:selected);

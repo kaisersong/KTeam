@@ -1,5 +1,6 @@
 import {fields,KTeamError,record,text} from '../errors.js';
 import type {TeamStore} from './team-store.js';
+import {decisionDeadline} from './work-deadlines.js';
 
 type ApprovalStatus='pending'|'allowed'|'denied'|'expired'|'cancelled';
 type AuthorizationStatus='active'|'expired'|'revoked'|'withdrawn';
@@ -47,6 +48,11 @@ export function captureApproval(store:TeamStore,row:any,previous:any){
  const history:Event<ApprovalStatus>[]=previous?.approvalHistory??
   (previous?approvalEvents(previous,[],null):[]);
  const scope=previous?.approvalScope??source(store,previous??row);
+ // Waiting for a person does not lengthen execution or window access. Apply
+ // the same cap to policy and directory decisions as to manual ones.
+ if(previous?.durable&&previous.status==='pending'&&['allowed','denied'].includes(row.status)&&Number.isFinite(row.expiresAt)){
+  row={...row,expiresAt:decisionDeadline(row.expiresAt,timestamp(row.decidedAt)??Date.now())};
+ }
  return {...row,approvalScope:scope,approvalHistory:approvalEvents(row,history,Date.now())};
 }
 

@@ -2,6 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {currentRecoveryJob,mobileRecoveryNotice} from '../src/protocol/work-recovery-view.js';
 const stopped={id:'old-run',roomId:'room-pm',state:'stopped'};
+test('a timed-out direct confirmation stays visible after a progress discussion only on host evidence',()=>{
+ const job={...stopped,state:'blocked',reason:'handoff_wait_expired'};
+ const jobs=[{id:'progress',roomId:job.roomId,state:'noop',reason:'group_discussion_dispatched'},job];
+ assert.equal(currentRecoveryJob(job.roomId,jobs,{jobId:job.id}),undefined);
+ assert.equal(currentRecoveryJob(job.roomId,jobs,{jobId:job.id,approvalExpired:true}),job);
+ assert.equal(mobileRecoveryNotice(job.roomId,{jobs,recovery:{jobId:job.id,approvalExpired:true}}),job);
+});
 test('a delivered summary needs both current review status and an expired member approval from the host',()=>{
  const job={...stopped,state:'delivered',needsReview:true};
  const recovery={jobId:job.id,memberApprovalExpired:true};

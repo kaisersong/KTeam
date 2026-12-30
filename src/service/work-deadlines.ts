@@ -1,13 +1,24 @@
 import {KTeamError} from '../errors.js';
 const HOUR=60*60_000;
-/** Independent work gets an hour. Sequential group stages also need time for
- * their member executions and the coordinator's final review. New contracts
- * only: an existing task's agreed deadline is never silently extended. */
-export function newWorkDeadline(job:any,now=Date.now()){
+const HUMAN_WAIT=24*HOUR;
+/** Reserve time for a person only in new interactive contracts. Execution
+ * slices, temporary authorizations and existing terms keep their own limits. */
+export function newWorkDeadline(job:any,now=Date.now(),interactive=false){
  const stages=job?.groupPlan?.stages;
  const count=job?.groupPlan?.mode==='work'&&!job.groupResponse&&Array.isArray(stages)?stages.length:0;
  if(!Number.isSafeInteger(count)||count>8)throw new KTeamError('group_plan_invalid',409);
- return new Date(now+HOUR*(1+count)).toISOString();
+ const reserve=interactive&&!job.routine&&!job.groupResponse&&!job.peer?.consultation&&
+  (!job.trigger||job.trigger==='recovery'||job.trigger==='peer')?HUMAN_WAIT:0;
+ return new Date(now+HOUR*(1+count)+reserve).toISOString();
+}
+export function confirmationDeadline(now:number,deadline:number|undefined,unattended:boolean,parentDeadline?:number){
+ const window=!unattended&&Number.isFinite(deadline)?HUMAN_WAIT:HOUR;
+ const limit=Math.min(now+window,deadline??Infinity,parentDeadline??Infinity);
+ if(!Number.isFinite(limit)||limit<=now)throw new KTeamError('tool_approval_expired',409);
+ return limit;
+}
+export function decisionDeadline(expiresAt:number,at:number){
+ return Math.min(expiresAt,at+HOUR);
 }
 export function executionWindowMs(task:any,now=Date.now()){
  const deadline=Date.parse(task?.terms?.deadline);

@@ -229,6 +229,11 @@ export class TeamStore {
    AND (id=? OR json_extract(value_json,'$.groupResponse.sourceJobId')=? OR json_extract(value_json,'$.peer.rootJobId')=? OR json_extract(value_json,'$.masterRelay.rootJobId')=?)`)
    .all(rootId,rootId,rootId,rootId).map(row=>JSON.parse(String(row.value_json)));
  }
+ hasActiveWork(roomId:string){
+  return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE room_id=? AND ${visibleJobSql}
+   AND (state IN ('routing','running','waiting','stopping') OR
+    (state IN ('queued','held') AND json_type(value_json,'$.afterJobId') IS NOT 'text')) LIMIT 1`).get(roomId);
+ }
  waitingJobs():any[]{return this.db.prepare("SELECT value_json FROM team_jobs WHERE state='waiting' ORDER BY rowid").all().map(row=>JSON.parse(String(row.value_json)));}
  recordedJobs(roomId:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE room_id=? ORDER BY rowid DESC LIMIT 10000').all(roomId).map(r=>JSON.parse(String(r.value_json)));}
  messageIdsWithWorkRecords(roomId:string,messageIds:string[]):Set<string>{
@@ -259,12 +264,26 @@ export class TeamStore {
    }));
  }
  /** An upgrade cannot infer the contents of an earlier reply from a truncated job page. */
- groupAnswerAlreadySent(roomId:string,originId:string,correctedJobId?:string){
-  return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE room_id=? AND origin_id=? AND id!=?
+ groupAnswerAlreadySent(roomId:string,originId:string,correctedJobId?:string,reviewChain=false,discussionIds:string[]=[]){
+  const replaced=new Set<string>(discussionIds);
+  if(correctedJobId)replaced.add(correctedJobId);
+  // A second timeout has more than one delivered summary. Only walk the
+  // verified, same-origin manual continuation links. Any other send still wins.
+  let current=reviewChain&&correctedJobId?this.job(correctedJobId):undefined;
+  while(current?.recoveryOf&&!replaced.has(current.recoveryOf)&&current.roomId===roomId&&
+    current.originId===originId&&current.state==='delivered'&&current.needsReview&&
+    current.trigger==='recovery'&&current.recoveryAutomatic===false&&
+    current.recoveryContext?.sourceJobId===current.recoveryOf&&current.recoveryContext.memberApprovalExpired===true){
+   const prior=this.job(current.recoveryOf);
+   if(prior?.state!=='delivered'||!prior.needsReview||prior.activeBotId!==current.activeBotId||
+      this.recoveryLink(roomId,prior.id)?.id!==current.id)break;
+   replaced.add(prior.id);current=prior;
+  }
+  return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE room_id=? AND origin_id=? AND id NOT IN (SELECT value FROM json_each(?))
    AND coalesce(json_extract(value_json,'$.trigger'),'') IN ('','group-response','group-discussion','recovery')
    AND coalesce(json_extract(value_json,'$.groupResponse.planningBlocked'),0)=0
    AND (json_extract(value_json,'$.delivery')='room' OR json_array_length(value_json,'$.results')>0
-    OR (state='unknown' AND json_extract(value_json,'$.execution.phase')='delivery')) LIMIT 1`).get(roomId,originId,correctedJobId??'');
+    OR (state='unknown' AND json_extract(value_json,'$.execution.phase')='delivery')) LIMIT 1`).get(roomId,originId,JSON.stringify([...replaced]));
  }
  jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE '+visibleJobSql+(roomId?' AND room_id=?':'')+' ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  automaticInputRooms():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.roomId') AS roomId FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided')").all().map(row=>String(row.roomId));}
@@ -291,7 +310,7 @@ export class TeamStore {
  generatedFilesForJob(roomId:string,jobId:string){return projectGeneratedFiles(this.db,roomId,jobId);}
  workPage(roomId:string,before?:number,activeOnly=false){
   const page=workPage(this.db,roomId,before,activeOnly);
-  const ids=page.jobs.filter(job=>job.state==="blocked"||job.state==="unknown").map(job=>job.id);
+  const ids=page.jobs.filter(job=>job.state==="blocked"||job.state==="unknown"||job.needsReview||job.reason==='duplicate_answer').map(job=>job.id);
   if(!ids.length)return page;
   const rows=this.db.prepare(`SELECT source.id,follow.id AS recoveryId,follow.state
     FROM team_jobs source ${recoveryJoin} WHERE source.room_id=? AND follow.id IS NOT NULL

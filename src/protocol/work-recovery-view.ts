@@ -9,7 +9,7 @@ type RecoveryCandidate = {
  afterJobId?:string;
  needsReview?:boolean|number;
 };
-type RecoveryView={jobId?:string;memberApprovalExpired?:boolean};
+type RecoveryView={jobId?:string;memberApprovalExpired?:boolean;approvalExpired?:boolean};
 
 const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
@@ -49,7 +49,7 @@ export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[],ke
  const prior=roots.find(job=>!dispatchedDiscussion(job));
  // A progress reply can be newer than the owner's blocked summary. Only look
  // past consecutive discussions, never past a different unit of work.
- if(prior?.state==='delivered'&&prior.needsReview&&keepReview?.(prior,roots.slice(0,roots.indexOf(prior))))return prior;
+ if(prior&&(prior.state==='blocked'||prior.state==='delivered'&&prior.needsReview)&&keepReview?.(prior,roots.slice(0,roots.indexOf(prior))))return prior;
  // A discussion can finish while an interrupted workflow still owns queued messages.
  return prior&&interrupted.has(prior.state)&&jobs.some(job=>job.roomId===prior.roomId&&dependentWork(job)&&job.afterJobId===prior.id)?prior:latest;
 }
@@ -58,7 +58,7 @@ export function latestWorkRoot<T extends RecoveryCandidate>(jobs:readonly T[],ke
 export function currentRecoveryJob<T extends RecoveryCandidate>(roomId:string|undefined,jobs:readonly T[],recovery?:RecoveryView|null):T|undefined{
  if(!roomId||!recovery?.jobId)return;
  const job=latestWorkRoot(jobs.filter(job=>job.roomId===roomId),prior=>
-  recovery.memberApprovalExpired===true&&recovery.jobId===prior.id);
+  (recovery.memberApprovalExpired===true||recovery.approvalExpired===true)&&recovery.jobId===prior.id);
  if(job?.id===recovery.jobId&&(interrupted.has(job.state)||
     job.state==='delivered'&&job.needsReview&&recovery.memberApprovalExpired===true))return job;
 }

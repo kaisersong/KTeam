@@ -42,6 +42,19 @@ test('A6: durable approvals past expiry surface as expired history without becom
  const recent=f.approvals.recent();assert.equal(recent.length,1);assert.equal(recent[0]!.status,'expired');assert.equal(recent[0]!.cancelledAt,now-1000);assert.equal(recent[0]!.roomId,'private');assert.equal(recent[0]!.sourceRoomId,'room');
  }finally{f.close();}});
 
+test('older approval receipts without a job id stay readable and cannot target a different job',async()=>{
+ const f=await fixture();
+ try{
+  f.store.saveOperation({id:'tool-approval:original',roomId:'room',status:'completed',decision:'deny',decidedAt:Date.now()},0);
+  const lookup=f.store.job.bind(f.store);
+  f.store.job=id=>{assert.equal(typeof id,'string');return lookup(id);};
+  const [receipt]=f.approvals.recent('room',5,true);
+  assert.equal(receipt?.status,'denied');
+  assert.equal(receipt?.workJobId,undefined);
+  assert.equal(receipt?.originId,undefined);
+ }finally{f.close();}
+});
+
 test('group approval decisions remain visible in the original card room across restart and idempotent retry',async()=>{
  const f=await fixture();let restarted:ToolApprovals|undefined;
  try{

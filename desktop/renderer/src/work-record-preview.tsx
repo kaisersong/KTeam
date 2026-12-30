@@ -8,6 +8,29 @@ import {activityRecords,activityStateLabels,messageRecordEvents,messageRecordEve
 import {api,explain,type Bot} from './api';
 import {MessageRow} from './components';
 import {RuntimeMessageContent} from './harness-status';
+import {continuationText} from '../../../src/protocol/work-recovery-view';
+
+export function ExpiredWorkAction({roomId,record,reload}:{roomId:string;record:any;reload:()=>void}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [requestId,setRequestId]=useState('');
+ if(!record||record.roomId!==roomId)return null;
+ if(record.continued)return <p role="status">{continuationText(record.continued)}</p>;
+ if(!record.expiredApproval)return null;
+ const resume=async()=>{
+  if(busy)return;
+  const id=requestId||crypto.randomUUID();
+  setRequestId(id);setBusy(true);setError('');
+  try{await api.recoverWork({roomId,jobId:record.id,requestId:id,expiredApproval:record.expiredApproval});reload();}
+  catch(error){setError(explain(error));}
+  finally{setBusy(false);}
+ };
+ return <section className="work-recovery" aria-label="过期确认">
+  <strong>确认已过期，工作尚未完成</strong>
+  <p>将从这项工作继续，核对已有结果。需要权限时会重新申请。</p>
+  <button type="button" className="secondary" disabled={busy} onClick={resume}>{busy?'正在准备继续…':'继续这项工作'}</button>
+  {error&&<p role="alert">{error}</p>}
+ </section>;
+}
 
 type Identity={roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'};
 export function useRecord(identity:Identity,enabled:boolean,revision?:number){
@@ -151,6 +174,7 @@ export const ConversationMessage=memo(function ConversationMessage({job,onReadin
     <ReadState read={summary}/>
     {job?.peerReviewVersion&&<p className="muted">{record?.peerReviewStale?'产物已更新，复核仅适用于旧版':'版本化只读复核'} · <code title={job.peerReviewVersion}>{job.peerReviewVersion.slice(0,12)}</code></p>}
     {record&&<>
+     <ExpiredWorkAction key={record.id} roomId={roomId} record={record} reload={summary.retry}/>
      <WorkEvidence record={record} botId={row.message.sender.logicalAgentId} compact/>
      <MessageRecordEvents roomId={roomId} record={record} revision={summary.data.viewRevision}/>
     </>}

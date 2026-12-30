@@ -78,6 +78,7 @@ export function ToolApprovalCard({approval,bot,onDecide}:{approval:any;bot?:Bot;
   <h3><ShieldCheck size={18}/>{approvalText(member)}请求{removalCount?'批量删除 '+removalCount+' 个目标':fileApproval?fileOperationLabel(fileApproval.operation):createFile?'新建文件':description.summary}</h3>
   {target&&<p><code>{approvalText(target)}</code></p>}
   <small>{approvalReference(approval)}</small>
+  {Number.isFinite(approval.expiresAt)&&<small>请在 {new Date(approval.expiresAt).toLocaleString('zh-CN')} 前确认。过期后仍可从工作详情继续。</small>}
   {command && <pre className="approval-command" aria-label="待执行命令">{approvalText(command)}</pre>}
   {!fileApproval&&change&&<p>{approvalText(change)}</p>}
   {!fileApproval&&<MailApprovalFront toolName={String(approval.toolName??'')} display={approval.display} embedded/>}

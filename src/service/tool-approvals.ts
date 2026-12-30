@@ -1,4 +1,5 @@
 import {defaultWorkspaceRoot} from './kteam-space.js';
+import {confirmationDeadline,decisionDeadline} from './work-deadlines.js';
 import {inspectionLease,remoteInspection,remoteShell} from './remote-inspection.js';
 import {handoffRecoveryMarker} from '../protocol/handoff-receipt.js';
 import {indexLegacyPermissions,linkApproval,windowGrantEnded,type Grant} from './tool-lifecycle.js';
@@ -218,7 +219,7 @@ export class ToolApprovals{
   return true;
  }
  private windowGrant(approval:any,at:number){
-  return linkApproval(this.store,approval,[{id:randomUUID(),botId:approval.botId,createdAt:new Date(at).toISOString()}],approval.expiresAt);
+  return linkApproval(this.store,approval,[{id:randomUUID(),botId:approval.botId,createdAt:new Date(at).toISOString()}],decisionDeadline(approval.expiresAt,at));
  }
  private rememberWindowApproval(window:WindowApproval,approvalId:string){
   const previous=this.store.operation(window.id);
@@ -374,11 +375,12 @@ export class ToolApprovals{
    const policyDecision=['policy_allow','policy_replan'].includes(p.decision)&&typeof p.policyReconciledAt==='string';
    const decided=includeDecisions&&(humanDecision||policyDecision);
    const expired=p.approvalHistory?.at(-1)?.to==='expired'||p.status==='pending'&&p.durable&&p.expiresAt<=now;
-   const time=decided?(humanDecision?p.decidedAt:Date.parse(p.policyReconciledAt)):p.status==='cancelled'?p.cancelledAt:expired?p.expiresAt:undefined;
+   const time=decided?(humanDecision?p.decidedAt:Date.parse(p.policyReconciledAt)):expired?p.expiresAt:p.status==='cancelled'?p.cancelledAt:undefined;
    if(typeof time!=='number'||now-time>86400000)return [];
-   const job=includeDecisions?this.store.job(p.jobId):undefined;
-   const root=job?.roomId===p.roomId&&job?.peer?.rootJobId?this.store.job(job.peer.rootJobId):undefined;
-   const workJobId=job?.roomId===roomId?job?.id:root?.roomId===roomId?root?.id:undefined;
+   const job=includeDecisions&&typeof p.jobId==='string'?this.store.job(p.jobId):undefined;
+   const root=job?.roomId===p.roomId&&typeof job?.peer?.rootJobId==='string'?this.store.job(job.peer.rootJobId):undefined;
+   const workRoom=roomId??(root?.roomId??job?.roomId);
+   const workJobId=root?.roomId===workRoom?root?.id:job?.roomId===workRoom?job?.id:undefined;
    return [{id:p.id,roomId:p.displayRoomId??p.roomId,sourceRoomId:p.roomId,botId:p.botId,jobId:p.jobId,workJobId,toolName:p.toolName,
     originId:job?.roomId===p.roomId?job?.originId:undefined,
     display:typeof p.display==='string'?redactSecrets(p.display).text:p.display,status:decided?(['deny','policy_replan'].includes(p.decision)?'denied':'allowed'):expired?'expired':p.status,
@@ -609,7 +611,6 @@ export class ToolApprovals{
    }
   }
   if(!facts.customAsk&&managedFileCreation(core,toolName,input,scope.cwd,scope.managedCreateWorkspace))return undefined;
-  const expiresAt=Math.min(Date.now()+3600000,scope.deadline??Infinity);
   const access=this.applyCustomAsk(this.access(core,scope,toolName,input,facts.requireFreshApproval===true),facts.customAsk);
   const directoryGroupScope=await this.groupScope(scope,access),mail=await this.mailChange(toolName,input);await assertCurrent();
   const target=!facts.customAsk&&toolName===computerUseTool&&!access.riskTags.includes('sensitive-access')
@@ -617,9 +618,12 @@ export class ToolApprovals{
   if(target&&(this.windowApprovalGranted(target)||this.applicationGrant(scope.botId,target)))return true;
   const windowDetails=this.windowApprovalDetails(core,target);
   const display=await this.mailDisplay(core,toolName,input,serialized);
+  const run=this.approvalRun(scope),job=this.store.job(scope.jobId);
+  const parent=job?.peer?.sourceJobId?this.store.job(job.peer.sourceJobId):undefined;
+  const expiresAt=confirmationDeadline(Date.now(),scope.deadline,run.unattended||!!parent?.routine,
+   parent?.task?Date.parse(parent.task.terms?.deadline):undefined);
   const record={id,...scope,...facts,spaceReceipt:receipt,...access,...windowDetails,...this.fileChange(toolName,input,access.directoryAccess),...mail,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{}),durable:true,intent,toolName,input:structuredClone(input),display,status:'pending',createdAt:Date.now(),expiresAt};
   record.hash=createHash('sha256').update(JSON.stringify(record)).digest('hex');
-  const run=this.approvalRun(scope);
   const budgetId='tool-approval-budget:'+run.id;
   const cleanupVersions=access.removalBatch;
   const effectId=cleanupVersions&&'tool-approval-effect:'+createHash('sha256').update(JSON.stringify([

@@ -111,7 +111,8 @@ export function inboxNotices(source: NoticeSource | undefined, pending: {creatio
 }
 
 export type WorkFilter = "全部" | "进行中" | "需核对" | "已结束";
-export function workCategory(state:string,continued?:RecoveryLink): Exclude<WorkFilter,"全部"> {
+export function workCategory(state:string,continued?:RecoveryLink,approvalExpired=false): Exclude<WorkFilter,"全部"> {
+  if(approvalExpired&&!continued)return "需核对";
   if(state==="blocked"&&continued)return "已结束";
   if (["queued","routing","running","waiting","stopping"].includes(state)) return "进行中";
   if (["delivered","noop","stopped","cancelled"].includes(state)) return "已结束";
