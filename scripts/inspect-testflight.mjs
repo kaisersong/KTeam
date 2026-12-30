@@ -62,18 +62,28 @@ export function classify(log){
   return marks.length?marks.slice(0,20):['unclassified'];
 }
 
-export function failedJob(id,repo,read,sameSource){
+export function failedJob(id,repo,read,sameSource,requireMainRevision=false){
   if(!/^[1-9][0-9]{0,15}$/.test(id)||!/^[-\w.]+\/[-\w.]+$/.test(repo))throw Error('invalid_request');
   const run=read('runs/'+id);
   const sha=run.head_sha;
   if(String(run.id)!==id||run.repository?.full_name!==repo||run.event!=='workflow_dispatch'||
      run.path!=='.github/workflows/mobile.yml'||run.head_branch!=='main'||run.conclusion!=='failure'||
      !/^[a-f0-9]{40}$/.test(sha)||!sameSource(sha))throw Error('unexpected_release');
-  const jobs=read('runs/'+id+'/jobs?filter=latest').jobs.filter(j=>j.name==='testflight');
+  const latest=read('runs/'+id+'/jobs?filter=latest').jobs;
+  const jobs=latest.filter(j=>j.name==='testflight');
   const [job]=jobs;
   if(jobs.length!==1||String(job.run_id)!==id||!Number.isSafeInteger(job.id)||job.id<=0||
      job.conclusion!=='failure'||!job.steps.some(s=>s.name==='Archive and upload to TestFlight'&&s.conclusion==='failure')){
     throw Error('unexpected_job');
+  }
+  if(requireMainRevision){
+    // A tag-only build also has a main head_sha, but skips the selected-revision guard.
+    const verified=latest.filter(j=>j.name==='verify');
+    const passed=(j,name)=>j.steps.filter(s=>s.name===name&&s.conclusion==='success').length===1;
+    if(verified.length!==1||String(verified[0].run_id)!==id||verified[0].conclusion!=='success'||
+       verified[0].head_sha!==sha||job.head_sha!==sha||
+       !passed(verified[0],'Require the selected main revision for mobile-only builds')||
+       !passed(job,'Verify release source and version'))throw Error('unverified_main_revision');
   }
   return job.id;
 }
@@ -103,8 +113,9 @@ async function inspect(sourceOnly){
   const job=failedJob(process.env.FAILED_RUN,repo,path=>JSON.parse(get(path)),sha=>{
     git('merge-base','--is-ancestor',sha,'HEAD');
     revision=sha;
-    return git('rev-parse',sha+':mobile')===git('rev-parse','HEAD:mobile');
-  });
+    const expectedTree=sourceOnly?process.env.RECOVERY_TREE:git('rev-parse','HEAD:mobile');
+    return /^[a-f0-9]{40}$/.test(expectedTree)&&git('rev-parse',sha+':mobile')===expectedTree;
+  },sourceOnly);
   if(sourceOnly){
     // Only the full commit from a verified failed main run may select source.
     process.stdout.write(revision);
