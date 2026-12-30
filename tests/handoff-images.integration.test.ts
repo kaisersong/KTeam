@@ -16,6 +16,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {ConversationService} from '../src/service/conversation.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
+import {toolLifecycle} from '../src/service/tool-lifecycle.js';
 import {TeamAutomation} from '../src/service/automation.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {CollaborationService,LOCAL_HUMAN} from '../src/service/collaboration.js';
@@ -288,7 +289,12 @@ test('group handoff projects only current verified images to the assigned member
   const oldWait=store.operation(oldChild().currentHandoffId),oldCard=store.operation(oldWait.approvalId);
   store.saveOperation({...oldCard,expiresAt:Date.now()-1},oldCard.revision);
   store.saveOperation({...oldWait,deadline:Date.now()-1},oldWait.revision);
+  // The owner can inspect the expired card before the next wait scan.
+  const observed=toolLifecycle(store,{id:oldCard.id}).record;
+  assert.equal(observed.status,'expired');
+  assert.equal(store.operation(oldCard.id).reason,'expired');
   await automation.tick();await automation.tick();
+  assert.deepEqual(toolLifecycle(store,{id:oldCard.id}).record,observed);
   const suppressed=store.job('legacy');
   assert.equal(suppressed.state,'noop',JSON.stringify([suppressed.state,suppressed.reason]));
   assert.equal(suppressed.reason,'duplicate_answer');
@@ -297,8 +303,13 @@ test('group handoff projects only current verified images to the assigned member
   assert.equal(recovery.view(roomId,(await f.upstream.aimp(roomId,'tasks')).tasks),null);
   const oldSelection=(await oldDetail()).expiredApproval;
   assert.match(oldSelection??'',/^[a-f0-9]{64}$/);
+  const frozen=store.operation(oldCard.id);
+  const mismatch=store.saveOperation({...frozen,cancelledAt:frozen.expiresAt-1},frozen.revision);
+  assert.equal((await oldDetail()).expiredApproval,undefined);
+  store.saveOperation(frozen,mismatch.revision);
   await assert.rejects(recovery.continue(roomId,{jobId:'legacy',requestId:'implicit'}),/recovery_unavailable/);
-  const oldRequest={jobId:'legacy',requestId:'explicit',expiredApproval:oldSelection};
+  const oldRequest={jobId:'legacy',requestId:'explicit',expiredApproval:(await oldDetail()).expiredApproval};
+  assert.notEqual(oldRequest.expiredApproval,oldSelection);
   const message=f.upstream.conversationMessage.bind(f.upstream);
   f.upstream.conversationMessage=async(room:string,id:string)=>{
    const result=await message(room,id);

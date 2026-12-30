@@ -11,6 +11,7 @@ import {createServer} from 'node:http';
 import {realUpstreams} from './helpers/real-upstreams.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
 import {TeamStore} from '../src/service/team-store.js';
+import {toolLifecycle} from '../src/service/tool-lifecycle.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {saveBotProfile} from '../src/service/bot-profile.js';
 import {initConfig} from '../src/service/config.js';
@@ -18,7 +19,8 @@ import {hostRequest} from '../src/service/client.js';
 import {createDesktopAPI} from '../desktop/semantic-api.js';
 async function until<T>(read:()=>Promise<T|false|undefined>){const end=Date.now()+(20000*(process.platform==='win32'?3:1));while(Date.now()<end){const value=await read();if(value)return value;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('artifact_fixture_timeout');}
 async function proofHost(root:string,configRoot:string,upstream:any){const app=process.env.KTEAM_PACKAGED_APP;const build=app?join(app,'Contents/Resources/app.asar.unpacked/build'):resolve('dist/src');let output='';const child=spawn(app?join(app,'Contents/MacOS/KTeam'):process.execPath,app?[join(build,'host.cjs')]:[resolve('dist/src/cli.js'),'start'],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1',KTEAM_DATA_DIR:root,KTEAM_MODEL_CONFIG_DIR:configRoot,KTEAM_RUNTIME_ENTRY:app?join(build,'shared/kteam-runtime.mjs'):resolve('build/shared/kteam-runtime.mjs'),KTEAM_NATIVE_CHILD:app?join(build,'native-child.cjs'):resolve('dist/src/runtime/native-child.js')},stdio:['ignore','pipe','pipe']});child.stdout.on('data',data=>output=(output+data).slice(-8000));child.stderr.on('data',data=>output=(output+data).slice(-8000));const close=async()=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill('SIGTERM');await new Promise<void>(resolve=>{const timer=setTimeout(()=>child.kill('SIGKILL'),8000);child.once('exit',()=>{clearTimeout(timer);resolve();});});};try{await until(async()=>{if(child.exitCode!==null)throw Error('artifact_host_exited:'+output);try{await hostRequest(root,'kteam-main','/v1/handshake');return true;}catch{return false;}});return {close,crash:async()=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill('SIGKILL');await new Promise<void>(resolve=>child.once('exit',()=>resolve()));}};}catch(error){await close();throw error;}}
-for(const scenario of ['allow_once','deny','allow_always','allow_directory','directory-routine','new-deny','profile','pause','expiry','model','context-window','target','crash'])test(`independent original host verifies durable ${scenario} after restart without replaying a completed file tool or permission hook`,async()=>{
+for(const scenario of ['allow_once','deny','allow_always','allow_directory','directory-routine','new-deny','profile','pause','expiry','expiry-inspected','model','context-window','target','crash'])test(`independent original host verifies durable ${scenario} after restart without replaying a completed file tool or permission hook`,async()=>{
+ const expires=scenario==='expiry'||scenario==='expiry-inspected';
  const decision=scenario==='directory-routine'?'allow_directory_routine':['allow_once','deny','allow_always','allow_directory'].includes(scenario)?scenario:'allow_once';
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  const f=await realUpstreams(),root=join(f.root,'host'),configRoot=join(f.root,'config'),workspace=join(f.root,'workspace');
@@ -30,7 +32,7 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   const call=(index:number,id:string,file_path:string,content:string)=>({index,id,type:'function',function:{name:'write',arguments:JSON.stringify({file_path,content})}});
   const routine=scenario==='directory-routine'?[...Array.from({length:8},(_,index)=>call(index+2,'routine-'+index,join(workspace,'nested','file-'+index+'.txt'),'ROUTINE_'+index)),{index:10,id:'routine-git',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'git status --porcelain',workdir:workspace})}}]:[];
   const delta=requests===1?{role:'assistant',tool_calls:[call(0,'first',first,'ACTUAL_FIRST'),call(1,'second',second,'ACTUAL_SECOND'),...routine]}:
-   scenario==='expiry'&&requests===2?{role:'assistant',tool_calls:[call(0,'fresh',second,'FRESH_REVIEW')]}:
+   expires&&requests===2?{role:'assistant',tool_calls:[call(0,'fresh',second,'FRESH_REVIEW')]}:
    {role:'assistant',content:'已核对实际工具结果。'};
   res.writeHead(200,{'content-type':'text/event-stream'});
   for(const chunk of [{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:delta.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:5}}])res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'fixture',...chunk})+'\n\n');res.end('data: [DONE]\n\n');
@@ -78,12 +80,24 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/tool-approvals/decide',{id:approval.id,expectedHash:approval.hash,decision}),/app_settings_forbidden/);
   assert.equal((await api.toolApprovals()).approvals.find((item:any)=>item.id===approval.id)?.hash,approval.hash);assert.equal(existsSync(second),false);
   await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:'stale',decision}),/tool_approval_changed/);
-  if(['new-deny','profile','pause','expiry','model','target'].includes(scenario)){
+  if(['new-deny','profile','pause','expiry','expiry-inspected','model','target'].includes(scenario)){
    if(scenario==='target')writeFileSync(second,'MANUAL_CHANGE_BEFORE_DECISION');
    if(scenario==='new-deny')writeFileSync(join(configRoot,'settings.json'),JSON.stringify({permissions:{deny:['write'],allow:['write:'+first]}}));
    if(scenario==='profile')await api.saveBot({botId:member.bot.id,expectedRevision:1,description:'changed',instructions:'new scope',participation:'auto',workspace,followup:false});
    if(scenario==='pause')await api.pause(member.roomId);
-   if(scenario==='expiry'){await host.close();const db=new DatabaseSync(join(root,'team-extensions.sqlite'));try{db.exec('PRAGMA busy_timeout=5000');db.prepare("UPDATE product_operations SET revision=revision+1,value_json=json_set(value_json,'$.revision',revision+1,'$.expiresAt',?) WHERE id=?").run(Date.now()-1,approval.id);}finally{db.close();}host=await proofHost(root,configRoot,f.upstream.options);}
+   if(expires){
+    await host.close();
+    const expired=new TeamStore(root);
+    try{
+     const card=expired.operation(approval.id);
+     expired.saveOperation({...card,expiresAt:Date.now()-1},card.revision);
+     if(scenario==='expiry-inspected'){
+      assert.equal(toolLifecycle(expired,{id:card.id,roomId:member.roomId}).record.status,'expired');
+      assert.equal(expired.operation(card.id).reason,'expired');
+     }
+    }finally{expired.close();}
+    host=await proofHost(root,configRoot,f.upstream.options);
+   }
    if(scenario==='model'){
     const current=await core.loadConfig();
     current.models.fixture.model='changed-model';
@@ -91,7 +105,7 @@ for(const scenario of ['allow_once','deny','allow_always','allow_directory','dir
    }
    await assert.rejects(api.decideToolApproval({id:approval.id,expectedHash:approval.hash,decision:'allow_always'}),/tool_approval_changed|tool_approval_expired|handoff_scope_changed|model_binding_changed/);
    await host.close();host=await proofHost(root,configRoot,f.upstream.options);
-   if(scenario==='expiry'){
+   if(expires){
     const work=await until(async()=>{const current=await api.work(member.roomId);return current.recovery?.canContinue&&current;});
     assert.equal(work.recentApprovals.find((item:any)=>item.id===approval.id)?.status,'expired');
     assert.equal(work.recovery.approvalExpired,true);

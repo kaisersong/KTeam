@@ -42,8 +42,13 @@ function expiredWait(store:TeamStore,job:any,botId:string){
  if(wait?.status!=='failed'||wait.roomId!==job.roomId||wait.jobId!==job.id||wait.botId!==botId||
     !wait.approvalId?.startsWith('tool-approval:'))return;
  const approval=store.operation(wait.approvalId);
+ // The lifecycle lookup can seal a pending card before the wait scanner runs.
+ // Its immutable host event and deadline must agree with the same failed wait.
+ const last=approval?.approvalHistory?.at(-1);
+ const sealed=approval?.reason==='expired'&&wait.reason===job.reason&&Number.isFinite(approval.expiresAt)&&
+  approval.cancelledAt===approval.expiresAt&&last?.to==='expired'&&last.actor==='host'&&last.at===approval.expiresAt;
  if(approval?.durable&&approval.status==='cancelled'&&!approval.decision&&!approval.decidedAt&&
-    approval.reason===job.reason&&approval.handoffId===wait.id&&approval.jobId===job.id&&
+    (approval.reason===job.reason||sealed)&&approval.handoffId===wait.id&&approval.jobId===job.id&&
     approval.roomId===job.roomId&&approval.botId===botId){
   return [job.id,wait.id,wait.revision,approval.id,approval.revision];
  }
@@ -243,7 +248,7 @@ export class WorkRecovery {
      // An expired approval is still a human decision point. Restarting the
      // same request here can immediately recreate the confirmation card.
      if(sameOrigin&&pending.status==='cancelled'&&
-        ['handoff_wait_expired','tool_approval_expired'].includes(pending.reason))continue;
+        ['handoff_wait_expired','tool_approval_expired','expired'].includes(pending.reason))continue;
      // An ended approval can still block a later independent request in the
      // session. Its own origin, admission and permissions remain in force.
      if(job.reason!=='harness_session_busy'&&!sameOrigin)continue;

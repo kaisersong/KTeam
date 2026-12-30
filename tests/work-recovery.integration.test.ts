@@ -223,6 +223,9 @@ for(const distinctOrigin of [false,true])test(`safe automatic recovery ${distinc
    await recovery.wakeSafe();await recovery.wakeSafe();
    assert.equal(store.jobs(roomId).length,3,'the same timed-out approval must not open a new automatic run');
    assert.equal(store.operation(approval.id).reason,'handoff_wait_expired');
+   save({reason:'expired'});
+   await recovery.wakeSafe();
+   assert.equal(store.jobs(roomId).length,3,'opening the expired card before the scan must not create another request');
    assert.equal(recovery.view(roomId,[])?.canContinue,true,'a person may still continue explicitly');
    save({reason:'runtime_changed_before_execution'});
   }
