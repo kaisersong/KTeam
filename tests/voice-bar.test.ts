@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {privateTempDir} from './helpers/private-temp.js';
 import {VoiceWindowPreferences} from '../desktop/voice-window-preferences.js';
-import {VoiceMedia} from '../src/service/voice-media.js';
 import {VoiceBar} from '../desktop/voice-bar.js';
 
 const target={roomId:'direct',botId:'assistant'};
@@ -263,18 +262,16 @@ function preferenceFixture(t:TestContext){
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const file=join(root,'voice-window-options.json');
  const route={provider:'https://model.example',model:'vision',asr:'https://audio.example',realtime:'live',sampled:true};
- let next:()=>Promise<object>=async()=>({ok:true,media:'rtc-v1',realtime:true});
+ let next:()=>Promise<object>=async()=>({ok:true,realtime:true});
  const starts:any[]=[];
  const open=()=>{
-  const host=new VoiceMedia();
   const bar=new VoiceBar(async(_path,raw)=>{
    const body=raw as any;
    if(body.action==='inspectVoice')return {...route,ok:true,streaming:true,stamp:'service-stamp'};
    if(body.action==='beginVoice'){starts.push(body);return next();}
-   if(body.action==='voiceMedia')return {ok:true,answer:await host.answer(body.offer)};
    return {ok:true};
   },undefined,undefined,{preferences:new VoiceWindowPreferences(root),notify(){}});
-  t.after(()=>{bar.close();host.close();});
+  t.after(()=>{bar.close();});
   const send=(input:unknown,who=target):Promise<any>=>bar.invoke(who,input);
   const inspect=(who=target)=>send({action:'inspect',control:true,followFront:true},who);
   const begin=(stamp:string)=>send({action:'begin',stamp,control:true,confirmed:true,brief:true,realtime:true});
@@ -336,18 +333,18 @@ test('取消、迟到、服务失败或画面能力未生效都不记住选项�
  await assert.rejects(send({action:'begin',stamp:candidate.stamp,confirmed:true,control:true,hearComputer:true}),/assist_invalid/);
  assert.equal(starts.length,0);
  const wait=gate();
- respond(async()=>{await wait.promise;return {ok:true,media:'rtc-v1',realtime:true};});
+ respond(async()=>{await wait.promise;return {ok:true,realtime:true};});
  const pending=begin(candidate.stamp);
  await send({action:'cancelBegin',stamp:candidate.stamp});
  wait.resume();
  await assert.rejects(pending,/assist_cancelled/);
- for(const result of [{ok:false},{ok:true},{ok:true,realtime:true}]){
+ for(const result of [{ok:false},{ok:true},{ok:true,realtime:false}]){
   respond(async()=>result);
   await assert.rejects(begin((await inspect()).stamp),/assist_unavailable|assist_changed/);
   assert.equal(bar.occupied,false);
   assert.equal(existsSync(file),false);
  }
- respond(async()=>({ok:true,media:'rtc-v1',realtime:true}));
+ respond(async()=>({ok:true,realtime:true}));
  const {id}=await begin((await inspect()).stamp);
  await send({action:'stop',id});
  const prior=readFileSync(file,'utf8');
