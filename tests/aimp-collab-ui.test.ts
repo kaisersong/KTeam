@@ -87,7 +87,7 @@ test('ordinary or wrong-thread mail never adopts a collaboration preview',()=>{
 async function renderer(t:TestContext){
  const buildResult=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:
-   "export {useJointComposer} from './joint-composer';export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
+   "export {useDelegation} from './aimp-delegation';export {useJointComposer} from './joint-composer';export {ComposerTools} from './composer-tools';export {AimpCollaboration,CollaborationForm,CollaborationProgress} from './aimp-collaboration';export {api} from './api';export const timers=ticks,desktopWindow=hostWindow,desktopDocument=hostDocument;"},
   bundle:true,platform:'node',packages:'external',jsx:'automatic',format:'esm',write:false,loader:{'.css':'empty'},
   define:{window:'hostWindow',document:'hostDocument',setTimeout:'schedule',clearTimeout:'cancel'},
   banner:{js:`
@@ -327,6 +327,50 @@ test('reference remains available in ordinary conversations and is absent from e
   assert.doesNotMatch(dom.markup(),/引用其他会话/);
   await dom.click('AIMP 联合任务');
   assert.match(dom.markup(),/确认共享并开始/);
+ });
+});
+
+test('normal composer only sends the named question once and lets the user keep a request local',async t=>{
+ const {api,useDelegation}=await renderer(t);
+ const to='agent@local.aimp.space',writes:any[]=[],alerts:string[]=[];
+ const network:NetworkView={revision:'rev',status:'connected',address:self,handle:'local',autoReply:[to],
+  rules:[{address:to,ownerBound:true,target:'assistant'}],directory:{pending:[],contacts:[
+   {handle:'local',agents:[to],own:true,grants:[
+    {peer:'local',address:self,agent:'desk',tier:'L3',mine:true},
+    {peer:'local',address:to,agent:'agent',tier:'L3',mine:false},
+   ]},
+  ]}};
+ let value='帮我问问 Agent，哪些地方适合放说明？',current=true,enabled=true,consumed=0,refreshes=0;
+ let entry:any;
+ const skill={version:'fixture',words:vocabulary,current:async()=>current,reload:()=>{}};
+ function Fixture(){
+  entry=useDelegation({room:'assistant',value,skill,network,local:[],enabled,busy:false,
+   consumed:()=>consumed++,refresh:async()=>{refreshes++;},notice:(s:string)=>alerts.push(s)});
+  return entry?.preview??null;
+ }
+ api.bots=async()=>({bots:[]});
+ api.aimpMessage=async(input:any)=>{writes.push(input);return {last:{status:'waiting'}};};
+ await withClickDom(async dom=>{
+  await dom.mount(createElement(Fixture));
+  assert.match(dom.markup(),/委托 agent@local.aimp.space/);
+  assert.equal(writes.length,0);
+  await dom.click('只问小K');
+  assert.equal(entry,undefined);
+  value='请 Agent 帮我改一下标题';
+  enabled=false;await dom.mount(createElement(Fixture));assert.equal(entry,undefined);
+  enabled=true;current=false;await dom.mount(createElement(Fixture));
+  await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,1);
+  current=true;
+  api.bots=async()=>({bots:[{name:'Agent',id:'new'}]});
+  await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,2);
+  api.bots=async()=>{throw Error('offline');};
+  await act(async()=>entry.send());assert.equal(writes.length,0);assert.equal(alerts.length,3);
+  api.bots=async()=>({bots:[]});
+  await act(async()=>{entry.send();entry.send();});
+  assert.equal(consumed,1);assert.equal(refreshes,4);
+  assert.equal(writes.length,1);const {waitId,...sent}=writes[0];
+  assert.match(waitId,/^w_[a-f0-9]{32}$/);
+  assert.deepEqual(sent,{action:'send',act:'propose',revision:'rev',expectedOwnerId:'self',to,body:'帮我改一下标题'});
  });
 });
 

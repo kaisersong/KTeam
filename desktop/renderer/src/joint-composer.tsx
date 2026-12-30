@@ -29,10 +29,14 @@ export function jointBlock(prompt:JointPrompt,value:string,hasReply:boolean,hasF
 // A submit only stages the current local draft. Only the distinct, labelled
 // confirmation control can start a signed collaboration.
 export function useJointComposer(input:Draft){
+ const skill=useAimpSkill(input.room,input.bot);
+ return useJointWithSkill(input,skill);
+}
+
+export function useJointWithSkill(input:Draft,skill:ReturnType<typeof useAimpSkill>){
  const {room,value,enabled,hasReply,hasFiles,busy,consumed}=input;
  const files=selected(input.uploads,room);
  const fileKey=files?.ids.join(',');
- const skill=useAimpSkill(room,input.bot);
  const [staged,setStaged]=useState<{room?:string;value:string;mode:'preview'|'plain'}>();
  const choice=staged&&staged.room===room&&staged.value===value?staged.mode:undefined;
  const setChoice=(mode?:'preview'|'plain')=>setStaged(mode?{room,value,mode}:undefined);

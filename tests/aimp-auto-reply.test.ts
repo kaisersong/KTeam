@@ -14,6 +14,7 @@ import {AimpNotices} from '../src/service/aimp-notices.js';
 import {aimpTestNetworks} from './helpers/aimp-networks.js';
 import {PeerInbox} from '../src/service/peer-inbox.js';
 import {envelope} from '../src/service/aimp-message.js';
+import {failureText,readFailure} from '../src/protocol/aimp-task-failure.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 const address='bot@sender.aimp.space',self='desk@receiver.aimp.space';
@@ -312,6 +313,38 @@ test('desktop signs both ends of explicit pairing, never caches the pairing code
  f.add('late');await f.scan();assert.equal(f.ctl.turns,0);
 });
 
+test('a short-name delegation rechecks the bound owner, both grants and the local rule before one tracked send',async t=>{
+ const f=await fixture(t);
+ const owner={id:'9'.repeat(32),status:'active' as const,requester:'sender',expires_at:null};
+ f.ctl.owner=owner;f.ctl.mine=f.ctl.theirs='L3';
+ const goal='写一句提示';
+ const send=(patch:Record<string,unknown>={})=>f.network.message({action:'send',act:'propose',body:goal,
+  to:address,revision:f.network.conversation().revision,expectedOwnerId:owner.id,waitId:'w_'+'c'.repeat(32),...patch});
+ await assert.rejects(send(),/permission_required/);
+ await f.rule({target:'assistant',keyword:'only'});
+ await assert.rejects(send(),/permission_required/);
+ await f.rule({target:'assistant'});
+ for(const patch of [{act:'chat'},{waitId:undefined},{thread:'other'},{replyTo:'old'},{files:{}},{expectedOwnerId:''}])
+  await assert.rejects(send(patch),/invalid_action/);
+ await assert.rejects(send({body:'password=demo'}),/assistant_unavailable/);
+ await assert.rejects(send({expectedOwnerId:'self'}),/permission_required/);
+ f.ctl.owner={...owner,id:'a'.repeat(32)};
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.owner=owner;f.ctl.mine='L2';
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.mine='L3';f.ctl.theirs='L2';
+ await assert.rejects(send(),/permission_required/);
+ f.ctl.theirs='L3';
+ assert.equal(f.ctl.send,0);
+ const sent=await send();
+ assert.ok(sent.last?.id);
+ assert.equal((await send()).last?.id,sent.last.id);
+ assert.equal(f.ctl.send,1);
+ assert.equal(f.ctl.outbound[0].payload.body,goal);
+ assert.equal(f.ctl.outbound[0].payload.act,'propose');
+ assert.match(f.ctl.outbound[0].payload.id,/^evt_r1_/);
+});
+
 test('own agents require authenticated exact addresses, are L3 and still require a local rule',async t=>{
  const f=await fixture(t);
  const other='other@receiver.aimp.space';
@@ -398,6 +431,59 @@ test('a real signed local webhook receives just one matched proposal, secrets st
  assert.equal(f.ctl.turns,0);assert.equal(callbacks,1);assert.equal(f.ctl.send,1);
  assert.equal(f.ctl.outbound[0].payload.body,'accepted invoice');
  assert.doesNotMatch(readFileSync(join(f.root,'aimp-auto-reply.sqlite'),'latin1'),/private-signature-fixture/);
+});
+
+for(const mode of ['unknown','timeout','input_rejected','interrupted','revoked','lost','restart'] as const){
+ test('tracked task returns a bounded signed failure once with fresh grants: '+mode,async t=>{
+  const f=await fixture(t);
+  await f.policy(true);
+  const root=envelope(f.sender,self,'review note',new Date().toISOString(),'shared','propose',{track:true});
+  f.ctl.messages=[{id:'msg_input',status:'waiting',envelope:root}];
+  f.ctl.during=async()=>{
+   if(mode==='revoked')f.ctl.mine='L1';
+   if(mode==='lost')f.ctl.drop=true;
+   if(mode==='restart'||mode==='interrupted')f.ctl.offline=true;
+   if(mode==='timeout'||mode==='input_rejected')throw new AimpAnswerError(mode);
+   throw Error('private provider diagnostic');
+  };
+  await f.scan();
+  if(mode==='restart'||mode==='interrupted')assert.equal(f.status('msg_input'),'ready');
+  await f.restart(mode==='interrupted'?'sending':undefined);
+  f.ctl.offline=f.ctl.drop=false;
+  f.ctl.now+=61000;
+  await f.scan();await f.scan();
+  assert.equal(f.ctl.turns,1);
+  const state=f.projection('msg_input');
+  assert.equal(state.autoStatus,'failed');
+  assert.equal(state.failureNotice,mode==='revoked'?'blocked':mode==='lost'||mode==='interrupted'?'uncertain':'sent');
+  if(mode==='revoked'||mode==='interrupted'){assert.equal(f.ctl.send,0);return;}
+  assert.equal(f.ctl.send,1);
+  const message=f.ctl.outbound[0];
+  assert.equal(message.to,address);
+  const p=message.payload;
+  assert.equal(p.act,'deliver');assert.equal(p.thread_id,'shared');assert.equal(p.reply_to,root.payload.id);
+  assert.equal(readFailure(p.id,p.body),mode==='timeout'||mode==='input_rejected'?mode:'unavailable');
+  assert.doesNotMatch(JSON.stringify(message),/private provider diagnostic|review note/);
+ });
+}
+
+test('only a verified failure delivery for the exact original wait can set failed across restart',async t=>{
+ const f=await fixture(t);
+ const waitId='w_'+'3'.repeat(32),thread='shared';
+ await f.network.message({revision:f.network.conversation().revision,action:'send',to:address,waitId,body:'review',act:'propose',thread});
+ const replyTo=f.ctl.outbound[0].payload.id;
+ const make=(id:string,where=thread)=>({id,status:'waiting',envelope:envelope(f.sender,self,failureText.timeout,
+  new Date().toISOString(),where,'deliver',{replyTo,failure:'timeout'})});
+ const bad=make('bad');bad.envelope.payload.body='tampered';
+ f.ctl.messages=[bad,make('other','other')];await f.scan();
+ assert.equal(f.network.conversation().outgoing[0]?.reply?.state,'pending');
+ f.ctl.messages=[make('valid')];await f.scan();
+ const restored=f.reopen();
+ const read=await restored.message({action:'read',to:address,revision:restored.conversation().revision,waitId});
+ assert.equal(read.reply?.state,'replied');assert.equal(read.reply?.failure,'timeout');
+ assert.equal(restored.conversation().outgoing[0]?.reply?.failure,'timeout');
+ assert.equal(restored.projectIncoming([{id:read.reply!.mail!,at:'',address,thread,body:failureText.timeout}])[0]?.taskFailure,'timeout');
+ assert.equal(f.ctl.send,1);
 });
 
 test('a tracked signed proposal gets one referenced delivery and permits a verified manual answer',async t=>{
