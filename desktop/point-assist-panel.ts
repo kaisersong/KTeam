@@ -6,15 +6,15 @@ import {voicePanelInput} from './voice-takeover.js';
 import {VoiceWindowPreferences} from './voice-window-preferences.js';
 import {ScreenAssist} from './screen-assist.js';
 import {trustedFrame,type createDesktopAPI} from './semantic-api.js';
-import {type MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
+import {MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
 
 type Placement={compact:boolean;anchor?:Point;placed?:Point;grab?:Point};
 type Panel=Placement&{assistantRoom?:string;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
 type Dependencies={
  root:string;
  controller?:ScreenAssist;
- microphone:MainMicrophone;
- state:{visible:boolean;theme?:'light'|'dark'};
+ microphone?:MainMicrophone;
+ state?:{visible:boolean;theme?:'light'|'dark'};
  call:(route:string,input:unknown)=>Promise<any>;
  api:()=>Pick<ReturnType<typeof createDesktopAPI>,'openComputerPermissionSettings'|'integrationSettings'|'bots'|'teams'>;
  screenInChat:(roomId:string)=>void;
@@ -56,7 +56,8 @@ function resize(active:Panel,height:number,compact:boolean){
 export function installPointAssistPanel(options:Dependencies){
  let panel:Panel|undefined;
  let generation=0;
- const {microphone,state}=options;
+ const microphone=options.microphone??new MainMicrophone();
+ const state=options.state??{visible:false};
  const passive=()=>panel&&panel.compact&&!panel.session.occupied&&!panel.voice.occupied;
  const preferences=new VoiceWindowPreferences(options.root);
  const newVoice=(window:BrowserWindow)=>{
