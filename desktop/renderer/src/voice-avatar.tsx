@@ -1,18 +1,9 @@
 import {useEffect,useRef,type PointerEvent} from 'react';
-import {LoaderCircle,Mic,MicOff,X} from 'lucide-react';
 import {VoicePresence} from './voice-presence';
-
-const listeningActions={
- off:'开启语音接收',connecting:'取消语音接收',on:'关闭语音接收',stopping:'正在关闭语音接收',
-};
-type AvatarProps={expand:()=>void;listen?:keyof typeof listeningActions;toggle?:()=>void};
 
 // Pointer capture keeps the gesture attached while the native window moves.
 // The main process reads the cursor itself. No coordinates cross the bridge.
-export function VoiceAvatar({expand,listen='off',toggle}:AvatarProps){
- const label=listeningActions[listen];
- const detail=listen==='off'?'开启后，停顿时语音内容可能会发送到小K会话。':undefined;
- const Icon=listen==='on'?Mic:listen==='off'?MicOff:listen==='connecting'?X:LoaderCircle;
+export function VoiceAvatar({expand}:{expand:()=>void}){
  const pointer=useRef<{id:number;x:number;y:number} | undefined>(undefined);
  const moved=useRef(false);
  function move(action:'start'|'drag'|'end'){
@@ -41,13 +32,8 @@ export function VoiceAvatar({expand,listen='off',toggle}:AvatarProps){
    }}
    onPointerUp={end} onLostPointerCapture={end} onPointerCancel={end}
    onClick={event=>{if(!event.detail||!moved.current)expand();}}>
-   <VoicePresence phase={listen==='on'?'listening':'idle'}/>
+   <VoicePresence phase="idle"/>
   </button>
-  {toggle&&<button type="button" className="voice-listen" data-listen={listen}
-   title={detail?label+'。'+detail:label} aria-label={label} aria-description={detail} aria-pressed={listen==='on'}
-   disabled={listen==='stopping'} onClick={toggle}>
-   <Icon size={12} strokeWidth={2.4} aria-hidden="true"/>
-  </button>}
  </div>;
 }
 

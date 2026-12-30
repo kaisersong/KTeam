@@ -8,6 +8,7 @@ import {PointSession} from './point-session.js';
 import type {createDesktopAPI} from './semantic-api.js';
 
 type PointInstall={
+ toggle?:()=>void;
  menu:MenuItemConstructorOptions[];
  nativeActions:{
   pointAskSettings?:()=>Promise<PointAskSettings>;
@@ -95,7 +96,7 @@ export function installPointAsk(getAPI:()=>ReturnType<typeof createDesktopAPI>,n
   {label:'语音协作快捷键',submenu:submenu('voice')});
  menu.push({type:'separator'});
  return {
-  menu,
+  menu,toggle,
   nativeActions:{
    pointAskSettings:async()=>({...settings.read(),permissions:pointPermissions(systemPreferences)}),
    savePointAskSettings:async input=>{const result=settings.save(input);syncMenu();changed();return {...result,permissions:pointPermissions(systemPreferences)};},
