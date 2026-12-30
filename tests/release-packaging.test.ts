@@ -87,3 +87,34 @@ test('Arm64 releases use distinct artifacts and reject a feed for the other arch
   assert.throws(()=>verifyWindowsRelease(directory,'arm64','1.2.3'),/release_windows_feed_digest_mismatch/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+test('electron-builder packages and unpacks only external runtime node_modules (excludes bundled JS deps and @napi-rs/canvas)',()=>{
+ const require=createRequire(import.meta.url);
+ const yaml=require('js-yaml') as {load:(text:string)=>any};
+ const {FileMatcher}=require('app-builder-lib/out/fileMatcher.js') as {FileMatcher:new(from:string,to:string,macro:(s:string)=>string,patterns:string[])=>{createFilter:()=>(file:string,stat:{isDirectory:()=>boolean})=>boolean}};
+ const config=yaml.load(read('electron-builder.yml'));
+ assert.ok(!config.asarUnpack.includes('node_modules/**'),'asarUnpack must not blindly unpack all node_modules');
+ const excludePatterns=(config.files as string[]).filter((p)=>typeof p==='string'&&p.startsWith('!'));
+ const matcher=new FileMatcher('/app','/dest',(s)=>s,['**/*',...excludePatterns]);
+ const filter=matcher.createFilter();
+ for(const keep of [
+  'node_modules/better-sqlite3/build/Release/better_sqlite3.node',
+  'node_modules/sharp/lib/index.js',
+  'node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node',
+  'node_modules/pdfjs-dist/legacy/build/pdf.mjs',
+  'node_modules/@napi-rs/keyring/index.js',
+  'node_modules/@napi-rs/keyring-darwin-arm64/keyring.darwin-arm64.node',
+ ])assert.equal(filter('/app/'+keep,{isDirectory:()=>false}),true,keep);
+ for(const drop of [
+  'node_modules/@napi-rs/canvas/index.js',
+  'node_modules/@napi-rs/canvas-darwin-arm64/skia.darwin-arm64.node',
+  'node_modules/@yunzhijia/cli/bin/yzj-cli',
+  'node_modules/openai/index.mjs',
+  'node_modules/@anthropic-ai/sdk/index.mjs',
+  'node_modules/werift/lib/index.js',
+  'node_modules/mediabunny/dist/index.js',
+  'node_modules/zod/index.js',
+  'node_modules/zod4/index.js',
+  'node_modules/sodium-native/index.js',
+ ])assert.equal(filter('/app/'+drop,{isDirectory:()=>false}),false,drop);
+});

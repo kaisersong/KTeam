@@ -14,6 +14,10 @@ files:
   - LICENSE
   - NOTICE
   - vendor/splash/THIRD-PARTY-NOTICES.txt
+  # Bundles (build/host.cjs, build/shared/kteam-runtime.mjs, etc.) inline pure JS deps.
+  # Keep only external native/runtime node_modules packages and exclude optional @napi-rs/canvas.
+  - "!node_modules/!(better-sqlite3|node-addon-api|sharp|@img|detect-libc|semver|@emnapi|tslib|pdfjs-dist|@napi-rs){,/**}"
+  - "!node_modules/@napi-rs/!(keyring|keyring-*){,/**}"
 extraResources:
   - from: build/package-identity/build-info.json
     to: build-info.json
@@ -48,7 +52,17 @@ asarUnpack:
   - build/service-owner.cjs
   - build/service-child.cjs
   - build/services/**
-  - node_modules/**
+  - node_modules/better-sqlite3/**
+  - node_modules/node-addon-api/**
+  - node_modules/sharp/**
+  - node_modules/@img/**
+  - node_modules/detect-libc/**
+  - node_modules/semver/**
+  - node_modules/@emnapi/**
+  - node_modules/tslib/**
+  - node_modules/pdfjs-dist/**
+  - node_modules/@napi-rs/keyring/**
+  - node_modules/@napi-rs/keyring-*/**
 npmRebuild: false
 publish:
   provider: github
