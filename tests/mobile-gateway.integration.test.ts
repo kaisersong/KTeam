@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import { MobileFacade } from "../src/mobile/facade.js";
 import { TeamStore } from "../src/service/team-store.js";
 import { MobileDevices, mobilePairFingerprint } from "../src/mobile/devices.js";
 import { MobileGateway } from "../src/mobile/gateway.js";
@@ -107,6 +107,7 @@ test("original host mobile facade reads real rooms and receipts without main cre
   });
   let host: any, pair: any, phone: any;
   try {
+    const assistant = await coordinator.bootstrap({requestSource:"user"});
     const member = await coordinator.createMember(
       { name: "移动验收员", modelId: "fixture", requestId: "mobile-member" },
       { requestSource: "user" },
@@ -227,53 +228,20 @@ test("original host mobile facade reads real rooms and receipts without main cre
       },
       pair.key,
     );
-    for (const value of [undefined, {}]) {
-      await assert.rejects(
-        hostRequest(root, "kteam-companion", "/v1/status-board", value),
-        /status_board_forbidden/,
-      );
-    }
     for (const method of ["statusBoard.view", "statusBoard.refresh"]) {
       await assert.rejects(phone.call(method, { requestSource: "user" }), /unknown_field/);
     }
     assert.deepEqual(await phone.call("statusBoard.view"), { ok: true, neverRan: true });
-    assert.deepEqual(await phone.call("statusBoard.view"), { ok: true, neverRan: true });
-    const boardDb = new DatabaseSync(join(root, "team-extensions.sqlite"));
-    try {
-      boardDb.exec(`
-        CREATE TABLE board_test_writes (ran_at TEXT);
-        CREATE TRIGGER board_test_record_write AFTER INSERT ON product_state
-          WHEN NEW.key = 'status-board:v1'
-          BEGIN INSERT INTO board_test_writes VALUES (json_extract(NEW.value_json, '$.ranAt')); END;
-        CREATE TRIGGER board_test_record_update AFTER UPDATE ON product_state
-          WHEN NEW.key = 'status-board:v1'
-          BEGIN INSERT INTO board_test_writes VALUES (json_extract(NEW.value_json, '$.ranAt')); END;
-      `);
-      const [first, duplicate] = await Promise.all([
-        phone.call("statusBoard.refresh"),
-        phone.call("statusBoard.refresh"),
-      ]);
-      assert.equal(first.run.ok, true);
-      assert.deepEqual(duplicate, first);
-      assert.equal(boardDb.prepare("SELECT count(*) AS count FROM board_test_writes").get()?.count, 1);
-      assert.deepEqual(await phone.call("statusBoard.view"), first);
-      assert.deepEqual(await hostRequest(root, "kteam-main", "/v1/status-board"), first);
-
-      boardDb.exec(`
-        CREATE TRIGGER board_test_fail BEFORE UPDATE ON product_state
-          WHEN NEW.key = 'status-board:v1'
-          BEGIN SELECT RAISE(ABORT, 'fixture board storage failure'); END;
-      `);
-      await assert.rejects(phone.call("statusBoard.refresh"), /status_board_refresh_failed/);
-      assert.deepEqual(await phone.call("statusBoard.view"), first);
-      boardDb.exec("DROP TRIGGER board_test_fail");
-      const recovered = await phone.call("statusBoard.refresh");
-      assert.equal(recovered.run.ok, true);
-      assert.deepEqual(await phone.call("statusBoard.view"), recovered);
-      assert.equal(boardDb.prepare("SELECT count(*) AS count FROM board_test_writes").get()?.count, 2);
-    } finally {
-      boardDb.close();
-    }
+    const scope = { roomId: assistant.roomId };
+    assert.deepEqual(await phone.call("dailyWork.today",scope),{ok:true,config:null,revision:0,items:[],coverage:[],briefs:[]});
+    assert.deepEqual(await phone.call("dailyWork.watches",scope),{ok:true,items:[]});
+    assert.deepEqual(await phone.call("dailyWork.sources",{...scope,yzj:true}),{ok:true,sources:[]});
+    await assert.rejects(phone.call("dailyWork.today",{roomId:member.roomId}),/assistant_scope_required/);
+    for(let attempt=0;attempt<2;attempt++)
+      await assert.rejects(phone.call("dailyWork.refresh",{...scope,operationId:"unavailable-refresh"}),/daily_source_unavailable/);
+    const [board,boardAgain]=await Promise.all([phone.call("statusBoard.refresh"),phone.call("statusBoard.refresh")]);
+    assert.deepEqual(board,{ok:true,neverRan:true});
+    assert.deepEqual(boardAgain,board);
     const rooms = await phone.call("rooms.list");
     assert.ok(rooms.rooms.some((r: any) => r.roomId === member.roomId));
     const overview = await phone.call("overview.read");
@@ -808,5 +776,40 @@ test("confirmed re-pairing reuses the proven device identity, rotates credential
   } finally {
     clients.forEach(c => c.close());
     await gateway.close(); store.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retired mobile panels never disclose stored results or repeat an uncertain operation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kt-mobile-history-")), store = new TeamStore(root);
+  try {
+    const deviceId = randomUUID(), method = "dailyWork.refresh", input = {roomId:"private"};
+    const digest = createHash("sha256").update(JSON.stringify({method,input})).digest("hex");
+    new MobileDevices(store).configure({action:"enable"});
+    const state = store.state("mobile-devices:v1");
+    state.devices.push({id:deviceId,epoch:1,psk:mobileB64(Buffer.alloc(32,1))});
+    store.setState("mobile-devices:v1",state);
+    const devices = new MobileDevices(store), {principal} = devices.authenticate(deviceId);
+    const facade = new MobileFacade({},store,devices);
+    const oldBoard = {blocks:{needsYou:["private"]}};
+    store.setState("status-board:v1",oldBoard);
+    for(const action of ["statusBoard.view","statusBoard.refresh"]){
+      assert.deepEqual(await facade.call(principal,action,{}),{ok:true,neverRan:true});
+      await assert.rejects(facade.call({...principal,epoch:0},action,{}),/mobile_device_revoked/);
+    }
+    assert.deepEqual(store.state("status-board:v1"),oldBoard);
+    for(const status of ["completed","unknown"]){
+      const operationId = randomUUID(), id = "mobile-operation:"+deviceId+":"+operationId;
+      const old = store.saveOperation({id,status,method,digest,roomId:input.roomId,messageId:"old",result:{private:true}},0);
+      const check = facade.call(principal,"operations.get",{operationId});
+      if(status==="completed")await assert.rejects(check,/daily_source_unavailable/);
+      else assert.deepEqual(await check,{ok:true,status,code:undefined});
+      await assert.rejects(facade.call(principal,method,{...input,operationId}),
+        status==="completed"?/daily_source_unavailable/:/mobile_operation_unknown/);
+      await assert.rejects(facade.call(principal,method,{roomId:"other",operationId}),/mobile_operation_conflict/);
+      assert.deepEqual(store.operation(id),old);
+    }
+  } finally {
+    store.close();
+    rmSync(root,{recursive:true,force:true});
   }
 });

@@ -65,7 +65,6 @@ test('only host-admitted private Codex turns write their own currently managed S
   await readonly({...writable,purpose:'decision'});
   await readonly({...writable,workspace:other});
   await readonly({...writable,workspace:cwd});
-  await readonly({...writable,codexDispatch:{botId,bindingRevision:binding.revision,allowWrite:false,grantRevision:0,path:null}});
   const before=calls.length;
   await assert.rejects(turn({...writable,onRequest:()=>{
    renameSync(cwd,cwd+'.prior');

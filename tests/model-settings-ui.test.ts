@@ -21,7 +21,6 @@ async function loadUi(t:{after:(fn:()=>void)=>void}){
    "export {CallBudgetSettings} from './call-budget-settings';",
    "export {api} from './api';",
    "export {DecisionModelSettings,ModelSettingsPanel} from './model-settings';",
-   "export {AssistantQuickReply} from './assistant-quick-reply';",
   ].join('\n')},
   platform:'node',bundle:true,format:'esm',write:false,packages:'external',jsx:'automatic',
   loader:{'.css':'empty','.svg':'text'},define:{window:'modelTestWindow'},
@@ -45,7 +44,7 @@ function provideSelectOptions(){
 
 async function flush(){await act(async()=>{await Promise.resolve();await Promise.resolve();});}
 
-test('决策配置展示服务状态，卡片直接显示风格候选，重绘不请求模型也不发送',async t=>{
+test('决策配置展示服务状态并支持重新检测',async t=>{
  const ui=await loadUi(t);
  ui.api.modelSettings=async()=>({...catalog(''),systemOne:{enabled:false},kim:{enabled:true,baseUrl:'http://127.0.0.1:12345'}});
  let checks=0;
@@ -57,38 +56,6 @@ test('决策配置展示服务状态，卡片直接显示风格候选，重绘�
   assert.match(dom.markup(),/不传原文/);
   await dom.click('重新检测');await flush();
   assert.match(dom.markup(),/K-IM V4.*6 毫秒/);
-  const sends:unknown[]=[];
-  ui.api.dailyWorkReplyDraft=async()=>assert.fail('render cannot request generation');
-  ui.api.sendDailyReply=async(value:unknown)=>{sends.push(value);return {status:'sent',text:'核对后确认'};};
-  const props={messageId:'message',reply:{version:'v',key:'key',itemId:'item',recipient:'会话',
-   choices:['时间待核实','方便说下议题吗？'],address:{nickname:'林同学',revision:2}}};
-  await dom.mount(createElement(ui.AssistantQuickReply,props));
-  assert.doesNotMatch(dom.markup(),/按我的风格起草/);
-  assert.match(dom.markup(),/时间待核实/);
-  const show=(prepared:unknown)=>dom.mount(createElement(ui.AssistantQuickReply,{...props,reply:{...props.reply,prepared}}));
-  await show({state:'drafting'});
-  assert.match(dom.markup(),/正在起草回复/);
-  await show({state:'unknown'});
-  assert.match(dom.markup(),/未重试/);
-  assert.doesNotMatch(dom.markup(),/起草超时/);
-  await show({state:'unknown',timeout:true});
-  assert.match(dom.markup(),/起草超时，未重试/);
-  await show({state:'continued'});
-  assert.match(dom.markup(),/已收起旧建议/);
-  assert.doesNotMatch(dom.markup(),/时间待核实|改写|发送|未重试/);
-  await show({state:'ready',choices:['需要保留多久？']});
-  assert.match(dom.markup(),/个人风格样本不足/);
-  assert.doesNotMatch(dom.markup(),/已按你的风格起草/);
-  await show({state:'ready',styleApplied:true,choices:['具体要看哪些资料？','需要保留多久？']});
-  assert.match(dom.markup(),/已按你的风格起草/);
-  assert.match(dom.markup(),/林同学，具体要看哪些资料？/);
-  assert.doesNotMatch(dom.markup(),/时间待核实|按我的风格起草|textarea/);
-  await dom.click('改写：林同学，具体要看哪些资料？');
-  assert.match(dom.markup(),/发送改写后的回复/);
-  await dom.click('取消改写');
-  assert.deepEqual(sends,[]);
-  await dom.click('发送给会话：林同学，需要保留多久？');
-  assert.deepEqual(sends,[{messageId:'message',itemId:'item',choice:1,editedText:'林同学，需要保留多久？',addressRevision:2,editedSalutation:undefined}]);
  });
 });
 
@@ -194,22 +161,5 @@ test('模型设置展示当前默认模型，未设置时提示选择，切换�
    assert.match(html,/设为默认/);
    assert.doesNotMatch(html,/当前默认<\/span>/);
   });
- });
-});
-
-test('模型设置显示本机应用标志，只有点击导入按钮才带当前版本发起一次请求',async t=>{
- const ui=await loadUi(t),state=catalog('deepseek-chat');
- const imports:unknown[]=[];
- ui.api.modelSettings=async()=>state;
- ui.api.importXiaokModels=async(input:unknown)=>{imports.push(input);return state;};
- await withClickDom(async dom=>{
-  provideSelectOptions();
-  await dom.mount(createElement(ui.ModelSettingsPanel));
-  await flush();
-  assert.match(dom.markup(),/<img[^>]*data-product="xiaok"[^>]*><\/img>从小K导入/);
-  assert.deepEqual(imports,[]);
-  await dom.click('从小K导入');
-  await flush();
-  assert.deepEqual(imports,[{expectedRevision:state.revision}]);
  });
 });

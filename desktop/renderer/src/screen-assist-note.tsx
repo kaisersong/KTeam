@@ -1,12 +1,12 @@
 import {useEffect,useRef,useState} from 'react';
 import type {AssistWriteResult} from '../../../src/protocol/assist-write';
-import type {FollowupView} from '../../../src/protocol/business-followup';
+import type {AssistNoteItem} from '../../../src/protocol/assist-write';
 import {api} from './api';
 
 type Props={roomId:string;assistId:string;draft:string;disabled:boolean;onBusy:(value:boolean)=>void};
 type Review=Extract<AssistWriteResult,{status:'review'}>;
 type Target={messageId:string;index:number;title:string;expectedRevision:number};
-export function assistNoteTargets(items:FollowupView[],roomId:string):Target[]{
+export function assistNoteTargets(items:AssistNoteItem[],roomId:string):Target[]{
  return items.flatMap(item=>item.roomId===roomId&&!item.stopped?item.outcomes.flatMap((row,index)=>
   !row.accepted&&!row.closed&&row.allowed.includes('note')?[{
    messageId:item.messageId,index,title:row.plan.title,expectedRevision:item.revision
@@ -50,11 +50,12 @@ function NoteEditor({roomId,assistId,draft,onBusy}:Props){
   lock.current=true;setPending(true);setStatus('');
   try{
    if(action==='list'){
-    const list=await api.businessFollowups({roomId});
+    const list=await api.assistWrite({action:'list',roomId,assistId});
+    if(list.status!=='targets')throw Error('assist_write_changed');
     if(!live.current)return;
     const rows=assistNoteTargets(list.items,roomId);
     setTargets(rows);setSelected('');setCheckTicket('');
-    if(!rows.length)setStatus('没有可追加的目标。可在原消息上新建个人跟进。');
+    if(!rows.length)setStatus('没有可追加的目标。');
     return;
    }
    if(!target)return;

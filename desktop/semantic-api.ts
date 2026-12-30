@@ -51,7 +51,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  return {
  screenAssist:(input:unknown)=>options.nativeActions?.screenAssist?.(input)??Promise.reject(Error('assist_unavailable')),
  assistPreferences:(input?:unknown)=>call('/v1/screen-assist/preferences',input),
- assistWrite:(input:unknown)=>call('/v1/business-followups/assist-write',input),
+ assistWrite:(input:unknown)=>call('/v1/assist-notes',input),
  pointAskSettings:()=>options.nativeActions?.pointAskSettings?.()??Promise.resolve({supported:false,shortcut:'off',revision:0}),
  savePointAskSettings:(input:unknown)=>options.nativeActions?.savePointAskSettings?.(input)??Promise.reject(Error('point_settings_unavailable')),
  openPointAskPermission:(input:unknown)=>options.nativeActions?.openPointAskPermission?.(input)??Promise.reject(Error('point_settings_unavailable')),
@@ -71,8 +71,6 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  sharedGroupClient:(input:unknown)=>call('/v1/shared-groups/client',input),
  mobileSettings:()=>call('/v1/mobile/settings'),changeMobileSettings:(input:unknown)=>call('/v1/mobile/settings',input),
  workFacts:()=>call('/v1/work-facts'),locateWorkFact:(input:any)=>call('/v1/work-facts/locate',input),
- projectReview:(roomId:string)=>call('/v1/project-review?roomId='+room(roomId)),
- changeProjectReview:(input:any)=>{const {roomId,...value}=input;return call('/v1/project-review?roomId='+room(roomId),value);},
  teamWorkspace:(roomId:string)=>call('/v1/team-workspace?roomId='+room(roomId)),saveTeamWorkspace:(input:any)=>{const {roomId,...value}=input;return call('/v1/team-workspace?roomId='+room(roomId),value);},
  groupMembers:(roomId:string)=>call('/v1/teams/'+room(roomId)+'/members'),changeGroupMembers:(input:any)=>{const {roomId,...value}=input;return call('/v1/teams/'+room(roomId)+'/members',value);},
  openSplash:(input:unknown)=>options.nativeActions?.openSplash?.(input)??Promise.reject(Error('desktop_action_unavailable')),
@@ -89,24 +87,6 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  previewGeneratedFile:(input:{roomId:string;toolCallId:string})=>call('/v1/teams/'+room(input.roomId)+'/generated-file-preview?toolCallId='+room(input.toolCallId)),
  attachmentContent:(input:{roomId:string;id:string})=>call('/v1/composer-attachments/content?roomId='+room(input.roomId)+'&id='+room(input.id)),
  generatedFiles:(input:any)=>call('/v1/teams/'+room(input.roomId)+'/generated-files'+'?'+new URLSearchParams(Object.entries({cursor:input.cursor,botId:input.botId}).filter(([,value])=>value!==undefined).map(([key,value])=>[key,String(value)])).toString()),
- teamRecipeImports:()=>call('/v1/team-recipes/imports'),exportTeamRecipe:(roomId:string)=>call('/v1/team-recipes/export?roomId='+room(roomId)),previewTeamRecipe:(input:unknown)=>call('/v1/team-recipes/preview',input),importTeamRecipe:(input:unknown)=>call('/v1/team-recipes/import',input),
- businessFollowups:async(input:{roomId:string})=>{
-  const path='/v1/business-followups?roomId='+room(input.roomId),seen=new Set<string>();
-  let page=await call(path);
-  if(!page.next)return page;
-  const items=[...page.items];let limited=!!page.limited;
-  while(page.next){
-   if(seen.has(page.next))throw Error('followup_invalid');
-   seen.add(page.next);
-   page=await call(path+'&after='+room(page.next));
-   items.push(...page.items);
-   limited ||= !!page.limited;
-  }
-  return {ok:true,items,...(limited?{limited:true}:{})};
- },
- businessFollowupDue:()=>call('/v1/business-followups/due'),
- businessFollowupAdvice:(input:unknown)=>call('/v1/business-followups/advice',input),
- changeBusinessFollowup:(input:unknown)=>call('/v1/business-followups/change',input),
  stageEvidence:(input:unknown)=>call('/v1/work/stage-evidence',input),
  reviewStage:(input:unknown)=>call('/v1/work/stage-review',input),
  stopWork:(input:unknown)=>call('/v1/work/stop',input),
@@ -114,23 +94,6 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  botToolScope:(input:any)=>call('/v1/bot-tool-scope?botId='+room(input.botId)+(input.roomId?'&roomId='+room(input.roomId):'')),saveBotToolScope:(input:unknown)=>call('/v1/bot-tool-scope',input),
  skillLearning:(input:any)=>call('/v1/skill-learning?botId='+room(input.botId)+(input.roomId?'&roomId='+room(input.roomId):'')),saveLearnedSkill:(input:unknown)=>call('/v1/skill-learning/save',input),undoLearnedSkill:(input:unknown)=>call('/v1/skill-learning/undo',input),dismissLearnedSkill:(input:unknown)=>call('/v1/skill-learning/dismiss',input),
  testDesktopNotification:()=>options.nativeActions?.testDesktopNotification?.()??Promise.reject(Error('notification_desktop_unavailable')),notificationSettings:()=>call('/v1/desktop-notifications/settings'),saveNotificationSettings:(input:unknown)=>call('/v1/desktop-notifications/settings',input),notificationDeliveryState:()=>options.nativeActions?.notificationDeliveryState?.()??Promise.resolve({ok:true,available:false,supported:false}),takeNotificationNavigation:()=>options.nativeActions?.takeNotificationNavigation?.()??Promise.resolve({ok:true,navigation:null}),reportNotificationPresence:(input:unknown)=>call('/v1/desktop-notifications/presence',input),
- dailyWatches:()=>call('/v1/assistant/daily/watches'),
- changeDailyWatch:(input:unknown)=>call('/v1/assistant/daily/watch',input),
- dailyWorkPlan:()=>call('/v1/assistant/daily/plan'),
- dailyWorkToday:()=>call('/v1/assistant/daily/today'),
- dailyWorkSources:(includeYzj:boolean)=>call('/v1/assistant/daily/sources?yzj='+(includeYzj?'1':'0')),
- chooseDailyWorkPreset:(input:unknown)=>call('/v1/assistant/daily/preset',input),
- confirmDailyWork:(input:unknown)=>call('/v1/assistant/daily/confirm',input),
- refreshDailyWork:()=>call('/v1/assistant/daily/refresh',{}),
- dailyWorkNews:(input:unknown)=>call('/v1/assistant/daily/news',input),
- snoozeDailyWork:(input:unknown)=>call('/v1/assistant/daily/snooze',input),
- dailyWorkReplyDraft:(input:unknown)=>call('/v1/assistant/daily/reply-draft',input),
- dailyReplyStyle:(input?:unknown)=>call('/v1/assistant/daily/reply-style',input),
- setDailyReplyAddress:(input:unknown)=>call('/v1/assistant/daily/reply-address',input),
- restoreDailyReplies:(input:unknown)=>call('/v1/assistant/daily/restore-replies',input),
- sendDailyReply:(input:unknown)=>call('/v1/assistant/daily/send-reply',input),
- setDailyAttention:(input:unknown)=>call('/v1/assistant/daily/attention',input),
- dailyWorkOriginal:(input:unknown)=>call('/v1/assistant/daily/original',input),
  assistantWorkbench:()=>call('/v1/assistant/workbench'),locateAttention:(input:unknown)=>call('/v1/assistant/workbench/locate',input),
  trialRoutine:(input:unknown)=>call('/v1/routines/trial',input),
  routines:(id:unknown)=>call('/v1/routines?roomId='+room(id)),pauseRoutine:(input:unknown)=>call('/v1/routines/pause',input),saveRoutine:(input:unknown)=>call('/v1/routines',input),removeRoutine:(input:unknown)=>call('/v1/routines/remove',input),
@@ -174,7 +137,6 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  toolPermissions:()=>call('/v1/app/tool-permissions'),revokeToolPermission:(input:unknown)=>call('/v1/app/tool-permissions/revoke',input),
  discoverModels:(input:unknown)=>call('/v1/model-settings/discover',input),removeModel:(input:unknown)=>call('/v1/model-settings/remove',input),importMcpServers:(input:unknown)=>call('/v1/app/integrations/import-mcp',input),
  integrationSettings:()=>call('/v1/app/integrations'),saveIntegrationSettings:(input:unknown)=>call('/v1/app/integrations',input),testIntegration:(input:unknown)=>call('/v1/app/integrations/test',input),importProviderModels:(input:unknown)=>call('/v1/model-settings/import-provider',input),voiceDuplex:(input:unknown)=>call('/v1/app/voice/duplex',input),voiceStream:(input:unknown)=>call('/v1/app/voice/stream',input),transcribeAudio:(input:unknown)=>call('/v1/app/voice/transcribe',input),
- legacySharedNotice:()=>call('/v1/app/notices/legacy-shared-services'),dismissLegacySharedNotice:()=>call('/v1/app/notices/legacy-shared-services/dismiss',{}),
  plugins:()=>call('/v1/app/plugins'),previewPlugin:(input:unknown)=>call('/v1/app/plugins/preview',input),
  installPlugin:(input:unknown)=>call('/v1/app/plugins/install',input),changePlugin:(input:unknown)=>call('/v1/app/plugins/change',input),
  pluginCommands:()=>call('/v1/app/plugins/commands'),pluginDraft:(input:unknown)=>call('/v1/app/plugins/draft',input),
@@ -195,15 +157,15 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  computer:(id:unknown)=>call(`/v1/teams/${room(id)}/computer`),usage:(id:unknown)=>call(`/v1/teams/${room(id)}/usage`),
  regenerate:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/regenerate`,value);},
  newConversation:(input:unknown)=>call('/v1/conversations/new',input),
- ...Object.fromEntries(['obsidianVault','controlObsidianVault','copyMobileInvitation','openWebLink','openGrokBotDraft','pasteAttachments','openMemberWorkspace','openCodexWorkspace','voiceOptions','previewVoice','openGeneratedFile','openMessageHtml','prepareHtmlPreview','downloadArtifact','openArtifactFolder','openLibrary','readAloud','stopSpeech','speechStatus','exportConversation','chooseWorkspace','openSettingsLocation','updateStatus','checkForUpdates','downloadUpdate','installUpdate','openKTeamReleases'].map(name=>[name,(input?:unknown)=>{if(!options.nativeActions?.[name])throw Object.assign(Error('desktop_action_unavailable'),{code:'desktop_action_unavailable'});return options.nativeActions[name]!(input);}])) as any,
+ ...Object.fromEntries(['obsidianVault','controlObsidianVault','copyMobileInvitation','openWebLink','pasteAttachments','openMemberWorkspace','voiceOptions','previewVoice','openGeneratedFile','openMessageHtml','prepareHtmlPreview','downloadArtifact','openArtifactFolder','openLibrary','readAloud','stopSpeech','speechStatus','exportConversation','chooseWorkspace','openSettingsLocation','updateStatus','checkForUpdates','downloadUpdate','installUpdate','openKTeamReleases'].map(name=>[name,(input?:unknown)=>{if(!options.nativeActions?.[name])throw Object.assign(Error('desktop_action_unavailable'),{code:'desktop_action_unavailable'});return options.nativeActions[name]!(input);}])) as any,
  builtinAgent:(id?:unknown)=>call('/v1/builtin-agent'+(id?'?modelId='+room(id):'')),probeBuiltinAgent:(input:unknown)=>call('/v1/builtin-agent/probe',input),
  localAgents:()=>call('/v1/local-agents'),probeLocalAgent:(input:unknown)=>call('/v1/local-agents/probe',input),localAgentProbe:(id:unknown)=>call(`/v1/local-agents/${room(id)}/probe`),bindLocalAgent:(input:unknown)=>call('/v1/local-agents/bind',input),createLocalBot:(input:unknown)=>call('/v1/local-agents/create',input),saveBot:(input:unknown)=>call('/v1/bot-profile',input),ensureAssistant:()=>call('/v1/onboarding/ensure',{}),onboarding:()=>call('/v1/onboarding'),saveOnboarding:(input:unknown)=>call('/v1/onboarding',input),createFirstBot:(input:unknown)=>call('/v1/onboarding/create',input),finishOnboarding:(input:unknown)=>call('/v1/onboarding/finish',input),
  agentConnections:()=>call('/v1/agent-links'),inviteAgent:async(input:unknown)=>invitation(await call('/v1/agent-links',input)),agentInvitation:async(id:unknown)=>invitation(await call(`/v1/agent-links/${room(id)}/status`)),approveAgent:(input:any)=>call(`/v1/agent-links/${room(input.id)}/approve`,{expectedHash:input.expectedHash}),revokeAgent:(id:unknown)=>call(`/v1/agent-links/${room(id)}/revoke`,{}),useSystemAgent:(input:unknown)=>call('/v1/bot-source',input),editGroup:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/edit`,value);},
- resumeCreation:(input:any)=>call('/v1/creations/resume',{id:text(input.id)}),inbox:()=>call('/v1/inbox'),statusBoard:()=>call('/v1/status-board'),refreshStatusBoard:()=>call('/v1/status-board',{}),changeInbox:(input:unknown)=>call('/v1/inbox/change',input),bootstrap:()=>call('/v1/bootstrap',{}),direct:(input:any)=>call('/v1/direct',{botId:text(input.botId)}),proposals:(id:unknown)=>call(`/v1/teams/${room(id)}/proposals`),acceptProposal:(input:unknown)=>call('/v1/proposals/accept',input),
+ resumeCreation:(input:any)=>call('/v1/creations/resume',{id:text(input.id)}),inbox:()=>call('/v1/inbox'),changeInbox:(input:unknown)=>call('/v1/inbox/change',input),bootstrap:()=>call('/v1/bootstrap',{}),direct:(input:any)=>call('/v1/direct',{botId:text(input.botId)}),proposals:(id:unknown)=>call(`/v1/teams/${room(id)}/proposals`),acceptProposal:(input:unknown)=>call('/v1/proposals/accept',input),
  reconnectServices:()=>call('/v1/services/ensure',{}),
  localDiscovery:()=>call('/v1/app/local-discovery'),
  testLocalModel:(input:unknown)=>call('/v1/model-settings/test-local',input),
- modelSettings:()=>call('/v1/model-settings'),importXiaokModels:(input:unknown)=>call('/v1/model-settings/import-xiaok',input),saveModel:(input:unknown)=>call('/v1/model-settings/model',input),setCredentialStorage:(input:unknown)=>call('/v1/model-settings/storage',input),saveDecisionModels:(input:unknown)=>call('/v1/model-settings/decision',input),
+ modelSettings:()=>call('/v1/model-settings'),saveModel:(input:unknown)=>call('/v1/model-settings/model',input),setCredentialStorage:(input:unknown)=>call('/v1/model-settings/storage',input),saveDecisionModels:(input:unknown)=>call('/v1/model-settings/decision',input),
  conversationAction:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/sidebar`,value);},
  pinConversation:(input:any)=>call(`/v1/teams/${room(input.roomId)}/sidebar`,{pinned:input.pinned}),
  peerExchanges:(input:any)=>call(`/v1/teams/${room(input.roomId)}/peer-exchanges`,{originIds:input.originIds}),peerExchangeMessages:(input:any)=>call(`/v1/teams/${room(input.roomId)}/peer-exchanges/${room(input.exchangeId)}`),status:()=>call('/v1/status'),bots:()=>call('/v1/bots'),teams:()=>call('/v1/teams'),models:()=>call('/v1/models'),runtimes:()=>call('/v1/runtimes'),
@@ -211,12 +173,6 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  createGroupTopic:(input:any)=>{const{roomId,...value}=input;return call(`/v1/teams/${room(roomId)}/topics`,value);},
  messageReference:(input:unknown)=>call('/v1/message-reference',input),
  send:(input:any)=>call('/v1/messages',messageEnvelope(input)),
- codexModelSettings:(botId:string)=>call('/v1/codex/model-settings?botId='+room(botId)),
- saveCodexModelSettings:(input:unknown)=>call('/v1/codex/model-settings',input),
- codexWriteGrant:(botId:string)=>call('/v1/codex/write-grant?botId='+room(botId)),
- saveCodexWriteGrant:(input:unknown)=>call('/v1/codex/write-grant',input),
- approveCodexWorkspace:(input:unknown)=>call('/v1/codex/workspace/approve',input),
- dispatchCodex:(input:any)=>call('/v1/codex/dispatch',{envelope:messageEnvelope({...input,mentions:['agent://kteam.local/'+room(input.botId)]}),botId:input.botId,allowWrite:input.allowWrite,expectedGrantRevision:input.expectedGrantRevision,isolatedWorkspace:input.isolatedWorkspace,previousJobId:input.previousJobId}),
  messages:(input:any)=>{const after=input.after??0,limit=input.limit??100,before=input.before;if(!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>100||(before!==undefined&&(!Number.isSafeInteger(before)||before<1)))throw Error('invalid_pagination');return call(`/v1/teams/${room(input.roomId)}/messages?after=${after}&limit=${limit}${before!==undefined?'&before='+before:''}${input.tail===true?'&tail=true':''}`);},
  settings:(id:unknown)=>call(`/v1/teams/${room(id)}/settings`),work:(id:unknown)=>call(`/v1/teams/${room(id)}/work`),
  reconcile:(id:unknown)=>call(`/v1/teams/${room(id)}/reconcile`,{}),

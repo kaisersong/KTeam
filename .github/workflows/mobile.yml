@@ -23,6 +23,10 @@ on:
         description: Read only. Enter a failed TestFlight run ID and the current main SHA above to check this build without uploading.
         required: false
         type: string
+      recovery_run:
+        description: Sign the verified source of a failed main run with run-specific iOS credentials. Requires the current main SHA.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -34,26 +38,51 @@ jobs:
   verify:
     runs-on: macos-26
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      revision: ${{ steps.source.outputs.commit }}
+      revision: ${{ !inputs.recovery_run && steps.source.outputs.commit || steps.recovery.outputs.revision }}
     steps:
       - name: Require the selected main revision for mobile-only builds
-        if: github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '')
+        if: github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '')
         env:
           MOBILE_REVISION: ${{ inputs.mobile_revision }}
+          RECOVERY_RUN: ${{ inputs.recovery_run }}
+          INSPECT_RUN: ${{ inputs.inspect_run }}
         run: |
+          set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$MOBILE_REVISION" = "$GITHUB_SHA"
+          if [[ -n "$RECOVERY_RUN" ]]; then
+            test -z "$INSPECT_RUN"
+            test "$GITHUB_RUN_ATTEMPT" = 1
+          fi
       - uses: actions/checkout@v4
         id: source
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && !inputs.mobile_revision && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          fetch-depth: ${{ inputs.recovery_run && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24.24.0'
           cache: npm
           cache-dependency-path: mobile/package-lock.json
+      - name: Restore the exact source of the failed mobile release
+        id: recovery
+        if: github.event_name == 'workflow_dispatch' && inputs.recovery_run != ''
+        env:
+          FAILED_RUN: ${{ inputs.recovery_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          revision="$(node scripts/inspect-testflight.mjs --recovery-source)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          git checkout --detach "$revision"
+          test "$(git rev-parse HEAD)" = "$revision"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Validate both mobile bundles
         working-directory: mobile
         env:
@@ -94,11 +123,11 @@ jobs:
           done
 
   testflight:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && !inputs.recovery_run
     needs: verify
     runs-on: macos-26
     timeout-minutes: 65
-    steps:
+    steps: &uploadSteps
       - &verifiedCheckout
         uses: actions/checkout@v4
         with:
@@ -111,6 +140,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
           VERIFIED_REVISION: ${{ needs.verify.outputs.revision }}
           MOBILE_REVISION: ${{ inputs.mobile_revision }}
+          RECOVERY_RUN: ${{ inputs.recovery_run }}
+          RECOVERY_SOURCE: ${{ vars.IOS_RECOVERY_SOURCE }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -132,12 +163,20 @@ jobs:
           base="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
           if [[ -n "$MOBILE_REVISION" ]]; then
             test "$MOBILE_REVISION" = "$GITHUB_SHA"
-            test "$VERIFIED_REVISION" = "$MOBILE_REVISION"
+            if [[ -n "$RECOVERY_RUN" ]]; then
+              test "$GITHUB_RUN_ATTEMPT" = 1
+              test "$RECOVERY_SOURCE" = "$RECOVERY_RUN:$VERIFIED_REVISION"
+              git merge-base --is-ancestor HEAD "$MOBILE_REVISION"
+              git diff --exit-code --quiet HEAD "$MOBILE_REVISION" -- mobile
+            else
+              test "$VERIFIED_REVISION" = "$MOBILE_REVISION"
+            fi
             git merge-base --is-ancestor "$base" HEAD
           else
             test "$VERIFIED_REVISION" = "$base"
           fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          echo "::notice title=TestFlight::Verified source $VERIFIED_REVISION for $RELEASE_TAG"
       - uses: actions/setup-node@v4
         with:
           node-version: '24.24.0'
@@ -155,9 +194,10 @@ jobs:
         working-directory: mobile
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          RECOVERY_RUN: ${{ inputs.recovery_run }}
+          APPLE_API_KEY_ID: ${{ secrets[inputs.recovery_run && format('IOS_KEY_ID_{0}', github.run_id) || 'APPLE_API_KEY_ID'] }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets[inputs.recovery_run && format('IOS_KEY_P8_{0}', github.run_id) || 'APPLE_API_KEY_P8_BASE64'] }}
         run: |
           set -euo pipefail
           : "${APPLE_TEAM_ID:?Missing Apple team}" "${APPLE_API_KEY_ID:?Missing App Store Connect key ID}"
@@ -168,7 +208,20 @@ jobs:
           export APPLE_AUTH_KEY_PATH="$signing_dir/AuthKey.p8"
           printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 -D > "$APPLE_AUTH_KEY_PATH"
           unset APPLE_API_KEY_P8_BASE64
-          node scripts/testflight-status.mjs ensure-new
+          # Read release tooling from the dispatch commit without touching the app checkout.
+          mkdir "$signing_dir/scripts" "$signing_dir/mobile"
+          git show "$GITHUB_SHA:scripts/inspect-testflight.mjs" > "$signing_dir/scripts/inspect-testflight.mjs"
+          if [[ -n "$RECOVERY_RUN" ]]; then
+            cp app.json "$signing_dir/mobile/"
+            git show "$GITHUB_SHA:scripts/testflight-upload-history.mjs" > "$signing_dir/scripts/testflight-upload-history.mjs"
+          fi
+          check_available() {
+            node scripts/testflight-status.mjs ensure-new
+            if [[ -n "$RECOVERY_RUN" ]]; then
+              node "$signing_dir/scripts/testflight-upload-history.mjs" --ensure-available
+            fi
+          }
+          check_available
           cat > "$signing_dir/export.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -185,17 +238,32 @@ jobs:
           report_xcode_failure() {
             local code=$?
             echo "::error title=TestFlight::Xcode $1 failed with exit $code."
-            if [[ -f ../scripts/inspect-testflight.mjs ]]; then
-              node ../scripts/inspect-testflight.mjs --xcode-summary < "$signing_dir/$1.log" || true
-            fi
             exit "$code"
           }
+          summarize() { node "$signing_dir/scripts/inspect-testflight.mjs" --xcode-summary; }
           xcodebuild -workspace ios/KTeam.xcworkspace -scheme KTeam -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
-            "${auth[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive -quiet 2>&1 | tee "$signing_dir/archive.log" || report_xcode_failure archive
+            "${auth[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive -quiet 2>&1 | summarize || report_xcode_failure archive
+          if [[ -n "$RECOVERY_RUN" ]]; then
+            plist="$RUNNER_TEMP/KTeam.xcarchive/Products/Applications/KTeam.app/Info.plist"
+            test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.kteam.mobile
+            test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$(node -p 'require("./app.json").expo.version')"
+            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(node -p 'require("./app.json").expo.ios.buildNumber')"
+            check_available
+          fi
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
-            -exportPath "$RUNNER_TEMP/kteam-testflight" -exportOptionsPlist "$signing_dir/export.plist" "${auth[@]}" 2>&1 | tee "$signing_dir/export.log" || report_xcode_failure export
+            -exportPath "$RUNNER_TEMP/kteam-testflight" -exportOptionsPlist "$signing_dir/export.plist" "${auth[@]}" 2>&1 | summarize || report_xcode_failure export
           node scripts/testflight-status.mjs wait
+
+  recover_testflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && inputs.recovery_run != ''
+    needs: verify
+    runs-on: macos-26
+    timeout-minutes: 65
+    environment:
+      name: ios-testflight-recovery
+      deployment: false
+    steps: *uploadSteps
 
   inspect:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.inspect_run != ''

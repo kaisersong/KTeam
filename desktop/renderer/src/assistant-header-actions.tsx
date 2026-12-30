@@ -1,7 +1,6 @@
-import {Newspaper,Orbit} from 'lucide-react';
+import {Orbit} from 'lucide-react';
 
 const actions=[
- {panel:'assistant-today',label:'简报',Icon:Newspaper},
  {panel:'ontology-orbit',label:'本体星云',Icon:Orbit},
 ] as const;
 

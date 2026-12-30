@@ -12,7 +12,6 @@ import {mobilePairConfirmation} from '../src/protocol/mobile-pairing.js';
 import {KTeamError} from '../src/errors.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {agentAddress,LOCAL_HUMAN} from '../src/service/collaboration.js';
-import {ProjectReview} from '../src/service/project-review.js';
 import {sharedRuntime,modelIdentity} from '../src/runtime/native.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {initConfig} from '../src/service/config.js';
@@ -467,11 +466,25 @@ test('显式创建关联检查项目，领取、报表提交、主端确认不�
   devices.approve(inviteId,publicKey);await remote.run({action:'pair-check'});
   const deviceId=(await remote.run({action:'state'})).connection.deviceId;
   const {roomId}=f.source;
-  const owner=new ProjectReview(f.upstream,f.store);
-  const state=await owner.view(roomId);
-  const parent=await owner.change(roomId,{action:'configure',requestId:randomUUID(),roomRevision:state.roomRevision,
-   linkRevision:state.linkRevision,expectedRevision:state.revision,mode:'division',goal:'复核文本交付',
-   producerId:f.botId,reviewerIds:[f.reviewerId],jobId:f.jobId}) as any;
+  const api=f.upstream;
+  await api.collaborationReady();
+  const created=await api.createCollaboration({requestId:randomUUID(),poAgent:'po',members:[f.botId,f.reviewerId],name:'交付与复验',goal:'复核文本交付'});
+  const projectId=created.project.id;
+  const messageId=f.store.job(f.jobId).results[0].messageId;
+  const packet={roomId,source:{jobId:f.jobId,messageId},candidate:'请审阅测试文本。',producerId:f.botId,
+   roomRevision:(await api.membership(roomId)).room.revision,workspaceRevision:0,
+   seats:[f.botId,f.reviewerId].map(agentId=>({agentId,bindingDigest:sha256(JSON.stringify(f.store.binding(agentId)))}))};
+  const inputDigest=sha256(JSON.stringify(packet));
+  const mutate=async(action:string,body:Record<string,unknown>)=>{
+   const {collaboration}=await api.projectCollaboration(projectId);
+   const result=await api.changeCollaboration(projectId,collaboration.revision,randomUUID(),action,{scopeDigest:collaboration.scopeDigest,...body});
+   assert.equal(result.ok,true,result.error);
+  };
+  await mutate('configure',{mode:'division',producerId:f.botId,inputDigest,candidateDigest:sha256(packet.candidate),
+   budget:{limits:{calls:10},final:{calls:1},concurrency:2,deadlineAt:Date.now()+90_000}});
+  const parent={projectId,revision:(await api.projectCollaboration(projectId)).collaboration.revision};
+  f.store.setState('review-material:'+projectId+':'+inputDigest,packet);
+  f.store.setState('collaboration-link:'+roomId,{projectId,revision:1,inputDigest});
   const routes=()=>work.admin({action:'artifact-routes',...f.source});
   const probe=()=>remote.run({action:'artifact-probe'});
   const assign=async()=>{
@@ -501,10 +514,9 @@ test('显式创建关联检查项目，领取、报表提交、主端确认不�
   await work.admin(confirm);
   assert.equal((await work.admin(confirm)).projectConfirmed,true);
   assert.equal((await child()).accepted,true);
-  assert.equal((await owner.view(roomId)).revision,parent.revision);
+  assert.equal((await api.projectCollaboration(projectId)).collaboration.revision,parent.revision);
   const later=await assign();
-  await owner.change(roomId,{action:'stop',requestId:randomUUID(),roomRevision:parent.roomRevision,
-   linkRevision:parent.linkRevision,expectedRevision:parent.revision});
+  await mutate('stop',{});
   await assert.rejects(later.receive(),/shared_artifact_project_changed/);
   assert.equal((await routes()).transfers[0].retired,'shared_artifact_project_changed');
   assert.equal((await f.upstream.projectCollaboration(later.ticket.projectId)).collaboration.stopped,true);

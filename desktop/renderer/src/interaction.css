@@ -185,7 +185,7 @@
   animation:ui-open var(--response-time) var(--ease-out);
  }
  .conversation-workspace {animation:ui-panel var(--settle-time) var(--ease-out)}
- .settings-workspace,.status-board-page,.message-viewport {animation:ui-fade var(--response-time) var(--ease-out)}
+ .settings-workspace,.message-viewport {animation:ui-fade var(--response-time) var(--ease-out)}
 }
 @keyframes ui-fade {from{opacity:0}}
 @keyframes ui-open {from{opacity:0;translate:0 5px;scale:.987}}

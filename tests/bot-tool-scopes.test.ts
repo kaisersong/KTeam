@@ -31,7 +31,7 @@ test('presentation-only cards work with files, terminal and network off while ex
  const f=await fixture();let owner:any;try{
   owner=await f.open({...defaultToolScope(),files:{mode:'none',paths:[],write:false},terminal:'off',network:'off'});
   const card=JSON.parse(await owner.registry.executeTool('render_ui',{title:'已提供的数据',sections:[{kind:'metric',label:'完成',value:3}]}));
-  assert.equal(card.ok,true);assert.equal(card.delivery.provider,'yzj');assert.equal(f.prompts(),0);
+  assert.equal(card.ok,true);assert.equal(card.title,'已提供的数据');assert.equal(card.delivery,undefined);assert.equal(f.prompts(),0);
   await owner.registry.executeTool('render_ui',{title:'禁止写文件',sections:[],output_path:join(f.cwd,'blocked.a2ui.json')});assert.equal(existsSync(join(f.cwd,'blocked.a2ui.json')),false);
   await owner.close();owner=undefined;writeFileSync(join(f.config,'settings.json'),JSON.stringify({permissions:{deny:['render_ui:*']}}));
   owner=await f.open(defaultToolScope());const result=await owner.registry.executeTool('render_ui',{title:'禁止卡片',sections:[{kind:'text',content:'BLOCKED'}]});assert.match(result,/权限不足: render_ui/);assert.equal(f.prompts(),0);
