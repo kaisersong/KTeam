@@ -81,6 +81,10 @@ export class AimpNotices{
     // notice, nor prove that we retained the claimed original for this ACK.
     if(prior===false||prior&&this.inbox.get(prior)?.envelopeId!==mail.id)continue;
    }
+   if(mail.verifiedFiles){
+    const prior=this.network.previousFiles(mail.verifiedFiles);
+    if(prior===false||prior&&this.inbox.get(prior)?.envelopeId!==mail.id)continue;
+   }
    const {row,created}=this.inbox.claim(event,batch.scope);
    if(row.sessionId!==batch.scope)continue;
    if(created){
@@ -93,6 +97,11 @@ export class AimpNotices{
     this.inbox.markAttentionCreated(row.id);
    }
    if(mail.complete&&row.envelopeId===mail.id&&row.fromAgent===mail.from){
+    if(mail.verifiedFiles){
+     if(row.threadId!==mail.thread||row.toAgent!==batch.address||row.act!==event.act||row.fencedBody!==event.fencedBody||
+       !this.network.rememberFiles(row.id,mail.verifiedFiles))continue;
+     this.changed();
+    }
     if(mail.reference){
      if(row.threadId!==mail.thread||row.toAgent!==batch.address||row.act!==event.act||row.fencedBody!==event.fencedBody)continue;
      const change=this.network.rememberReference(row.id,mail.reference);

@@ -37,6 +37,18 @@ async function fixture(){
 test('owner cursors reconnect, recover dropped and reordered pages, reset after restart and reject another Room',async()=>{
  const f=await fixture();try{
   for(let index=0;index<53;index++)await f.send('synthetic message '+index);
+  const request={roomId:f.roomId,query:'synthetic message'};
+  const newest=await f.updates.search(request);
+  assert.equal(newest.messages.length,50);
+  assert.ok(newest.nextBefore);
+  const older=await f.updates.search({...request,before:newest.nextBefore});
+  assert.equal(older.messages.length,3);
+  assert.equal(older.nextBefore,undefined);
+  const matches=[...newest.messages,...older.messages];
+  assert.equal(new Set(matches.map(row=>row.messageId)).size,53);
+  assert.ok(matches.every(row=>row.roomId===f.roomId));
+  await assert.rejects(f.updates.search({...request,before:-1}));
+  await assert.rejects(f.updates.search({...request,extra:true}),/field|input/);
   const first=await f.updates.read({roomId:f.roomId});assert.equal(first.reset,true);assert.equal(first.messages.messages.length,50);assert.equal(first.messages.hasMoreBefore,true);assert.ok(first.work);assert.ok(first.settings);assert.ok(first.shared);
   let compactReads=0;const compact=f.store.workPage.bind(f.store);f.store.workPage=(...args)=>{compactReads++;return compact(...args);};const idle=await f.updates.read({roomId:f.roomId,cursor:first.cursor});assert.equal(compactReads,0);assert.equal(idle.reset,false);assert.equal(idle.previousCursor,first.cursor);assert.equal(idle.messages.messages.length,0);assert.equal(idle.work,undefined);assert.equal(idle.shared,undefined);assert.equal(idle.settings,undefined);assert.ok(Buffer.byteLength(JSON.stringify(idle))<3000);
   await f.send('after reconnect');const dropped=await f.updates.read({roomId:f.roomId,cursor:first.cursor}),replayed=await f.updates.read({roomId:f.roomId,cursor:first.cursor});assert.equal(dropped.messages.messages.length,1);assert.deepEqual(replayed.messages.messages,dropped.messages.messages);assert.notEqual(replayed.previousCursor,dropped.cursor);const latest=await f.updates.read({roomId:f.roomId,cursor:replayed.cursor,resumeAfter:99999,tail:true});assert.equal(latest.messages.messages.length,50);assert.equal(latest.messages.toSequence,54);
@@ -84,6 +96,30 @@ test('the authenticated host semantic reads reject companion and unknown fields 
  }finally{await host?.close();await f.close();}
 });
 
+
+test('an immediate desktop poll sees each confirmed pin, removal and note through the existing cursor',async()=>{
+ const f=await fixture();
+ let host:Awaited<ReturnType<typeof startHost>>|undefined;
+ try{
+  initConfig(f.root,{version:1,brokerUrl:f.upstream.options.brokerUrl,kswarmUrl:f.upstream.options.kswarmUrl});
+  host=await startHost({root:f.root,upstream:f.upstream.options});
+  const api=createDesktopAPI((route,value)=>hostRequest(f.root,'kteam-main',route,value));
+  const {roomId}=f;
+  const {messageId}=(await f.send('Synthetic message to pin')).message;
+  const view={roomId,messageIds:[messageId]};
+  const first=await api.conversationUpdates(view);
+  await api.messageState({roomId,messageId,action:'pin',value:true,requestId:'pin'});
+  const pin=await api.conversationUpdates({...view,cursor:first.cursor});
+  assert.equal(pin.shared?.messageState[0]?.pinned,true);
+  await api.messageState({roomId,messageId,action:'pin',value:false,requestId:'remove-pin'});
+  const removed=await api.conversationUpdates({...view,cursor:pin.cursor});
+  assert.deepEqual(removed.shared?.messageState,[]);
+  await api.saveShared({roomId,text:'new note',expectedRevision:0,requestId:'save-note'});
+  const note=await api.conversationUpdates({...view,cursor:removed.cursor});
+  assert.equal(note.shared?.shared.text,'new note');
+  assert.equal((await api.conversationUpdates({...view,cursor:note.cursor})).shared,undefined);
+ }finally{await host?.close();await f.close();}
+});
 
 test('bounded message projections retain original reply and source semantics without carrying the envelope twice',()=>{
  const reply=projectMessage({messageId:'reply',roomId:'room',sender:{kind:'agent'},text:'answer',roomSequence:3,sourceRef:{kind:'aimp_reply',taskRef:'original-task'}});assert.equal(reply.workRef,'original-task');assert.equal(reply.protocol,'legacy_display_only');assert.equal('envelope' in reply,false);
@@ -302,6 +338,35 @@ test('switching back to a warm room keeps the signed position and delivers later
  }finally{await f.close();}
 });
 
+test('a confirmed mark supersedes a delayed workspace poll without another mutation',async()=>{
+ const f=await fixture();try{
+  const {roomId}=f;
+  const {messageId}=(await f.send('shared state race')).message;
+  const view={roomId,messageIds:[messageId]};
+  const first=await f.updates.read(view);
+  const data=f.upstream.conversationData.bind(f.upstream);
+  let release!:()=>void,ready!:()=>void,reads=0;
+  const held=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>ready=resolve);
+  f.upstream.conversationData=async(id:string)=>{
+   const value=await data(id);
+   if(++reads===1){ready();await held;}
+   return value;
+  };
+  const pending=f.updates.read({...view,cursor:first.cursor,force:true});
+  await started;
+  try{
+   await f.conversations.updateMessage(roomId,{messageId,action:'react',emoji:'👍',value:true,requestId:'delayed-mark'});
+   f.updates.invalidateShared(roomId);
+  }finally{release();}
+  const recovered=await pending;
+  assert.deepEqual(recovered.shared.messageState[0].reactions,['👍']);
+  const unchanged=await f.updates.read({...view,cursor:recovered.cursor});
+  assert.equal(unchanged.shared,undefined);
+  assert.equal(reads,2);
+  assert.equal(f.calls,0);
+ }finally{await f.close();}
+});
+
 test('a forced refresh supersedes a delayed shared note and a failed refresh retries on the next read',async()=>{
  const f=await fixture();try{
   const {roomId}=f;
@@ -355,6 +420,35 @@ test('a warm shared note cannot expose a source after that source loses membersh
  }finally{await f.close();}
 });
 
+test('a concurrent user message discards a stale projection without reporting a permission change',async()=>{
+ const f=await fixture();
+ try {
+  const {roomId}=f;
+  const first=await f.updates.read({roomId});
+  const data=f.upstream.conversationData.bind(f.upstream);
+  let reads=0;
+  f.upstream.conversationData=async (id:string)=>{
+   const value=await data(id);
+   if(++reads===1)await f.send('concurrent user message');
+   return value;
+  };
+  const fresh=await f.updates.read({roomId,cursor:first.cursor,force:true});
+  assert.equal(reads,2);
+  assert.equal(fresh.messages.messages.length,1);
+  assert.equal(fresh.messages.messages[0].text,'concurrent user message');
+  assert.equal(f.calls,0);
+  assert.equal(f.store.jobs().length,0);
+  // Even a stream of overlapping messages must not keep the read in a retry loop.
+  f.upstream.conversationData=async (id:string)=>{
+   const value=await data(id);
+   await f.send('another user message '+(++reads));
+   return value;
+  };
+  await assert.rejects(f.updates.read({roomId,cursor:fresh.cursor,force:true}),/conversation_advanced/);
+  assert.equal(reads,4);
+ }finally{await f.close();}
+});
+
 test('a changed room scope rejects the old read and invalidates both cached sections',async()=>{
  const f=await fixture();try{
   const {roomId}=f;
@@ -374,6 +468,27 @@ test('a changed room scope rejects the old read and invalidates both cached sect
   assert.ok(fresh.work);
   assert.equal(counts.tasks,1);
   assert.equal(counts.shared,1);
+  assert.equal(f.calls,0);
+ }finally{await f.close();}
+});
+
+test('an interrupted group root remains discoverable when the next message is queued behind it',async()=>{
+ const f=await fixture();
+ try{
+  const {roomId,store}=f;
+  store.enqueue('previous',roomId,'first');
+  const root=store.job('previous');
+  Object.assign(root,{state:'blocked',reason:'routing_response_invalid',createdAt:'2026-02-18T00:00:00.000Z'});
+  store.save(root);
+  store.enqueue('queued',roomId,'second');
+  const queued=store.job('queued');
+  Object.assign(queued,{state:'queued',afterJobId:root.id,createdAt:'2026-02-18T00:00:01.000Z'});
+  store.save(queued);
+  const {work}=await f.updates.read({roomId});
+  const {mobileRecoveryNotice}=await import('../src/protocol/work-recovery-view.js');
+  assert.equal(work.recovery.jobId,root.id);
+  assert.equal(mobileRecoveryNotice(roomId,work)?.id,root.id);
+  assert.equal(work.jobs.find((job:any)=>job.id===queued.id)?.afterJobId,root.id);
   assert.equal(f.calls,0);
  }finally{await f.close();}
 });

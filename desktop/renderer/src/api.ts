@@ -64,7 +64,7 @@ export interface KTeamAPI {
  onPointAskSettingsChanged?:(listener:()=>void)=>()=>void;
  macPersonalSettings():Promise<MacPersonalView>;controlMacPersonal(input:unknown):Promise<MacPersonalView>;
  imessageSettings():Promise<IMessageView>;controlIMessage(input:unknown):Promise<IMessageView>;
- saveAimpAttachment(input:{job:string;id:string}):Promise<{saved:boolean}>;
+ saveAimpAttachment(input:{job:string;id:string}|{mail:string;name:string;sha256:string}):Promise<{saved:boolean}>;
  configureAimpStorage():Promise<{configured:boolean}|null>;
  aimpConversation():Promise<AimpConversationView>;
  aimpCollaboration(input:CollaborationAction):Promise<CollaborationView>;
@@ -202,7 +202,7 @@ export interface KTeamAPI {
  send(input:{roomId:string;text:string;id:string;replyToMessageId?:string;mentions?:string[]}):Promise<any>;
  messages(input:{roomId:string;after?:number;before?:number;tail?:boolean;limit?:number}):Promise<{messages:Message[];hasMoreBefore?:boolean;nextSequence?:number;previousSequence?:number}>;
  settings(roomId:string):Promise<any>;work(roomId:string):Promise<any>;pauseAll():Promise<any>;resumeAll():Promise<any>;pause(roomId:string):Promise<any>;resume(roomId:string):Promise<any>;
- seen(input:{roomId:string;sequences:number[];responseScope?:'requested'}):Promise<any>;review(input:{roomId:string;taskRef:string;decision:'pass'|'rework'}):Promise<any>;
+ seen(input:{roomId:string;sequences:number[];responseScope?:'requested'}):Promise<any>;review(input:{roomId:string;taskRef:string;decision:'pass'|'rework';expectedRevision?:number;expectedHead?:string;expectedHash?:string}):Promise<any>;
  reconcile(roomId:string):Promise<any>;
 }
 declare global{interface Window{kteam?:KTeamAPI}}
@@ -212,6 +212,10 @@ async function dev(method:string,args:unknown[]){
 }
 export const api:KTeamAPI=window.kteam??new Proxy({} as KTeamAPI,{get:(_target,key:string)=>(...args:unknown[])=>dev(key,args)});
 const reasons:Record<string,string>={
+ mobile_name_invalid:'请使用 1 到 40 个可见字符作为备注，去掉换行和隐藏符号。',
+ mobile_device_missing:'这台设备已移除或连接已撤销，请刷新设备列表。',
+ mobile_pair_mismatch:'配对信息已变化，请重新核对两边显示的配对码。',
+ mobile_invite_expired:'本次配对已结束，请刷新二维码后重新连接。',
  voice_panel_busy:'请先结束窗口协作或正在进行的录音。',
  space_path_invalid:'请选择单独的工作资料目录。',
  space_unavailable:'KTeam Space 当前不可用，请检查目录或存储设备。',member_workspace_unavailable:'工作目录暂不可用。可以核对原因后再恢复。',workspace_changed:'工作目录已变成链接或不是普通文件夹，不会自动改写。',handoff_interrupted:'交接没有可核对的恢复标记，已标成中断，不会自动重派。',
@@ -279,6 +283,7 @@ const reasons:Record<string,string>={
  tool_output_not_saved:'原工作没有可核验的完整输出，仅保留记录预览',tool_output_changed:'完整输出已变化或不可用，无法核验原始字节',tool_output_scope_changed:'成员或会话范围已变化，请重新核对来源',tool_output_invalid:'输出读取位置无效，请重新打开',
  conversation_history_limit:'本次无法读完原记录，结果仍待核对',conversation_view_forbidden:'请在 KTeam 主界面查看会话记录',conversation_projection_too_large:'记录超出单次预览范围，请分段查看',conversation_window_scope:'消息范围无法核对，请重新读取会话',conversation_cursor_invalid:'读取位置已失效，请重新打开会话',conversation_cursor_scope:'请从原会话重新打开记录',work_record_not_found:'原工作记录已不可用，请核对来源',work_event_not_recorded:'原工作未保存这条事件',work_record_changed:'原工作有了新记录，请重新读取',
  memory_review_invalid:'记忆审阅参数无效，请重新打开',memory_review_busy:'成员在当前会话仍有工作或等待，请结束或暂停原工作后再审阅',memory_review_scope_changed:'成员、模型、目录或会话范围已变化，请重新读取记忆',memory_review_client_forbidden:'请在 KTeam 主界面审阅成员记忆',memory_review_external:'此成员使用外接 Agent 的原记忆，请在原 Agent 中管理',memory_review_not_found:'原记忆记录已不存在，请刷新',memory_review_changed:'原记忆已变化，请重新预览修改范围',memory_review_id_conflict:'这次修改已有不同内容的记录，请先核对历史',memory_review_undo_changed:'记忆在修改后又发生了变化，不能覆盖新内容撤销',memory_review_recovery_unknown:'本地记忆写入与原文件无法核对，已停止继续修改',memory_review_storage_invalid:'原记忆文件无法安全核对，请检查存储位置',memory_review_lineage_invalid:'旧记忆的来源链无法核对，已停止修改',memory_review_too_large:'原记忆超出本次有界审阅范围，请先核对原存储',memory_review_sensitive:'纠正内容含疑似凭据，请移除敏感内容再保存',memory_review_unavailable:'原记忆存储暂时不可用，请稍后核对',room_scope_mismatch:'这条消息不属于当前会话，请返回原会话查看',harness_session_busy:'成员会话暂时无法接续，正在核对原工作状态',
+ review_delivery_changed:'任务已更新，请核对最新交付后再验收。',review_delivery_unavailable:'请先核对交付凭据。',
  attachment_invalid:'附件信息无效，请重新选择文件',attachment_id_conflict:'这次发送内容已变化，请核对原发送回执后另起消息',attachment_not_found:'这份附件不属于当前会话或已不可用',attachment_changed:'附件内容已变化，请重新选择并发送',attachment_storage_invalid:'附件暂存位置不可用',attachment_read_failed:'无法读取这份文件，请重新选择',attachment_limit:'每条消息最多 4 份附件；未完成的暂存过多时请先处理原发送',attachment_already_used:'附件已属于一条发送，请查看原发送回执',attachment_not_ready:'附件尚未暂存完成，请核对后继续',attachment_duplicate:'同一条消息不能重复添加相同文件',attachment_message_invalid:'附件消息无法保存，请减少文字或附件后重试',attachment_registration_unknown:'资料登记结果待核对，不会重复登记；可停止尚未发出的消息',attachment_delivery_unknown:'消息发送结果待核对，不会自动重发',attachment_send_busy:'原发送正在处理，请稍后核对回执',attachment_send_cancelled:'这条消息已停止发送，请另起消息',attachment_already_sent:'原消息已经送达，请查看原消息',attachment_send_changed:'发送状态已变化，请重新核对',attachment_client_forbidden:'请在 KTeam 主界面添加或查看消息附件',attachment_message_changed:'原消息附件信息无法核对，已停止打开',attachment_owner_required:'当前会话只有资料管理者可以添加附件',attachment_finish_send:'请先核对原发送，或另起一条消息',
  message_html_unavailable:'原消息中的网页已不可用，请刷新会话后重试。',message_html_busy:'正在打开网页，请稍候。',
  message_html_too_large:'网页较大，请下载后查看。',message_html_open_failed:'网页未能打开，请重试或下载后查看。',
@@ -327,6 +332,7 @@ const reasons:Record<string,string>={
  origin_message_missing:'原消息不可用',aimp_session_required:'团队协作契约尚未建立',stop_protocol_result_unknown:'已暂停派工，部分任务的停止结果仍需核对',fleet_stop_pending:'正在停止当前工作，请等待停止结果后再恢复',
  upstream_rejected:'后台服务未能完成这次操作。',
  upstream_operation_unknown:'发送结果待核对，请先核对结果。重复发送会沿用同一编号。',team_scope_changed:'团队设置已变化，本次工作已停止',team_paused:'团队已暂停，未开工的消息会在继续后处理',host_restarted_result_unknown:'后台重启中断了本轮工作，已有结果已保留',
+ conversation_advanced:'会话有新消息，请刷新后再查看。',
 };
 Object.assign(reasons,{
  daily_invalid_input:'请核对每日工作方案中的来源和时间。',

@@ -16,6 +16,15 @@ export type MobileApprovalView = {
   hash: string;
 };
 
+const riskLabels: Record<string, string> = {
+  "directory-access": "访问授权范围外的目录",
+  "command-access": "执行未授权命令",
+  "terminal-confirmation": "终端操作需确认",
+  "network-target": "访问网络地址",
+  "computer-operation": "操作电脑",
+  "enterprise-approval": "企业审批",
+};
+
 const targetLabel = (kind: unknown) =>
   kind === "delete" ? "删除或清空" : kind === "overwrite" ? "写入或覆盖" : "目标待核对";
 
@@ -48,7 +57,7 @@ export function mobileApprovalCard(approval: {
   const card: MobileApprovalView = {
     toolName: typeof approval.toolName === "string" && approval.toolName ? approval.toolName : "操作",
     reason: typeof approval.reason === "string" ? approval.reason : undefined,
-    risk: approval.canAllowWindow === true ? undefined : approval.highRisk === true ? "高风险，需要单独确认" : tags.length ? tags.join("、") : undefined,
+    risk: approval.canAllowWindow === true ? undefined : approval.highRisk === true ? "高风险，需要单独确认" : tags.length ? tags.map(tag => Object.hasOwn(riskLabels, tag) ? riskLabels[tag] : tag).join("、") : undefined,
     mixedInspection: approval.inspectionRequired === true,
     targets: facts.flatMap((fact) => {
       if (!fact || typeof fact !== "object") return [];

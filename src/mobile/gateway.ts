@@ -189,13 +189,14 @@ export class MobileGateway {
                 this.holdForRevoke(socket, session, principal!.revoked);
                 return;
               }
-              this.devices.assert(principal!);
+              const allowApprovals = this.devices.connected(principal!);
               send({
                 type: "ready",
                 v: 1,
                 installationId: this.devices.installationId,
                 ...(principal!.kind === "device"
-                  ? { deviceId: principal!.id, epoch: principal!.epoch }
+                  ? { deviceId: principal!.id, epoch: principal!.epoch, allowApprovals,
+                      allowTaskReview:this.devices.canReviewTasks(principal!) }
                   : {}),
                 relay: this.devices.relay
                   ? this.devices.relay.url + "/mobile/connect?installationId=" +

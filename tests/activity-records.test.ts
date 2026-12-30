@@ -1,6 +1,28 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventLabel,messageRecordEventStatus} from '../src/protocol/activity-records.js';
+import {activityRecords,activityStateLabels,eventStateLabels,messageRecordEvents,messageRecordEventLabel,messageRecordEventStatus,mobileMilestones} from '../src/protocol/activity-records.js';
+
+test('mobile and desktop keep denial separate from failed, unknown and successful calls in the same job',()=>{
+ const finish={type:'tool_finished',state:'failed',name:'bash'};
+ const toolTrace=[
+  {...finish,permissionDenied:true as const},
+  {...finish,result:'Error: 权限不足'},
+  {...finish,outcomeUncertain:true as const,permissionDenied:true as const},
+  {...finish,state:'completed',permissionDenied:true as const},
+ ];
+ const expected=['未获准，未执行','失败','结果待核对','已返回'];
+ for(const mixed of [false,true]){
+  const trace=mixed?[{name:'read',state:'completed'},...toolTrace]:toolTrace;
+  const job={id:'job',roomId:'room',state:'delivered',toolTrace:trace};
+  const [record]=activityRecords([job],'room');
+  assert.ok(record);
+  const statuses=mixed?['已返回',expected[0],expected[2]]:expected;
+  assert.deepEqual(messageRecordEvents(record).steps.map(event=>messageRecordEventStatus(event,record.state)),statuses);
+  const mobile=mobileMilestones(job);
+  assert.deepEqual(mobile.steps.map(event=>event.status),statuses);
+  assert.doesNotMatch(JSON.stringify(mobile),/权限不足/);
+ }
+});
 
 test('deferred memory work is labeled separately from the delivered answer',()=>{
  const toolTrace=['memory_distillation_deferred','memory_write_deferred'].map(type=>({id:type,name:type,type,state:'running'}));
@@ -53,7 +75,7 @@ test('message records prefer completed tool steps and show past starts as events
  const {steps,otherEvents}=messageRecordEvents(job);
  assert.deepEqual(steps.map(event=>event.id),['bash','unknown']);
  assert.deepEqual(otherEvents.map(event=>event.id),['run','model','usage','start','finish']);
- assert.deepEqual(otherEvents.map(event=>messageRecordEventStatus(event,job.state)),['已开始','已发出','已记录','已开始','已返回']);
+ assert.deepEqual(otherEvents.map(event=>messageRecordEventStatus(event,job.state)),['已开始','已发出','已记录','已发起调用请求','已返回']);
  assert.deepEqual(steps.map(event=>messageRecordEventStatus(event,job.state)),['已返回','结果未记录']);
  assert.equal(messageRecordEventStatus(steps[1]!,'running'),'执行中');
  assert.equal(messageRecordEventStatus(steps[1]!,'waiting'),'结果未记录');

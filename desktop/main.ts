@@ -140,6 +140,12 @@ async function show(){
  window.once('ready-to-show',()=>window?.show());
  if(!app.isPackaged&&process.env.KTEAM_DEV_URL)await window.loadURL(process.env.KTEAM_DEV_URL);
  else await window.loadFile(join(app.getAppPath(),'build','renderer','index.html'));
+ window.webContents.on('context-menu',(event,params)=>{
+  if(!window||window.isDestroyed()||params.frame!==window.webContents.mainFrame||
+     params.formControlType==='input-password'||!params.selectionText||!params.editFlags.canCopy)return;
+  event.preventDefault();
+  Menu.buildFromTemplate([{label:'复制所选内容',role:'copy'}]).popup({window});
+ });
  window.webContents.on('before-input-event',(_event,input)=>{
   if(input.type==='keyDown'&&input.key==='Escape'&&!input.isComposing)assist?.close();
  });

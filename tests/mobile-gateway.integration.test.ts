@@ -56,6 +56,8 @@ test("actual encrypted gateway requires desktop confirmation, independent device
     });
     const credential = await pair.call("pair", { name: "合成手机" });
     assert.equal(credential.paired, true);
+    assert.equal(credential.allowApprovals, true);
+    assert.equal(credential.allowTaskReview,false);
     const saved = {
       credentialId: credential.deviceId,
       secret: credential.secret,
@@ -293,17 +295,40 @@ test("original host mobile facade reads real rooms and receipts without main cre
       .find((row: any) => row.roomId === member.roomId)?.pinnedAt);
     await assert.rejects(phone.call("rooms.organize", { ...pin, pinned: false, operationId: "fixture-stale-pin" }), /sidebar_changed/);
     await assert.rejects(phone.call("rooms.organize", { roomId: member.roomId, action: "delete", operationId: "fixture-delete" }), /sidebar_input_invalid/);
+
+    const eligible=await phone.call("groups.candidates",{});
+    const selected=eligible.members.find((candidate:any)=>candidate.id===deliveryMember.bot.id);
+    assert.ok(selected);
+    assert.deepEqual(Object.keys(selected).sort(),["id","name","revision"]);
+    const create=(members:unknown[])=>phone.call("groups.create",{operationId:randomUUID(),members,title:"隔离协作组"});
+    await assert.rejects(create([]),/invalid_members/);
+    await assert.rejects(create([selected,selected]),/invalid_members/);
+    await assert.rejects(create([{...selected,revision:selected.revision+1}]),/group_members_changed/);
+    await assert.rejects(create([{...selected,name:"其他人"}]),/group_members_changed/);
+    await assert.rejects(create([{...selected,requestSource:"user"}]),/field|input/);
     await assert.rejects(phone.call("work.recover", { roomId: member.roomId, jobId: "unknown", operationId: "fixture-wrong-recovery" }), /recovery_unavailable/);
     const approvalId = "tool-approval:" + randomUUID();
     const approvalOperation = mobileApprovalOperationId(approvalId);
+    const unfinishedCreation = randomUUID();
+    const created = randomUUID();
     const approvalStore = new TeamStore(root);
     try {
+      // Existing matching directory data alone must not settle a different request.
+      for (const [key,status] of [[unfinishedCreation,"unknown"],[created,"completed"]] as const) {
+        approvalStore.saveOperation({
+          id:"mobile-operation:"+credential.deviceId+":"+key,
+          deviceId:credential.deviceId,method:"members.create",status,
+          ...(status==="completed" ? {result:member} : {}),
+        },0);
+      }
       // The approval decision committed before the phone receipt could finish.
       approvalStore.saveOperation({id:approvalId,roomId:member.roomId,hash:"original-hash",status:"completed",decision:"deny",decidedAt:Date.now()},0);
       approvalStore.saveOperation({id:"mobile-operation:"+credential.deviceId+":"+approvalOperation,method:"approvals.decide",status:"executing",approvalId,expectedHash:"original-hash",decision:"allow_once"},0);
     } finally {
       approvalStore.close();
     }
+    assert.equal((await phone.call("operations.get", {operationId:unfinishedCreation})).status,"unknown");
+    assert.equal((await phone.call("operations.get", {operationId:created})).result.bot.id,member.bot.id);
     assert.deepEqual(await phone.call("operations.get", {operationId:approvalOperation}), {
       ok:true,status:"completed",result:{ok:true,status:"denied",decision:"deny",matchesRequest:false},
     });
@@ -342,6 +367,10 @@ test("original host mobile facade reads real rooms and receipts without main cre
     const evidenceId="mobile-file-job:"+deliveryMember.roomId;
     const detail=await phone.call("work.detail",{roomId:deliveryMember.roomId,jobId:evidenceId});
     assert.equal(detail.work.workEvidence[0].path,"mobile-report.md");
+    assert.equal(detail.work.state,"delivered");
+    assert.equal(detail.work.originId,"synthetic-origin");
+    assert.ok(detail.work.createdAt);
+    assert.equal(detail.work.toolTrace,undefined);
     assert.equal((await phone.call("work.list",{roomId:deliveryMember.roomId})).jobs[0].id,evidenceId);
     await assert.rejects(phone.call("work.detail",{roomId:member.roomId,jobId:evidenceId}),/work_record_not_found/);
     await assert.rejects(phone.call("artifacts.peerReview",{
@@ -422,10 +451,17 @@ test("original host mobile facade reads real rooms and receipts without main cre
         operationId,
         roomId: member.roomId,
         id: messageId,
-        text: "合成手机发送验收",
+        text: "合成手机发送验收\n" + "长文".repeat(800),
         createdAt: new Date().toISOString(),
         mentions: [],
       };
+    await assert.rejects(
+      phone.call("messages.send", {
+        ...send, id: "msg_" + randomUUID().replace(/-/g, ""), operationId: randomUUID(),
+        text: "字".repeat(32_769),
+      }),
+      /invalid_text/,
+    );
     const first = await phone.call("messages.send", send);
     const repeated = await phone.call("messages.send", send);
     assert.deepEqual(repeated, first);
@@ -442,9 +478,75 @@ test("original host mobile facade reads real rooms and receipts without main cre
       tail: true,
     });
     assert.equal(
-      history.messages.filter((m: any) => m.text === "合成手机发送验收").length,
+      history.messages.filter((m: any) => m.text === send.text).length,
       1,
     );
+    const thisRoom={roomId:member.roomId};
+    const visible=history.messages.find((m:any)=>m.messageId===first.messageId);
+    const currentSidebar=async()=> (await phone!.call("rooms.list")).rooms.find((row:any)=>row.roomId===member.roomId);
+    const opened=await currentSidebar();
+    const mark={...thisRoom,action:"unread",expectedRevision:opened.sidebarRevision,operationId:randomUUID()};
+    const unread=await phone.call("rooms.organize",mark);
+    const read={...thisRoom,action:"read",expectedRevision:opened.sidebarRevision,throughSequence:visible.roomSequence,operationId:randomUUID()};
+    await assert.rejects(phone.call("rooms.organize",read),/sidebar_changed/);
+    assert.equal((await currentSidebar()).manualUnread,true);
+    const reopened={...read,operationId:randomUUID(),expectedRevision:unread.sidebarRevision};
+    const confirmed=await phone.call("rooms.organize",reopened);
+    assert.equal(confirmed.manualUnread,false);
+    assert.equal(confirmed.readThrough,visible.roomSequence);
+    assert.deepEqual(await phone.call("rooms.organize",reopened),confirmed);
+    assert.equal((await currentSidebar()).sidebarRevision,confirmed.sidebarRevision);
+    await assert.rejects(phone.call("rooms.organize",{...reopened,throughSequence:0}),/mobile_operation_conflict/);
+    await assert.rejects(phone.call("rooms.organize",{...reopened,operationId:randomUUID(),expectedRevision:confirmed.sidebarRevision,
+      throughSequence:Number.MAX_SAFE_INTEGER}),/sidebar_input_invalid/);
+    await assert.rejects(phone.call("tasks.review",{
+      ...thisRoom,operationId:randomUUID(),taskRef:"unverified",expectedRevision:1,
+    }),/mobile_review_not_granted/);
+    const matches=await phone.call("messages.search",{...thisRoom,query:"合成手机发送验收"});
+    assert.deepEqual(matches.messages.map((m:any)=>m.messageId),[first.messageId]);
+    const windowInput={...thisRoom,messageIds:[first.messageId]};
+    const beforePin=await phone.call("conversations.updates",windowInput);
+    const marker={...thisRoom,operationId:randomUUID(),action:"pin",messageId:first.messageId,value:true,expectedUpdate:null};
+    const pinned=await phone.call("messages.organize",marker);
+    assert.equal(pinned.mark.pinned,true);
+    const pinView=await phone.call("conversations.updates",{...windowInput,cursor:beforePin.cursor});
+    assert.equal(pinView.shared?.messageState.find((row:any)=>row.messageId===first.messageId)?.pinned,true);
+    assert.deepEqual(await phone.call("messages.organize",marker),pinned);
+    await assert.rejects(phone.call("messages.organize",{...marker,value:false}),/mobile_operation_conflict/);
+    await assert.rejects(phone.call("messages.organize",{...marker,value:false,operationId:randomUUID()}),/message_state_changed/);
+    const react={...marker,action:"react",emoji:"👍",expectedUpdate:pinned.mark.updatedAt,operationId:randomUUID()};
+    await assert.rejects(phone.call("messages.organize",{...react,emoji:"任意标记",operationId:randomUUID()}),/invalid_input/);
+    await assert.rejects(phone.call("messages.organize",{...marker,roomId:deliveryMember.roomId,operationId:randomUUID()}));
+    const reacted=await phone.call("messages.organize",react);
+    assert.deepEqual(reacted.mark.reactions,["👍"]);
+    assert.equal(reacted.mark.pinned,true);
+    const reactionView=await phone.call("conversations.updates",{...thisRoom,windowRef:pinView.windowRef});
+    assert.deepEqual(reactionView.shared?.messageState[0]?.reactions,["👍"]);
+    const details=await phone.call("rooms.details",thisRoom);
+    assert.deepEqual(details.messageState.find((row:any)=>row.messageId===first.messageId),reacted.mark);
+    assert.ok(!JSON.stringify(details).includes(root));
+    assert.equal(details.notes.revision,0);
+    const note={...thisRoom,expectedRevision:details.notes.revision,text:"合成共享纪要",operationId:randomUUID()};
+    const written=await phone.call("notes.save",note);
+    assert.equal(written.revision,1);
+    const noteView=await phone.call("conversations.updates",{...thisRoom,windowRef:reactionView.windowRef});
+    assert.equal(noteView.shared?.shared.revision,1);
+    assert.deepEqual(await phone.call("notes.save",note),written);
+    await assert.rejects(phone.call("notes.save",{...note,text:"同号异稿"}),/mobile_operation_conflict/);
+    await assert.rejects(phone.call("notes.save",{...note,text:"过期",operationId:randomUUID()}),/conversation_revision_conflict/);
+    await assert.rejects(phone.call("notes.save",{...note,expectedRevision:1,sourceMessageIds:["wrong"],operationId:randomUUID()}),/input|field/);
+    const readNote=(await phone.call("rooms.details",thisRoom)).notes;
+    assert.equal(readNote.text,note.text);
+    assert.equal(readNote.revision,1);
+    const sourced={...note,operationId:randomUUID(),sourceMessageId:first.messageId,expectedRevision:1};
+    await assert.rejects(phone.call("notes.save",{...sourced,operationId:randomUUID(),sourceMessageId:"not-present"}));
+    const secondNote=await phone.call("notes.save",sourced);
+    assert.equal(secondNote.revision,2);
+    assert.deepEqual((await phone.call("rooms.details",thisRoom)).notes.sourceMessageIds,[first.messageId]);
+    const noteVersions=(await phone.call("notes.history",thisRoom)).versions;
+    assert.deepEqual(noteVersions.map((v:any)=>v.revision),[2,1]);
+    assert.deepEqual(Object.keys(noteVersions[0]).sort(),["revision","text","updatedAt"]);
+    assert.equal((await phone.call("operations.get",{operationId:note.operationId})).status,"completed");
     const savedView = await phone.call("conversations.updates", { roomId: member.roomId });
     assert.equal(savedView.reset, true);
     assert.ok(savedView.messages.messages.some((message: any) => message.messageId === first.messageId));
@@ -471,13 +573,33 @@ test("original host mobile facade reads real rooms and receipts without main cre
     const failureDetail = await phone.call("work.detail", {roomId:member.roomId,jobId:blockedId});
     assert.equal(failureDetail.work.diagnostic.httpStatus,429);
     const uploadId = "upload_" + randomUUID().replace(/-/g, "");
-    await phone.call("attachments.stage", {
-      operationId: randomUUID(),
+    const stageId = randomUUID();
+    const upload = {
+      operationId: stageId,
       roomId: member.roomId,
       id: uploadId,
       name: "mobile-evidence.md",
       data: Buffer.from("# 合成附件").toString("base64"),
+    };
+    const staged = await phone.call("attachments.stage",upload);
+    assert.equal(staged.upload.status,"staged");
+    assert.notEqual(staged.upload.id,uploadId);
+    const duplicateId = randomUUID();
+    const duplicate = await phone.call("attachments.stage", {
+      ...upload,operationId:duplicateId,id:"upload_"+randomUUID().replace(/-/g,""),
     });
+    assert.equal(duplicate.duplicateOf,staged.upload.id);
+    assert.equal(duplicate.upload,undefined);
+    const uploadStatus = (roomId:string,uploadIds:string[]) =>
+      phone.call("attachments.status",{roomId,uploadIds});
+    assert.deepEqual(await uploadStatus(member.roomId,[uploadId,staged.upload.id]),{
+      ok:true,states:["staged","unavailable"],
+    });
+    assert.deepEqual(await uploadStatus(deliveryMember.roomId,[uploadId]),{ok:true,states:["unavailable"]});
+    await assert.rejects(uploadStatus(member.roomId,Array(5).fill(uploadId)),/attachment_invalid/);
+    await assert.rejects(uploadStatus(member.roomId,["path"]),/attachment_invalid/);
+    assert.deepEqual((await phone.call("operations.get",{operationId:stageId})).result,staged);
+    assert.deepEqual((await phone.call("operations.get",{operationId:duplicateId})).result,duplicate);
     const attachmentId = "msg_" + randomUUID().replace(/-/g, "");
     const attachment = await phone.call("attachments.send", {
       operationId: randomUUID(),
@@ -486,6 +608,7 @@ test("original host mobile facade reads real rooms and receipts without main cre
       text: "附件验收",
       uploadIds: [uploadId],
     });
+    assert.deepEqual(await uploadStatus(member.roomId,[uploadId]),{ok:true,states:["attached"]});
     phone.close();
     phone = await mobileClient(url, {
       credentialId: credential.deviceId,
@@ -524,6 +647,12 @@ test("original host mobile facade reads real rooms and receipts without main cre
       /team_scope_changed/,
     );
     await assert.rejects(phone.call("operations.get",{operationId:approvalOperation}),/team_scope_changed/);
+    await assert.rejects(phone.call("operations.get",{operationId:note.operationId}),/team_scope_changed/);
+    await assert.rejects(phone.call("rooms.details",thisRoom),/team_scope_changed/);
+    await assert.rejects(phone.call("notes.history",thisRoom),/team_scope_changed/);
+    await assert.rejects(phone.call("messages.search",{...thisRoom,query:"合成手机"}),/team_scope_changed/);
+    await assert.rejects(phone.call("messages.organize",marker),/team_scope_changed/);
+    await assert.rejects(phone.call("operations.get",{operationId:created}),/team_scope_changed/);
     const updated = (await phone.call("overview.read", { sections: ["rooms"], versions })).sections;
     assert.ok(updated.rooms);
     assert.ok(!updated.rooms.value.some((row: any) => row.roomId === member.roomId));
@@ -640,21 +769,36 @@ test("confirmed re-pairing reuses the proven device identity, rotates credential
       return { credential, key: client.key };
     };
     const first = await pairDevice(undefined, true);
+    const primaryId = first.credential.deviceId;
+    for (const name of ["改名\u202E", "A\u200b", "x\ny", " ".repeat(5), "x".repeat(41)])
+      assert.throws(() => devices.configure({action:"rename",id:primaryId,name}));
+    assert.throws(() => devices.configure({action:"rename",id:primaryId,name:"手机",allowApprovals:false}), /unknown_field/);
+    devices.configure({action:"rename",id:primaryId,name:"验收机"});
     const old = await mobileClient("ws://127.0.0.1:" + gateway.port + "/mobile/connect", {
       credentialId: first.credential.deviceId, secret: first.credential.secret, publicKey: first.credential.publicKey,
     }, first.key);
     clients.push(old);
     await old.call("hello");
+    assert.ok(devices.view().devices[0].lastConnectedAt);
+    assert.equal(new MobileDevices(store).view().devices[0].name,"验收机");
     const second = await pairDevice(first.key);
     assert.equal(second.credential.deviceId, first.credential.deviceId);
     assert.notEqual(second.credential.secret, first.credential.secret);
     assert.equal(devices.view().devices.length, 1);
     assert.equal(devices.view().devices[0].allowApprovals, false);
+    assert.equal(second.credential.allowApprovals, false);
+    assert.equal(devices.view().devices[0].name,"验收机");
+    const restricted = devices.authenticate(second.credential.deviceId).principal;
+    assert.throws(() => devices.assert(restricted,true), /mobile_approval_not_granted/);
+    assert.doesNotThrow(() => devices.assert(restricted));
     await assert.rejects(old.call("hello"));
     const third = await pairDevice();
     assert.notEqual(third.credential.deviceId, first.credential.deviceId);
     assert.equal(devices.view().devices.length, 2);
     devices.configure({ action: "revoke", id: second.credential.deviceId });
+    assert.throws(() => devices.assert(restricted), /mobile_device_revoked/);
+    assert.throws(() => devices.configure({action:"rename",id:primaryId,name:"撤销后"}), /mobile_device_missing/);
+    assert.doesNotThrow(() => devices.assert(devices.authenticate(third.credential.deviceId).principal));
     const fourth = await pairDevice(first.key);
     assert.equal(fourth.credential.deviceId, first.credential.deviceId);
     assert.equal(devices.view().devices.length, 2);

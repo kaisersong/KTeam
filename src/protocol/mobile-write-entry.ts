@@ -2,6 +2,10 @@ import { ResponseBarrier } from "./mobile-authority.js";
 
 const WRITE_METHODS = new Set([
   "messages.send",
+  "messages.seen",
+  "messages.organize",
+  "notes.save",
+  "tasks.review",
   "attachments.stage",
   "attachments.cancel",
   "attachments.send",
@@ -32,10 +36,25 @@ const WRITE_METHODS = new Set([
   "plugins.install",
   "plugins.change",
   "members.create",
+  "groups.create",
 ]);
 
 export function isMobileWrite(method: string) {
   return WRITE_METHODS.has(method);
+}
+
+// The socket error and close paths report the same interruption differently.
+// The saved operation, not the connection banner, tracks the unresolved result.
+function interruptedWrite(code: string) {
+  return code === "连接中断，操作结果待核对" || code === "连接已断开，操作结果待核对";
+}
+
+export function needsMobileReceipt(code: string) {
+  return interruptedWrite(code) || code === "请求超时，操作结果待核对" || code === "mobile_operation_unknown";
+}
+
+export function errorAfterMobileReconnect(previous: string) {
+  return interruptedWrite(previous) || previous === "连接已断开" ? "" : previous;
 }
 
 /** Stop and approval buttons follow the latest lock, not a previous render. */

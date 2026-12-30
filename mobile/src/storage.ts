@@ -2,6 +2,7 @@ import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import * as SQLite from "expo-sqlite";
 import type { Computer } from "./transport";
+import type { NoteDraft } from "../../src/protocol/mobile-room-details";
 import {
   MobileLocalCache,
   mobileCacheDatabaseName,
@@ -22,6 +23,12 @@ export function deviceIdentity(): Promise<MobileKeypair> {
   })().catch(e => { identityTask = undefined; throw e; });
 }
 const INDEX = "kteam-computers-v1";
+// Keep only a generic notice after deleting the revoked computer and its content.
+const REVOKE_NOTICE = "kteam-revoked-notice-v1";
+export const hasRevokeNotice = async () => (await SecureStore.getItemAsync(REVOKE_NOTICE)) === "1";
+export const saveRevokeNotice = (visible: boolean) => visible
+  ? SecureStore.setItemAsync(REVOKE_NOTICE, "1", { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })
+  : SecureStore.deleteItemAsync(REVOKE_NOTICE);
 export async function computers(): Promise<Computer[]> {
   const ids: string[] = JSON.parse(
     (await SecureStore.getItemAsync(INDEX)) ?? "[]",
@@ -129,6 +136,9 @@ export async function clearCacheEntry(c: Computer, key: string, current = () => 
 export async function clearRoomContent(c: Computer, roomId: string) {
   await (await store(c)).clearRoomContent(roomId);
 }
+export async function settleNoteDraft(c: Computer, draft: NoteDraft) {
+  await (await store(c)).settleNoteDraft(draft);
+}
 
 export async function pruneAssetCache(c: Computer, current: () => boolean) {
   await (await store(c)).pruneAssetCache(current);
@@ -138,6 +148,9 @@ export async function savePending(c: Computer, id: string, value: any) {
 }
 export async function pending(c: Computer) {
   return (await store(c)).pending();
+}
+export async function settlePending(c: Computer, key: string, operationId: string) {
+  await (await store(c)).settlePending(key, operationId);
 }
 export async function clearPending(c: Computer, id: string) {
   await (await store(c)).clearPending(id);

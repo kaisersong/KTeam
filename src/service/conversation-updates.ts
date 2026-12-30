@@ -1,4 +1,5 @@
 import {textPrefix} from '../protocol/text.js';
+import {reviewableDelivery} from './task-review.js';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {KTeamError,record,fields,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
@@ -11,7 +12,7 @@ import type {WorkRecovery} from './work-recovery.js';
 import type {TeamRoles} from './team-roles.js';
 import {ConversationService} from './conversation.js';
 import {cachedDailyCardUpdates} from './assistant-daily-card-receipts.js';
-import {conversationPage} from './conversation-pages.js';
+import {conversationPage,MESSAGE_PAGE_BYTES,projectMessage} from './conversation-pages.js';
 import {sharedRuntime} from '../runtime/native.js';
 import {generatedFilePath} from '../runtime/generated-files.js';
 import {projectGroupPlan,stageReviewId,projectWork,projectWorkEvent} from './work-projection.js';
@@ -25,6 +26,26 @@ function sequence(value:unknown):number {
 type Cursor={v:1;room:string;epoch:string;seq:number;work:number;shared:string;settings:string;global:number;tasksAt:number};
 const CACHE_MS=4000;
 const scopeKey=({room,members}:{room?:unknown;members?:unknown})=>digest({room,members});
+// A user message advances discussionEpoch and updatedAt without changing the ACL.
+// Discard the entire stale read even then. A single fresh read must pass both
+// scope checks again. Writes always use the strict original comparison.
+class DiscussionAdvanced extends KTeamError {
+ constructor(){super("conversation_advanced",409);}
+}
+async function readLatest<T>(read:()=>Promise<T>) {
+ try{return await read();}
+ catch(error){
+  if(!(error instanceof DiscussionAdvanced))throw error;
+  return read();
+ }
+}
+function discussionAdvanced(before:any,after:any) {
+ if(!before.room||!after.room||!Array.isArray(before.members)||!Array.isArray(after.members))return false;
+ const {discussionEpoch:a,updatedAt:_a,...first}=before.room;
+ const {discussionEpoch:b,updatedAt:_b,...last}=after.room;
+ return Number.isSafeInteger(a)&&Number.isSafeInteger(b)&&b>a&&
+  scopeKey({room:first,members:before.members})===scopeKey({room:last,members:after.members});
+}
 type ReadContext={now:number;force:boolean;key:string};
 
 /** Only identical in-flight owner reads can be joined. A new read supersedes the
@@ -54,7 +75,15 @@ async function loadWork(upstream:Upstreams,store:TeamStore,roomId:string,stamp:n
   .sort((a,b)=>String(b.createdAt??'').localeCompare(String(a.createdAt??''))).map(job=>store.withModelBudgetEvidence(job));
  const wanted=new Set(jobs.map(job=>job.task?.taskRef));
  const allTasks=(snapshot.tasks??[]) as any[];
- const tasks=allTasks.filter(task=>wanted.has(task.taskRef)||!['accepted','halted','cancelled'].includes(task.state)).slice(-50).map(task=>({taskRef:task.taskRef,threadId:task.threadId,state:task.state,revision:task.revision,headId:task.headId,headHash:task.headHash,terms:{description:String(task.terms?.description??'').slice(0,1024)}}));
+ for(const job of jobs)for(const result of job.results??[])if(result.taskRef)wanted.add(result.taskRef);
+ const tasks=allTasks.filter(task=>wanted.has(task.taskRef)||!['accepted','halted','cancelled'].includes(task.state)).slice(-50).map(task=>{
+  const ref=task.artifacts?.length===1?task.artifacts[0]?.ref:undefined;
+  const prefix="message://"+roomId+"/";
+  return {taskRef:task.taskRef,threadId:task.threadId,state:task.state,revision:task.revision,headId:task.headId,headHash:task.headHash,
+   canReview:reviewableDelivery(task),terms:{description:String(task.terms?.description??'').slice(0,1024)},
+   ...(task.artifactVerification?.verified&&typeof ref==="string"&&ref.startsWith(prefix)?{deliveryId:ref.slice(prefix.length)}:{}),
+  };
+ });
  return {stamp,allTasks,jobs,tasks,recordCursor:page.nextBefore,activeLimited:active.nextBefore!==undefined};
 }
 
@@ -98,16 +127,26 @@ export class ConversationUpdates {
   while(this.cache.size>=8)this.cache.delete(this.cache.keys().next().value!);
   const value:Cached={scope,version,work:new Section(),data:new Section()};this.cache.set(roomId,value);return value;
  }
+ // A successful workspace write does not advance the transcript. Detach even
+ // an in-flight read so it cannot populate the cache after the write receipt.
+ invalidateShared(roomId:string){
+  const entry=this.cache.get(roomId);
+  if(entry)entry.data=new Section();
+ }
  private shared(data:any,ids:Set<string>){
   const states=(data.messageState??[]).filter((state:any)=>ids.has(state.messageId)||state.pinned);
   return {shared:data.shared,library:data.library,messageState:states.slice(0,350),messageStateLimited:states.length>350,historyAvailable:!!data.history?.length};
  }
- private async sameScope(roomId:string,before:any){
+ private async sameScope(roomId:string,before:any,readOnly=false){
   const after=await this.conversations.scope(roomId);
-  if(scopeKey(after)!==scopeKey(before))throw new KTeamError('team_scope_changed',409);
+  if(scopeKey(after)!==scopeKey(before)){
+   if(readOnly&&discussionAdvanced(before,after))throw new DiscussionAdvanced();
+   throw new KTeamError('team_scope_changed',409);
+  }
   return after;
  }
- async read(value:unknown){
+ read(value:unknown){return readLatest(()=>this.readOnce(value));}
+ private async readOnce(value:unknown){
   const input=record(value);
   fields(input,['roomId','cursor','resumeAfter','tail','messageIds','sequences','force','dailyCardIds']);
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
@@ -128,12 +167,13 @@ export class ConversationUpdates {
   let work:any,shared:any,settings:any,roles:any,proposals:any,workVersion=prior?.work??0,taskStamp=prior?.tasksAt??0;
   const context={now,force:input.force===true,key:JSON.stringify([version,global,observed,messages.totalMessages])};
   const changed=reset||messages.messages.length>0||observed!==prior?.seq;
+  const data=cache.data;
   const [taskRead,sharedRead]=await Promise.allSettled([
    cache.work.read(context,changed,()=>{
     this.lastStamp=Math.max(now,this.lastStamp+1);
     return loadWork(this.upstream,this.store,roomId,this.lastStamp);
    }),
-   cache.data.read(context,changed,()=>this.conversations.data(roomId)),
+   data.read(context,changed,()=>this.conversations.data(roomId)),
   ]);
   if(taskRead.status==='fulfilled'){
    // The caller may still have an old cursor even when another client refreshed this room.
@@ -161,7 +201,8 @@ export class ConversationUpdates {
    const hash=digest(projection);
    if(reset||input.force||hash!==sharedHash){shared=projection;sharedHash=hash;}
   }else errors.push({section:'shared',code:sharedRead.reason instanceof KTeamError?sharedRead.reason.code:'conversation_shared_unavailable'});
-  const current=await this.sameScope(roomId,scope);
+  const current=await this.sameScope(roomId,scope,true);
+  if(data!==cache.data)throw new DiscussionAdvanced();
   const view={settings:this.store.settings(roomId),seen:this.store.seenWithin(roomId,[...sequences]),members:current.members},settingsHash=digest(view);
   if(reset||input.force||settingsHash!==prior?.settings)settings=view;
   const cursor=this.seal({v:1,room:roomId,epoch:this.epoch,seq:observed,work:workVersion,shared:sharedHash,settings:settingsHash,global,tasksAt:taskStamp});
@@ -170,18 +211,42 @@ export class ConversationUpdates {
   if(Buffer.byteLength(JSON.stringify(response))>1750*1024)throw new KTeamError('conversation_projection_too_large',413);
   return response;
  }
- async history(value:unknown){
+ search(value:unknown){return readLatest(async()=>{
+  const input=record(value);fields(input,['roomId','query','before']);
+  const roomId=text(input.roomId,'room_id'),query=text(input.query,'query',256);
+  const scope=await this.conversations.scope(roomId);
+  if(this.store.settings(roomId)?.kind==='peer')throw new KTeamError('peer_exchange_forbidden',403);
+  const source=await this.conversations.search(roomId,query,input.before===undefined?undefined:sequence(input.before));
+  const messages:any[]=[];
+  let bytes=0,before:number|undefined,more=!!source.hasMore;
+  for(const row of source.messages as any[]){
+   if(row.roomId!==roomId)throw new KTeamError('team_scope_changed',403);
+   if(row.sourceRef?.kind!=='aimp_event'){
+    const item=projectMessage(row,this.store),length=Buffer.byteLength(JSON.stringify(item));
+    if(length>MESSAGE_PAGE_BYTES)throw new KTeamError('conversation_message_too_large',413);
+    if(bytes+length>MESSAGE_PAGE_BYTES){more=true;break;}
+    messages.push(item);
+    bytes+=length;
+   }
+   before=sequence(row.roomSequence);
+  }
+  await this.sameScope(roomId,scope,true);
+  return {ok:true,messages,nextBefore:more&&before&&before<Number(input.before??Infinity)?before:undefined};
+ });}
+ history(value:unknown){return readLatest(()=>this.historyOnce(value));}
+ private async historyOnce(value:unknown){
   const input=record(value);fields(input,['roomId','after','before','tail']);
   if(input.tail!==undefined&&typeof input.tail!=='boolean')throw new KTeamError('conversation_cursor_invalid');
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   const result=await conversationPage(this.upstream,roomId,{after:input.after===undefined?0:sequence(input.after),before:input.before===undefined?undefined:sequence(input.before),tail:input.tail===true,limit:50},this.store);
-  await this.sameScope(roomId,scope);return result;
+  await this.sameScope(roomId,scope,true);return result;
  }
- async records(value:unknown){
+ records(value:unknown){return readLatest(()=>this.recordsOnce(value));}
+ private async recordsOnce(value:unknown){
   const input=record(value);fields(input,['roomId','before']);
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   const page=this.store.workPage(roomId,input.before===undefined?undefined:sequence(input.before));
-  await this.sameScope(roomId,scope);return {ok:true,...page};
+  await this.sameScope(roomId,scope,true);return {ok:true,...page};
  }
  private async visibleGroupPlan(job:any){
   const plan=projectGroupPlan(this.store,job);
@@ -220,7 +285,8 @@ export class ConversationUpdates {
    return {ok:true};
   });
  }
- async stageEvidence(value:unknown){
+ stageEvidence(value:unknown){return readLatest(()=>this.stageEvidenceOnce(value));}
+ private async stageEvidenceOnce(value:unknown){
   const input=record(value);fields(input,['roomId','jobId','index','botId']);
   const roomId=text(input.roomId,'room_id'),jobId=text(input.jobId,'job_id'),botId=text(input.botId,'bot_id'),index=Number(input.index);
   if(!Number.isSafeInteger(index)||input.index!==index||index<0)throw new KTeamError('stage_review_invalid');
@@ -235,12 +301,13 @@ export class ConversationUpdates {
   const {message}=await this.upstream.conversationMessage(expected.roomId,expected.messageId);
   const actual=message as any;
   await this.conversations.owner(expected.roomId);
-  await this.sameScope(roomId,scope);
+  await this.sameScope(roomId,scope,true);
   const current=evidence();
   if(current?.messageId!==expected.messageId||current?.roomId!==expected.roomId||actual?.sender?.logicalAgentId!==botId||actual?.sourceRef?.kind!=='aimp_reply')throw new KTeamError('stage_evidence_changed',409);
   return {ok:true,text:String(actual.text??'').slice(0,16000)};
  }
- async detail(value:unknown){
+ detail(value:unknown){return readLatest(()=>this.detailOnce(value));}
+ private async detailOnce(value:unknown){
   const input=record(value);fields(input,['roomId','jobId','messageId','eventId','part']);if(input.part!==undefined&&!['summary','draft','cards'].includes(String(input.part)))throw new KTeamError('conversation_cursor_invalid');
   const roomId=text(input.roomId,'room_id'),scope=await this.conversations.scope(roomId);
   const original=input.jobId===undefined?this.store.jobForMessage(roomId,text(input.messageId,'message_id')):this.store.job(text(input.jobId,'job_id'));
@@ -269,11 +336,12 @@ export class ConversationUpdates {
    try{generatedFilePath(this.store,roomId,job.artifactPeerReview.toolCallId);}
    catch{peerReviewStale=true;}
   }
-  const summary={peerReviewStale,...projectWork(job,version),diagnostic:executionDiagnostic(job),groupPlan:await this.visibleGroupPlan(job),workEvidence:job.workEvidence??[],workEvidenceLimited:job.workEvidenceLimited===true,generatedFiles:this.store.generatedFilesForJob(roomId,job.id),toolTrace:(job.toolTrace??[]).map(projectWorkEvent),toolTraceLimited:(job.toolTrace??[]).length>=100};
+  const summary={peerReviewStale,...projectWork(job,version),continued:this.store.recoveryLink(roomId,job.id),
+   diagnostic:executionDiagnostic(job),groupPlan:await this.visibleGroupPlan(job),workEvidence:job.workEvidence??[],workEvidenceLimited:job.workEvidenceLimited===true,generatedFiles:this.store.generatedFilesForJob(roomId,job.id),toolTrace:(job.toolTrace??[]).map(projectWorkEvent),toolTraceLimited:(job.toolTrace??[]).length>=100};
   const selected=input.part==='summary'?summary:input.part==='draft'?{id:job.id,state:job.state,answerDraft:job.answerDraft??job.partialText}:input.part==='cards'?{id:job.id,cards:job.cards??[]}:{...summary,toolTrace:(job.toolTrace??[]).map((event:any)=>({...event,output:undefined,outputAvailable:event.type==='tool_output_saved'&&!!event.output})),answerDraft:job.answerDraft,cards:job.cards??[],harness:job.harness?{toolNames:job.harness.toolNames,memoryBackend:job.harness.memoryBackend}:undefined};
   const result=bounded(event?{...event,output:undefined,outputAvailable:event.type==='tool_output_saved'&&!!event.output}:selected);
   if(Buffer.byteLength(JSON.stringify(result))>1750*1024)throw new KTeamError('conversation_projection_too_large',413);
-  await this.sameScope(roomId,scope);
+  await this.sameScope(roomId,scope,true);
   if(this.store.workRecordVersion(job.id)!==version)throw new KTeamError('work_record_changed',409);
   return {ok:true,jobId:job.id,viewRevision:version,...(event?{event:result}:{job:result}),previewTruncated:truncated};
  }

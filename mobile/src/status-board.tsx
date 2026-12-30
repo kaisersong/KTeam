@@ -1,10 +1,11 @@
 import { TouchButton } from "./touch";
 import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Inbox, Layers, MessagesSquare, MoveRight, Pause, Play, Radar, RefreshCw } from "lucide-react-native";
 import Svg, { Circle, Defs, G, Line, Path, RadialGradient, Stop } from "react-native-svg";
 import { commandKinds, commandRooms, commandRoutes, entryTime, orderedWork, routeStations, stationsFor, type CommandEntry, type CommandRoom, type CommandKind, type CommandRoute, type Station } from "../../src/protocol/command-map";
 import { mobileGroupMemberIds } from "../../src/protocol/mobile-sync";
+import { unavailableWork } from "../../src/protocol/command-map";
 import type { PeerExchange } from "../../src/protocol/peer-exchange";
 import type { StatusBoardSnapshot } from "../../src/protocol/status-board";
 import { MobileAvatar } from "./avatar";
@@ -67,7 +68,7 @@ function usePhase(duration: number) {
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const animation = Animated.timing(phase, {
-      toValue: 1, duration, easing: Easing.linear, isInteraction: false, useNativeDriver: true,
+      toValue: 1, duration, easing: Easing.linear, isInteraction: false, useNativeDriver: Platform.OS !== "web",
     });
     animation.start();
     return () => animation.stop();
@@ -84,7 +85,7 @@ function NodeVisual({ active, related, motion, children }: {
   useEffect(() => {
     if (!motion) { focus.setValue(target); return; }
     const shift = Animated.timing(focus, {
-      toValue: target, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false,
+      toValue: target, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== "web", isInteraction: false,
     });
     shift.start();
     return () => shift.stop();
@@ -479,6 +480,7 @@ function CommandMap({ snapshot, motion, onInbox, onOpenRoom, call, bots, directo
   }, [snapshot, filter, offline, directory]);
   const roomIndex = Math.max(0, rooms.findIndex(room => room.key === selection?.roomKey));
   const room = rooms[roomIndex];
+  const unavailable = unavailableWork(snapshot, filter);
   const visible = directory.find(row => row.kind !== "peer" && row.roomId && row.roomId === room?.roomId);
   const group = visible?.kind === "group" ? visible : undefined;
   const originIds = !offline && group ? snapshot.origins?.find(origin => origin.roomId === group.roomId)?.originIds : undefined;
@@ -499,7 +501,8 @@ function CommandMap({ snapshot, motion, onInbox, onOpenRoom, call, bots, directo
         </TouchButton>;
       })}
     </View>
-    {room && <View style={styles.bar}>
+    {unavailable && <Text accessibilityRole="alert" style={styles.notice}>{unavailable}</Text>}
+    {!unavailable && room && <View style={styles.bar}>
       {visible ? <TouchButton style={[styles.row, { flex: 1, minHeight: 44, gap: 6 }]}
         accessibilityRole="button" accessibilityLabel={`打开会话，${visible.title}`} onPress={() => onOpenRoom(visible.roomId)}>
         <Text numberOfLines={1} style={[styles.mapTitle, { marginRight: 0 }]}>{visible.title}</Text>
@@ -508,12 +511,12 @@ function CommandMap({ snapshot, motion, onInbox, onOpenRoom, call, bots, directo
       {rooms.length > 1 && <PageButtons index={roomIndex} total={rooms.length} label="个会话"
         change={next => select(rooms[next])} />}
     </View>}
-    {room ? <RoomScene
+    {!unavailable && (room ? <RoomScene
       key={JSON.stringify([room.key, group?.revision, group?.memberAgentIds, originIds])} selection={selection}
       room={room} filter={filter} memberAgentIds={offline ? undefined : group?.memberAgentIds}
       originIds={originIds} call={call} bots={bots} motion={motion} onInbox={onInbox} /> :
       <WorkMap entries={[]}
-        empty={filter ? `暂无${kinds[filter].label}事项` : "本次快照暂无工作记录"} />}
+        empty={filter ? `暂无${kinds[filter].label}事项` : "本次快照暂无工作记录"} />)}
     <WorkList key={filter} rooms={rooms} inspect={select} />
   </View>;
 }
@@ -579,7 +582,7 @@ export function MobileStatusBoard({ colors, dark, call, button, offline, motion,
       {commandKinds.some(kind => snapshot.numbers[kind] == null || !snapshot.blocks[kind]) &&
         <Text style={{ color: colors.muted }}>旧快照未统计全部状态，请手动刷新查看完整分类。</Text>}
       {snapshot.limited && <Text style={{ color: colors.muted }}>工作记录读取有上限，每类最多展示 50 条。</Text>}
-      <CommandMap key={snapshot.ranAt} snapshot={snapshot} motion={motion} onInbox={onInbox}
+      <CommandMap snapshot={snapshot} motion={motion} onInbox={onInbox}
         directory={directory} bots={bots} call={call} offline={offline} onOpenRoom={onOpenRoom}
         revealMap={() => scroll.current?.scrollTo({ y: 0, animated: motion })} />
     </> : <View style={styles.board}>

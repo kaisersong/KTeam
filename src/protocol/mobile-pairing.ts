@@ -1,5 +1,10 @@
 export const mobilePairConfirmation = "compare-code-v1";
 
+/** A display hint for paired devices only. Never use it to authorise a change. */
+export function mobileDeviceLabel(id: string) {
+  return id.slice(-8).toUpperCase();
+}
+
 export function mobilePairClaimMaterial(inviteId: string, peerKey: string) {
   return JSON.stringify([mobilePairConfirmation, inviteId, peerKey]);
 }

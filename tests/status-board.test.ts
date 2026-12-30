@@ -7,7 +7,7 @@ import {build} from 'esbuild';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {statusBoardSharePage,statusBoardSnapshot} from '../src/protocol/status-board.js';
-import {commandKinds,orderedWork,commandRooms,commandRoutes,stationsFor,routeStations} from '../src/protocol/command-map.js';
+import {commandKinds,orderedWork,commandRooms,commandRoutes,stationsFor,routeStations,unavailableWork} from '../src/protocol/command-map.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 const confidential={
@@ -30,6 +30,17 @@ const snapshot=statusBoardSnapshot({
  rooms:{room:confidential.command},
  bots:{member:confidential.key},
  run:{at:'2026-01-01T00:00:00.000Z',failures:[{source:'teams',code:confidential.key}]},
+});
+
+test('restricted counts and missing sources never imply an empty authorised queue',()=>{
+ const hidden={...snapshot,numbers:{...snapshot.numbers,needsYou:1},blocks:{...snapshot.blocks,needsYou:[]}};
+ const notice=unavailableWork(hidden,'needsYou');
+ assert.match(notice!,/1 项待处理.*权限/);
+ assert.ok(!notice!.includes(confidential.command));
+ assert.equal(unavailableWork(snapshot,'needsYou'),undefined);
+ const empty={...hidden,numbers:{...hidden.numbers,needsYou:0}};
+ assert.match(unavailableWork(empty,'needsYou')!,/不完整/);
+ assert.equal(unavailableWork({...empty,run:{...empty.run,ok:true}},'needsYou'),undefined);
 });
 
 test('work awaiting a current decision is only counted in the inbox block',()=>{

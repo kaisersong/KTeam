@@ -1,5 +1,6 @@
 import { assetRoomPrefix } from "./mobile-offline-asset.js";
 import type { MobileOverview } from "./mobile-sync.js";
+import type { NoteDraft } from "./mobile-room-details.js";
 
 /** Local history stays until revoke, lost room access, user wipe, or these capacity limits. */
 export const MOBILE_ROOM_VIEW_LIMIT = 32;
@@ -119,8 +120,18 @@ export class MobileLocalCache {
   async clearRoomContent(roomId: string) {
     const prefix = assetRoomPrefix(roomId);
     await this.db.run(
-      "DELETE FROM cache WHERE k IN (?, ?) OR substr(k,1,?) = ?",
-      ["room-view:" + roomId, "draft:" + roomId, prefix.length, prefix],
+      "DELETE FROM cache WHERE k IN (?, ?, ?) OR substr(k,1,?) = ?",
+      ["room-view:" + roomId, "draft:" + roomId, "note-draft:" + roomId, prefix.length, prefix],
+    );
+  }
+
+  /** Clear only the version and source that the server actually saved. */
+  async settleNoteDraft(draft: NoteDraft) {
+    await this.db.run(
+      `DELETE FROM cache WHERE k=? AND json_extract(v,'$.roomId')=?
+        AND json_extract(v,'$.revision')=? AND json_extract(v,'$.text')=?
+        AND json_extract(v,'$.sourceMessageId') IS ?`,
+      ["note-draft:" + draft.roomId, draft.roomId, draft.revision, draft.text, draft.sourceMessageId ?? null],
     );
   }
 
@@ -136,10 +147,16 @@ export class MobileLocalCache {
 
   async pending() {
     return (
-      await this.db.getAll<{ k: string; v: string }>(
-        "SELECT k,v FROM cache WHERE k LIKE 'pending:%' ORDER BY at",
+      await this.db.getAll<{ k: string; v: string; at: number }>(
+        "SELECT k,v,at FROM cache WHERE k LIKE 'pending:%' OR k LIKE 'tool-intent:%' ORDER BY at,k",
       )
-    ).map((row) => ({ key: row.k, ...JSON.parse(row.v) }));
+    ).map(row => ({ createdAt: row.at, ...JSON.parse(row.v), key: row.k }));
+  }
+
+  /** A late receipt must not delete a newer request with the same intent. */
+  async settlePending(key: string, operationId: string) {
+    if (key !== "pending:" + operationId && !key.startsWith("tool-intent:")) return;
+    await this.db.run("DELETE FROM cache WHERE k=? AND json_extract(v,'$.operationId')=?", [key, operationId]);
   }
 
   async savePending(id: string, value: unknown) {

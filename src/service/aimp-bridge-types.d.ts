@@ -14,5 +14,17 @@ declare module 'aimp-bridge' {
   getPendingMessages(handle?:string,relay?:string):Promise<{messages:{id:string;status:string;envelope:Raw}[]}>;
   ackPendingMessages(ids:string[],relay?:string):Promise<unknown>;
  }
+ type Peer=import('../vendor/aimp-attachments/contract.js').Peer;
+ export type FileCard=import('../vendor/aimp-attachments/contract.js').Signed<{
+  type:'aimp-file-card/1';sender:Peer;receiver:Peer;expires:number;cert:string;port:number;
+  policy:'private-only'|'lan-only'|'auto'|'cloud-only'|'disabled';lan:string[];tailscale:string[];
+ }>;
+ type FileContext={store:BridgeStore;dir:string;policy:'private-only'};
+ export function createFileCard(store:BridgeStore,sender:Peer,cert:string,port:number,policy:'private-only'):Promise<FileCard>;
+ export function serveFiles(context:FileContext,card:FileCard,key:string,only?:'local'):Promise<import('node:https').Server[]>;
+ export function sendFiles(context:FileContext,cards:FileCard[],file:string,dryRun:boolean,
+  ticket:{sha256:string;claim:(ids:string[])=>Promise<void>}):Promise<{
+   results:{id:string;to:string;sha256:string;bytes:number;route?:string;status:string}[];
+  }>;
  export function selfIdentity(store:BridgeStore):import('../vendor/aimp-attachments/contract.js').Peer;
 }

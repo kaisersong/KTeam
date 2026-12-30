@@ -69,8 +69,11 @@ export async function enterConversation(options:{
 }
 
 type SidebarRow={unread?:boolean;manualUnread?:boolean;lastMessage?:{roomSequence:number}|null};
-export function needsSidebarRead(target:SidebarRow,through:number){
- return !!target.manualUnread||target.unread!==false||through>(target.lastMessage?.roomSequence??0);
+export function needsSidebarRead(target:SidebarRow,through:number,source:'open'|'incoming'){
+ // A reminder may have been added from another device while the conversation
+ // stayed open. Only a deliberate selection can acknowledge that reminder.
+ if(target.manualUnread)return source==='open';
+ return target.unread!==false||through>(target.lastMessage?.roomSequence??0);
 }
 
 /** Update just the acknowledged row. A delayed read receipt must not clear

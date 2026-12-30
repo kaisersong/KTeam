@@ -1,6 +1,20 @@
 import {imessageApprovalFront, imessageSendTool} from './imessage-approval.js';
 /** Presentation only. Never used to grant permission or classify a command as safe. */
 export interface ApprovalSummary {summary:string;target?:string}
+/** Read only the host's display projection. Never surface the original tool input. */
+export function approvalCommand(toolName: unknown, display: unknown): string | undefined {
+ if(toolName!=="bash" || typeof display!=="string")return;
+ try {
+  const value=JSON.parse(display);
+  if(typeof value?.command==="string" && value.command.trim())return value.command;
+ } catch { /* Some older previews are truncated. Keep the technical view available. */ }
+}
+
+export function approvalReference(item:{id?:string;createdAt?:number;decidedAt?:number;cancelledAt?:number}) {
+ const at=item.decidedAt??item.cancelledAt??item.createdAt;
+ const time=typeof at==="number" && Number.isFinite(at) ? new Date(at).toLocaleString("zh-CN",{hour12:false}) : "";
+ return [time, item.id && "编号 "+item.id.slice(-8).toUpperCase()].filter(Boolean).join(" · ");
+}
 export const mixedInspectionWarning = '这条命令包含检查和删除。允许本次将执行完整命令，请先核对命令及删除目标。';
 export function applicationApprovalLabel(appName:unknown){
  return '允许本次工作操作'+(typeof appName==='string'&&appName.trim()?' '+appName:'此应用');

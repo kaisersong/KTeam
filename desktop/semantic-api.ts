@@ -246,7 +246,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  teamRoles:(id:unknown)=>call(`/v1/teams/${room(id)}/roles`),ensureTeamRoles:(input:any)=>call(`/v1/teams/${room(input.roomId)}/roles`,{action:'ensure',...(input.force===true?{force:true}:{})}),assignTeamCoordinator:(input:any)=>call(`/v1/teams/${room(input.roomId)}/roles`,{action:'assign',coordinatorBotId:text(input.coordinatorBotId),expectedRevision:input.expectedRevision,requestId:text(input.requestId)}),
  pauseAll:()=>call('/v1/work/pause-all',{}),resumeAll:()=>call('/v1/work/resume-all',{}),
  pause:(id:unknown)=>call(`/v1/teams/${room(id)}/pause`,{}),resume:(id:unknown)=>call(`/v1/teams/${room(id)}/resume`,{}),
- seen:(input:any)=>call(`/v1/teams/${room(input.roomId)}/seen`,{sequences:input.sequences,...(input.responseScope?{responseScope:input.responseScope}:{})}),review:(input:any)=>call(`/v1/teams/${room(input.roomId)}/review`,{taskRef:input.taskRef,decision:input.decision}),
+ seen:(input:any)=>call(`/v1/teams/${room(input.roomId)}/seen`,{sequences:input.sequences,...(input.responseScope?{responseScope:input.responseScope}:{})}),review:(input:any)=>call(`/v1/teams/${room(input.roomId)}/review`,{taskRef:input.taskRef,decision:input.decision,...(input.expectedRevision===undefined?{}:{expectedRevision:input.expectedRevision,expectedHead:input.expectedHead,expectedHash:input.expectedHash})}),
 };}
 export async function dispatchDesktop(api:ReturnType<typeof createDesktopAPI>,method:unknown,args:unknown){
  if(typeof method!=='string'||!Object.hasOwn(api,method)||!Array.isArray(args)||args.length>1)throw Error('desktop_method_forbidden');

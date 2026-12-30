@@ -1,3 +1,4 @@
+import {MAX_ATTACHMENT_TEXT,MAX_CHAT_TEXT} from './message-limits.js';
 import {messageHtmlArtifacts} from './message-html.js';
 import {inlineCardMessageText} from './inline-card.js';
 import {modelToolOutputNotice,unexecutedModelToolOutput} from './model-tool-output.js';
@@ -8,7 +9,7 @@ export interface MessageAttachment {fileId:string;name:string;bytes:number;sha25
 export interface AttachmentMessage {kind:'kteam_message_with_attachments';version:1;text:string;attachments:MessageAttachment[]}
 const keys=(value:any,allowed:string[])=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(key=>allowed.includes(key));
 export function parseAttachmentMessage(body:unknown):AttachmentMessage|undefined{
- if(typeof body!=='string'||body.length>32768||!body.startsWith('{'))return;try{const value=JSON.parse(body);if(!keys(value,['kind','version','text','attachments'])||value.kind!=='kteam_message_with_attachments'||value.version!==1||typeof value.text!=='string'||value.text.length>24000||!Array.isArray(value.attachments)||value.attachments.length<1||value.attachments.length>4)return;
+ if(typeof body!=='string'||body.length>MAX_CHAT_TEXT||!body.startsWith('{'))return;try{const value=JSON.parse(body);if(!keys(value,['kind','version','text','attachments'])||value.kind!=='kteam_message_with_attachments'||value.version!==1||typeof value.text!=='string'||value.text.length>MAX_ATTACHMENT_TEXT||!Array.isArray(value.attachments)||value.attachments.length<1||value.attachments.length>4)return;
   for(const file of value.attachments)if(!keys(file,['fileId','name','bytes','sha256','hostId','extension'])||!/^[a-f0-9]{64}$/.test(file.fileId??'')||!/^[a-f0-9]{64}$/.test(file.sha256??'')||typeof file.name!=='string'||!file.name||file.name.length>256||/[\\/\0]/.test(file.name)||!Number.isSafeInteger(file.bytes)||file.bytes<0||file.bytes>4*1024*1024||typeof file.hostId!=='string'||!/^[A-Za-z0-9_.:-]{1,256}$/.test(file.hostId)||typeof file.extension!=='string'||!ATTACHMENT_EXTENSIONS.has(file.extension)||!file.name.toLowerCase().endsWith('.'+file.extension))return;
   if(new Set(value.attachments.map((file:MessageAttachment)=>file.fileId)).size!==value.attachments.length)return;return value;
  }catch{return;}
@@ -30,6 +31,14 @@ export function attachmentMessageView(message:any){
  return sender==='user'&&envelope?.aimp==='1.0'&&envelope.body===message.text&&envelope.room_id===message.roomId?parseAttachmentMessage(message.text):undefined;
 }
 export const messageDisplayText=(message:any)=>attachmentMessageView(message)?.text??message?.text??'';
+
+// Review the complete, verified message referenced by this task, never a
+// shortened preview, a neighbouring answer or a response from a previous room.
+export function deliveryReviewText(roomId:string, deliveryId:string, message:any):string|undefined {
+ if(!roomId||!deliveryId||message?.messageId!==deliveryId||message.roomId!==roomId)return;
+ const value=messageDisplayText(message);
+ if(typeof value==="string"&&value.trim())return value;
+}
 
 const imageTypes:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'};
 export const attachmentImageType=(extension:string)=>imageTypes[extension];
