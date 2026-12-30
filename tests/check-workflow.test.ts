@@ -117,7 +117,7 @@ test('a TestFlight-only build verifies the requested main revision and pins sign
  assert.equal(testflight.if,"github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && !inputs.recovery_run");
  assert.equal(testflight.needs,'verify');
  const [guard,checkout]=verify.steps;
- assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '')");
+ assert.equal(guard.if,"github.event_name == 'workflow_dispatch' && (inputs.mobile_revision != '' || inputs.inspect_run != '' || inputs.recovery_run != '' || inputs.recovery_tree != '')");
  assert.equal(guard.env.MOBILE_REVISION,'${{ inputs.mobile_revision }}');
  assert.ok(guard.run.includes('test "$GITHUB_REF" = refs/heads/main'));
  assert.ok(guard.run.includes('test "$MOBILE_REVISION" = "$GITHUB_SHA"'));
@@ -146,7 +146,10 @@ test('recovery uses a protected, single-attempt signing job and checks the faile
  assert.match(bundles.run,/npm run typecheck[\s\S]+--platform ios --platform android/);
  const gate=recover.steps[1];
  assert.equal(gate.env.RECOVERY_SOURCE,'${{ vars.IOS_RECOVERY_SOURCE }}');
- assert.match(gate.run,/test "\$GITHUB_RUN_ATTEMPT" = 1[\s\S]+test "\$RECOVERY_SOURCE" = "\$RECOVERY_RUN:\$VERIFIED_REVISION"[\s\S]+git diff --exit-code --quiet HEAD "\$MOBILE_REVISION" -- mobile/);
+ for(const step of [guard,restore,gate])assert.equal(step.env.RECOVERY_TREE,'${{ inputs.recovery_tree }}');
+ assert.match(gate.run,/test "\$GITHUB_RUN_ATTEMPT" = 1[\s\S]+test "\$RECOVERY_SOURCE" = "\$RECOVERY_RUN:\$VERIFIED_REVISION:\$RECOVERY_TREE"/);
+ assert.ok(gate.run.includes('test "$(git rev-parse HEAD:mobile)" = "$RECOVERY_TREE"'));
+ for(const step of [restore,gate])assert.ok(step.run.includes('git diff --exit-code --quiet HEAD --'));
  const sign=recover.steps.at(-1);
  assert.equal(sign.env.APPLE_API_KEY_ID,"${{ secrets[inputs.recovery_run && format('IOS_KEY_ID_{0}', github.run_id) || 'APPLE_API_KEY_ID'] }}");
  assert.equal(sign.env.APPLE_API_KEY_P8_BASE64,"${{ secrets[inputs.recovery_run && format('IOS_KEY_P8_{0}', github.run_id) || 'APPLE_API_KEY_P8_BASE64'] }}");
@@ -203,7 +206,18 @@ test('only an exact failed upload from this repository and this mobile source is
  const select=(delta={},jobs:unknown[]=[job],same=true)=>failedJob('301',repo,
   (path:string)=>path==='runs/301'?{...run,...delta}:{jobs},(sha:string)=>same&&sha===run.head_sha);
  assert.equal(select(),409);
- assert.equal(select(),409);
+ const verify={name:'verify',run_id:301,conclusion:'success',head_sha:run.head_sha,
+  steps:[{name:'Require the selected main revision for mobile-only builds',conclusion:'success'}]};
+ const sign={...job,head_sha:run.head_sha,steps:[{name:'Verify release source and version',conclusion:'success'},...job.steps]};
+ const recover=(jobs:unknown[],same=true)=>failedJob('301',repo,(path:string)=>path==='runs/301'?run:{jobs},
+  (sha:string)=>same&&sha===run.head_sha,true);
+ assert.equal(recover([verify,sign]),409);
+ assert.throws(()=>recover([verify,sign],false),/unexpected_release/);
+ for(const jobs of [[sign],[verify,verify,sign],[verify,{...sign,steps:job.steps}],[verify,{...sign,head_sha:'b'.repeat(40)}],
+  [{...verify,run_id:302},sign],[{...verify,head_sha:'b'.repeat(40)},sign],[{...verify,conclusion:'failure'},sign],
+  [{...verify,steps:[{...verify.steps[0],conclusion:'skipped'}]},sign]]){
+  assert.throws(()=>recover(jobs),/unverified_main_revision/);
+ }
  for(const delta of [{id:302},{path:'.github/workflows/release.yml'},{event:'pull_request'},
   {head_branch:'other'},{repository:{full_name:'other/project'}},{conclusion:'success'}])assert.throws(()=>select(delta));
  assert.throws(()=>select({},[job],false));
