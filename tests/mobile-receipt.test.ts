@@ -7,6 +7,35 @@ import {
 import {directoryNotice, mobileReadSchedule} from "../src/protocol/mobile-sync.js";
 import {approvalCommand,approvalReference} from "../src/protocol/tool-approval-summary.js";
 import {mobileDeviceLabel} from "../src/protocol/mobile-pairing.js";
+import { draftPhotoType, draftPhotoUri, pickedPhotoName, retiredDraftPhotos } from "../src/protocol/mobile-draft-photo.js";
+
+test("only supported photos get thumbnails and a picker conversion preserves the exported format",()=>{
+  assert.deepEqual(["a.PNG","a.b.jpg","剪贴板.JPEG","图.Gif","a.WebP"].map(draftPhotoType),
+    ["image/png","image/jpeg","image/jpeg","image/gif","image/webp"]);
+  for (const name of ["a.png.txt","a.pdf","png","a.constructor","a.svg","a.__proto__"]) assert.equal(draftPhotoType(name),undefined);
+  assert.equal(pickedPhotoName("test.HEIC","/9j/4AAQ"),"test.jpg");
+  assert.equal(pickedPhotoName("test.JPEG","/9j/4AAQ"),"test.JPEG");
+  assert.equal(pickedPhotoName("test.jpg","iVBORw0KGgoAAA"),"test.png");
+  assert.equal(pickedPhotoName("test.HEIC","unsupported"),"test.HEIC");
+  for (const value of ["file:///a.jpg","https://invalid.test/image","data:text/html;base64,abcd",{},null,
+    "data:image/jpeg;base64,abc","data:image/jpeg;base64,/9j/"+"x".repeat(160*1024)])assert.equal(draftPhotoUri(value),undefined);
+});
+
+test("only the original phone handle is retired on a definitive upload, cancel or send receipt",()=>{
+  const input={id:"phone",roomId:"work"},stage={method:"attachments.stage",input};
+  const receipt={ok:true,upload:{status:"staged",id:"host",file:{name:"test.png"}}};
+  assert.deepEqual(retiredDraftPhotos(stage,true,receipt),[]);
+  assert.deepEqual(retiredDraftPhotos(stage,true,{...receipt,duplicateOf:"old"}),["phone"]);
+  assert.deepEqual(retiredDraftPhotos(stage,true,{ok:true,cancelled:true}),["phone"]);
+  assert.deepEqual(retiredDraftPhotos(stage,false),["phone"]);
+  const cancel={...stage,method:"attachments.cancel"};
+  assert.deepEqual(retiredDraftPhotos(cancel,false),[]);
+  assert.deepEqual(retiredDraftPhotos(cancel,true,{ok:true}),["phone"]);
+  const send={method:"attachments.send",input:{roomId:"work",id:"message",uploadIds:["phone","other"]}};
+  assert.deepEqual(retiredDraftPhotos(send,false),[]);
+  assert.deepEqual(retiredDraftPhotos(send,true),["phone","other"]);
+  assert.deepEqual(retiredDraftPhotos({...send,method:"messages.send"},true),[]);
+});
 
 const approval: PendingOperation = {
   key:"pending:decision", operationId:"decision", createdAt:10, method:"approvals.decide",

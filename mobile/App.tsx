@@ -23,6 +23,8 @@ import { TouchButton, TouchMotion } from "./src/touch";
 import { MobileGroupActivity } from "./src/group-activity";
 import { attentionMessageExcerpt } from "../src/protocol/assistant-daily-card";
 import { readMobileAsset } from "./src/offline-asset";
+import { discardDraftPhoto, DraftPhoto, makeDraftThumbnail, retirePhotos, type ReadingPhoto } from "./src/draft-photo";
+import { draftPhotoKey, draftPhotoType, pickedPhotoName } from "../src/protocol/mobile-draft-photo";
 import { assetIndexKey, recentArtifactRooms, type ArtifactRow, type AssetTarget, type AssetOptions } from "../src/protocol/mobile-offline-asset";
 import { attentionDeadline } from "../src/protocol/attention-order";
 import type { ArtifactReviewView } from "../src/protocol/artifact-review";
@@ -134,7 +136,6 @@ import {
 import {
   attachmentMessageView,
   messageDisplayText,
-  attachmentImageType,
 } from "../src/protocol/message-attachments";
 import {
   botMentionMembers,
@@ -810,12 +811,12 @@ function AppBody() {
   watchingUnread.current = tab === "会话" && !room && directoryFilter === "未读" && !toolPanel && !pairing && !scan;
   messagesRef.current = messages;
   computerRef.current = computer;
-  const noteGuard=useCallback((target:Computer,roomId:string)=>{
+  const roomCacheGuard=useCallback((target:Computer,roomId:string)=>{
     const token=writeBarrier.current.token();
     return ()=>computerRef.current?.secret===target.secret && writeBarrier.current.accepts(token) &&
       !blockedAssetRooms.current.has(roomId);
   },[]);
-  const note=useNoteDraft(computer,room?.roomId,noteGuard);
+  const note=useNoteDraft(computer,room?.roomId,roomCacheGuard);
   const settleNote=note.settle;
   useEffect(()=>{
     if(toolPanel?.kind!=="details")void note.flush();
@@ -2085,6 +2086,7 @@ function AppBody() {
     if (!current()) return;
     if(completed&&item.method==="notes.save"&&sent?.roomId)await settleNote(target,sent);
     if(!current())return;
+    await retirePhotos(target,item,completed,result);
     await settlePending(target, item.key, item.operationId);
     await getPending(target);
     if (current() && !isAttachmentEdit(item)) await refresh();
@@ -2314,6 +2316,7 @@ function AppBody() {
         ? { ...feedback, messageId: delivered?.message?.messageId ?? delivered?.messageId ?? id, phase: "sent" }
         : current);
       await clearPending(computer, operationId);
+      if (input.uploadIds && currentComputer()) await retirePhotos(computer,item,true);
       if (!voice && currentRoom()) {
         if (matchesSentDraft(currentDraft.current, { ...input, editVersion })) {
           setText("");
@@ -2365,13 +2368,17 @@ function AppBody() {
   const stillEditing = () => generation.current === draftGeneration &&
     computerRef.current?.credentialId === computer?.credentialId && roomRef.current?.roomId === room?.roomId;
   const editingAttachment = useRef(false);
-  const changeAttachment = async (id: string, file?: { name: string; data: string }) => {
+  const [readingPhoto, setReadingPhoto] = useState<ReadingPhoto>();
+  const [removingId, setRemovingId] = useState<string>();
+  const photoStrip = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const changeAttachment = async (id: string, file?: { name: string; data: string }, thumbnail?: string) => {
     if (!computer || !room || !stillEditing() || editingAttachment.current) return;
     const stamp = writeGate.current.stamp();
     const operationId = uid();
     const input = { roomId: room.roomId, id };
     const method = file ? "attachments.stage" : "attachments.cancel";
     const item = { key: "pending:" + operationId, operationId, input, method, createdAt: Date.now() };
+    const allowed = roomCacheGuard(computer, room.roomId);
     editingAttachment.current = true;
     receiptQueries.current.add(operationId);
     setReceiptNotice("");
@@ -2379,7 +2386,12 @@ function AppBody() {
     try {
       // Never copy the payload, path or picker URI into pending storage.
       await savePending(computer, operationId, item);
-      if (!stillEditing()) {
+      if (thumbnail && stillEditing() && allowed()) {
+        // Cache just the bounded derivative, separately from draft and operation receipts.
+        await writeCache(computer, draftPhotoKey(input.roomId, id), thumbnail, allowed).catch(() => {});
+      }
+      if (!stillEditing() || !allowed()) {
+        if (thumbnail && allowed()) await retirePhotos(computer, item, false);
         await clearPending(computer, operationId);
         return;
       }
@@ -2389,7 +2401,10 @@ function AppBody() {
       const notice = file && stageNotice(result);
       if (notice && stillEditing()) setReceiptNotice(notice);
     } catch (e) {
-      if (e instanceof MobileWriteRefused && !e.sent) await clearPending(computer, operationId).catch(() => {});
+      if (e instanceof MobileWriteRefused && !e.sent) {
+        await clearPending(computer, operationId).catch(() => {});
+        if (thumbnail && allowed()) await retirePhotos(computer, item, false);
+      }
       if (stillEditing() && !needsMobileReceipt(errorText(e))) tell(e);
     } finally {
       editingAttachment.current = false;
@@ -2397,28 +2412,47 @@ function AppBody() {
       await getPending(computer);
     }
   };
-  const upload = async (uri: string, name: string) => {
-    if (!stillEditing()) return;
+  const readingFile = useRef(false);
+  const stageSelection = async (name: string, read: () => Promise<string|undefined>, fromLibrary = false) => {
+    if (!stillEditing() || !draftReady || !draftKey || readingFile.current || editingAttachment.current) return;
+    readingFile.current = true;
+    const id = "upload_" + uid();
+    const key = draftGeneration + ":" + draftKey;
+    const photo = fromLibrary || !!draftPhotoType(name);
+    if (photo) setReadingPhoto({key,id,name});
     setBusy(true);
     try {
-      const file = new File(uri);
-      if (file.size > 4 * 1024 * 1024) throw Error(fileSizeMessage);
-      const data = Buffer.from(await file.arrayBuffer()).toString("base64");
-      await changeAttachment("upload_" + uid(), { name, data });
+      const data = await read();
+      if (!stillEditing() || data === undefined) return;
+      if (Buffer.byteLength(data,"base64") > 4 * 1024 * 1024) throw Error(fileSizeMessage);
+      if (fromLibrary) name = pickedPhotoName(name,data);
+      const type = draftPhotoType(name);
+      const uri = type ? await makeDraftThumbnail(type,data).catch(() => undefined) : undefined;
+      if (!stillEditing()) return;
+      if (photo) setReadingPhoto({key,id,name,uri,ready:true});
+      await changeAttachment(id,{name,data},uri);
     } catch (e) {
-      tell(e);
+      if (stillEditing()) tell(e);
     } finally {
+      readingFile.current = false;
+      setReadingPhoto(current => current?.id === id ? undefined : current);
       setBusy(false);
     }
   };
+  const upload = (uri: string, name: string, fromLibrary = false) => stageSelection(name,async () => {
+    const file = new File(uri);
+    if (file.size > 4 * 1024 * 1024) throw Error(fileSizeMessage);
+    return Buffer.from(await file.arrayBuffer()).toString("base64");
+  },fromLibrary);
   const chooseImage = async () => {
     try {
       const r = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
         quality: 0.7,
       });
       if (!r.canceled)
-        await upload(r.assets[0].uri, r.assets[0].fileName ?? "image.jpg");
+        await upload(r.assets[0].uri, r.assets[0].fileName ?? "image.jpg", true);
     } catch (e) {
       tell(e);
     }
@@ -2437,14 +2471,11 @@ function AppBody() {
     setBusy(true);
     try {
       if (await Clipboard.hasImageAsync()) {
-        const image = await Clipboard.getImageAsync({ format: "png" });
-        if (!stillEditing()) return;
-        if (image) {
-          const data = image.data.replace(/^data:[^;]+;base64,/, "");
-          if (Buffer.byteLength(data,"base64") > 4 * 1024 * 1024) throw Error(fileSizeMessage);
-          await changeAttachment("upload_" + uid(), { name: "image.png", data });
-          return;
-        }
+        await stageSelection("image.png",async () => {
+          const image = await Clipboard.getImageAsync({ format: "png" });
+          return image?.data.replace(/^data:[^;]+;base64,/, "");
+        });
+        return;
       }
       const pasted = await Clipboard.getStringAsync();
       if (stillEditing()) setText((t) => t + pasted);
@@ -2966,6 +2997,24 @@ function AppBody() {
   );
   const pendingRoom = uncertain.filter((v) => (isMessageOperation(v) || isAttachmentEdit(v)) && v.input?.roomId === room?.roomId);
   const attachmentsLocked = !draftReady || busy || offline || writesLocked || pendingRoom.length > 0;
+  const removeUpload = (file: DraftUpload) => {
+    if (attachmentsLocked || file.issue === "busy" || editingAttachment.current || !stillEditing()) return;
+    if (file.issue) {
+      setUploads(rows => rows.filter(row => row.id !== file.id));
+      if (computer && room && draftPhotoType(file.name)) void discardDraftPhoto(computer, room.roomId, file.id);
+      return;
+    }
+    setBusy(true);
+    setRemovingId(file.id);
+    void changeAttachment(file.id).catch(tell).finally(() => {
+      setRemovingId(undefined);
+      setBusy(false);
+    });
+  };
+  const progress = draftReady && readingPhoto?.key === draftGeneration + ":" + draftKey ? readingPhoto : undefined;
+  const visibleUploads: DraftUpload[] = !draftReady ? [] : progress && !uploads.some(u => u.id === progress.id)
+    ? [...uploads,progress] : uploads;
+  const draftPhotos = visibleUploads.filter(u => progress?.id === u.id || draftPhotoType(u.name));
   const draftHandles = uploads.map(file => file.id).join(",");
   const checkUploads = !!draftHandles && !attachmentsLocked && foreground && tab === "会话" &&
     !preview && !toolPanel && !pairing && !scan && !attentionRoom;
@@ -3756,9 +3805,13 @@ function AppBody() {
               )}
             </View>
           )}
-          {!!uploads.length && <ScrollView horizontal keyboardShouldPersistTaps="handled"
-            style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 10 }}>
-            {uploads.map((u) => (
+          {!!visibleUploads.length && computer && <ScrollView ref={photoStrip} horizontal keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() => { if (progress) photoStrip.current?.scrollToEnd({animated:motionAllowed}); }}
+            style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 10, alignItems:"center" }}>
+            {visibleUploads.map(u => draftPhotos.includes(u) ?
+              <DraftPhoto key={draftKey + ":" + u.id} id={u.id} computer={computer} roomId={room.roomId} colors={colors}
+                position={draftPhotos.indexOf(u) + 1} guard={roomCacheGuard} issue={uploadIssue(u)} progress={progress?.id === u.id ? progress : undefined}
+                locked={attachmentsLocked || u.issue === "busy"} removing={removingId === u.id} onRemove={() => removeUpload(u)}/> :
               <View key={u.id} style={[s.pending, { maxWidth: width * 0.85 }, u.issue && { backgroundColor: colors.user, borderRadius: 18 }]}>
                 <FileText size={16} color={colors.green} style={{ flexShrink: 0 }} />
                 <View style={{ flexShrink: 1, minWidth: 0 }}>
@@ -3767,16 +3820,10 @@ function AppBody() {
                     {uploadIssue(u)}
                   </Text>}
                 </View>
-                {button(u.issue && u.issue !== "busy" ? "移出草稿" : "移除", () => {
-                  if (u.issue) {
-                    if (u.issue !== "busy") setUploads(rows => rows.filter(row => row.id !== u.id));
-                    return;
-                  }
-                  setBusy(true);
-                  void changeAttachment(u.id).catch(tell).finally(() => setBusy(false));
-                }, undefined, attachmentsLocked || u.issue === "busy", (u.issue ? "移出草稿 " : "移除附件 ") + u.name)}
+                {button(u.issue && u.issue !== "busy" ? "移出草稿" : "移除", () => removeUpload(u),
+                  undefined, attachmentsLocked || u.issue === "busy", (u.issue ? "移出草稿 " : "移除附件 ") + u.name)}
               </View>
-            ))}
+            )}
           </ScrollView>}
           {text.startsWith("/")&&("plugin".startsWith(text.slice(1).trim().toLowerCase())||isPluginCommand(text))&&
             <View style={s.pending}>{button("/plugin · 插件命令",()=>setToolPanel({kind:"commands",roomId:room.roomId}),undefined,offline||writesLocked)}</View>}

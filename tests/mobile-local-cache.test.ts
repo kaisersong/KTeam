@@ -19,6 +19,7 @@ import {
 } from "../src/protocol/mobile-local-cache.js";
 import { assetContentKey, assetIndexKey, resolveMobileAsset, type AssetPreview, type AssetTarget } from "../src/protocol/mobile-offline-asset.js";
 import { visibleRooms } from "../src/protocol/mobile-message-cache.js";
+import { draftPhotoKey, draftPhotoUri } from "../src/protocol/mobile-draft-photo.js";
 
 const DAY = 86_400_000;
 
@@ -57,6 +58,30 @@ async function withCache(run: (fixture: ReturnType<typeof sqliteCache> & { folde
 function ageAll(db: DatabaseSync, ageMs = 3 * DAY) {
   db.prepare("UPDATE cache SET at=?").run(Date.now() - ageMs);
 }
+
+test("draft thumbnails survive reopening, stay out of pending records and are purged with their room", async () => {
+  await withCache(async ({cache,path}) => {
+    const id="upload_1", key=draftPhotoKey("work/1",id), other=draftPhotoKey("work/10",id);
+    const photo="data:image/jpeg;base64,/9j/2Q==";
+    await cache.write(key,photo);
+    await cache.write(other,photo);
+    await cache.write("pending:test",{input:{roomId:"work/1",id}});
+    await cache.write("draft:work/1",{uploads:[{name:"test.jpg",id}]});
+    const reopened=sqliteCache(path);
+    try {
+      assert.equal(draftPhotoUri(await reopened.cache.read(key)),photo);
+      for(const record of ["draft:work/1","pending:test"])
+        assert.doesNotMatch(JSON.stringify(await reopened.cache.read(record)),/base64|file:|content:/);
+      await reopened.cache.clearRoomContent("work/1");
+      await cache.write(key,photo,()=>false);
+      assert.equal(await cache.read(key),undefined);
+      assert.equal(await cache.read(other),photo);
+      await cache.clearReadCache();
+      assert.equal(await cache.read(other),undefined);
+      assert.deepEqual(await cache.read("pending:test"),{input:{roomId:"work/1",id}});
+    } finally {reopened.db.close();}
+  });
+});
 
 test("cache scope stays bound to installation and credential, and storage no longer expires history after a day", () => {
   assert.equal(mobileCacheScope({ installationId: "pc", credentialId: "device-1" }), "pc-device-1");
