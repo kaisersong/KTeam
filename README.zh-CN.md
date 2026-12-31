@@ -10,21 +10,21 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本 0.19.1**　从 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) 下载 macOS Apple 芯片（arm64）、Windows x64 或 Windows ARM64 安装包。Mac 与 Windows 安装版支持自动更新，便携版手动更新。查看 [0.19.1 有什么新功能](#0191-有什么新功能) 或 [历史版本（简略）](#历史版本简略)。
+**当前版本 0.19.2**　从 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) 下载 macOS Apple 芯片（arm64）、Windows x64 或 Windows ARM64 安装包。Mac 与 Windows 安装版支持自动更新，便携版手动更新。查看 [0.19.2 有什么新功能](#0192-有什么新功能) 或 [历史版本（简略）](#历史版本简略)。
 
 ---
 
-## 0.19.1 有什么新功能
+## 0.19.2 有什么新功能
 
-### 更轻的桌面应用
+### 桌面端全双工语音回归（按需懒加载）
 
-此版本缩减了桌面应用体积，精简了界面。随处问和屏幕辅助在使用时才加载，语音输入仍可按需使用。
+恢复 PC 桌面端全双工语音通话能力，并改为在发起语音通话时才按需加载，不增加冷启动负担，同时完整保留 0.19.1 的安装包瘦身成果。
 
-### 委托任务与回顾工作
+### 小 K 云之家交互卡片回归与 MCP 鉴权提示
 
-直接在小 K 的普通输入框中委托任务，并查看更清晰的 AIMP 协作状态。在侧栏打开「工作回顾」并确认开启后，即可在本机汇总工作结果、协作方式和 AI 用量。
+恢复小 K 对云之家会议提醒与关注消息的交互卡片，支持一键继续发送与快捷回复；远程 MCP 工具调用遇到 HTTP 401 凭据失效时，设置页会直接提示重新认证。
 
-[查看 0.19.1 完整发布说明](release-notes/0.19.1.md)
+[查看 0.19.2 完整发布说明](release-notes/0.19.2.md)
 
 ## 在 Mac 上使用语音协作
 
@@ -285,6 +285,7 @@ node dist/src/cli.js teams
 
 完整记录见 [历版发布说明](release-notes/)。
 
+- **0.19.1** — [更轻的桌面应用、在小 K 中委托任务与本机工作回顾](release-notes/0.19.1.md)
 - **0.19.0** — [回复建议、AIMP 附件与群聊动态](release-notes/0.19.0.md)
 - **0.18.0** — [协作关系图谱、群聊与会议原文核对、语音控制](release-notes/0.18.0.md)
 - **0.17.3** — [群聊与会议问答、引文核对和会话中的协作请求](release-notes/0.17.3.md)

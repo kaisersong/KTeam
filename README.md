@@ -10,21 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.19.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.19.1](#whats-new-in-0191) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.19.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.19.2](#whats-new-in-0192) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.19.1
+## What's new in 0.19.2
 
-### A lighter desktop app
+### Desktop full-duplex voice, loaded on demand
 
-This version reduces the desktop app's size and simplifies the interface. Point-and-ask and screen assistance load only when you use them, and voice input remains available on demand.
+PC desktop full-duplex voice calling is back and now loads lazily only when you start a voice call, keeping the smaller installer size and fast cold startup from 0.19.1.
 
-### Delegate tasks and review your work
+### Yunzhijia interactive reminder cards & MCP auth clarity
 
-Delegate tasks directly from the assistant's standard input box and see clearer AIMP collaboration status. Open **工作回顾 (Work insights)** in the sidebar and confirm to start tracking work results, collaboration, and AI usage on your device.
+Assistant reminders for Yunzhijia meetings and attention messages are back as interactive cards with one-click follow-up and reply. Remote MCP tool calls that return HTTP 401 now surface a clear credential-rejection status in Settings.
 
-[Full 0.19.1 release notes](release-notes/0.19.1.md)
+[Full 0.19.2 release notes](release-notes/0.19.2.md)
 
 ## Voice control on Mac
 
@@ -285,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.19.1** — [A lighter desktop app, assistant task delegation, and local work insights](release-notes/0.19.1.md)
 - **0.19.0** — [Reply suggestions, AIMP attachments, and group chat activity](release-notes/0.19.0.md)
 - **0.18.0** — [Collaboration graph, source checks across messages and meetings, and voice controls](release-notes/0.18.0.md)
 - **0.17.3** — [Questions about chats and meetings, citations and collaboration requests](release-notes/0.17.3.md)
