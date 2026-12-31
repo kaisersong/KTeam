@@ -45,7 +45,7 @@ export function isMcpHttp401AuthError(error: unknown, depth = 0): boolean {
 }
 
 export function formatMcpAuthRejectedMessage(serverName: string): string {
-  return `MCP 服务器「${serverName}」拒绝了已保存的凭据（HTTP 401）。请勿使用当前凭据重试该服务器上的工具；请提示用户前往「设置 → MCP 服务器 → ${serverName} → 编辑」更新凭据后再试。`;
+  return `MCP 服务器「${serverName}」拒绝了当前保存的凭据（HTTP 401）。请前往「设置 → MCP 服务器 → ${serverName} → 编辑」更新凭据。请勿使用当前凭据重试该工具调用。`;
 }
 
 export class McpAuthRejectedError extends Error {

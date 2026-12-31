@@ -45,7 +45,7 @@ test('McpAuthRejectedError guides model not to retry and never triggers outcome_
   assert.equal(err.code, 'MCP_AUTH_REJECTED');
   assert.equal(err.message, formatMcpAuthRejectedMessage('github'));
   assert.match(err.message, /HTTP 401/);
-  assert.match(err.message, /请勿使用当前凭据重试/);
+  assert.match(err.message, /请勿使用当前凭据重试该工具调用/);
   assert.match(err.message, /设置 → MCP 服务器 → github → 编辑/);
   assert.equal(classifyPostDispatchUncertainError(err), undefined);
 });
@@ -69,9 +69,9 @@ test('mcp-auth-state tracks rejection per revision and clears on success or revi
 
 test('IntegrationSettings.view exposes mcpAuthRejections and clears when MCP server is edited', async () => {
   resetMcpAuthRejections();
-  const prevHome = process.env.XIAOK_CONFIG_DIR;
+  const prevHome = process.env.KTEAM_MODEL_CONFIG_DIR;
   const dir = mkdtempSync(join(tmpdir(), 'kteam-mcp-401-'));
-  process.env.XIAOK_CONFIG_DIR = dir;
+  process.env.KTEAM_MODEL_CONFIG_DIR = dir;
   try {
     const settings = new IntegrationSettings();
     const initial = await settings.view();
@@ -112,8 +112,8 @@ test('IntegrationSettings.view exposes mcpAuthRejections and clears when MCP ser
     assert.deepEqual(updated.mcpAuthRejections, {});
   } finally {
     resetMcpAuthRejections();
-    if (prevHome === undefined) delete process.env.XIAOK_CONFIG_DIR;
-    else process.env.XIAOK_CONFIG_DIR = prevHome;
+    if (prevHome === undefined) delete process.env.KTEAM_MODEL_CONFIG_DIR;
+    else process.env.KTEAM_MODEL_CONFIG_DIR = prevHome;
     rmSync(dir, { recursive: true, force: true });
   }
 });
