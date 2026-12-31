@@ -5,6 +5,7 @@ import type { Tool, ToolExecutionContext } from '../../types.js';
 import type { AimpListener } from '../mcp/aimp-message.js';
 import type { McpClientConnection } from '../mcp/transport.js';
 import { callMcpToolWithTasks, type McpTaskObserver } from '../mcp/tasks.js';
+import { isMcpHttp401AuthError, McpAuthRejectedError } from '../mcp/auth-rejection.js';
 import { loadCustomAgents, type CustomAgentDef } from '../../ai/agents/loader.js';
 import { buildMcpRuntimeTools } from '../../ai/mcp/runtime/tools.js';
 import { createComputerUseTool } from '../../ai/tools/computer-use.js';
@@ -100,8 +101,15 @@ export interface PlatformRuntimeHealth {
   };
 }
 
+export interface McpAuthStateChangeEvent {
+  serverName: string;
+  rejected: boolean;
+  rejectedAt?: string;
+}
+
 export interface CreatePlatformRuntimeContextOptions {
   onAimpMessage?: AimpListener;
+  onMcpAuthStateChanged?: (event: McpAuthStateChangeEvent) => void;
   kteamMcpAllowed?: (name: string) => boolean;
   kteamDisableLsp?: boolean;
   kteamCuaSession?: string;
@@ -243,6 +251,7 @@ export async function createPlatformRuntimeContext(
     options.assertCurrent,
     options.kteamCuaSession,
     options.onAimpMessage,
+    options.onMcpAuthStateChanged,
   ).then((tools) => {
     publishMcpTools(tools);
     healthStore.set(options.cwd, health.snapshot());
@@ -391,7 +400,26 @@ async function connectWorkspaceMcpServers(
   assertCurrent?: () => Promise<void>,
   cuaSession?: string,
   onAimpMessage?: AimpListener,
+  onMcpAuthStateChanged?: (event: McpAuthStateChangeEvent) => void,
 ): Promise<Tool[]> {
+  const invokeMcpWithAuthGuard = async <T>(serverName: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      const value = await fn();
+      onMcpAuthStateChanged?.({ serverName, rejected: false });
+      return value;
+    } catch (error) {
+      if (isMcpHttp401AuthError(error)) {
+        onMcpAuthStateChanged?.({ serverName, rejected: true, rejectedAt: new Date().toISOString() });
+        const health = capabilityHealth.find((entry) => entry.kind === 'mcp' && entry.name === serverName);
+        if (health) {
+          health.status = 'degraded';
+          health.detail = '凭据被拒（HTTP 401）';
+        }
+        throw new McpAuthRejectedError(serverName, error);
+      }
+      throw error;
+    }
+  };
   const tools: Tool[] = [];
   const processOwner = captureHarnessProcessOwner();
   const globalCatalogTimeoutMs = resolveMcpCatalogTimeoutMs();
@@ -512,7 +540,7 @@ async function connectWorkspaceMcpServers(
         },
         invoke: async ({ connection: activeConnection, schemas }, name, input, options) => {
           const observer = options?.executionContext ? await activity?.observer(options.executionContext, activeConnection) : undefined;
-          const result = await callMcpToolWithTasks(
+          const result = await invokeMcpWithAuthGuard(server.name, () => callMcpToolWithTasks(
             activeConnection,
             { name, arguments: input },
             {
@@ -523,7 +551,7 @@ async function connectWorkspaceMcpServers(
               declaration: schemas.find((schema) => schema.name === name),
               ...(options?.onProgress ? { onprogress: options.onProgress } : {}),
             },
-          );
+          ));
           options?.signal?.throwIfAborted();
           return normalizeMcpRuntimeToolResult(result).text;
         },
@@ -593,11 +621,11 @@ async function connectWorkspaceMcpServers(
               options?.signal?.throwIfAborted();
               if (!connected) throw new Error(`MCP server is disconnected: ${server.name}`);
               const observer = options?.executionContext ? await activity?.observer(options.executionContext, activeConnection) : undefined;
-              const result = await callMcpToolWithTasks(activeConnection,
+              const result = await invokeMcpWithAuthGuard(server.name, () => callMcpToolWithTasks(activeConnection,
                 { name, arguments: input },
                 { timeout: callToolTimeoutMs, signal: options?.signal, observer, detachOnTask: Boolean(observer),
                   declaration: schemas.find(schema => schema.name === name), ...(options?.onProgress ? { onprogress: options.onProgress } : {}) },
-              );
+              ));
               options?.signal?.throwIfAborted();
               return normalizeMcpRuntimeToolResult(result).text;
             },

@@ -3,6 +3,8 @@ import {PeerInbox,PeerInboxWorker} from '../service/peer-inbox.js';
 import type {RoutineSessionScope} from '../protocol/routine-execution.js';
 import {discussionToolAllowed} from './discussion-tools.js';
 import {MailConnectors} from '../service/mail-connectors.js';
+import {integrationRevision} from '../service/integration-settings.js';
+import {clearMcpAuthRejected,recordMcpAuthRejected} from '../service/mcp-auth-state.js';
 import {runtimeOutputPage} from './runtime-output.js';
 import {harnessLocation,harnessMemoryDirectory,acquireHarnessStorage} from './harness-storage.js';
 import {createHash} from 'node:crypto';
@@ -59,7 +61,7 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
    onEvent:event=>input.onEvent?.(event),
   });
   const onAimpMessage:AimpListener=event=>peerWorker!.accept(event);
-  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
+  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,onMcpAuthStateChanged:({serverName,rejected,rejectedAt}:{serverName:string;rejected:boolean;rejectedAt?:string})=>{if(rejected){void integrationRevision().then(rev=>recordMcpAuthRejected(serverName,rev,rejectedAt)).catch(()=>{});}else{clearMcpAuthRejected(serverName);}},kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
   if(input.toolPolicy?.restricted&&input.toolPolicy.scope.files.mode!=='inherit'){platform.sandboxPolicy=input.toolPolicy.sandbox;platform.sandboxEnforcer=core.createSandboxEnforcer(platform.sandboxPolicy);}
   else if(input.defaultWorkspaceRoot)platform.sandboxPolicy.expandAllowedPaths([input.defaultWorkspaceRoot]);
   await platform.mcpReady;
