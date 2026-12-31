@@ -628,10 +628,6 @@ export class MobileFacade {
             ":" +
             text(i.operationId, "operation_id"),
         );
-        if (op?.method?.startsWith("dailyWork.")) {
-          if (op.status === "completed") throw new KTeamError("daily_source_unavailable", 409);
-          return { ok: true, status: op.status, code: op.code };
-        }
         if (op?.method === "members.create" || op?.method === "groups.create") op = await this.creationReceipt(p,op);
         if (op?.method === "tasks.review") op = await this.reviewReceipt(p,op);
         if (op?.method === "approvals.decide") {
@@ -671,7 +667,7 @@ export class MobileFacade {
           }
         }
         if(op?.status==="completed"&&scopedWorkWrites.has(op.method))await d.conversations.owner(text(op.roomId,"room_id"));
-        const result=op?.status==="completed"?op.result:undefined;
+        const result=op?.status==="completed"?(dailyWorkWrites.has(op.method)?await this.dailyReceipt(p,op):op.result):undefined;
         return op
           ? {
               ok: true,
