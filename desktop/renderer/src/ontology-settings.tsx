@@ -11,7 +11,7 @@ import {useOntologyHome} from './ontology-home';
 import {knowledgeOrder,summarizeRelations} from './ontology-summary';
 import type {GraphView} from './ontology-network';
 import {useReview} from './ontology-review';
-import {NebulaDialog} from './nebula-dialog';
+import {NebulaDialog} from './plugins/official/nebula';
 import {useRelations} from './ontology-relations';
 import {OntologyExplorer} from './ontology-explorer';
 import {OntologySources} from './ontology-sources';

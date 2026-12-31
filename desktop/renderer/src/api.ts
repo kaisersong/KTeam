@@ -12,6 +12,7 @@ import {imessageErrors, type IMessageView} from '../../../src/service/imessage/c
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
+import type {BotPluginTarget,BotPluginsView,BotPluginChange,BotPluginPreview,BotPluginApply,BotPluginOpen,BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
 import type {MemberPresetSetup} from '../../../src/protocol/member-presets';
@@ -134,6 +135,11 @@ export interface KTeamAPI {
  voiceDuplex(input:{action:'start';expectedRevision:string;roomId:string;botId:string}|{action:'audio';id:string;sequence:number;pcm:string;muted:boolean}|{action:'end';id:string}):Promise<{id:string;audio:string;user:string;reply:string;interrupt:number}>;
  voiceDictation(input:unknown):Promise<{id:string;text:string}>;
  voiceStream(input:{action:'start';expectedRevision:string}|{action:'audio'|'finish';id:string;sequence:number;pcm:string}|{action:'cancel';id:string}):Promise<{id:string;text:string}>;transcribeAudio(input:any):Promise<any>;
+ getBotPlugins(input:BotPluginTarget):Promise<BotPluginsView>;
+ previewBotPluginChange(input:BotPluginChange):Promise<BotPluginPreview>;
+ applyBotPluginChange(input:BotPluginApply):Promise<BotPluginsView>;
+ listBotHeader(input:Required<BotPluginTarget>|null):Promise<BotPluginsView|null>;
+ openBotHeader(input:BotPluginOpen):Promise<BotPluginSurface>;
  plugins():Promise<PluginRegistryView>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
  installPlugin(input:{manifest:PluginManifest;expectedRevision:number;expectedDigest:string}):Promise<PluginRegistryView>;
@@ -176,7 +182,7 @@ export interface KTeamAPI {
  changeWorkInsights(input:import('../../../src/protocol/work-insights').InsightControl):Promise<{ok:true}>;
  lookupWorkInsights(input:import('../../../src/protocol/work-insights').InsightLookup):Promise<import('../../../src/protocol/work-insights').InsightResults>;
  resumeCreation(input:{id:string}):Promise<any>;inbox():Promise<any>;changeInbox(input:import('../../../src/protocol/inbox').InboxChange):Promise<any>;bootstrap():Promise<{roomId:string;botId:string}>;direct(input:{botId:string}):Promise<{roomId:string}>;proposals(roomId:string):Promise<any>;acceptProposal(input:{roomId:string;proposalId:string;expectedHash:string}):Promise<{roomId:string}>;
- status():Promise<any>;bots():Promise<{bots:Bot[]}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
+ status():Promise<any>;bots():Promise<{bots:Bot[];botPluginVersion?:string}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
  createBot(input:{name:string;modelId:string;requestId:string;expectedFingerprint?:string;setup?:MemberPresetSetup}):Promise<any>;
  createTeam(input:{title:string;goal?:string;memberAgentIds:string[];requestId:string}):Promise<any>;
  createGroupTopic(input:{roomId:string;requestId:string}):Promise<{ok:boolean;rootId:string;topic:{roomId:string;title:string};room?:Room}>;
@@ -219,6 +225,11 @@ const reasons:Record<string,string>={
  plugin_manifest_version:'此插件需要受支持的清单版本。',
  plugin_preview_changed:'清单内容已变化，请重新预览。',
  plugin_changed:'插件状态已变化，请刷新后重试。',
+ bot_plugin_needs_room:'先和这个 Bot 打开一次单聊，再关联插件。',
+ bot_plugin_changed:'插件设置或会话已变化，请重新查看。',
+ bot_plugin_expired:'插件入口已过期，请刷新后重试。',
+ bot_plugin_forbidden:'无法核对这个 Bot 的单聊身份，请重新打开会话。',
+ invalid_bot_plugin_layout:'请检查入口名称和固定顺序。名称不能重复或占用系统按钮名称。',
  plugin_version_not_newer:'请使用高于已安装版本的插件版本号。',
  plugin_command_duplicate:'插件清单中有重复的命令 ID。',
  invalid_plugin_draft:'插件草稿必须是普通文本，且不能以斜杠开头。',

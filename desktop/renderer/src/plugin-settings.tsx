@@ -1,8 +1,9 @@
 import {useEffect,useState} from 'react';
-import {api,explain} from './api';
+import {api,explain,type Bot} from './api';
+import {OfficialPluginSettings} from './bot-plugin-settings';
 import type {PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 
-export function PluginSettings(){
+export function PluginSettings({bots}:{bots:Bot[]}){
   const [registry,setRegistry]=useState<PluginRegistryView>();
   const [source,setSource]=useState('');
   const [preview,setPreview]=useState<PluginPreview>();
@@ -42,12 +43,13 @@ export function PluginSettings(){
   });
 
   return <>
-    <section className="settings-block" aria-label="已安装插件">
-      <h2>已安装插件</h2>
+    <OfficialPluginSettings bots={bots}/>
+    <section className="settings-block" aria-label="草稿命令插件">
+      <h2>草稿命令插件</h2>
       <p className="settings-description">启用后，在会话中输入 /plugin 可查看插件命令。</p>
       <button type="button" className="secondary" disabled={busy}
         onClick={()=>void act(async()=>{setRegistry(await api.plugins());setPreview(undefined);})}>刷新插件</button>
-      {registry?.plugins.length===0&&<p>还没有安装插件。</p>}
+      {registry?.plugins.length===0&&<p>还没有安装草稿命令插件。</p>}
       <div className="settings-list">
         {registry?.plugins.map(({manifest,enabled})=><article key={manifest.id} className="settings-block">
           <h3>{manifest.name} <small>{manifest.id} · v{manifest.version}</small></h3>

@@ -1,13 +1,14 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
+import type {PluginNavigation} from './index';
 import {createPortal} from 'react-dom';
 import {CloudDownload,FolderOpen,Orbit,X} from 'lucide-react';
-import {ontologyGraph} from './ontology-map';
-import type {OntologyMap} from '../../../src/ontology/home';
-import {api,explain} from './api';
-import type {GraphView} from './ontology-network';
-import {OntologyNebula} from './ontology-nebula';
-import {useRelations,type Relations} from './ontology-relations';
-import './nebula-dialog.css';
+import {ontologyGraph} from '../../ontology-map';
+import type {OntologyMap} from '../../../../../src/ontology/home';
+import {api,explain} from '../../api';
+import type {GraphView} from '../../ontology-network';
+import {OntologyNebula} from '../../ontology-nebula';
+import {useRelations,type Relations} from '../../ontology-relations';
+import './nebula.css';
 
 type Props={source?:Relations;initialNode?:string;initialTag?:string;initialView?:GraphView;onSources:()=>void;onKnowledge:(term:string)=>void;onClose:()=>void};
 
@@ -69,4 +70,8 @@ export function NebulaDialog({source,initialNode,initialTag,initialView,onSource
    {error&&<button aria-label="关闭提示" onClick={()=>setError('')}><X size={14}/></button>}</div>}
 
  </dialog>,document.body);
+}
+
+export function NebulaPlugin({onClose,onKnowledge}:Pick<PluginNavigation,'onClose'|'onKnowledge'>){
+ return <NebulaDialog onClose={onClose} onSources={()=>onKnowledge()} onKnowledge={onKnowledge}/>;
 }

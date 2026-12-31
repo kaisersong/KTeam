@@ -20,6 +20,8 @@ import {dailyBriefPublisher} from './assistant-daily-delivery.js';
 import {AssistantDaily} from './assistant-daily.js';
 import {AssistantDailySources} from './assistant-daily-sources.js';
 import {Plugins} from './plugins.js';
+import {BotPlugins} from './bot-plugins.js';
+import {botHeaderCapability} from '../protocol/bot-plugins.js';
 import {WorkFacts} from './work-facts.js';
 import {TeamWorkspace} from './team-workspace.js';
 import {groupDirectoryApproval} from './group-directory-approval.js';
@@ -161,6 +163,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     return onboarding.ensureConfigured();
   }),integrationSettings=new IntegrationSettings(),enterpriseConnectors=new EnterpriseConnectors({configRoot:process.env.KTEAM_MODEL_CONFIG_DIR??join(options.root,'runtime')}),mailConnectors=new MailConnectors();
   const conversations=new ConversationService(options.root,upstream,teamStore);
+  const botPlugins=new BotPlugins(teamStore,upstream,{instanceId,ownerEpoch:owner.epoch},Date.now,changes.upstreamWrite);
   const approvals=new ToolApprovals(teamStore);
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
@@ -328,7 +331,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           access: compatible ? 'read_write' : 'read_only',
           aimp: { specification: AIMP_SPEC, wire: AIMP_WIRE, implementedBaseline:'3.1-experimental', sessionNegotiation:false, templates:false, fastJoin:false, enabledLevels: ['L0'], compatibilityClaim: null,
             executionEnabled: false, localDiscussionPolicy:'experimental',reason:'full_core_l2_profile_not_verified' },
-          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace'],
+          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace',...(client.id==='kteam-main'?[botHeaderCapability]:[])],
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
@@ -513,6 +516,16 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(url.pathname==='/v1/app/enterprise-connectors'&&req.method==='GET')return send(res,200,await enterpriseConnectors.view());
         if(url.pathname==='/v1/app/enterprise-connectors'&&req.method==='POST')return send(res,200,await enterpriseConnectors.control(await body(req)));
         if(url.pathname==='/v1/app/integrations/cua'&&req.method==='POST')return send(res,200,await integrationSettings.controlCua(await body(req)));
+        if(req.method==='POST'&&url.pathname.startsWith('/v1/app/bot-plugins/')){
+          const input=await body(req,16*1024);
+          switch(url.pathname){
+            case '/v1/app/bot-plugins/view':return send(res,200,await botPlugins.list(input,false));
+            case '/v1/app/bot-plugins/header':return send(res,200,await botPlugins.list(input,true));
+            case '/v1/app/bot-plugins/preview':return send(res,200,await botPlugins.preview(input));
+            case '/v1/app/bot-plugins/apply':return send(res,200,await botPlugins.apply(input));
+            case '/v1/app/bot-plugins/open':return send(res,200,await botPlugins.open(input));
+          }
+        }
         if(url.pathname==='/v1/app/plugins'&&req.method==='GET')return send(res,200,new Plugins(teamStore).list());
         if(url.pathname==='/v1/app/plugins/commands'&&req.method==='GET')return send(res,200,new Plugins(teamStore).commands());
         if(req.method==='POST'&&url.pathname.startsWith('/v1/app/plugins/')){
@@ -713,7 +726,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if (url.pathname === '/v1/bot-create' && req.method === 'POST') {
         return send(res,201,await coordinator.createMember(await body(req),{requestSource:'user'}));
       }
-      if (url.pathname === '/v1/bots' && req.method === 'GET') {const result=await collaboration.bots();return send(res,200,{...result,bots:result.bots.map(bot=>({...bot,isAssistant:automation.assistant.identity()?.botId===bot.id,binding:teamStore.binding(String(bot.id)),connection:links.forBot(String(bot.id))}))});}
+      if (url.pathname === '/v1/bots' && req.method === 'GET') {const result=await collaboration.bots();return send(res,200,{...result,...(client.id==='kteam-main'?{botPluginVersion:botPlugins.version}:{}),bots:result.bots.map(bot=>({...bot,isAssistant:automation.assistant.identity()?.botId===bot.id,binding:teamStore.binding(String(bot.id)),connection:links.forBot(String(bot.id))}))});}
       if (url.pathname === '/v1/runtimes' && req.method === 'GET') return send(res, 200, await collaboration.runtimes());
       if (url.pathname === '/v1/teams') {
         if (req.method === 'GET') {

@@ -6,13 +6,14 @@ import {build} from 'esbuild';
 import {createElement as h} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {productMark,providerMark} from '../desktop/renderer/src/product-identity.js';
+import {initialBotLayout} from '../src/plugins/official/catalog.js';
 import {withClickDom} from './helpers/react-act-dom.js';
 
 const ui=(async()=>{
  const output=await build({
   stdin:{resolveDir:join(process.cwd(),'desktop/renderer/src'),contents:[
    "export {ProductLogo,ProductSelect} from './product-logo';",
-   "export {AssistantHeaderActions} from './assistant-header-actions';",
+   "export {BotMenuButtons} from './bot-plugin-controls';",
   ].join('\n')},
   bundle:true,platform:'browser',format:'esm',write:false,jsx:'automatic',
   plugins:[{name:'shared-react',setup(builder){
@@ -23,10 +24,10 @@ const ui=(async()=>{
 })();
 
 test('小 K 的简报和本体星云只显示图标，保留名称、提示和独立的弹窗操作',async()=>{
- const {AssistantHeaderActions}=await ui;
+ const {BotMenuButtons}=await ui;
  const opened:string[]=[];
  await withClickDom(async dom=>{
-  await dom.mount(h(AssistantHeaderActions,{open:(panel:string)=>opened.push(panel)}));
+  await dom.mount(h(BotMenuButtons,{menus:initialBotLayout(true).entries,open:(key:string)=>opened.push(key)}));
   const html=dom.markup();
   assert.equal(html.match(/class="icon-button"/g)?.length,2);
   assert.equal(html.match(/aria-haspopup="dialog"/g)?.length,2);
@@ -36,7 +37,7 @@ test('小 K 的简报和本体星云只显示图标，保留名称、提示和�
    assert.ok(!html.includes('>'+label+'<'));
    await dom.click(label);
   }
-  assert.deepEqual(opened,['assistant-today','ontology-orbit']);
+  assert.deepEqual(opened,['kteam.brief/today','kteam.nebula/explore']);
  });
 });
 

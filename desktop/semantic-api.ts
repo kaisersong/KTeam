@@ -1,3 +1,4 @@
+import {botPluginAPI} from './bot-plugin-api.js';
 import type {Definition,Metric} from '../src/ontology/types.js';
 import type {HomeQuery} from '../src/ontology/home.js';
 import type {RelationQuery} from '../src/ontology/relation-types.js';
@@ -173,6 +174,7 @@ export function createDesktopAPI(call:Call,options:{agentLauncher?:string[];agen
  toolPermissions:()=>call('/v1/app/tool-permissions'),revokeToolPermission:(input:unknown)=>call('/v1/app/tool-permissions/revoke',input),
  discoverModels:(input:unknown)=>call('/v1/model-settings/discover',input),removeModel:(input:unknown)=>call('/v1/model-settings/remove',input),importMcpServers:(input:unknown)=>call('/v1/app/integrations/import-mcp',input),
  integrationSettings:()=>call('/v1/app/integrations'),saveIntegrationSettings:(input:unknown)=>call('/v1/app/integrations',input),testIntegration:(input:unknown)=>call('/v1/app/integrations/test',input),importProviderModels:(input:unknown)=>call('/v1/model-settings/import-provider',input),voiceDuplex:(input:unknown)=>call('/v1/app/voice/duplex',input),voiceDictation:(input:unknown)=>call('/v1/app/voice/dictation',input),voiceStream:(input:unknown)=>call('/v1/app/voice/stream',input),transcribeAudio:(input:unknown)=>call('/v1/app/voice/transcribe',input),
+ ...botPluginAPI(call),
  plugins:()=>call('/v1/app/plugins'),previewPlugin:(input:unknown)=>call('/v1/app/plugins/preview',input),
  installPlugin:(input:unknown)=>call('/v1/app/plugins/install',input),changePlugin:(input:unknown)=>call('/v1/app/plugins/change',input),
  pluginCommands:()=>call('/v1/app/plugins/commands'),pluginDraft:(input:unknown)=>call('/v1/app/plugins/draft',input),
