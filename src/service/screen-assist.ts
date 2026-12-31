@@ -1,4 +1,3 @@
-import {maxVideoBytes} from '../protocol/window-video.js';
 import {outboundSnapshot,outboundTranscript} from './voice-diagnostics.js';
 import {LiveVoiceSession,liveRoute} from './voice-live.js';
 import {appDigest,recallWindow,rememberWindow} from './voice-preferences.js';
@@ -6,6 +5,8 @@ import {VoiceLocalPace,VoicePreparation,VoiceReadiness} from './voice-preparatio
 import {voiceSystemOneChoice} from './voice-system-one.js';
 import {VoiceObserver} from './voice-observer.js';
 import {VoiceFrames,voiceFrameFields} from './voice-frames.js';
+import {mediaSignal} from './voice-media-signal.js';
+import type {VoiceMedia} from './voice-media.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {Upstreams} from '../adapters/upstream.js';
@@ -56,7 +57,7 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('voiceConversation'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceReply'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceMessage'),...authorize,sequence:seq,controlId:z.string().uuid()}),
- z.strictObject({action:z.literal('voiceVideo'),...authorize,...voiceFrameFields,choiceReady:z.literal(true).optional(),frame:z.base64().min(4).max(4*Math.ceil(maxVideoBytes/3))}),
+ z.strictObject({action:z.literal('voiceVideo'),...authorize,...voiceFrameFields,choiceReady:z.literal(true).optional(),frame:z.string().max(112)}),
  z.strictObject({action:z.literal('controlStep'),...authorize,sequence:seq,step:seq.max(controlStepLimit),controlId:z.string().uuid(),
   app:z.string().trim().min(1).max(128),png:z.string().min(1).max(5592408).optional(),navigationOnly:z.literal(true).optional(),
   streamChoices:z.literal(true).optional(),
@@ -65,6 +66,7 @@ const request=z.discriminatedUnion('action',[
    items.every(c=>!dangerousVoiceControl.test(c.label.normalize('NFKC')))),
   results:z.array(z.string().trim().min(1).max(240)).max(controlStepLimit-1),previous:previous.extend({question}).optional()})
   .refine(v=>(!v.streamChoices||v.step===1&&v.navigationOnly)&&(v.navigationOnly?v.png===undefined:v.png!==undefined)),
+ z.strictObject({action:z.literal('voiceMedia'),...authorize,offer:mediaSignal}),
  z.strictObject({action:z.literal('changeVoiceWindow'),...authorize,sequence:z.number().int().nonnegative()}),
  z.strictObject({action:z.literal('voiceAudio'),...authorize,packet:voicePacket,sequence:seq.optional(),tentative:z.literal(true).optional(),vocabulary:voiceVocabulary.optional()}),
  z.strictObject({action:z.literal('voiceDraft'),...authorize,sequence:seq,question,previous:previous.extend({question}).optional()}),
@@ -101,7 +103,7 @@ type Lease=Target&{assistId:string;key:string;stamp:string;continuous:boolean;li
  followFront?:true;
  localPace?:{read:VoiceLocalPace;choice:VoiceLocalPace};
  realtime?:LiveVoiceSession;sampled?:boolean;observer?:VoiceObserver;liveClip?:string;visionSequence?:number;frames?:VoiceFrames;brief?:boolean;
- voice?:AssistVoiceAudio;control?:VoiceControlSession;turn?:{kind:z.infer<typeof turnKind>;controller:AbortController};
+ voice?:AssistVoiceAudio;media?:VoiceMedia;control?:VoiceControlSession;turn?:{kind:z.infer<typeof turnKind>;controller:AbortController};
  windowStart?:number;audioPending?:number;fragment?:{text:string;at:number;join:boolean};
  screen?:{hard:number;idle:number};beat:number;sequence:number;busy:boolean;sent:boolean;binding:number;roomRevision:number};
 export function parseAssistAnswer(text:string,hasImage:boolean){
@@ -343,7 +345,7 @@ export class ScreenAssistHost{
     screen:voice?undefined:{hard:now+600000,idle:now+60000},
     sequence:0,busy:false,sent:false,binding:s.binding.revision,roomRevision:s.settings.revision};
    this.timer=setInterval(()=>this.active(input.assistId,input.roomId),250).unref();
-   return {ok:true,...(control?{localNavigation:true,streamChoices:true}:{}),
+   return {ok:true,...(control?{media:'rtc-v1',localNavigation:true,streamChoices:true}:{}),
     ...(control&&options?.followFront&&s.asrVocabulary?{asrVocabulary:true}:{}),...(realtime||sampled?{realtime:true}:{})};
   }
   const l=this.current;
@@ -395,28 +397,46 @@ export class ScreenAssistHost{
    l.turn?.controller.abort();l.turn=undefined;
    l.observer?.close();l.observer=undefined;
    l.frames?.close();l.frames=undefined;l.visionSequence=undefined;
-   l.realtime?.close();
+   l.realtime?.close();l.media?.clearWindow();
    control.interrupt(l.sequence);
    l.fragment=undefined;
    l.control=new VoiceControlSession(this.now,this.store.root);l.windowStart=l.sequence;
    return {ok:true};
   }
+  if(input.action==='voiceMedia'){
+   if(!l.control||!l.voice||l.media)throw invalid();
+   const {VoiceMedia}=await import('./voice-media.js');
+   this.verify(l);
+   if(l.media)throw invalid();
+   const media=l.media=new VoiceMedia(l.controller.signal);
+   const answer=await media.answer(input.offer);
+   this.verify(l);
+   return {ok:true,answer};
+  }
+  const materialize=(kind:'audio'|'screen',value:string)=>{
+   if(!value.startsWith('rtc:'))return value;
+   if(!l.media||!/^rtc:[a-f0-9-]{36}:[a-f0-9]{64}$/.test(value))throw invalid();
+   return l.media.take(kind,value);
+  };
   if(input.action==='voiceVideo'){
    const live=l.realtime??l.observer,frames=l.frames;
-   if(!l.control||!l.realtime&&!l.sampled||!!input.size===!!input.tile)throw invalid();
+   if(!l.control||!l.realtime&&!l.sampled||!input.frame.startsWith('rtc:')||!!input.size===!!input.tile)throw invalid();
    const skipped={ok:true,skipped:true};
    if(!frames||input.clip!==l.liveClip||l.busy||!live)return skipped;
    if(!live.ready){
     // Only an explicit refusal before delivery can preserve a reference.
+    // Consume the one-use ticket and verify the lease again before replying.
     if(!(live instanceof VoiceObserver)||!live.backpressured)return skipped;
     const retained=frames.retained(input),at=this.now();
-    if(!retained)return skipped;
+    if(!retained||!l.media?.discardScreen(input.frame))return skipped;
     await this.revalidate(l);
-    if(l.busy||l.frames!==frames||input.clip!==l.liveClip||l.observer!==live||
+    if(l.busy||l.frames!==frames||input.clip!==l.liveClip||l.observer!==live||!l.media?.ready||
        this.now()-at>=900||!(live.backpressured||live.ready)||frames.retained(input)!==retained)return skipped;
     return {...skipped,backpressure:true,clip:input.clip,retained};
    }
-   const packet=Buffer.from(input.frame,'base64'),at=this.now();
+   const data=materialize('screen',input.frame);
+   if(!data)return skipped;
+   const packet=Buffer.from(data,'base64'),at=this.now();
    try{
     const base=await frames.deliver(input,packet,l.controller.signal,async picture=>{
      const context=await this.revalidate(l);
@@ -436,6 +456,14 @@ export class ScreenAssistHost{
   if(input.action==='voiceAudio'){
    if(!l.voice)throw invalid();
    const packet=input.packet;
+   // Return the missing-media receipt only BEFORE claiming any audio or
+   // plan. An unknown, stale or failed execution is never retried.
+   if('pcm' in packet||'audioBase64' in packet){
+    const raw=materialize('audio','pcm' in packet?packet.pcm:packet.audioBase64);
+    if(!raw)return {ok:true,mediaMissing:true};
+    if('pcm' in packet)packet.pcm=raw;
+    else packet.audioBase64=raw;
+   }
    const start=input.packet.action==='start'||input.packet.action==='transcribe';
    if((!!l.control&&start)!==(input.sequence!==undefined)||input.tentative&&(!start||!l.control))throw invalid();
    if(input.vocabulary&&(!l.control||!l.followFront||!start||input.tentative))throw invalid();
@@ -587,6 +615,11 @@ export class ScreenAssistHost{
   if(!('sequence' in input)||l.busy||!this.allowed(l,input.action)||
     (input.action!=='controlStep'&&input.sequence!==l.sequence+1))throw new KTeamError('assist_stale',409);
   if(input.action==='controlStep'&&input.previous&&l.windowStart!==undefined&&input.sequence===l.windowStart+1)throw invalid();
+  if(input.action==='controlStep'&&input.png){
+   const png=materialize('screen',input.png);
+   if(!png)return {ok:true,mediaMissing:true};
+   input.png=png;
+  }
   const step=input.action!=='controlStep'?undefined:input.navigationOnly?
    l.control!.claimNavigation(input,l.sequence):l.control!.claim(input,l.sequence);
   if(input.action==='controlStep'&&!step){

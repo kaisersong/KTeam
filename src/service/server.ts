@@ -62,6 +62,7 @@ import {ensureSharedServices} from '../runtime/services.js';
 import {WorkRecovery} from './work-recovery.js';
 import {TeamRoles} from './team-roles.js';
 import {loadConfig} from './config.js';
+import type {VoiceDuplex} from './voice-duplex.js';
 import {VoiceStream} from './voice-stream.js';
 import {VoiceDictation} from './voice-dictation.js';
 import {transcribeAudio} from './voice.js';
@@ -164,6 +165,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
   const coordinator=new TeamCoordinator(upstream,teamStore,owner.epoch,{catalog:modelCatalog,identity:id=>isNativeModel(id)?localAgents.identity(id):modelIdentity(id),boundIdentity:binding=>isNativeModel(binding.modelId)?localAgents.boundIdentity(binding):modelIdentity(binding.modelId)});
+  let voiceDuplex:Promise<VoiceDuplex>|undefined;
   const groupMembers=new GroupMembers(upstream,teamStore);
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const noteRecords=new AssistNoteRecords(conversations,upstream,teamStore);
@@ -534,6 +536,16 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           if(req.method==='GET')return send(res,200,{ok:true,preferences:appPreferences(teamStore)});
           if(req.method==='POST')return send(res,200,{ok:true,preferences:saveAppPreferences(teamStore,await body(req))});
         }
+        if(url.pathname==='/v1/app/voice/duplex'&&req.method==='POST'){
+          const input=await body(req,16000);
+          if(hostClosing)throw new KTeamError('host_closing',503);
+          voiceDuplex??=Promise.all([import('./voice-duplex.js'),import('./voice-context.js')])
+            .then(([{VoiceDuplex},{loadVoiceContext}])=>new VoiceDuplex((roomId,botId)=>loadVoiceContext(upstream,teamStore,coordinator,roomId,botId)))
+            .catch(error=>{voiceDuplex=undefined;throw error;});
+          const duplex=await voiceDuplex;
+          if(hostClosing)throw new KTeamError('host_closing',503);
+          return send(res,200,await duplex.handle(input));
+        }
         if(url.pathname==='/v1/app/voice/dictation'&&req.method==='POST')return send(res,200,await dictation.handle(await body(req,12*1024*1024)));
         if(url.pathname==='/v1/app/voice/stream'&&req.method==='POST')return send(res,200,await voiceStream.handle(await body(req,16000)));
         if(url.pathname==='/v1/app/voice/transcribe'&&req.method==='POST')return send(res,200,await transcribeAudio(await body(req,12*1024*1024)));
@@ -868,6 +880,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await mobileGateway.close();
         await sharedListener?.close();
         await dailyWork.close();
+        await voiceDuplex?.then(duplex=>duplex.close(),()=>{});
         screenAssist.close();dictation.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

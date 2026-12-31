@@ -1,3 +1,4 @@
+import {VoiceMedia,mediaSignal} from '../src/service/voice-media.js';
 import {test,type TestContext} from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
@@ -629,7 +630,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     }finally{local.close();db.close();integrations(true);}
    });
    await controlTest.test('切窗只在空闲时生效，保留录音防重和序号，隔离旧画面和指令',async()=>{
-    const session=await start();
+    const session=await start(),client=new VoiceMedia();
     try{
      await assert.rejects(session({...changeWindow,key:randomUUID()}),/assist_expired/);
      await assert.rejects(session({...changeWindow,app:'其他'}),/assist_invalid/);
@@ -643,6 +644,10 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      controlReply=click;
      assert.deepEqual((await session(first)).plan,JSON.parse(click));
      await assert.rejects(session(changeWindow),/assist_stale/);
+     await client.offer(async offer=>mediaSignal.parse((await session({action:'voiceMedia',offer})).answer));
+     for(let i=0;i<120&&!client.ready;i++)await new Promise(done=>setTimeout(done,20));
+     const oldPicture=await client.send('screen',png);
+     assert.ok(oldPicture);
      assert.deepEqual(await session({...changeWindow,sequence:1}),{ok:true});
      await assert.rejects(session({...first,step:2,results:['旧窗口结果']}),/assist_stale/);
      await assert.rejects(session(clip(1)),/assist_stale/);
@@ -652,15 +657,24 @@ test('isolated screen and voice turns refuse the other client, discard late resu
      await assert.rejects(session({...second,previous:{question:'旧窗口',suggestion:'',tradeoff:'',draft:''}}),/assist_invalid/);
      assert.equal((await session({...second,png:undefined,navigationOnly:true})).needsFrame,true);
      await assert.rejects(session({...changeWindow,sequence:1}),/assist_busy/);
+     assert.equal((await session({...second,png:oldPicture})).mediaMissing,true);
      controlReply=reply;
      assert.deepEqual((await session(second)).plan,JSON.parse(reply));
      assert.doesNotMatch(JSON.stringify(calls.at(-1)),/旧窗口/);
      assert.deepEqual(await session({...changeWindow,sequence:2}),{ok:true});
      await assert.rejects(session({...clip(3),tentative:true}),/assist_stale/);
-    }finally{beforeRecognition=async()=>{};controlReply=undefined;await session.close();}
+    }finally{beforeRecognition=async()=>{};controlReply=undefined;client.close();await session.close();}
    });
    const voice=await start();
+   const rtc=new VoiceMedia();
    try{
+    await rtc.offer(async offer=>{
+     const result=await voice({action:'voiceMedia',offer});
+     await assert.rejects(voice({action:'voiceMedia',offer}),/assist_invalid/);
+     return mediaSignal.parse(result.answer);
+    });
+    for(let i=0;i<120&&!rtc.ready;i++)await new Promise(done=>setTimeout(done,20));
+    assert.ok(rtc.ready);
     const firstCall=calls.length;
     await assert.rejects(voice(draft),/assist_invalid/);
     await assert.rejects(voice(frame),/assist_stale/);
@@ -671,7 +685,9 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     await assert.rejects(voice(recordingPacket),/assist_invalid/);
     await assert.rejects(voice(clip(2)),/assist_stale/);
     const audio=clip(1);
-    const receipt=await voice(audio);
+    const audioRef=await rtc.send('audio',Buffer.from(audio.packet.audioBase64,'base64'));
+    assert.ok(audioRef);
+    const receipt=await voice({...audio,packet:{...audio.packet,audioBase64:audioRef}});
     assert.equal(receipt.text,'核实范围');assert.ok(receipt.controlId);
     const first={...frame,controlId:receipt.controlId};
     await voice(stopTurn);
@@ -688,7 +704,11 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     await assert.rejects(voice({...second,step:2}),/assist_stale/);
     assert.equal(calls.length,firstCall);
     controlReply=click;
-    assert.deepEqual((await voice(second)).plan,JSON.parse(click));
+    const picture=await rtc.send('screen',png);
+    assert.ok(picture);
+    assert.equal((await voice({...second,png:audioRef})).mediaMissing,true);
+    assert.deepEqual((await voice({...second,png:picture})).plan,JSON.parse(click));
+    assert.equal((await voice({...second,png:picture})).mediaMissing,true);
     assert.equal(calls.at(-1).tools?.length??0,0);
     const sent=JSON.stringify(calls.at(-1));
     assert.ok(sent.includes(frame.png));assert.match(sent,/核实范围/);assert.match(sent,/查看明细/);
@@ -730,7 +750,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.deepEqual(await history(),before);
    }finally{
     beforeReply=async()=>{};controlReply=undefined;
-    await voice.close();await setting(true);
+    rtc.close();await voice.close();await setting(true);
    }
 
    await controlTest.test('打开会话只接受跟随前台的最终口述，不能伪造目标、改用应用授权或重放',async()=>{
@@ -1779,7 +1799,7 @@ test('isolated screen and voice turns refuse the other client, discard late resu
     assert.equal(info.sampled,true);
     const startedControl=await call(route,{...control,...target,action:'beginVoice',control:true,confirmed:true,stamp:info.stamp});
     assert.equal(startedControl.realtime,undefined);
-    const frame={action:'voiceVideo',clip:randomUUID(),size:{width:100,height:100},frame:png.toString('base64')};
+    const frame={action:'voiceVideo',clip:randomUUID(),size:{width:100,height:100},frame:'rtc:'+randomUUID()+':'+'0'.repeat(64)};
     await assert.rejects(call(route,{...control,...frame}),/assist_invalid/);
     const stream=(packet:object,sequence?:number)=>call(route,{...control,action:'voiceAudio',packet,sequence});
     try{

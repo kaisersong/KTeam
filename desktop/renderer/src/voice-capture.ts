@@ -8,29 +8,32 @@ export function base64(bytes:Uint8Array){
  return btoa(result);
 }
 
-export async function microphone(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailure:()=>void,mode:'conversation'|'control'='conversation',hearComputer?:boolean){
+type PhoneCapture={id:string;closing:Promise<boolean>[]};
+export async function microphone(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailure:()=>void,mode:'conversation'|'control'='conversation',hearComputer?:boolean,phone?:PhoneCapture){
  const reserve=window.kteam&&Object.hasOwn(window.kteam,'mainMicrophone')?window.kteam.mainMicrophone:undefined;
  if(!reserve){
+  if(phone)throw Error('voice_panel_busy');
   return capture(signal,receive,onFailure,mode,hearComputer);
  }
  signal.throwIfAborted();
- const request=reserve();
+ const request=phone?reserve(undefined,phone.id):reserve();
  let released=false;
  const release=()=>{
   if(released)return;
   released=true;
-  void request.then(token=>token?reserve(token):undefined).catch(()=>{});
+  const done=request.then(token=>token?reserve(token):undefined).then(()=>true,()=>false);
+  phone?.closing.push(done);
  };
  // Release even while the OS microphone prompt is waiting for a decision.
  signal.addEventListener('abort',release,{once:true});
  try{
   if(!await request)throw Error('voice_panel_busy');
   signal.throwIfAborted();
-  await capture(signal,receive,onFailure,mode,hearComputer);
+  await capture(signal,receive,onFailure,mode,hearComputer,phone);
  }catch(error){release();throw error;}
 }
 
-async function capture(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailure:()=>void,mode:'conversation'|'control',hearComputer?:boolean){
+async function capture(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailure:()=>void,mode:'conversation'|'control',hearComputer?:boolean,phone?:PhoneCapture){
  const {audio,track,release:stopTracks,prepare}=await openVoiceMicrophone(navigator.mediaDevices,signal,mode,hearComputer);
  let context:AudioContext|undefined,node:AudioWorkletNode|undefined,closed=false;
  const release=()=>{
@@ -41,7 +44,8 @@ async function capture(signal:AbortSignal,receive:(pcm:Int16Array)=>void,onFailu
   if(node){node.onprocessorerror=null;node.port.onmessage=null;node.disconnect();node.port.close();}
   stopTracks();
   if(context){
-   void context.close().catch(()=>{});
+   const done=context.close().then(()=>true,()=>false);
+   phone?.closing.push(done);
   }
  };
  const failed=()=>{if(!closed){release();onFailure();}};

@@ -18,6 +18,9 @@ function receive(channel:string){
  };
 }
 contextBridge.exposeInMainWorld('pointAssist',Object.freeze({
+ phone:(action:string,id:string)=>invoke('phone',{action,id}),
+ onPhoneFrame:receive('kteam:phone-frame'),
+ onEntry:receive('kteam:voice-entry'),
  onTheme:receive('kteam:voice-theme'),
  target:()=>invoke('target'),
  voiceBar:(input:unknown)=>invoke('voiceBar',input),
@@ -34,7 +37,7 @@ contextBridge.exposeInMainWorld('pointAssist',Object.freeze({
   return ()=>{ipcRenderer.removeListener('kteam:voice-toggle',trigger);};
  },
  choose:(roomId:string)=>invoke('choose',roomId),
- fit:(height:number,compact=false)=>invoke('fit',{height,compact}),
+ fit:(height:number,compact=false,phoneId?:string)=>invoke('fit',{height,compact,phoneId}),
  move:(action:'start'|'drag'|'end')=>invoke('move',action),
  finish:(settings:unknown)=>invoke('finish',settings),
 }));
