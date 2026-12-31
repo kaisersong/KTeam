@@ -99,6 +99,10 @@ export class MobileFacade {
         throw new KTeamError("tool_approval_changed", 409);
       await this.approvalScope(p, approval);
     }
+    if (method.startsWith("dailyWork.")) {
+      await this.dailyScope(p, payload.roomId);
+      if (!dailyWorkWrites.has(method)) throw new KTeamError("daily_source_unavailable", 409);
+    }
     const id = "mobile-operation:" + p.id + ":" + operationId,
       digest = createHash("sha256")
         .update(JSON.stringify({ method, input: payload }))
@@ -124,10 +128,6 @@ export class MobileFacade {
       }
       if (prior.status === "rejected") throw new KTeamError(prior.code, 409);
       throw new KTeamError("mobile_operation_unknown", 409);
-    }
-    if (method.startsWith("dailyWork.")) {
-      await this.dailyScope(p,payload.roomId);
-      throw new KTeamError("daily_source_unavailable",409);
     }
     if (method === "approvals.decide" && this.store.operation(String(payload.id))?.status !== "pending")
       throw new KTeamError("tool_approval_changed", 409);

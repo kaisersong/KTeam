@@ -236,6 +236,13 @@ test("original host mobile facade reads real rooms and receipts without main cre
     assert.deepEqual(await phone.call("dailyWork.today",scope),{ok:true,config:null,revision:0,draft:null,next:null,items:[],coverage:[],briefs:[]});
     assert.deepEqual(await phone.call("dailyWork.watches",scope),{ok:true,items:[]});
     await assert.rejects(phone.call("dailyWork.today",{roomId:member.roomId}),/assistant_scope_required/);
+    const attention = { ...scope, messageId: "missing-card", itemId: "a".repeat(64), handled: true,
+      expectedRevision: 0, operationId: "mobile-card-attention" };
+    await assert.rejects(phone.call("dailyWork.cardAttention", { ...attention, roomId: member.roomId }), /assistant_scope_required/);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(phone.call("dailyWork.cardAttention", attention), /daily_attention_not_found/);
+    }
+    await assert.rejects(phone.call("dailyWork.cardAttention", { ...attention, handled: false }), /mobile_operation_conflict/);
     const [board,boardAgain]=await Promise.all([phone.call("statusBoard.refresh"),phone.call("statusBoard.refresh")]);
     assert.deepEqual(board,{ok:true,neverRan:true});
     assert.deepEqual(boardAgain,board);
