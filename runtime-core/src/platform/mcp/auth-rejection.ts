@@ -19,9 +19,14 @@ function readNumericStatus(rec: Record<string, unknown>): number | undefined {
  */
 export function isMcpHttp401AuthError(error: unknown, depth = 0): boolean {
   if (!error || typeof error !== "object" || depth > 3) return false;
-  if (UnauthorizedError.isInstance(error)) return true;
 
   const rec = error as Record<string, unknown>;
+  if (typeof rec.message === "string" && NON_AUTH_401_EXCLUSION.test(rec.message)) {
+    return false;
+  }
+
+  if (UnauthorizedError.isInstance(error)) return true;
+
   const numericStatus = readNumericStatus(rec);
   if (numericStatus !== undefined) {
     if (numericStatus === 401) return true;
@@ -33,9 +38,8 @@ export function isMcpHttp401AuthError(error: unknown, depth = 0): boolean {
     return true;
   }
 
-  if (typeof rec.message === "string") {
-    if (NON_AUTH_401_EXCLUSION.test(rec.message)) return false;
-    if (TRANSPORT_HTTP_401_PATTERN.test(rec.message)) return true;
+  if (typeof rec.message === "string" && TRANSPORT_HTTP_401_PATTERN.test(rec.message)) {
+    return true;
   }
 
   if (rec.cause && rec.cause !== error) {

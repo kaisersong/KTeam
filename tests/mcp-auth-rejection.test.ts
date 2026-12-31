@@ -34,6 +34,8 @@ test('isMcpHttp401AuthError rejects 403, 5xx, session expiry, and business error
   assert.equal(isMcpHttp401AuthError(Object.assign(new Error('upstream HTTP 401'), { status: 500 })), false);
   assert.equal(isMcpHttp401AuthError(new Error('MCP session expired (HTTP 401)')), false);
   assert.equal(isMcpHttp401AuthError(new Error('Invalid Mcp-Session-Id: HTTP 401')), false);
+  assert.equal(isMcpHttp401AuthError({ status: 401, message: 'Session expired (mcp-session-id)' }), false);
+  assert.equal(isMcpHttp401AuthError(new UnauthorizedError('Session expired (mcp-session-id)')), false);
   assert.equal(isMcpHttp401AuthError('HTTP 401'), false);
   assert.equal(isMcpHttp401AuthError(null), false);
 });
