@@ -11,6 +11,7 @@ import {macPersonalErrors} from '../../../src/service/mac-personal-contract';
 import {imessageErrors, type IMessageView} from '../../../src/service/imessage/contract';
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
+import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
 import type {MemberPresetSetup} from '../../../src/protocol/member-presets';
@@ -19,7 +20,8 @@ export interface Bot {directoryMember?:boolean;isAssistant?:boolean;id:string;na
 export interface AgentConnectionSummary {id:string;name:string;driver:string;status:string;receiving?:boolean}
 export interface Room {revision?:number;sidebarRevision?:number;manualUnread?:boolean;unread?:boolean;lastMessage?:{messageId:string;roomSequence:number;text:string;sender:{kind:string;logicalAgentId?:string};createdAt?:string}|null;pinnedAt?:string|null;memberAgentIds?:string[];botId?:string;topicRootId?:string;topics?:{roomId:string;title:string;createdAt?:string|null}[];roomId:string;title:string;description?:string;kind?:'assistant'|'direct'|'group'|'peer'}
 import type {InlineConversationCard} from '../../../src/protocol/inline-card';
-export interface Message {mentions?:string[];introductionSuggestions?:string[];inlineCard?:InlineConversationCard;assistantDailyCard?:unknown;messageId:string;roomId?:string;sender:{kind:string;userId?:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
+import type {AssistantDailyCard,DailyAttentionAction,DailyAttentionState,DailyReplyAction,DailyReplyReceipt,DailyAddressAction,DailyQuickReply} from '../../../src/protocol/assistant-daily-card';
+export interface Message {mentions?:string[];introductionSuggestions?:string[];inlineCard?:InlineConversationCard;assistantDailyCard?:AssistantDailyCard;messageId:string;roomId?:string;sender:{kind:string;userId?:string;logicalAgentId?:string};text?:string;roomSequence:number;createdAt?:string;workRef?:string;workRecordAvailable?:boolean;sourceRef?:any;replyToMessageId?:string;artifactReplyMessageId?:string}
 import type {AssistPreferences,AssistRequest,AssistView} from '../../../src/protocol/screen-assist';
 import type {AssistWriteRequest,AssistWriteResult} from '../../../src/protocol/assist-write';
 export interface KTeamAPI {
@@ -73,7 +75,7 @@ export interface KTeamAPI {
  pasteAttachments(input:{roomId:string;allowFiles?:boolean}):Promise<{ok:boolean;count:number;directories?:string[];duplicates?:string[]}>;
  toolOutput(input:{roomId:string;jobId:string;eventId:string;offset?:number}):Promise<any>;
  watchDesktopChanges(input:{cursor?:string}):Promise<{cursor:string;changed:boolean;upstreamChanged:boolean}>;
- conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
+ conversationUpdates(input:{roomId:string;cursor?:string;resumeAfter?:number;tail?:boolean;messageIds?:string[];dailyCardIds?:string[];sequences?:number[];force?:boolean}):Promise<any>;conversationHistory(input:{roomId:string;after?:number;before?:number;tail?:boolean}):Promise<any>;workRecords(input:{roomId:string;before?:number}):Promise<any>;workRecord(input:{roomId:string;jobId?:string;messageId?:string;eventId?:string;part?:'summary'|'draft'|'cards'}):Promise<any>;
  memberWorkspace(input:{botId:string;roomId:string}):Promise<any>;memberLibrary(input:{botId:string;roomId:string}):Promise<any>;checkMemberWorkspace(input:{botId:string;roomId:string}):Promise<any>;recoverMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;openMemberWorkspace(input:{botId:string;roomId:string;expectedProfileRevision:number}):Promise<any>;
  botMemory(input:any):Promise<any>;botMemoryDetail(input:any):Promise<any>;previewBotMemory(input:any):Promise<any>;changeBotMemory(input:any):Promise<any>;undoBotMemory(input:any):Promise<any>;
  cancelAttachmentSend(input:any):Promise<any>;composerAttachments(roomId:string):Promise<any>;stageAttachment(input:any):Promise<any>;cancelAttachment(input:any):Promise<any>;sendAttachments(input:any):Promise<any>;previewMessageAttachment(input:{roomId:string;messageId:string;fileId:string;variant?:'thumbnail'|'full'}):Promise<any>;attachmentContent(input:{roomId:string;id:string}):Promise<any>;
@@ -84,6 +86,23 @@ export interface KTeamAPI {
  workInputs(roomId:string):Promise<any>;appendWorkInput(input:any):Promise<any>;releaseWorkInput(input:any):Promise<any>;
  botToolScope(input:{botId:string;roomId?:string}):Promise<any>;saveBotToolScope(input:any):Promise<any>;
  testDesktopNotification():Promise<any>;notificationSettings():Promise<any>;saveNotificationSettings(input:any):Promise<any>;notificationDeliveryState():Promise<any>;takeNotificationNavigation():Promise<any>;reportNotificationPresence(input:{typing?:boolean;foreground?:boolean}):Promise<any>;onNotificationOpen?:(listener:()=>void)=>()=>void;
+ dailyWatches():Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
+ changeDailyWatch(input:import('../../../src/protocol/assistant-watch').WatchCommand):Promise<{items:import('../../../src/protocol/assistant-watch').WatchItem[]}>;
+ dailyWorkPlan():Promise<any>;
+ dailyWorkToday():Promise<any>;
+ dailyWorkSources(includeYzj:boolean):Promise<any>;
+ chooseDailyWorkPreset(input:DailyPresetSelection):Promise<any>;
+ confirmDailyWork(input:unknown):Promise<any>;
+ refreshDailyWork():Promise<any>;
+ dailyWorkNews(input:{topic:string}):Promise<any>;
+ snoozeDailyWork(input:{id:string}):Promise<any>;
+ dailyWorkReplyDraft(input:{id:string;messageId?:string;allowModel:true}):Promise<{text:string;localFallback?:boolean}>;
+ dailyReplyStyle(input?:{enabled:boolean;expectedRevision:string}):Promise<import('../../../src/protocol/assistant-daily-card').DailyReplyStyle>;
+ setDailyReplyAddress(input:DailyAddressAction):Promise<{reply:DailyQuickReply;conflict:boolean}>;
+ restoreDailyReplies(input:{messageId:string}):Promise<{replies:Record<string,DailyQuickReply>}>;
+ sendDailyReply(input:DailyReplyAction):Promise<DailyReplyReceipt>;
+ setDailyAttention(input:DailyAttentionAction):Promise<{state:DailyAttentionState;conflict?:boolean}>;
+ dailyWorkOriginal(input:{id:string}|{messageId:string;itemId:string}):Promise<any>;
  assistantWorkbench():Promise<any>;locateAttention(input:{id:string;expectedRevision:number;expectedHash?:string}):Promise<any>;
  trialRoutine(input:{roomId:string;id:string;expectedRevision:number;requestId:string}&import('../../../src/protocol/routine-execution').RoutineTrialAction):Promise<{jobId:string;reused:boolean;waiting?:boolean}>;
  pauseRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;routines(roomId:string):Promise<any>;saveRoutine(input:any):Promise<any>;removeRoutine(input:{roomId:string;id:string;expectedRevision:number}):Promise<any>;
@@ -273,6 +292,10 @@ const reasons:Record<string,string>={
  conversation_advanced:'会话有新消息，请刷新后再查看。',
 };
 Object.assign(reasons,{
+ daily_invalid_input:'请核对每日工作方案中的来源和时间。',
+ daily_plan_changed:'每日工作方案已更新，请重新核对当前方案。',
+ daily_source_changed:'来源或账户授权已变化，请重新选择来源。',
+ daily_source_unavailable:'这个事项的原始来源暂不可用。',
  ontology_kind_conflict:'同名定义已经发布，类型必须与当前版本一致。需要更改类型时请另起名称。',
  ontology_managed_domain:'共享知识的审核和授权由管理员管理。',
  ontology_requires_local_model:'关联了数据库结构，请通过已批准的本地模型链查询。',
@@ -295,6 +318,12 @@ Object.assign(reasons,{
  ontology_assistant_unavailable:'小K暂时无法回答，请检查小K绑定的模型是否可用。',
  ontology_source_unavailable:'暂时无法读取原始来源，请检查连接器登录状态。',
  yzj_login_required:'请先重新登录云之家。',
+ daily_reply_draft_timeout:'模型请求超时，结果未知，未重试。可直接改写本机建议。',
+ daily_reply_needs_review:'草稿可能含有未确认的内容，请改写本机建议。',
+ daily_reply_already_requested:'当前消息正在起草，请稍后核对。',
+ daily_reply_context_unavailable:'原消息内容不足，请先在原会话核对。',
+ daily_reply_model_unavailable:'生成回复草稿需要小 K 绑定一个可用模型。',
+ daily_no_previous_plan:'还没有可恢复的上一份方案。',
  assistant_scope_required:'请先完成小 K 助理设置。',
 });
 export const explain=(error:unknown)=>{const code=error instanceof Error?error.message:String(error);return reasons[code]??code;};

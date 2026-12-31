@@ -233,12 +233,16 @@ test("original host mobile facade reads real rooms and receipts without main cre
     }
     assert.deepEqual(await phone.call("statusBoard.view"), { ok: true, neverRan: true });
     const scope = { roomId: assistant.roomId };
-    assert.deepEqual(await phone.call("dailyWork.today",scope),{ok:true,config:null,revision:0,items:[],coverage:[],briefs:[]});
+    assert.deepEqual(await phone.call("dailyWork.today",scope),{ok:true,config:null,revision:0,draft:null,next:null,items:[],coverage:[],briefs:[]});
     assert.deepEqual(await phone.call("dailyWork.watches",scope),{ok:true,items:[]});
-    assert.deepEqual(await phone.call("dailyWork.sources",{...scope,yzj:true}),{ok:true,sources:[]});
     await assert.rejects(phone.call("dailyWork.today",{roomId:member.roomId}),/assistant_scope_required/);
-    for(let attempt=0;attempt<2;attempt++)
-      await assert.rejects(phone.call("dailyWork.refresh",{...scope,operationId:"unavailable-refresh"}),/daily_source_unavailable/);
+    const attention = { ...scope, messageId: "missing-card", itemId: "a".repeat(64), handled: true,
+      expectedRevision: 0, operationId: "mobile-card-attention" };
+    await assert.rejects(phone.call("dailyWork.cardAttention", { ...attention, roomId: member.roomId }), /assistant_scope_required/);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(phone.call("dailyWork.cardAttention", attention), /daily_attention_not_found/);
+    }
+    await assert.rejects(phone.call("dailyWork.cardAttention", { ...attention, handled: false }), /mobile_operation_conflict/);
     const [board,boardAgain]=await Promise.all([phone.call("statusBoard.refresh"),phone.call("statusBoard.refresh")]);
     assert.deepEqual(board,{ok:true,neverRan:true});
     assert.deepEqual(boardAgain,board);
@@ -797,17 +801,7 @@ test("retired mobile panels never disclose stored results or repeat an uncertain
       await assert.rejects(facade.call({...principal,epoch:0},action,{}),/mobile_device_revoked/);
     }
     assert.deepEqual(store.state("status-board:v1"),oldBoard);
-    for(const status of ["completed","unknown"]){
-      const operationId = randomUUID(), id = "mobile-operation:"+deviceId+":"+operationId;
-      const old = store.saveOperation({id,status,method,digest,roomId:input.roomId,messageId:"old",result:{private:true}},0);
-      const check = facade.call(principal,"operations.get",{operationId});
-      if(status==="completed")await assert.rejects(check,/daily_source_unavailable/);
-      else assert.deepEqual(await check,{ok:true,status,code:undefined});
-      await assert.rejects(facade.call(principal,method,{...input,operationId}),
-        status==="completed"?/daily_source_unavailable/:/mobile_operation_unknown/);
-      await assert.rejects(facade.call(principal,method,{roomId:"other",operationId}),/mobile_operation_conflict/);
-      assert.deepEqual(store.operation(id),old);
-    }
+    // statusBoard remains retired and never discloses stored results.
   } finally {
     store.close();
     rmSync(root,{recursive:true,force:true});

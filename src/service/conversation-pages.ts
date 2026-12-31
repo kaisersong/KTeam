@@ -4,11 +4,12 @@ import type {Upstreams} from '../adapters/upstream.js';
 import {KTeamError} from '../errors.js';
 import {projectMessage as originalMessage} from './collaboration.js';
 import {inlineCardForMessage} from './inline-card-receipts.js';
+import {assistantDailyCardForMessage} from './assistant-daily-card-receipts.js';
 import type {TeamStore} from './team-store.js';
 export const MESSAGE_PAGE_BYTES=384*1024;
 const MAX_TAIL_SCAN_PAGES=16;
 /** Preserve the original owner IDs/sequence, while duplicate envelope bodies remain on demand. */
-export function projectMessage(message:any,store?:TeamStore):any{const {envelope,...result}=originalMessage(message) as any;const inlineCard=store?inlineCardForMessage(store,message):undefined;const mentions=groupMentionTargets(message);return {...result,...(mentions.length?{mentions}:{}),...(inlineCard?{inlineCard}:{})};}
+export function projectMessage(message:any,store?:TeamStore):any{const {envelope,...result}=originalMessage(message) as any;const assistantDailyCard=store?assistantDailyCardForMessage(store,message):undefined;const inlineCard=store&&!assistantDailyCard?inlineCardForMessage(store,message):undefined;const mentions=groupMentionTargets(message);return {...result,...(mentions.length?{mentions}:{}),...(inlineCard?{inlineCard}:{}),...(assistantDailyCard?{assistantDailyCard}:{})};}
 /** Adapt the original bounded read downwards on byte overflow; never retry a mutation. */
 export async function conversationPage(upstream:Upstreams,roomId:string,input:{after?:number;before?:number;tail?:boolean;limit?:number}={},store?:TeamStore){
  const selected:any[]=[],limit=Math.max(1,Math.min(100,input.limit??50));

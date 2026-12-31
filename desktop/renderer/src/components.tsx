@@ -2,13 +2,14 @@ import {ProductLogo} from './product-logo';
 import {useAimpMentions} from './use-aimp-mentions';
 import {aimpQuery,type ExternalMentions} from './aimp-mentions';
 import {messageLengthError} from '../../../src/protocol/message-limits';
+import type {DailyCardUpdates} from '../../../src/protocol/assistant-daily-card';
 import {watchSidebar} from './sidebar-attention';
 import {observeReading} from './message-visibility';
 import {SidebarUpdate} from './sidebar-update';
 import {approvalSystemNotice} from '../../../src/protocol/system-notice';
 import {mentionQuery,rebaseMentions,selectedMentions,type MentionMember,type MentionToken} from '../../../src/protocol/mentions';
 import {speechSupported} from './platform';
-import {messagePreviewText,attachmentMessageView} from '../../../src/protocol/message-attachments';
+import {messageDisplayText,messagePreviewText,attachmentMessageView} from '../../../src/protocol/message-attachments';
 import {MessageAttachments} from './message-attachments';
 import {VoiceInput} from './voice-input';
 import {createPortal} from 'react-dom';
@@ -20,6 +21,7 @@ import {BarChart3,FileText,Info,Users,Plus,Paperclip,Settings,Pause,Play,Chevron
 import type {Bot,Room,Message} from './api';
 import {api,explain} from './api';
 import {RuntimeMessageContent} from './harness-status';
+import {AssistantDigestCard} from './assistant-digest-card';
 const seenPending=new Map<string,Set<number>>();let seenTimer:ReturnType<typeof setTimeout>|undefined;
 function seen(roomId:string,sequence:number){
  if(!roomId)return;const pending=seenPending.get(roomId)??new Set<number>();pending.add(sequence);seenPending.set(roomId,pending);
@@ -73,7 +75,7 @@ export function Sidebar({rooms,bots,selected,onSelect,onCreate,onSettings,onInbo
  <SidebarUpdate/><button className="settings-button user-profile-entry" aria-label="设置" onClick={onSettings}><Avatar name={user.displayName} human/><span>{user.displayName}</span><small>设置</small><Settings size={16}/></button></aside>;
 }
 const clock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
-export const MessageRow=memo(function MessageRow({message,bots,onAction,roomKind,state,speakingId,replyMessage,cards,files,sourceTitle,controlLabel,recordAction,readable=true}:{roomKind?:Room['kind'];controlLabel?:React.ReactNode;recordAction?:{label:string;panelId:string;expanded:boolean;toggle:()=>void};readable?:boolean;message:Message;bots:Bot[];onAction:(action:string,message:Message,emoji?:string)=>void;state?:any;speakingId?:string;replyMessage?:Message;cards?:any[];files?:any[];sourceTitle?:string}){
+export const MessageRow=memo(function MessageRow({message,bots,onAction,onDailyUpdate,roomKind,state,speakingId,replyMessage,cards,files,sourceTitle,controlLabel,recordAction,readable=true}:{roomKind?:Room['kind'];onDailyUpdate?:(room:string,update:DailyCardUpdates)=>void;controlLabel?:React.ReactNode;recordAction?:{label:string;panelId:string;expanded:boolean;toggle:()=>void};readable?:boolean;message:Message;bots:Bot[];onAction:(action:string,message:Message,emoji?:string)=>void;state?:any;speakingId?:string;replyMessage?:Message;cards?:any[];files?:any[];sourceTitle?:string}){
  const[menu,setMenu]=useState(false),[reactions,setReactions]=useState(false),[touchActions,setTouchActions]=useState(false),[below,setBelow]=useState(false);const menuRef=useRef<HTMLDivElement>(null);
  useEffect(()=>{if(!menu&&!reactions)return;const close=(e:MouseEvent)=>{if(!menuRef.current?.contains(e.target as Node)){setMenu(false);setReactions(false);}};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenu(false);setReactions(false);}};document.addEventListener('mousedown',close);document.addEventListener('keydown',key);return()=>{document.removeEventListener('mousedown',close);document.removeEventListener('keydown',key);};},[menu,reactions]);
  const action=(name:string,emoji?:string)=>{setMenu(false);setReactions(false);onAction(name,message,emoji);};
@@ -101,7 +103,7 @@ export const MessageRow=memo(function MessageRow({message,bots,onAction,roomKind
   </ReactMarkdown></>:'查看原消息'}</span>
  </button>}
  <div className={attachmentsOnly?'message-attachment-only':'message-text'} onContextMenu={e=>{e.preventDefault();setBelow((menuRef.current?.getBoundingClientRect().top??0)<390);setReactions(false);setMenu(true);}}>
-  {!attachmentsOnly&&<RuntimeMessageContent message={message} text={text} cards={cards} files={files}/>}
+  {message.assistantDailyCard?<AssistantDigestCard onUpdate={update=>{if(message.roomId)onDailyUpdate?.(message.roomId,update);}} messageId={message.messageId} card={message.assistantDailyCard} text={messageDisplayText(message)} onOpen={()=>action('assistant-daily')} onDraft={()=>action('assistant-calendar-check-draft')}/>:!attachmentsOnly&&<RuntimeMessageContent message={message} text={text} cards={cards} files={files}/>}
   {attachments&&<MessageAttachments message={message}/>}
  </div>
  <div className="message-footer">{sourceTitle&&<button className="message-origin" onClick={()=>action('source')} aria-label={'查看来源群 '+sourceTitle}><Users size={12}/>来自 {sourceTitle}</button>}{state?.reactions?.map((emoji:string)=><button className="reaction active" key={emoji} aria-label={'取消回应 '+emoji} onClick={()=>action('react',emoji)}>{emoji}</button>)}<div className={'message-actions message-action-anchor'+(menu||reactions||recordAction?.expanded?' is-open':'')} ref={menuRef}>{message.sender.kind!=='user'&&<button className="icon-button" aria-label={'添加表情 '+message.messageId} title="添加表情" aria-haspopup="dialog" aria-expanded={reactions} onClick={()=>{setBelow((menuRef.current?.getBoundingClientRect().top??0)<220);setMenu(false);setReactions(v=>!v);}}><Smile size={17}/></button>}<button className="icon-button" aria-label={'回复 '+message.messageId} title="回复" onClick={()=>action('reply')}><Reply size={17}/></button>{recordAction&&<button type="button" className="icon-button" aria-label={recordAction.label} aria-expanded={recordAction.expanded} aria-controls={recordAction.panelId} title={recordAction.label} onClick={()=>{setMenu(false);setReactions(false);recordAction.toggle();}}><ListTree size={17} aria-hidden="true"/></button>}<button className="icon-button message-more" aria-label={'消息操作 '+message.messageId} title="消息操作" aria-expanded={menu} onClick={()=>{setBelow((menuRef.current?.getBoundingClientRect().top??0)<390);setReactions(false);setMenu(v=>!v);}}><MoreHorizontal size={17}/></button>{menu&&<div className={'message-menu '+(below?'open-below':'')} role="menu"><button role="menuitem" onClick={()=>action('copy')}><Copy size={16}/>复制消息</button>
