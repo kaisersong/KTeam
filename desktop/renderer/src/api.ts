@@ -142,6 +142,7 @@ export interface KTeamAPI {
  openBotHeader(input:BotPluginOpen):Promise<BotPluginSurface>;
  plugins():Promise<PluginRegistryView>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
+ previewPluginFile():Promise<PluginPreview|null>;
  installPlugin(input:{manifest:PluginManifest;expectedRevision:number;expectedDigest:string}):Promise<PluginRegistryView>;
  changePlugin(input:{id:string;action:'enable'|'disable'|'remove';expectedRevision:number}):Promise<PluginRegistryView>;
  pluginCommands():Promise<{ok:true;commands:PluginCommandChoice[]}>;
@@ -222,7 +223,17 @@ const reasons:Record<string,string>={
  obsidian_read_unavailable:'本机 Obsidian 笔记暂时无法读取。',
  ...macPersonalErrors,
  ...imessageErrors,
- plugin_manifest_version:'此插件需要受支持的清单版本。',
+ plugin_manifest_version:'这里只能添加 manifestVersion 为 1 的快捷指令。Bot 顶栏插件需随客户端构建。',
+ plugin_picker_unavailable:'当前环境不能选取文件，请粘贴 JSON。',
+ invalid_plugin_file:'请选择可读取的 UTF-8 编码 .json 文件。',
+ invalid_plugin_json:'请提供一个完整的 JSON 对象，去掉前后的解释文字。',
+ plugin_source_too_large:'指令文件不能超过 512 KB。请把较长的内容拆开。',
+ invalid_plugin_name:'请填写插件名称，最多 80 个字符。',
+ invalid_plugin_description:'描述应为 1 到 300 个字符，也可以省略 description。',
+ invalid_plugin_id:'插件和指令 ID 须以小写字母开头，只可用小写字母、数字和单个连接号，最多 64 个字符。',
+ invalid_plugin_commands:'contributes.commands 中应有 1 到 16 条指令。',
+ invalid_plugin_command_title:'请为每条指令填写名称，最多 100 个字符。',
+ invalid_plugin_version:'请使用 1.0.0 这样的三段版本号，每段最多六位，不加前导零。',
  plugin_preview_changed:'清单内容已变化，请重新预览。',
  plugin_changed:'插件状态已变化，请刷新后重试。',
  bot_plugin_needs_room:'先和这个 Bot 打开一次单聊，再关联插件。',
@@ -232,7 +243,7 @@ const reasons:Record<string,string>={
  invalid_bot_plugin_layout:'请检查入口名称和固定顺序。名称不能重复或占用系统按钮名称。',
  plugin_version_not_newer:'请使用高于已安装版本的插件版本号。',
  plugin_command_duplicate:'插件清单中有重复的命令 ID。',
- invalid_plugin_draft:'插件草稿必须是普通文本，且不能以斜杠开头。',
+ invalid_plugin_draft:'每条指令需填写 1 到 4096 个字符的普通文本，不能以斜杠开头。',
  plugin_limit:'插件数量或本地清单总大小已达到上限。',
  plugin_not_found:'这个插件或命令已移除。',
  splash_title_invalid:'请输入 1 至 100 字的空间名称。',

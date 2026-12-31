@@ -11,18 +11,18 @@ export function OfficialPluginSettings({bots}:{bots:Bot[]}){
  const options=bots.filter(bot=>bot.isAssistant||bot.directoryMember).sort((a,b)=>Number(!!b.isAssistant)-Number(!!a.isAssistant));
  const [id,select]=useState('');
  const bot=options.find(item=>item.id===id)??options[0];
- return <section className="settings-block" aria-label="官方插件">
-  <h2>官方插件</h2>
-  {bot?<><label className="bp-target">关联到 Bot
+ return <section className="pc-official" aria-label="官方插件">
+  <div className="pc-heading"><h2>Bot 顶栏</h2>
+  {bot&&<label className="bp-target">关联到 Bot
    <select value={bot.id} onChange={event=>select(event.target.value)}>
     {options.map(item=><option key={item.id} value={item.id}>{botName(item)}</option>)}
    </select>
-  </label>
-  <BotPluginSettings key={bot.id} bot={bot}/></>:<p className="settings-description">创建 Bot 后就能为它添加单聊入口。</p>}
+  </label>}</div>
+  {bot?<BotPluginSettings key={bot.id} bot={bot} compact/>:<p className="settings-description">创建 Bot 后就能为它添加单聊入口。</p>}
  </section>;
 }
 
-export function BotPluginSettings({bot,roomId}:{bot:Bot;roomId?:string}){
+export function BotPluginSettings({bot,roomId,compact=false}:{bot:Bot;roomId?:string;compact?:boolean}){
  const [view,setView]=useState<BotPluginsView>(),[layout,setLayout]=useState<BotPluginLayout>();
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[version,refresh]=useState(0);
  const [editing,edit]=useState(''),[saved,setSaved]=useState(false);
@@ -99,7 +99,7 @@ export function BotPluginSettings({bot,roomId}:{bot:Bot;roomId?:string}){
   </div>
   {removed.length>0&&<p className="settings-description">保存后将从此 Bot 移除「{removed.map(item=>item.title).join('」「')}」入口。其他 Bot 和个人数据不受影响。</p>}
   {error&&<p className="flow-error" role="alert">{error} {retry}</p>}
-  <div className="bp-footer">
+  <div className="bp-footer" hidden={compact&&!pending&&!saved}>
    {saved&&<span role="status"><Check size={15}/>已保存</span>}
    {pending&&<button type="button" className="text-button" disabled={busy} onClick={()=>{change(view.layout);edit('');}}>撤销更改</button>}
    <button type="button" className="primary" disabled={!pending||busy||layout.entries.some(entry=>!entry.title.trim())} onClick={()=>void save()}>

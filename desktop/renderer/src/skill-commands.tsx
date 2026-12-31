@@ -56,14 +56,14 @@ export function SkillCommands({roomId,botId,kind,value,onSelect}:{roomId:string;
    <button type="button" className="secondary" onClick={()=>onSelect('/space create ')}><strong>/space create</strong><span>按名称创建本机空间</span></button>
   </>}
   {showPlugins&&<>
-   {plugins.length>0&&<p className="form-note">插件命令会填入草稿，发送前可编辑。</p>}
+   {plugins.length>0&&<p className="form-note">选择快捷指令填入文字，编辑后由你发送。</p>}
    {plugins.slice(0,20).map(choice=><button type="button" className="secondary"
     key={choice.pluginId+'/'+choice.commandId} onClick={()=>void selectPlugin(choice)}>
     <strong>{choice.title}</strong><span>{choice.pluginName} · /plugin {choice.pluginId}/{choice.commandId}</span>
    </button>)}
    {pluginError&&<p role="alert">{pluginError}</p>}
    {pluginOnly&&!pluginError&&!plugins.length&&<p role="status">
-    {!pluginChoices?'正在读取插件命令…':'没有匹配的插件命令。可在设置的「插件」中启用。'}
+    {!pluginChoices?'正在读取快捷指令…':pluginChoices.length?'没有匹配的快捷指令。试试输入指令名称。':'还没有启用快捷指令。请到「设置 → 工具管理 → 插件」添加并启用。'}
    </p>}
   </>}
   {showSkills&&<>

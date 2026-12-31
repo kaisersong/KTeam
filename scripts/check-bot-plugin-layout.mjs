@@ -1,8 +1,10 @@
 // Run after npm run build and the Vite desktop build. Use a private profile with live local owners.
 import assert from 'node:assert/strict';
+import {checkPluginAuthoring} from './check-plugin-authoring.mjs';
+import {readSelectedPlugin} from '../dist/desktop/plugin-file.js';
 import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {chromium} from '@playwright/test';
 import {realUpstreams} from '../dist/tests/helpers/real-upstreams.js';
 import {TeamStore} from '../dist/src/service/team-store.js';
@@ -35,7 +37,15 @@ try{
  host=await startHost({root,upstream});
  const calls=[],problems=[];
  let pauseOpen;
- const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value));
+ const picked=join(temp,'example.json');
+ let selected=false;
+ const choose=text=>{writeFileSync(picked,text);selected=true;};
+ const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value),{nativeActions:{
+  pickPluginManifest:async()=>{
+   if(!selected)return null;
+   selected=false;return readSelectedPlugin(picked);
+  },
+ }});
  const page=await browser.newPage({viewport:{width:1280,height:850},locale:'zh-CN'});
  page.setDefaultTimeout(5500);
  page.on('pageerror',error=>problems.push(error.message));
@@ -58,7 +68,7 @@ try{
   return route.fulfill({path:asset});
  });
  const screenshot=async name=>{
-  if(output){mkdirSync(output,{recursive:true});await page.screenshot({path:join(output,name+'.png')});}
+  if(output){mkdirSync(output,{recursive:true});await page.screenshot({path:join(output,name+'.png'),animations:'disabled'});}
  };
  const button=name=>page.getByRole('button',{name,exact:true});
  const header=page.locator('.bp-header');
@@ -68,6 +78,8 @@ try{
   await button('简报').waitFor();
   assert.deepEqual(await pinned(),['简报','本体星云','更多插件']);
   await screenshot('assistant');
+  await checkPluginAuthoring({page,api,screenshot,choose});
+  await button('简报').waitFor();
   const fit=async(width,name)=>{
    await page.setViewportSize({width,height:800});
    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));

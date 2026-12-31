@@ -1,0 +1,96 @@
+.pc-settings {max-width:850px;container-type:inline-size}
+.pc-settings,.pc-dialog {font-size:13px;color:var(--text-primary);line-height:1.55;overflow-wrap:anywhere}
+.pc-heading,.pc-actions,.pc-callout,.pc-try,.pc-try>span:last-child,.pc-manifest,.pc-dialog-footer,.pc-options button,.pc-done {display:flex;align-items:center;gap:12px}
+.pc-actions {gap:8px;flex:none;flex-wrap:wrap}
+.pc-heading {justify-content:space-between}
+.pc-heading h2 {font-size:17px;letter-spacing:0;line-height:1.45;margin:0;font-weight:600}
+.pc-callout {padding:15px 18px;border-radius:12px;background:var(--hover-surface);gap:14px}
+.pc-callout>div:first-of-type,.pc-try>span:first-of-type,.pc-options button span {flex:1;min-width:0}
+.pc-callout h3,.pc-try strong,.pc-dialog strong,.pc-installed strong {font-size:14px;font-weight:600;line-height:1.5}
+.pc-callout h3 {margin:0}
+.pc-callout p,.pc-note,.pc-try small,.pc-options small,.pc-manifest small,.pc-installed details small,.pc-caption,.pc-steps p {font-size:12px;color:var(--text-secondary,var(--muted));line-height:1.7;margin:4px 0 0}
+.pc-settings .pc-note {font-size:13px;margin:7px 0 12px}
+.pc-settings svg,.pc-dialog svg {flex:none}
+.pc-callout>svg,.pc-try>svg,.pc-try>span:last-child,.pc-options button svg:first-child,.pc-manifest>svg,.pc-manifest .pc-on,.pc-done>svg {color:var(--green)}
+.pc-actions .text-button,.pc-dialog .text-button {width:auto;padding:8px 10px;margin:0;display:inline-flex;gap:6px;align-items:center;color:var(--green);white-space:nowrap;border-radius:8px}
+.pc-actions .text-button:hover,.pc-dialog .text-button:hover {background:var(--selected-surface)}
+.pc-settings .pc-actions :is(.primary,.secondary) {min-height:33px;padding:7px 11px}
+.pc-actions button,.pc-dialog-footer button {white-space:nowrap}
+.pc-settings button:focus-visible,.pc-dialog :is(button,summary,textarea,input):focus-visible,.pc-installed summary:focus-visible {outline:2px solid var(--green);outline-offset:2px}
+.pc-official {margin:24px 0 20px}
+.pc-official .bp-target {margin:0;font-size:12px;color:var(--text-secondary);width:275px;max-width:65%;white-space:nowrap}
+.pc-official .bp-target select {min-height:34px;color:var(--text-primary);padding:6px 10px;width:min(205px,65%)}
+.pc-official .bp-list {margin:3px 0 0}
+.pc-official .bp-item {padding:12px 0}
+.pc-official .bp-item:last-child {border:0}
+.pc-official .bp-footer:not([hidden]) {margin-top:10px}
+.bp-footer[hidden] {display:none}
+.pc-shortcuts {padding-top:20px;border-top:1px solid var(--line)}
+.pc-shortcuts code,.pc-dialog .pc-note code,.pc-caption code {font:12px ui-monospace,monospace;background:var(--hover-surface);padding:2px 5px;border-radius:5px;color:var(--text-primary);white-space:nowrap}
+.pc-try,.pc-options button {border:1px solid var(--line);border-radius:12px;text-align:left;width:100%;padding:14px 16px}
+.pc-try:hover,.pc-options button:hover {background:var(--hover-surface);border-color:var(--green)}
+.pc-try>span:last-child {gap:3px;font-size:12px;white-space:nowrap}
+.pc-try small,.pc-options small {display:block;margin:2px 0 0}
+.pc-installed {border-bottom:1px solid var(--line);padding:14px 0}
+.pc-installed:last-child {border:0}
+.pc-manifest {flex-wrap:wrap;gap:5px 9px;min-width:0}
+.pc-manifest small {margin:0}
+.pc-installed details summary,.pc-example summary {cursor:pointer;font-size:12px;color:var(--green);width:fit-content;padding:5px 0}
+.pc-installed details summary {display:flex;align-items:center;gap:4px;list-style:none}
+.pc-installed details[open] summary svg {transform:rotate(180deg)}
+.pc-dialog.modal {max-width:510px;display:flex;flex-direction:column;gap:16px;overflow:auto}
+.pc-dialog.modal>header {margin:0;flex:none}
+.pc-dialog.modal>header h2 {font-size:18px}
+.pc-dialog.pc-guide {max-width:610px}
+.pc-dialog .pc-note,.pc-caption {margin:0;font-size:13px}
+.pc-dialog .pc-note+.pc-caption,.pc-dialog .pc-manifest+.pc-note {margin-top:6px}
+.pc-dialog .pc-caption {color:var(--text-primary);margin-top:12px}
+.pc-dialog-footer {border-top:1px solid var(--line);padding-top:15px;justify-content:flex-end;flex-wrap:wrap}
+.pc-dialog-footer>.text-button {margin-right:auto}
+.pc-dialog-footer :is(.primary,.secondary) {display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 15px;font-size:13px;border-radius:9px}
+.pc-dialog-footer .pc-delete,.pc-error {color:var(--danger,#b44935)}
+.pc-error {font-size:13px;margin:6px 0}
+.pc-options {display:grid;gap:10px}
+.pc-options .pc-note {margin-bottom:4px}
+.pc-options button>svg:last-child {width:17px;color:var(--muted)}
+.pc-options button>svg:first-child {width:20px}
+.pc-dialog .pc-paste,.pc-dialog .pc-request {display:grid;gap:8px;font-weight:500}
+.pc-dialog .pc-request {margin:14px 0}
+.pc-dialog .pc-request input,.pc-dialog .pc-paste textarea,.pc-manual textarea {padding:10px 12px;min-width:0;width:100%;border:1px solid var(--line);color:var(--text-primary);background:var(--surface-panel);border-radius:9px;font:inherit;user-select:text}
+.pc-dialog .pc-paste textarea,.pc-manual textarea,.pc-example pre {font:12px/1.7 ui-monospace,monospace;white-space:pre-wrap;resize:vertical;max-height:40vh}
+.pc-scroll {min-height:80px;overflow:auto;overscroll-behavior:contain}
+.pc-scroll>.pc-manifest strong {font-size:16px}
+.pc-texts article {margin:12px 0;padding:14px;border-radius:10px;background:var(--hover-surface)}
+.pc-texts article strong {display:block}
+.pc-texts article code {display:block;color:var(--muted);padding:0;margin-top:5px;background:transparent;white-space:normal}
+.pc-texts p {margin:6px 0 0;font-size:13px;line-height:1.7;white-space:pre-wrap;user-select:text}
+.pc-warning {margin:9px 0;padding:8px 10px;border-left:3px solid var(--green);background:var(--hover-surface)}
+.pc-tabs {display:flex;gap:3px;background:var(--hover-surface);border-radius:10px;padding:4px}
+.pc-tabs button {flex:1;padding:7px 4px;border-radius:8px;color:var(--text-secondary);font-size:13px}
+.pc-tabs button[aria-pressed=true] {color:var(--green);font-weight:600;box-shadow:0 1px 3px #122d2412;background:var(--paper)}
+.pc-handoff {padding:13px 15px;border-radius:10px;background:var(--hover-surface);margin:0 0 16px;font-size:13px;line-height:1.75}
+.pc-steps {padding:0 0 0 20px;margin:10px 0 16px;display:grid;gap:13px;user-select:text}
+.pc-steps li::marker {color:var(--green);font-weight:600}
+.pc-steps p {font-size:13px;white-space:pre-wrap}
+.pc-example {border-top:1px solid var(--line);padding:9px 0}
+.pc-example:last-child {padding-bottom:0}
+.pc-example summary {font-size:13px;width:100%;font-weight:500;display:flex;align-items:center;justify-content:space-between;list-style:none}
+.pc-example[open] summary svg {transform:rotate(180deg)}
+.pc-example pre {user-select:text;border-radius:10px;background:var(--hover-surface);padding:12px;max-height:none}
+.pc-manual {flex:1 1 100%;min-width:0}
+.pc-callout:has(.pc-manual) {flex-wrap:wrap}
+.pc-callout .pc-actions:has(.pc-manual) {width:100%}
+@container (max-width:660px) {
+ .pc-callout {flex-wrap:wrap;gap:8px 12px}
+ .pc-callout>.pc-actions {flex-basis:100%;justify-content:flex-end}
+}
+@container (max-width:420px) {
+ .pc-official .pc-heading {align-items:stretch;flex-direction:column;gap:8px}
+ .pc-official .bp-target {width:100%;max-width:none}
+ .pc-callout {padding:12px}
+ .pc-callout>svg,.pc-try>svg {display:none}
+ .pc-callout>.pc-actions {gap:4px;justify-content:space-between}
+ .pc-callout .pc-actions button {font-size:12px;padding-inline:7px}
+ .pc-try {padding:12px}
+ .pc-installed .pc-heading {align-items:flex-start}
+}

@@ -1,3 +1,4 @@
+import {readSelectedPlugin} from './plugin-file.js';
 import {readOntologySnapshot} from './ontology-snapshot.js';
 import {writeSourceConfig} from './ontology-source-config.js';
 import {messageHtmlOpener} from './message-html-window.js';
@@ -22,7 +23,7 @@ import {artifactSaveName,saveArtifact} from './artifact-download.js';
 /** File locations and canonical speech content stay in main; renderer supplies only Room IDs. */
 export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined){
  let speech:ChildProcess|undefined,speakingId:string|undefined;
- let savingArtifact=false,pickingSnapshot=false,pickingStorage=false;
+ let savingArtifact=false,pickingSnapshot=false,pickingStorage=false,pickingPlugin=false;
  const fail=(code:string):never=>{throw Object.assign(Error(code),{code});};
  const field=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=256?value:fail('invalid_input');
  const scope=(input:any)=>'/v1/teams/'+encodeURIComponent(field(input?.roomId));
@@ -78,6 +79,18 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
     return {configured:result.configured===true};
    }catch{return fail('aimp_storage_locked');}
    finally{pickingStorage=false;}
+  },
+  pickPluginManifest:async()=>{
+   const win=getWindow();
+   if(!win||win.isDestroyed()||pickingPlugin)return null;
+   pickingPlugin=true;
+   try{
+    const choice=await dialog.showOpenDialog(win,{title:'选择快捷指令文件',properties:['openFile'],
+     filters:[{name:'KTeam 快捷指令',extensions:['json']}],buttonLabel:'预览指令'});
+    if(choice.canceled||choice.filePaths.length!==1||win.isDestroyed()||getWindow()!==win)return null;
+    const manifest=await readSelectedPlugin(choice.filePaths[0]!);
+    return win.isDestroyed()||getWindow()!==win?null:manifest;
+   }finally{pickingPlugin=false;}
   },
   openOntologySnapshot:async()=>{
    const win=getWindow();
