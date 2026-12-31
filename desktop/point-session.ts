@@ -100,7 +100,7 @@ export class PointSession {
     if(!this.closed){await this.navigate(room,{botId:chosen.id,name:chosen.name});this.post({type:'dismiss'});}
    }catch(error){
     const reason=error instanceof Error?error.message:'';
-    this.post({type:'error',text:reason==='voice_busy'?'请先结束 KTeam 中的录音。':
+    this.post({type:'error',text:reason==='voice_busy'?'请先结束 KTeam 中的通话或录音。':
      reason==='assist_busy'?'请先停止已有的窗口协作。':'暂时无法打开窗口协作，请在原单聊中重试。'});
    }
    finally{this.busy=false;}

@@ -9,6 +9,7 @@ import {VoiceBar} from '../desktop/voice-bar.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {voiceSurface} from '../desktop/voice-controls.js';
 import {VoiceTiles,type VoiceChange} from '../desktop/voice-tiles.js';
+import {VoiceMedia} from '../src/service/voice-media.js';
 import {VoiceFrames} from '../src/service/voice-frames.js';
 
 type Upload=Parameters<VoiceTiles['offer']>[1];
@@ -229,8 +230,8 @@ test('只有前台窗口的安全可选项才生成准备提示，提示不包�
  assert.deepEqual(videoChoiceHint(true,[...pair,...others]),{});
 });
 
-test('JSON 传输限定到本次说话，取消、迟到和打断后不可复用旧局部帧',async t=>{
- const first=await frame(),next=await frame(96,rgb=>{rgb[2000]=196;});
+test('实际 WebRTC 传输限定到本次说话，取消、迟到和打断后不可复用旧局部帧',async t=>{
+ const host=new VoiceMedia(),first=await frame(),next=await frame(96,rgb=>{rgb[2000]=196;});
  let sink:VideoSink|undefined,frames=new VoiceFrames(),refused=false;
  const signal=new AbortController().signal;
  let release!:()=>void;
@@ -242,7 +243,8 @@ test('JSON 传输限定到本次说话，取消、迟到和打断后不可复用
   const body=raw as any;
   if(body.action==='inspectVoice')return {ok:true,stamp:'host',provider:'https://model.test',asr:'https://audio.test',
    model:'vision',streaming:true,realtime:'visual'};
-  if(body.action==='beginVoice')return {ok:true,realtime:true,localNavigation:true};
+  if(body.action==='beginVoice')return {ok:true,media:'rtc-v1',realtime:true,localNavigation:true};
+  if(body.action==='voiceMedia')return {ok:true,answer:await host.answer(body.offer)};
   if(body.action==='voiceAudio'&&body.packet.action==='start'){
    await opening?.();
    frames.close();frames=new VoiceFrames();
@@ -256,10 +258,14 @@ test('JSON 传输限定到本次说话，取消、迟到和打断后不可复用
    hints.push(Object.hasOwn(body,'choiceReady')?body.choiceReady:'absent');
    assert.ok(!('controls' in body));
    if(!refused&&uploads.length===1){
+    assert.equal(host.discardScreen(body.frame+'0'),false);
+    assert.equal(host.discardScreen(body.frame),true);
+    assert.equal(host.discardScreen(body.frame),false);
+    assert.equal(host.take('screen',body.frame),undefined);
     refused=true;
     return {ok:true,skipped:true,backpressure:true,clip:body.clip,retained:frames.retained(body)};
    }
-   const bytes=Buffer.from(body.frame,'base64');
+   const bytes=Buffer.from(host.take('screen',body.frame)!,'base64');
    const base=await frames.deliver(body,bytes,signal,async picture=>picture.media===(body.tile?'image/png':'image/jpeg'),
     ()=>sharp(first.source.png).extend({right:1,bottom:1}).jpeg().toBuffer());
    if(!base)return {ok:true,skipped:true};
@@ -278,7 +284,7 @@ test('JSON 传输限定到本次说话，取消、迟到和打断后不可复用
   setVideoSink(value){sink=value;},
   async perform(){assert.fail('不能凭视频执行操作');},close(){}
  }));
- t.after(()=>{release();bar.close();frames.close();});
+ t.after(()=>{release();bar.close();host.close();frames.close();});
  const call=async(input:unknown):Promise<any>=>bar.invoke({roomId:'r',botId:'b'},input);
  const {stamp}=await call({action:'inspect',control:true});
  const {id}=await call({action:'begin',control:true,confirmed:true,stamp,realtime:true});
@@ -287,6 +293,7 @@ test('JSON 传输限定到本次说话，取消、迟到和打断后不可复用
   assert.ok(test());
  }
  const session=bar['current']!;
+ await until(()=>host.ready&&!!session.media?.ready);
  assert.equal(sink,undefined);
  const speech=async()=>{await call({action:'speechStart',id});return sink!;};
  // Delayed start A and its eventual cancellation cannot give B an

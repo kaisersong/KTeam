@@ -1,7 +1,7 @@
 import {ProductLogo} from './product-logo';
 import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type ButtonHTMLAttributes,type Ref} from 'react';
 import {flushSync} from 'react-dom';
-import {ArrowLeft,Check,ChevronDown,ChevronUp,Copy,FilePenLine,Hand,LoaderCircle,Mic,Monitor,MousePointerClick,Settings2,Square,X} from 'lucide-react';
+import {ArrowLeft,Check,ChevronDown,ChevronUp,Copy,FilePenLine,Hand,LoaderCircle,Mic,Monitor,MousePointerClick,Phone,Settings2,Square,X} from 'lucide-react';
 import type {AssistSettingsPage,PointAssistTarget} from '../../point-assist-access';
 import {microphone} from './voice-capture';
 import {voiceBarTurns,type VoiceBarState} from './voice-bar-turns';
@@ -11,7 +11,7 @@ import './voice-strip.css';
 
 type Props={
  target:PointAssistTarget;choices?:PointAssistTarget[];choosing:boolean;choose:(roomId:string)=>void;
- settings:(page:AssistSettingsPage)=>void;screen:()=>void;autoStart?:boolean;fold?:(folded:boolean)=>void;
+ settings:(page:AssistSettingsPage)=>void;screen:()=>void;phone?:()=>void;autoStart?:boolean;fold?:(folded:boolean)=>void;
 };
 type Control={windows:{id:string;label:string}[];windowId:string;preview?:{png:string;width:number;height:number}};
 type VoiceChoices={quickNavigation?:true;brief?:true;remember?:boolean;realtime?:true};
@@ -148,7 +148,7 @@ function Confirm({to,select,start}:{to:Destination;select:(id:string)=>void;star
  </div>;
 }
 
-export function VoiceStrip({target,choices,choose,choosing,settings,screen,fold,autoStart=false}:Props){
+export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone,fold,autoStart=false}:Props){
  const panel=window.pointAssist;
  const [stage,setStage]=useState<Stage>('idle'),[destination,setDestination]=useState<Destination>();
  const [state,setState]=useState<VoiceBarState>(),[notice,setNotice]=useState<Notice>(),[copied,setCopied]=useState('');
@@ -170,9 +170,12 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,fold,
  },[captions,expanded]);
  const [frontName,setFrontName]=useState('');
  const [more,setMore]=useState(false);
- const compact=!!fold&&stage==='idle';
+ const compact=!!phone&&stage==='idle';
  useEffect(()=>{if(stage!=='idle')setMore(false);},[stage]);
  const next=useRef<{mode:ListenMode;options?:boolean;resume?:true}|undefined>(autoStart?{mode:'current'}:undefined);
+ useLayoutEffect(()=>panel.onEntry?.(entry=>{
+  if(entry==='call'&&stage==='idle'&&!choosing)phone?.();
+ }),[phone,stage,choosing,panel]);
  const draftOnly=!!destination&&!destination.control&&!destination.followFront;
  const windowName=destination?.followFront?(frontName||'当前窗口'):destination?.control?.windows.find(w=>w.id===destination.control?.windowId)?.label;
  const stop=useCallback((error?:Notice,restart?:typeof next.current)=>{
@@ -384,8 +387,8 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,fold,
  const title=draftOnly?'仅起草，不操作窗口':windowName??target.name;
  const idleFold=useIdleFold(compact&&!notice&&!more&&!choosing,fold);
  return <section {...idleFold} className={'voice-strip'+(live?' is-live':'')} aria-label="语音协作">
-  <div className="strip-head" data-assistant={fold?true:undefined} data-idle={compact||undefined}>
-   {fold&&(compact?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true)}>
+  <div className="strip-head" data-assistant={phone?true:undefined} data-idle={compact||undefined}>
+   {phone&&(compact&&fold?<button type="button" className="voice-fold" aria-label="收为头像" onClick={()=>fold(true)}>
     <VoicePresence phase={phase}/>
    </button>:<VoicePresence phase={phase} level={(samples.at(-1)??0)/24}/>)}
    <IconButton className={active?'strip-mic is-on':stage==='idle'?'strip-mic':''} hint={action} disabled={choosing||stage==='stopping'}
@@ -400,13 +403,14 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,fold,
     <span className="strip-hint" role="tooltip">切换协作成员</span>
    </label>:<div className="strip-name"><strong>{!draftOnly&&windowName&&<Monitor className="strip-window-icon" size={14} aria-hidden="true"/>}<span>{title}</span></strong>{status&&<small role="status">{status}</small>}</div>}
    <Wave ref={wave} samples={live?samples:undefined}/>
-   {executing&&!fold&&<button type="button" className="strip-stop" aria-label="停止当前操作" onClick={()=>cancel()}>停止</button>}
+   {executing&&!phone&&<button type="button" className="strip-stop" aria-label="停止当前操作" onClick={()=>cancel()}>停止</button>}
    {!compact&&(stage==='idle'||live&&!destination?.control)&&<IconButton className="strip-draft" aria-pressed={draftOnly}
     hint={draftOnly?'仅起草中，切回操作当前窗口':live?'当前可操作窗口，切为只起草':'只起草，不操作窗口'} disabled={choosing||live&&pending&&!draftOnly}
     onMouseDown={e=>e.preventDefault()} onClick={()=>live?stop(undefined,{mode:draftOnly?'current':'draft'}):void inspect('draft')}>{live&&!draftOnly?<MousePointerClick size={17}/>:<FilePenLine size={17}/>}</IconButton>}
    {live&&!destination?.control&&!pending&&<IconButton hint="语音选项" onMouseDown={e=>e.preventDefault()} onClick={()=>stop(undefined,{mode:draftOnly?'draft':'current',options:true})}><Settings2 size={16}/></IconButton>}
    {live&&pending&&<IconButton className="strip-interrupt" hint="打断并改口" onClick={()=>current.current?.interrupt?.()}><Hand size={17}/></IconButton>}
    {compact&&<>
+    <IconButton hint="语音通话" disabled={choosing} onClick={phone}><Phone size={17}/></IconButton>
     <IconButton hint="协作选项" aria-expanded={more} onClick={()=>setMore(!more)}><Settings2 size={17}/></IconButton>
    </>}
    {stage==='idle'&&!compact&&<>
