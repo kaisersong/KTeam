@@ -1,3 +1,4 @@
+import {installVoicePanelIpc} from './voice-panel-ipc.js';
 import {MainMicrophone} from './point-assist-access.js';
 import {watchAimpUpdates} from './aimp-updates.js';
 import {TelegramConnector,TelegramStore} from '../src/service/telegram/telegram-connector.js';
@@ -41,9 +42,12 @@ const previews=htmlPreviews(root);
 let assist:import('./screen-assist.js').ScreenAssist|undefined;
 const microphone=new MainMicrophone();
 const panelState:{visible:boolean;theme?:'light'|'dark'}={visible:false};
+let voiceAudioDucking:import('./voice-audio-ducking.js').AudioDuckingController|undefined;
+let duckingQuitRestored=false;
 let assistGeneration=0;
 function resetMain(){
  assistGeneration++;
+ floating?.resetMain();
  microphone.clear();
  panelState.visible=false;
  panelState.theme=undefined;
@@ -134,7 +138,7 @@ function refreshAimpWindow(){
 async function show(){
  if(window&&!window.isDestroyed()){window.show();window.focus();return;}
  window=new BrowserWindow({width:1440,height:960,minWidth:950,minHeight:650,title:'KTeam',backgroundColor:'#ffffff',titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},show:false,
-  webPreferences:{preload:join(app.getAppPath(),'build','preload.cjs'),additionalArguments:app.isPackaged&&process.platform==='darwin'?['--kteam-point-assist']:[],sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  webPreferences:{preload:join(app.getAppPath(),'build','preload.cjs'),additionalArguments:app.isPackaged?['--kteam-point-assist']:[],sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  window.webContents.on('will-navigate',(event,url)=>{if(url!==window?.webContents.getURL())event.preventDefault();});
  window.webContents.on('will-frame-navigate',event=>{
@@ -200,7 +204,7 @@ if(locked){
    process.execPath,
    join(app.isPackaged?join(process.resourcesPath,'app.asar.unpacked'):app.getAppPath(),'build','agent-cli.cjs'),
   ];
-  const stopAssist=()=>{assistGeneration++;assist?.close();floating?.close();};
+  const stopAssist=()=>{assistGeneration++;assist?.close();floating?.close();void voiceAudioDucking?.restore().catch(()=>{});};
   powerMonitor.on('suspend',stopAssist);
   powerMonitor.on('lock-screen',stopAssist);
   powerMonitor.on('shutdown',stopAssist);
@@ -218,10 +222,17 @@ if(locked){
   async function ensureFloating(){
    if(!app.isPackaged)throw Error('assist_unavailable');
    const ticket=assistGeneration;
-   const {installPointAssistPanel}=await import('./point-assist-panel.js');
+   const [{installPointAssistPanel},{AudioDuckingController,createPlatformSystemAudioDevice,resolveAudioDuckingEnabled}]=await Promise.all([
+    import('./point-assist-panel.js'),import('./voice-audio-ducking.js')
+   ]);
    const controller=packagedMac?await ensureAssist():undefined;
    checkGeneration(ticket);
-   return floating??=installPointAssistPanel({root,controller,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
+   if(floating)return floating;
+   voiceAudioDucking=new AudioDuckingController(createPlatformSystemAudioDevice(),join(root,'voice-audio-ducking.json'),{
+    resolveEnabled:async()=>{try{return resolveAudioDuckingEnabled(await api.integrationSettings());}catch{return true;}}
+   });
+   void voiceAudioDucking.recoverOnStartup().catch(()=>{});
+   return floating=installPointAssistPanel({root,controller,callOnly:!packagedMac,main:()=>window,audioDucking:voiceAudioDucking,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
@@ -270,30 +281,11 @@ if(locked){
     return controller.invoke(input);
    },
   };
-  if(packagedMac){
-   const openVoiceAssist=async(event:Electron.IpcMainInvokeEvent,roomId:unknown)=>{
-    const valid=()=>trustedFrame(event.senderFrame,window?.webContents.mainFrame);
-    if(!valid())return {ok:false,code:'desktop_sender_forbidden'};
-    return (await ensureFloating()).openVoiceAssist(roomId,valid);
-   };
-   ipcMain.handle('kteam:open-voice-assist',openVoiceAssist);
-   ipcMain.handle('kteam:main-microphone',(event,token)=>{
-    if(!trustedFrame(event.senderFrame,window?.webContents.mainFrame))return;
-    if(token===undefined)return microphone.acquire(!!floating?.active);
-    microphone.release(token);
-   });
-   ipcMain.on('kteam:assist-visible',(event,visible)=>{
-    if(trustedFrame(event.senderFrame,window?.webContents.mainFrame)&&typeof visible==='boolean')panelState.visible=visible;
-   });
-   ipcMain.on('kteam:voice-theme',(event,theme)=>{
-    if(!trustedFrame(event.senderFrame,window?.webContents.mainFrame)||(theme!=='dark'&&theme!=='light'))return;
-    panelState.theme=theme;
-    floating?.updateTheme();
-   });
-  }
+  if(app.isPackaged)installVoicePanelIpc(()=>window,()=>floating,ensureFloating,microphone,panelState);
   const api=createDesktopAPI(async(route,value)=>{if(!hostReady)await ensureHost();const result=await connectedRequest(route,value);return route==='/v1/status'?{...result,desktop:buildInfo}:result;},{nativeActions:{...nativeActions(root,()=>window),prepareHtmlPreview:previews.prepare,...assistActions,telegramConnector:input=>telegram.control(input,'user'),githubConnector:async()=>github.view(),controlGitHubConnector:input=>github.control(input,'user'),obsidianVault:async()=>obsidian.view(),controlObsidianVault:input=>obsidian.control(input,'user'),macPersonalSettings:()=>macPersonal.view(),controlMacPersonal:input=>macPersonal.control(input,'user'),imessageSettings:async()=>imessage.view(),controlIMessage:input=>imessage.control(input,'user'),openSplash:input=>splash.open(input,'user'),updateStatus:async()=>projectUpdate(updater),checkForUpdates:async()=>{await updater.checkForUpdates({requestSource:'user'});return projectUpdate(updater);},downloadUpdate:async()=>{await updater.downloadUpdate({requestSource:'user'});return projectUpdate(updater);},installUpdate:async()=>{if(process.platform==='win32')await stopWindowsHostIfNeeded();const outcome=updaterHandoff.begin({requestSource:'user'});logUpdater('install-requested',outcome.status);return {...projectUpdate(updater),outcome};},openKTeamReleases,takeNotificationNavigation:async()=>{const navigation=pendingNotificationNavigation;pendingNotificationNavigation=undefined;return {ok:true,navigation};},testDesktopNotification:async()=>notificationDelivery!.test(),notificationDeliveryState:async()=>{const state=notificationDelivery!.status();let testInSystemCenter:boolean|undefined;if(process.platform==='darwin'&&state.lastTestId)try{testInSystemCenter=(await Notification.getHistory()).some(notice=>notice.id===state.lastTestId);}catch{}return {ok:true,...state,testInSystemCenter};}},agentLauncher,agentLauncherShell:packagedMac?undefined:process.platform==='win32'?'powershell':'electron-posix'});
   ipcMain.handle('kteam:semantic',async(event,method,args)=>{
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
+   if(floating?.active&&method==='voiceDuplex'&&args?.[0]?.action==='start'&&!floating.acceptsDuplex(args[0]))return {ok:false,code:'voice_panel_busy'};
    try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}
   });
   setMenu(packagedMac?[
@@ -308,6 +300,16 @@ if(locked){
    {type:'separator'},
   ]:[]);
   function setMenu(assistMenu:Electron.MenuItemConstructorOptions[]){
+   if(app.isPackaged)assistMenu.unshift({label:'小K语音浮窗',click:async()=>{
+    try{
+     if(!window||window.isDestroyed())await show();
+     await (await ensureFloating()).dock();
+    }catch(error){
+     if(error instanceof Error&&error.message==='assist_cancelled')return;
+     pendingNotificationNavigation={voiceAssistError:error instanceof Error&&error.message==='voice_busy'?'voice_busy':'assist_unavailable'};
+     void show().then(()=>window?.webContents.send('kteam:notification-open'));
+    }
+   }});
    Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'KTeam',submenu:[...assistMenu,{label:'关于 KTeam',role:'about'},{label:'检查更新…',click:()=>void checkForUpdatesFromMenu()},{type:'separator'},{label:'隐藏 KTeam',role:'hide'},{type:'separator'},{label:'退出 KTeam（后台继续工作）',accelerator:'Command+Q',click:()=>app.quit()}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'}]}]));
   }
   await show();
@@ -319,6 +321,12 @@ if(locked){
  });
  // The only place an install handoff is committed: the real before-quit (see desktop/updater-handoff.ts).
  app.on('before-quit',(event)=>{
+  if(voiceAudioDucking?.isDucked&&!duckingQuitRestored){
+   event.preventDefault();
+   duckingQuitRestored=true;
+   void Promise.race([voiceAudioDucking.restore().catch(()=>{}),new Promise<void>(resolve=>{setTimeout(resolve,1500).unref();})]).finally(()=>{app.quit();});
+   return;
+  }
   if(process.platform==='win32'&&windowsHost&&!windowsHostQuitStarted){
    event.preventDefault();
    windowsHostQuitStarted=true;

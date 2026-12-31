@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {redactControlSnapshot,redactVoiceTranscript,type RedactionCategory} from '../src/protocol/voice-redaction.js';
+import {voiceInstructions} from '../src/service/voice-context.js';
 import {compactVoiceReadPrompt,VoiceControlSession} from '../src/service/voice-control.js';
 import {outboundTranscript} from '../src/service/voice-diagnostics.js';
 import {localVoiceChoice} from '../src/service/voice-local-model.js';
@@ -152,7 +153,7 @@ test('普通数字、日期、地址、金额、控件及非有效卡号原样�
  assert.deepEqual(redactControlSnapshot(snapshot),{snapshot,summary:{totalCount:0,categories:{}}});
 });
 
-test('规划、压缩和诊断不含凭证，重复及日志写失败仍强制脱敏',t=>{
+test('规划、压缩、通话历史和诊断不含凭证，重复及日志写失败仍强制脱敏',t=>{
  const root=privateTempDir(join(tmpdir(),'voice-privacy-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const session=new VoiceControlSession(undefined,root);
@@ -163,13 +164,19 @@ test('规划、压缩和诊断不含凭证，重复及日志写失败仍强制�
   controls:[{id:42,role:'AXSecureTextField',label:'输入',value:'privateText',actions:[]}],
   previous:{draft:'sessionid=lastDraft'}},0);
  const prompt=step.prompt;
+ const context=voiceInstructions({id:'id',name:'sk-proj-appPrivate'},'room',[
+  {roomId:'room',sender:{kind:'user'},sourceRef:{kind:'aimp_l0'},text}
+ ],value=>value,root);
  const log=readFileSync(join(root,'voice-redaction.jsonl'),'utf8');
- for(const output of [prompt,compactVoiceReadPrompt(prompt),log])
+ for(const output of [prompt,compactVoiceReadPrompt(prompt),context,log])
   assert.doesNotMatch(output,/dontRepeatMe|864257|appPrivate|privateText|lastDraft/);
+ assert.match(context,/读出当前内容/);
  const rows=log.trim().split('\n').map(row=>JSON.parse(row));
  assert.deepEqual(rows,[
   {totalCount:2,categories:{bearerToken:1,otp:1}},
   {totalCount:3,categories:{apiKey:1,secureFieldValue:1,sessionCookie:1}},
+  {totalCount:1,categories:{apiKey:1}},
+  {totalCount:2,categories:{bearerToken:1,otp:1}}
  ]);
  assert.equal(outboundTranscript('sk-abc sk-abc',join(root,'absent')),'[REDACTED] [REDACTED]');
 });
