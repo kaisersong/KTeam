@@ -227,5 +227,8 @@
     "isMcpHttp401AuthError",
     "McpAuthRejectedError",
     "formatMcpAuthRejectedMessage"
+  ],
+  "src/ai/runtime/outcome-uncertain.ts": [
+    "classifyPostDispatchUncertainError"
   ]
 }
