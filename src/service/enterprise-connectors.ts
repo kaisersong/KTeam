@@ -48,6 +48,7 @@ export class EnterpriseConnectors{
    return identity?.success===true&&identity.data?.openId&&identity.data?.orgId?true:undefined;
   }).catch(()=>undefined);
  }
+ dailyYzjConnectedAt(orgId:string,openId:string){return this.cloud.connectedAt(orgId,openId);}
  private async yzjResult(args:readonly string[],signal?:AbortSignal,maxOutputBytes?:number){
   const binary=this.seed();
   const result=await connectorCommand(binary,[...args],signal,undefined,maxOutputBytes);
@@ -63,6 +64,11 @@ export class EnterpriseConnectors{
   const data=await this.yzjResult(args,signal,maxOutputBytes);
   if(typeof data!=='object'||data===null)throw new KTeamError('daily_source_unavailable',503);
   return data;
+ }
+ async sendYzjReply(target:{openId:string}|{groupId:string;replyTo?:string},text:string,signal:AbortSignal){
+  const destination='openId' in target?['--to-open-id',target.openId]:
+   ['--group-id',target.groupId,...(target.replyTo?['--reply-msg-id',target.replyTo]:[])];
+  await this.yzjResult(['im','message','send',...destination,'--msg-type','text','--content',text],signal);
  }
  async dailyEnterpriseIdentity(provider:EnterpriseCliProvider,signal?:AbortSignal){
   return this.enterprise.get(provider)?.dailyIdentity(signal);

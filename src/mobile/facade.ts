@@ -22,7 +22,10 @@ import { messageReactions,roomMessageMarks,type RoomDetails } from "../protocol/
 import { routineExecutionMode } from "../protocol/routine-execution.js";
 import type { MobileRoomWindow } from "../protocol/mobile-room-window.js";
 import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
+import { publishedDailyReply, setAssistantDailyAttention } from "../service/assistant-daily-card-receipts.js";
 
+const dailyCardWrites = new Set(["dailyWork.cardReply", "dailyWork.cardAttention", "dailyWork.cardAddress"]);
+const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft", ...dailyCardWrites]);
 const scopedWorkWrites=new Set(["artifacts.peerReview","artifacts.reviewDecision","routines.save","routines.trial","routines.pause","routines.remove","work.recover","rooms.organize","messages.organize","notes.save","tasks.review"]);
 const requestIdFor = (id: string) => createHash("sha256").update(id).digest("hex");
 
@@ -114,8 +117,8 @@ export class MobileFacade {
       }
       if (prior.status === "completed") {
         if (prior.method === "approvals.decide") return (await this.approvalReceipt(p, prior))?.result ?? prior.result;
-        if(prior.method?.startsWith("dailyWork."))throw new KTeamError("daily_source_unavailable",409);
         if(scopedWorkWrites.has(prior.method))await this.deps.conversations.owner(text(prior.roomId,"room_id"));
+        if(dailyWorkWrites.has(prior.method))return this.dailyReceipt(p,prior);
         this.assert(p);
         return prior.result;
       }
@@ -136,8 +139,10 @@ export class MobileFacade {
         digest,
         ...(["messages.send", "attachments.send"].includes(method)
           ? { roomId: payload.roomId, messageId: payload.id }
-          : scopedWorkWrites.has(method)?{roomId:payload.roomId}:{}),
+          : scopedWorkWrites.has(method)||dailyWorkWrites.has(method)?{roomId:payload.roomId}:{}),
+        ...(method==="dailyWork.replyDraft"?{sourceItemId:payload.id}:{}),
         ...(method==="tasks.review"?{taskRef:payload.taskRef,reviewRevision:payload.expectedRevision}:{}),
+        ...(dailyCardWrites.has(method) ? { sourceItemId: payload.itemId, sourceMessageId: payload.messageId } : {}),
         ...(method === "approvals.decide"
           ? {
               approvalId: payload.id,
@@ -154,8 +159,10 @@ export class MobileFacade {
       const requestId=requestIdFor(id);
       const result = await this.write(p, method, payload, requestId),
         current = this.store.operation(id);
+      const receipt=method==="dailyWork.confirm"?{appliedRevision:result.appliedRevision}
+        :method==="dailyWork.watch"||method==="dailyWork.preset"||method==="dailyWork.refresh"||method==="dailyWork.snooze"?{ok:true}:result;
       this.store.saveOperation(
-        { ...current, status: "completed", result },
+        { ...current, status: "completed", result:receipt },
         current.revision,
       );
       return result;
@@ -269,9 +276,33 @@ export class MobileFacade {
   }
   private async dailyScope(p:MobilePrincipal,room:unknown){
     const d=this.deps;
-    if(d.automation.assistant.identity()?.roomId!==text(room,"room_id"))throw new KTeamError("assistant_scope_required",403);
+    const daily=d.automation.dailyWork as import("../service/assistant-daily.js").AssistantDaily|undefined;
+    if(!daily||d.automation.assistant.identity()?.roomId!==text(room,"room_id"))throw new KTeamError("assistant_scope_required",403);
     await d.automation.assistant.verifyDailyScope();
     this.assert(p);
+    return daily;
+  }
+  private async dailyReceipt(p:MobilePrincipal,op:any){
+    const daily=await this.dailyScope(p,op.roomId);
+    if(op.method==="dailyWork.watch")return daily.watches.view(()=>this.assert(p));
+    if(op.method==="dailyWork.preset")return daily.planView();
+    if(op.method==="dailyWork.confirm")return {...daily.planView(),appliedRevision:op.result.appliedRevision};
+    if(op.method==="dailyWork.replyDraft"){
+      await daily.assertItemVisible({id:op.sourceItemId});
+      this.assert(p);
+      return op.result;
+    }
+    if (dailyCardWrites.has(op.method)) {
+      if (op.method !== "dailyWork.cardAttention") {
+        publishedDailyReply(this.store, this.deps.automation.assistant.identity(), {
+          messageId: op.sourceMessageId, itemId: op.sourceItemId,
+        });
+      }
+      return op.result;
+    }
+    const result=await daily.view();
+    this.assert(p);
+    return result;
   }
   private inboxSnapshot(snapshot: any) {
     return { ...snapshot, attentionCursor: { epoch: this.deps.epoch, sequence: ++this.inboxSequence } };
@@ -297,6 +328,7 @@ export class MobileFacade {
             "conversation_work_details",
             "artifact_review_write",
             "routine_management",
+            ...(d.automation.dailyWork?["assistant_daily_work","assistant_watch"]:[]),
             "declarative_plugins",
             "member_creation",
             "group_creation",
@@ -353,21 +385,24 @@ export class MobileFacade {
       case "dailyWork.today":
       case "dailyWork.sources":
       case "dailyWork.news":
-      case "dailyWork.cardOriginal":
       case "dailyWork.original": {
         const {roomId,...input}=i;
-        await this.dailyScope(p,roomId);
+        const daily=await this.dailyScope(p,roomId);
         if(method==="dailyWork.sources"){
           fields(input,["yzj"]);
           if(typeof input.yzj!=="boolean")throw new KTeamError("daily_invalid_input");
-          return {ok:true,sources:[]};
+          return daily.catalog(input.yzj);
         }
-        if(method==="dailyWork.news"||method==="dailyWork.original"||method==="dailyWork.cardOriginal")
-          throw new KTeamError("daily_source_unavailable",409);
+        if(method==="dailyWork.news")return daily.news(input);
+        if(method==="dailyWork.original")return daily.original(input);
         fields(input,[]);
-        if(method==="dailyWork.watches")return {ok:true,items:[]};
-        const plan={ok:true,config:null,revision:0};
-        return method==="dailyWork.plan"?plan:{...plan,items:[],coverage:[],briefs:[]};
+        if(method==="dailyWork.watches")return daily.watches.view(()=>this.assert(p));
+        return method==="dailyWork.plan"?daily.clientPlan():daily.view();
+      }
+      case "dailyWork.cardOriginal": {
+        const { roomId, ...input } = i;
+        const daily = await this.dailyScope(p, roomId);
+        return daily.cardOriginal(input, d.automation.assistant.identity());
       }
       case "bots.list": {
         fields(i, []);
@@ -802,6 +837,37 @@ export class MobileFacade {
           :await d.artifactReview.submit(roomId,input,assertCurrent);
         void d.automation.tick();
         return result;
+      }
+      case "dailyWork.watch":
+      case "dailyWork.preset":
+      case "dailyWork.confirm":
+      case "dailyWork.refresh":
+      case "dailyWork.snooze":
+      case "dailyWork.replyDraft": {
+        const {roomId,...input}=i;
+        const daily=await this.dailyScope(p,roomId);
+        const guard=()=>this.assert(p);
+        if(method==="dailyWork.watch")return daily.watches.change(input,guard);
+        if(method==="dailyWork.preset")return daily.choosePreset(input,guard);
+        if(method==="dailyWork.confirm")return daily.confirm(input,guard);
+        if(method==="dailyWork.snooze")return daily.snooze(input,guard);
+        if(method==="dailyWork.replyDraft")return daily.replyDraft(input,d.automation.assistant.identity().botId,guard);
+        fields(input,[]);
+        const result=await daily.refresh();
+        guard();
+        return result;
+      }
+      case "dailyWork.cardReply":
+      case "dailyWork.cardAttention":
+      case "dailyWork.cardAddress": {
+        const { roomId, ...input } = i;
+        const daily = await this.dailyScope(p, roomId);
+        const identity = d.automation.assistant.identity();
+        const guard = () => this.assert(p);
+        if (method === "dailyWork.cardReply") return daily.sendCardReply(input, identity, guard);
+        if (method === "dailyWork.cardAddress") return daily.setReplyAddress(input, identity, guard);
+        guard();
+        return setAssistantDailyAttention(this.store, identity, input);
       }
       case "routines.save":
       case "routines.trial":

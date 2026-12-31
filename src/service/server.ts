@@ -1,4 +1,5 @@
 import {assistantAnswer} from '../ontology/ask.js';
+import {AssistantInboxTriage} from './assistant-inbox-triage.js';
 import {callBudgetView,saveCallBudgets} from './call-budgets.js';
 import {OntologyHost} from '../ontology/host.js';
 import {AimpCollaboration} from './aimp-collaboration.js';
@@ -13,6 +14,11 @@ import {ScreenAssistHost} from './screen-assist.js';
 import {AssistWrites} from './assist-write.js';
 import {AssistNoteRecords} from './assist-note-records.js';
 import {previewMessageReference} from './message-references.js';
+import {setAssistantDailyAttention} from './assistant-daily-card-receipts.js';
+import {createEvidenceLinker} from './assistant-evidence-links.js';
+import {dailyBriefPublisher} from './assistant-daily-delivery.js';
+import {AssistantDaily} from './assistant-daily.js';
+import {AssistantDailySources} from './assistant-daily-sources.js';
 import {Plugins} from './plugins.js';
 import {WorkFacts} from './work-facts.js';
 import {TeamWorkspace} from './team-workspace.js';
@@ -176,6 +182,9 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite,Date.now,insights);
   const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
   const assistWrites:AssistWrites=new AssistWrites(noteRecords,teamStore,(id,room)=>screenAssist.canAppend(id,room));
+  const dailyWork=new AssistantDaily(teamStore,new AssistantDailySources(mailConnectors,enterpriseConnectors),()=>automation.assistant.identity()?.roomId,Date.now,()=>automation.assistant.verifyDailyScope(),dailyBriefPublisher(upstream,teamStore,coordinator,()=>automation.assistant.identity(),owner.epoch),createEvidenceLinker(teamStore,()=>automation.assistant.identity(),systemOneChoice),
+    new AssistantInboxTriage(teamStore,()=>automation.assistant.identity(),account=>ontology.communication(account)));
+  automation.dailyWork=dailyWork;
   const composerAttachments=new ComposerAttachments(options.root,upstream,teamStore,conversations,roomId=>automation.reconcileSubmissions(roomId),(roomId,id,messageId)=>automation.automatic!.accept(roomId,id,messageId));
   const aimpFiles=new AimpAttachments(options.root,aimpNetwork,aimpCollaboration,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite,composerAttachments,()=>automation.assistant.identity()?.roomId);
@@ -559,7 +568,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(url.pathname==='/v1/routines'&&req.method==='GET'){
           const roomId=url.searchParams.get('roomId')??'';
           const routines=await automation.routines.list(roomId);
-          return send(res,200,routines);
+          return send(res,200,{...routines,assistantDaily:dailyWork.routineSummary(roomId)});
         }
         if(url.pathname==='/v1/routines'&&req.method==='POST')return send(res,200,await automation.routines.save(await body(req)));
         if(url.pathname==='/v1/routines/trial'&&req.method==='POST'){const result=await automation.routines.trial(await body(req));void automation.tick();return send(res,200,result);}
@@ -608,6 +617,50 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if(url.pathname==='/v1/assistant/workbench'&&req.method==='GET'){if(client.id!=='kteam-main')throw new KTeamError('assistant_workbench_forbidden',403);return send(res,200,await automation.assistant.workbench());}
       if(url.pathname==='/v1/assistant/workbench/locate'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('assistant_workbench_forbidden',403);return send(res,200,await automation.assistant.locateAttention(await body(req)));}
       if(url.pathname==='/v1/assistant/state'&&req.method==='GET')return send(res,200,{ok:true,...automation.assistant.state()});
+      if(url.pathname.startsWith('/v1/assistant/daily')){
+        if(client.id!=='kteam-main')throw new KTeamError('assistant_scope_required',403);
+        await automation.assistant.verifyDailyScope();
+        const action=url.pathname.slice('/v1/assistant/daily'.length);
+        if(req.method==='GET'){
+          if(action==='/plan')return send(res,200,await dailyWork.clientPlan());
+          if(action==='/reply-style')return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!));
+          if(action==='/watches')return send(res,200,await dailyWork.watches.view());
+          if(action==='/today')return send(res,200,await dailyWork.view());
+          if(action==='/sources')return send(res,200,await dailyWork.catalog(url.searchParams.get('yzj')==='1'));
+        }
+        if(req.method==='POST'){
+          if(action==='/reply-style'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.replyStyle(automation.assistant.identity()!,input));
+          }
+          if(action==='/restore-replies')return send(res,200,await dailyWork.restoreCardReplies(await body(req),automation.assistant.identity()!));
+          if(action==='/reply-address')return send(res,200,await dailyWork.setReplyAddress(await body(req),automation.assistant.identity()!));
+          if(action==='/send-reply')return send(res,200,await dailyWork.sendCardReply(await body(req),automation.assistant.identity()!));
+          if(action==='/attention'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,setAssistantDailyAttention(teamStore,automation.assistant.identity()!,input));
+          }
+          if(action==='/watch')return send(res,200,await dailyWork.watches.change(await body(req)));
+          if(action==='/preset')return send(res,200,await dailyWork.choosePreset(await body(req)));
+          if(action==='/confirm')return send(res,200,await dailyWork.confirm(await body(req)));
+          if(action==='/refresh')return send(res,200,await dailyWork.refresh());
+          if(action==='/news')return send(res,200,await dailyWork.news(await body(req)));
+          if(action==='/snooze')return send(res,200,await dailyWork.snooze(await body(req)));
+          if(action==='/reply-draft/retry'){
+            const input=await body(req);
+            await automation.assistant.verifyDailyScope();
+            return send(res,200,dailyWork.retryReplyDraft(input,automation.assistant.identity()!));
+          }
+          if(action==='/reply-draft')return send(res,200,await dailyWork.replyDraft(await body(req),automation.assistant.identity()!.botId));
+          if(action==='/original'){
+           const input=record(await body(req));
+           return send(res,200,'messageId' in input?await dailyWork.cardOriginal(input,automation.assistant.identity()!):await dailyWork.original(input));
+          }
+        }
+        throw new KTeamError('route_not_found',404);
+      }
       if(url.pathname==='/v1/assistant/proactivity'&&req.method==='POST'){if(client.id!=='kteam-main')throw new KTeamError('assistant_scope_required',403);const input=record(await body(req));if(Object.keys(input).some(k=>k!=='enabled')||typeof input.enabled!=='boolean')throw new KTeamError('invalid_input');return send(res,200,{ok:true,...automation.assistant.setEnabled(input.enabled)});}
       if(url.pathname==='/v1/bot-questions/answer'&&req.method==='POST')return send(res,200,await automation.privateChats!.answer(await body(req)));
       if(url.pathname==='/v1/work-facts'&&req.method==='GET')return send(res,200,await workFacts.list());
@@ -800,6 +853,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     sharedClient.prune();
     sharedPendingCleanup=setInterval(()=>sharedClient.prune(),60*60_000).unref();
     automation.start();
+    dailyWork.start();
     ontology.start();
     aimpNotices.start();
     void localDiscovery.catalog().catch(()=>{/* Onboarding can retry discovery independently. */});
@@ -813,6 +867,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await sharedListenerTail;
         await mobileGateway.close();
         await sharedListener?.close();
+        await dailyWork.close();
         screenAssist.close();dictation.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
