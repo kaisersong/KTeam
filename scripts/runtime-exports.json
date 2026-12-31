@@ -222,5 +222,10 @@
   "src/platform/mcp/slide-renderer-lazy.ts": [
     "LazySlideRendererManager",
     "SLIDE_RENDERER_TOOL_SCHEMAS"
+  ],
+  "src/platform/mcp/auth-rejection.ts": [
+    "isMcpHttp401AuthError",
+    "McpAuthRejectedError",
+    "formatMcpAuthRejectedMessage"
   ]
 }
