@@ -4,25 +4,31 @@ import {botMenuIcons,botMenuLimit,visibleBotMenus,type BotPluginLayout,type BotP
 import {api,explain,type Bot} from './api';
 import {BotMenuMark,PinControls,menuIcons} from './bot-plugin-controls';
 import {saveBotPlugins} from './bot-plugin-changes';
+import {TeamPluginActions} from './team-plugin-installer';
 
 const botName=(bot:Bot)=>bot.name.replace(/ · KTeam .+$/,'');
 
-export function OfficialPluginSettings({bots}:{bots:Bot[]}){
+export function PluginHeaderSettings({bots}:{bots:Bot[]}){
  const options=bots.filter(bot=>bot.isAssistant||bot.directoryMember).sort((a,b)=>Number(!!b.isAssistant)-Number(!!a.isAssistant));
  const [id,select]=useState('');
+ const [status,notice]=useState(''),[version,refresh]=useState(0),[pending,setPending]=useState(false);
  const bot=options.find(item=>item.id===id)??options[0];
- return <section className="pc-official" aria-label="官方插件">
+ return <section className="pc-official" aria-label="Bot 顶栏">
   <div className="pc-heading"><h2>Bot 顶栏</h2>
+   <TeamPluginActions disabled={pending} update={message=>{notice(message);refresh(n=>n+1);}}/>
+  </div>
+  {status&&<div className="pc-team-status" role="status"><Check size={15}/>{status}</div>}
   {bot&&<label className="bp-target">关联到 Bot
-   <select value={bot.id} onChange={event=>select(event.target.value)}>
+   <select value={bot.id} disabled={pending} onChange={event=>select(event.target.value)}>
     {options.map(item=><option key={item.id} value={item.id}>{botName(item)}</option>)}
    </select>
-  </label>}</div>
-  {bot?<BotPluginSettings key={bot.id} bot={bot} compact/>:<p className="settings-description">创建 Bot 后就能为它添加单聊入口。</p>}
+  </label>}
+  {bot?<BotPluginSettings key={bot.id+':'+version} bot={bot} compact onPending={setPending} onSaved={()=>notice('')}/>:<p className="settings-description">创建 Bot 后就能为它添加单聊入口。</p>}
  </section>;
 }
 
-export function BotPluginSettings({bot,roomId,compact=false}:{bot:Bot;roomId?:string;compact?:boolean}){
+export function BotPluginSettings({bot,roomId,compact=false,onPending,onSaved}:{bot:Bot;roomId?:string;compact?:boolean;
+ onPending?:(pending:boolean)=>void;onSaved?:()=>void}){
  const [view,setView]=useState<BotPluginsView>(),[layout,setLayout]=useState<BotPluginLayout>();
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[version,refresh]=useState(0);
  const [editing,edit]=useState(''),[saved,setSaved]=useState(false);
@@ -34,9 +40,10 @@ export function BotPluginSettings({bot,roomId,compact=false}:{bot:Bot;roomId?:st
   }).catch(reason=>{if(live)setError(explain(reason));});
   return ()=>{live=false;};
  },[bot.id,roomId,version]);
+ const pending=!!layout&&!!view&&JSON.stringify(layout)!==JSON.stringify(view.layout);
+ useEffect(()=>{onPending?.(pending||busy);},[pending,busy,onPending]);
  const retry=<button type="button" className="text-button" onClick={()=>refresh(x=>x+1)}>重新加载</button>;
  if(!view||!layout)return error?<p role="alert" className="flow-error">{error} {retry}</p>:<p role="status">正在读取插件…</p>;
- const pending=JSON.stringify(layout)!==JSON.stringify(view.layout);
  const change=(next:BotPluginLayout)=>{setLayout(next);setSaved(false);setError('');};
  const configure=(entry:MenuPreference)=>change({...layout,entries:layout.entries.map(item=>item.key===entry.key?entry:item)});
  const toggle=(entry:MenuPreference,linked:boolean)=>{
@@ -51,7 +58,7 @@ export function BotPluginSettings({bot,roomId,compact=false}:{bot:Bot;roomId?:st
   setBusy(true);setError('');
   try{
    const result=await saveBotPlugins(view,layout);
-   setView(result);setLayout(result.layout);setSaved(true);edit('');
+   setView(result);setLayout(result.layout);setSaved(true);edit('');onSaved?.();
   }catch(reason){setError(explain(reason));}
   finally{setBusy(false);}
  };
@@ -73,7 +80,7 @@ export function BotPluginSettings({bot,roomId,compact=false}:{bot:Bot;roomId?:st
      <div className="bp-line">
       <span className="bp-mark"><BotMenuMark icon={entry?.icon??item.icon} size={20}/></span>
       <div className="bp-name"><strong>{title||item.title}</strong>
-       <small>{title!==plugin.name&&plugin.name+' · '}官方插件 {plugin.version}{entry&&(shown?' · 已固定':fixed?' · 同图标，收进更多':' · 更多')}</small>
+       <small>{title!==plugin.name&&plugin.name+' · '}{plugin.source==='team'?'团队插件':'官方插件'} {plugin.version}{entry&&(shown?' · 已固定':fixed?' · 同图标，收进更多':' · 更多')}</small>
       </div>
       {entry&&<>
        <PinControls layout={layout} entry={entry} busy={busy} onChange={change}/>

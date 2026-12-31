@@ -12,6 +12,7 @@ import {imessageErrors, type IMessageView} from '../../../src/service/imessage/c
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
+import type {TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamSources} from '../../../src/protocol/team-plugins';
 import type {BotPluginTarget,BotPluginsView,BotPluginChange,BotPluginPreview,BotPluginApply,BotPluginOpen,BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
@@ -141,6 +142,15 @@ export interface KTeamAPI {
  listBotHeader(input:Required<BotPluginTarget>|null):Promise<BotPluginsView|null>;
  openBotHeader(input:BotPluginOpen):Promise<BotPluginSurface>;
  plugins():Promise<PluginRegistryView>;
+ teamPlugins():Promise<TeamRegistry>;
+ previewTeamPlugin(input:TeamInstallSource):Promise<TeamPreview>;
+ previewTeamPluginFile():Promise<TeamPreview|null>;
+ commitTeamPlugin(input:TeamProposal):Promise<TeamRegistry>;
+ importTeamData(input:TeamPageTarget):Promise<TeamResult|null>;
+ closeTeamPage(input:TeamPageTarget):Promise<void>;
+ verifyTeamPage(input:TeamPageTarget):Promise<{ok:true}>;
+ teamPageSources(input:TeamPageTarget):Promise<TeamSources>;
+ queryTeamPage(input:TeamQuery):Promise<TeamResult>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
  previewPluginFile():Promise<PluginPreview|null>;
  installPlugin(input:{manifest:PluginManifest;expectedRevision:number;expectedDigest:string}):Promise<PluginRegistryView>;
@@ -223,11 +233,22 @@ const reasons:Record<string,string>={
  obsidian_read_unavailable:'本机 Obsidian 笔记暂时无法读取。',
  ...macPersonalErrors,
  ...imessageErrors,
- plugin_manifest_version:'这里只能添加 manifestVersion 为 1 的快捷指令。Bot 顶栏插件需随客户端构建。',
+ plugin_manifest_version:'这里只能添加版本 1 的快捷指令。团队插件请点「安装插件」。',
+ team_plugin_changed:'插件或预览已变化，请重新打开后再确认。',
+ team_plugin_version:'版本号没有提高。更新同一插件时，请让 Agent 保留 ID 并提高版本号。',
+ team_plugin_installed:'这个版本已安装，可直接在下方关联 Bot。',
+ team_plugin_limit:'本机最多安装 16 个团队插件。请先移除不再使用的插件。',
+ team_plugin_shortcut:'这是快捷指令，请点「添加指令」。',
+ team_plugin_corrupt:'无法验证本机的插件包，请检查安装记录。',
+ team_plugin_rows:'数据需为 JSON 数组，每行的列名和类型须与页面一致，最多 1000 行。',
+ team_plugin_fields:'请核对必填项、日期、选项和数字范围。',
+ team_source_changed:'连接、会话或授权已改变。请重新选择连接并核对参数。',
+ team_source_contract:'连接不支持该只读查询。请让服务提供方核对契约与返回格式。',
+ team_source_failed:'没有取得可验证的查询结果。没有自动重试，请先核对服务状态。',
  plugin_picker_unavailable:'当前环境不能选取文件，请粘贴 JSON。',
  invalid_plugin_file:'请选择可读取的 UTF-8 编码 .json 文件。',
  invalid_plugin_json:'请提供一个完整的 JSON 对象，去掉前后的解释文字。',
- plugin_source_too_large:'指令文件不能超过 512 KB。请把较长的内容拆开。',
+ plugin_source_too_large:'文件不能超过 512 KB。请把较长的内容拆开。',
  invalid_plugin_name:'请填写插件名称，最多 80 个字符。',
  invalid_plugin_description:'描述应为 1 到 300 个字符，也可以省略 description。',
  invalid_plugin_id:'插件和指令 ID 须以小写字母开头，只可用小写字母、数字和单个连接号，最多 64 个字符。',

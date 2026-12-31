@@ -4,6 +4,7 @@ import {mkdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {privateTempDir} from './helpers/private-temp.js';
+import {parseTeamPlugin} from '../src/plugins/team/manifest.js';
 import {authoringGuides,instructionsForAgent,meetingExample} from '../desktop/plugin-authoring.js';
 import {readSelectedPlugin} from '../desktop/plugin-file.js';
 import {parsePluginSource,pluginSourceLimit} from '../desktop/plugin-source.js';
@@ -12,7 +13,7 @@ import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
 import {startHost} from '../src/service/server.js';
 
-test('the two desktop guides distinguish importable shortcuts from source-only Bot menu modules',()=>{
+test('the two desktop guides produce independent installable plugins with distinct versions',()=>{
  const custom=instructionsForAgent('shortcut','  请提取会议风险  ');
  assert.equal(custom.match(/请提取会议风险/g)?.length,1);
  assert.match(custom,/1–4096/);
@@ -20,10 +21,12 @@ test('the two desktop guides distinguish importable shortcuts from source-only B
  assert.match(custom,/\/plugin/);
  assert.doesNotMatch(instructionsForAgent('shortcut'),/请提取会议风险/);
  const source=instructionsForAgent('header');
- assert.match(source,/不能直接导入/);
+ assert.match(source,/直接安装/);
  assert.match(source,/bot\.header/);
- assert.match(source,/src\/plugins\/official\/catalog.ts/);
- assert.equal(authoringGuides.header.example.id,'kteam.brief');
+ assert.doesNotMatch(source,/catalog\.ts|src\/plugins/);
+ const plugin=JSON.parse(source.split('清单示例\n')[1]!);
+ assert.deepEqual(plugin,authoringGuides.header.example);
+ assert.ok(parseTeamPlugin(plugin).ok);
  assert.throws(()=>parsePluginSource(JSON.stringify(authoringGuides.header.example),'paste'),/plugin_manifest_version/);
  const raw=JSON.stringify(meetingExample),fenced='\x60\x60\x60json\r\n'+raw+'\r\n\x60\x60\x60';
  assert.deepEqual(parsePluginSource(fenced,'paste'),meetingExample);

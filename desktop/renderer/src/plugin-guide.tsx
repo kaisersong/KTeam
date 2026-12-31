@@ -28,12 +28,12 @@ function CopyInstructions({text,primary=false}:{text:string;primary?:boolean}){
 }
 
 function GuideDialog({close,tryExample}:{close:()=>void;tryExample:()=>void}){
- const [topic,select]=useState<GuideTopic>('shortcut');
+ const [topic,select]=useState<GuideTopic>('header');
  const [request,write]=useState('');
  const guide=authoringGuides[topic];
  return <Modal title="KTeam 插件开发指南" className="pc-dialog pc-guide" onClose={close}>
   <div className="pc-tabs" role="group" aria-label="插件类型">
-   {(['shortcut','header'] as const).map(value=><button type="button" key={value} aria-pressed={value===topic}
+   {(['header','shortcut'] as const).map(value=><button type="button" key={value} aria-pressed={value===topic}
     onClick={()=>select(value)}>{authoringGuides[value].title}</button>)}
   </div>
   <div className="pc-scroll" key={topic}>
@@ -43,7 +43,7 @@ function GuideDialog({close,tryExample}:{close:()=>void;tryExample:()=>void}){
      placeholder={topic==='shortcut'?'例如，帮我把会议记录整理成待办清单':'例如，在项目助理顶栏打开项目进度看板'}/>
    </label>
    <p className="pc-handoff">点「复制给 Agent」，将需求、开发规范和示例一起粘贴给你的 Agent。
-    {topic==='shortcut'?'拿到文件后，回到插件页点「添加指令」。':'请让 Agent 提交代码供团队评审。'}</p>
+    {topic==='shortcut'?'拿到文件后，回到插件页点「添加指令」。':'拿到文件后，回到插件页点「安装插件」。'}</p>
    <details className="pc-example">
     <summary>查看开发规范<ChevronDown size={15} aria-hidden="true"/></summary>
     <ol className="pc-steps">{guide.steps.map(([title,body])=><li key={title}>
@@ -67,10 +67,10 @@ export function PluginGuide({example}:{example:()=>void}){
  return <>
   <section className="pc-callout" aria-label="让 Agent 开发插件">
    <CodeXml size={24} aria-hidden="true"/>
-   <div><h3>让 Agent 开发插件</h3><p>复制快捷指令的开发说明，连同需求一起发给你的 Agent。</p></div>
+   <div><h3>让 Agent 开发插件</h3><p>把顶栏插件规范交给 Agent，拿到文件后直接安装。</p></div>
    <div className="pc-actions">
     <button type="button" className="text-button" onClick={()=>setOpen(true)}><BookOpen size={15}/>开发指南</button>
-    <CopyInstructions text={instructionsForAgent('shortcut')}/>
+    <CopyInstructions text={instructionsForAgent('header')}/>
    </div>
   </section>
   {open&&<GuideDialog close={()=>setOpen(false)} tryExample={()=>{setOpen(false);example();}}/>}

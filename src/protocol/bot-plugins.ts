@@ -1,3 +1,5 @@
+import type {TeamPage} from './team-plugins.js';
+
 /** The desktop shell owns all labels, routing and visual assets. No script or arbitrary URI crosses this boundary. */
 export const botHeaderCapability = 'bot_header_v1';
 export const botMenuIcons = ['newspaper','orbit','chart','calendar','book','ticket','list','search','folder','boxes','branch','review'] as const;
@@ -20,6 +22,7 @@ export interface BotPluginDescription {
   name:string;
   version:string;
   menus:MenuPreference[];
+  source?:'team';
 }
 export interface BotPluginsView extends BotPluginStamp {
   ok:true;
@@ -48,14 +51,13 @@ export interface BotPluginOpen extends BotPluginStamp {
   roomId:string;
   reference:string;
 }
-export interface BotPluginSurface {
+export type BotPluginSurface = {
   ok:true;
   botId:string;
   roomId:string;
   revision:number;
-  operation:HostView;
   scope:string;
-}
+} & ({operation:HostView}|{operation:'team_page';page:TeamPage;handle:string});
 export const botMenuLimit=3;
 export function visibleBotMenus(layout:BotPluginLayout,capacity:number){
   const seen=new Set<BotMenuIcon>();

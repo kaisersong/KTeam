@@ -51,7 +51,7 @@ export function BotPluginHeader(props:Props){
    if(version&&version===menuVersion.current)return;
    if(!target||target===botId)void refresh();
   };
-  const focus=()=>{if(!pending.current)void refresh();};
+  const focus=()=>{if(!pending.current&&latest.current.active?.operation!=='team_page')void refresh();};
   window.addEventListener(botPluginsChanged,changed);
   window.addEventListener('focus',focus);
   return ()=>{
@@ -133,16 +133,21 @@ export function BotPluginHeader(props:Props){
    if(start===generation.current){latest.current.notice(explain(reason));void refresh();}
   }finally{pending.current=false;setBusy(false);}
  };
- const names=new Map(current.catalog.flatMap(plugin=>plugin.menus.map(item=>[item.key,plugin.name] as const)));
+ const names=new Map(current.catalog.flatMap(plugin=>plugin.menus.map(item=>[item.key,plugin] as const)));
+ const origin=(key:string,title:string)=>{
+  const plugin=names.get(key);
+  if(!plugin)return '';
+  return (plugin.name===title?'':plugin.name+' · ')+(plugin.source==='team'?'团队插件':'官方插件');
+ };
  return <div ref={root} className="bp-header" hidden={capacity<0}>
-  <BotMenuButtons menus={visibleBotMenus(current.layout,capacity)} open={key=>void show(key)}/>
+  <BotMenuButtons menus={visibleBotMenus(current.layout,capacity)} source={origin} open={key=>void show(key)}/>
   <button type="button" ref={toggle} className="icon-button" title="更多插件" aria-label="更多插件" aria-haspopup="dialog"
    aria-expanded={menu} onClick={()=>setMenu(value=>!value)}><Ellipsis size={18}/></button>
   {menu&&<div className="bp-popover" role="dialog" aria-label="当前 Bot 的插件">
    {sortedMenus(current.layout).map(entry=><div key={entry.key} className="bp-popover-item">
     <button type="button" className="bp-open" aria-haspopup="dialog" disabled={busy} onClick={()=>void show(entry.key)}>
      <BotMenuMark icon={entry.icon}/>
-     <span>{entry.title}<small>{entry.title===names.get(entry.key)?'官方插件':names.get(entry.key)+' · 官方插件'}</small></span>
+     <span>{entry.title}<small>{origin(entry.key,entry.title)}</small></span>
     </button>
     <PinControls layout={current.layout} entry={entry} busy={busy} onChange={layout=>void change(layout)}/>
    </div>)}

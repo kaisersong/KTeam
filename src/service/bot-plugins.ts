@@ -3,10 +3,11 @@ import type {Upstreams} from '../adapters/upstream.js';
 import {KTeamError,fields,record,text} from '../errors.js';
 import {initialBotLayout,officialPlugins,validateBotLayout} from '../plugins/official/catalog.js';
 import type {BotPluginLayout,BotPluginPreview,BotPluginStamp,BotPluginSurface,BotPluginsView} from '../protocol/bot-plugins.js';
+import {TeamPlugins} from './team-plugins.js';
 import {isDirectoryMember} from './member-directory.js';
 import type {TeamStore} from './team-store.js';
 
-type Context={botId:string;roomId:string;assistant:boolean;key:string;scope:string};
+type Context={botId:string;roomId:string;assistant:boolean;key:string;scope:string;registry:ReturnType<TeamPlugins['catalog']>};
 type LinkState={revision:number;layout:BotPluginLayout;digests:Record<string,string>};
 type Receipt={hash:string;result:LinkState};
 type MenuRef={scope:string;revision:number;key:string;expires:number};
@@ -20,12 +21,16 @@ function forbidden():never{throw new KTeamError('bot_plugin_forbidden',403);}
 
 /** Only reachable by the authenticated local desktop principal. No transcript or model context is read. */
 export class BotPlugins {
+ private readonly displayed=new Map<string,{botId:string;roomId:string;handle:string;ref:MenuRef}>();
  private readonly windows=new Map<string,Map<string,MenuRef>>();
+ readonly team:TeamPlugins;
  private changes=0;
  get version(){return this.stamp.instanceId+':'+this.changes;}
  private readonly previews=new Map<string,Preview>();
  constructor(private readonly store:TeamStore,private readonly upstream:Upstreams,
-  private readonly stamp:BotPluginStamp,private readonly now=Date.now,private readonly notify?:()=>void){}
+  private readonly stamp:BotPluginStamp,private readonly now=Date.now,private readonly notify?:()=>void){
+  this.team=new TeamPlugins(store,stamp,now,()=>{this.changes++;this.displayed.clear();this.windows.clear();this.previews.clear();this.notify?.();});
+ }
 
  private async context(input:Record<string,unknown>,allowCanonical=false):Promise<Context>{
   if(input.instanceId!==this.stamp.instanceId||input.ownerEpoch!==this.stamp.ownerEpoch)stale();
@@ -55,18 +60,20 @@ export class BotPlugins {
      !active.some(member=>member.subject?.kind==='agent'&&member.subject.logicalAgentId===botId))forbidden();
   if(hash(local())!==hash(before))stale();
   const key='bot-header:v1:'+hash([installation,'user.local',botId]);
+  const registry=this.team.catalog();
   const scope=hash([this.stamp,'kteam-main',key,roomId,before.revision,room.revision,
-   active.map(member=>[member.subject.kind,member.role,member.membershipRevision]).sort(),officialPlugins.digest]);
-  return {botId,roomId,assistant,key,scope};
+   active.map(member=>[member.subject.kind,member.role,member.membershipRevision]).sort(),officialPlugins.digest,registry.revision]);
+  return {botId,roomId,assistant,key,scope,registry};
  }
 
  private current(ctx:Context):LinkState{
+  if(ctx.registry!==this.team.catalog())stale();
   const state=this.store.state<LinkState>(ctx.key);
   if(!state)return {revision:0,layout:initialBotLayout(ctx.assistant),digests:{}};
   // A changed menu, view or provider no longer matches the previous association.
-  const entries=state.layout.entries.filter(entry=>state.digests[entry.key]&&state.digests[entry.key]===officialPlugins.routes.get(entry.key)?.digest);
+  const entries=state.layout.entries.filter(entry=>state.digests[entry.key]&&state.digests[entry.key]===ctx.registry.routes.get(entry.key)?.digest);
   const pinned=state.layout.pinned.filter(key=>entries.some(entry=>entry.key===key));
-  return {...state,layout:validateBotLayout({entries,pinned})};
+  return {...state,layout:validateBotLayout({entries,pinned},ctx.registry.routes)};
  }
 
  private view(ctx:Context,state:LinkState,refs?:Map<string,MenuRef>):BotPluginsView{
@@ -79,7 +86,7 @@ export class BotPlugins {
    }
   }
   return {ok:true,...this.stamp,roomId:ctx.roomId,botId:ctx.botId,scope:ctx.scope,revision,layout,
-   catalog:officialPlugins.catalog,references,...(refs?{menuVersion:this.version}:{})};
+   catalog:ctx.registry.catalog,references,...(refs?{menuVersion:this.version}:{})};
  }
 
  async list(value:unknown,header:boolean){
@@ -90,8 +97,13 @@ export class BotPlugins {
    return this.view(ctx,this.current(ctx));
   }
   const windowId=text(input.windowId,'window_id',64),refs=new Map<string,MenuRef>();
+  const active=this.displayed.get(windowId);
+  if(active&&(active.botId!==input.botId||active.roomId!==input.roomId))this.displayed.delete(windowId);
   this.windows.delete(windowId);
-  if(this.windows.size>=16)this.windows.delete(this.windows.keys().next().value!);
+  if(this.windows.size>=16){
+   const oldest=this.windows.keys().next().value!;
+   this.windows.delete(oldest);this.displayed.delete(oldest);
+  }
   this.windows.set(windowId,refs);
   const ctx=await this.context(input);
   if(this.windows.get(windowId)!==refs)stale();
@@ -111,8 +123,9 @@ export class BotPlugins {
  }
 
  private proposal(input:Record<string,unknown>,ctx:Context){
-  const requestId=text(input.requestId,'request_id',128),layout=validateBotLayout(input.layout);
-  if(input.scope!==ctx.scope||!Number.isSafeInteger(input.expectedRevision))stale();
+  const requestId=text(input.requestId,'request_id',128);
+  if(input.scope!==ctx.scope||!Number.isSafeInteger(input.expectedRevision)||ctx.registry!==this.team.catalog())stale();
+  const layout=validateBotLayout(input.layout,ctx.registry.routes);
   const fingerprint=hash([ctx.scope,requestId,input.expectedRevision,layout]);
   return {layout,fingerprint,receiptKey:ctx.key+':receipt:'+hash(requestId)};
  }
@@ -131,7 +144,7 @@ export class BotPlugins {
    const preview=this.previews.get(previewId),current=this.current(ctx);
    if(!preview||preview.hash!==fingerprint||preview.expires<=this.now()||input.expectedRevision!==current.revision)stale();
    this.previews.delete(previewId);
-   const digests=Object.fromEntries(layout.entries.map(entry=>[entry.key,officialPlugins.routes.get(entry.key)!.digest]));
+   const digests=Object.fromEntries(layout.entries.map(entry=>[entry.key,ctx.registry.routes.get(entry.key)!.digest]));
    const result={revision:current.revision+1,layout,digests};
    this.store.setState(ctx.key,result);
    this.store.setState(receiptKey,{hash:fingerprint,result});
@@ -148,10 +161,39 @@ export class BotPlugins {
   const reference=text(input.reference,'reference',64),ref=this.windows.get(windowId)?.get(reference);
   if(!ref)stale();
   const ctx=await this.context(input),{revision,layout}=this.current(ctx);
-  const route=officialPlugins.routes.get(ref.key);
+  const route=ctx.registry.routes.get(ref.key);
   if(this.windows.get(windowId)?.get(reference)!==ref||ref.scope!==ctx.scope||ref.revision!==revision||!route||
     !layout.entries.some(entry=>entry.key===ref.key))stale();
   if(ref.expires<=this.now())throw new KTeamError('bot_plugin_expired',409);
-  return {ok:true,operation:route.operation,roomId:ctx.roomId,botId:ctx.botId,revision,scope:ctx.scope};
+  const result={ok:true as const,roomId:ctx.roomId,botId:ctx.botId,revision,scope:ctx.scope};
+  this.displayed.delete(windowId);
+  if(route.operation!=='team_page')return {...result,operation:route.operation};
+  const handle=randomUUID();
+  this.displayed.set(windowId,{handle,botId:ctx.botId,roomId:ctx.roomId,ref});
+  return {...result,operation:route.operation,page:route.page,handle};
+ }
+
+ // The menu's five-minute ticket is checked on open. A visible form can remain open longer.
+ // Closing, switching rooms, changing a link or replacing a package invalidates its independent handle.
+ private shown(value:unknown){
+  const input=record(value);
+  fields(input,[...base,'handle','windowId']);
+  const windowId=text(input.windowId,'window_id',64);
+  const active=this.displayed.get(windowId);
+  if(!active||active.handle!==input.handle||active.roomId!==input.roomId||active.botId!==input.botId||
+     input.instanceId!==this.stamp.instanceId||input.ownerEpoch!==this.stamp.ownerEpoch)stale();
+  return {input,windowId,active};
+ }
+ dismiss(value:unknown){
+  const {windowId}=this.shown(value);
+  this.displayed.delete(windowId);
+ }
+ async page(value:unknown){
+  const {input,windowId,active}=this.shown(value);
+  const ctx=await this.context(input),{revision,layout}=this.current(ctx);
+  const {ref}=active,route=ctx.registry.routes.get(ref.key);
+  if(this.displayed.get(windowId)!==active||ctx.scope!==ref.scope||revision!==ref.revision||
+     !layout.entries.some(entry=>entry.key===ref.key)||route?.operation!=='team_page')stale();
+  return route.page;
  }
 }

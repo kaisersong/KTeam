@@ -1,5 +1,5 @@
 import type {PluginManifest} from '../src/protocol/plugins.js';
-import brief from '../src/plugins/official/brief/manifest.json' with {type:'json'};
+import {teamPluginGuide} from './team-plugin-guide.js';
 
 export const meetingExample={
  manifestVersion:1,id:'meeting-notes',name:'会议助手',version:'1.0.0',
@@ -22,19 +22,7 @@ export const authoringGuides={
   ],
   example:meetingExample,
  },
- header:{
-  title:'Bot 顶栏插件',
-  intro:'需要修改 KTeam 源码、评审并随桌面端构建。当前只支持内置的官方插件，下面的清单不能直接导入。',
-  task:'请在 KTeam 桌面端源码中开发一个随客户端构建的官方 Bot 顶栏插件。先确认目标入口、所需数据及访问范围。没有源码时只提供接入方案，并说明需要客户端集成。',
-  steps:[
-   ['声明入口','参照 src/plugins/official/brief/manifest.json 新建独立清单。使用唯一的 kteam.* 插件 ID、只读动作、原生视图、bot.header 菜单和受支持的图标。不要直接修改会话顶栏。'],
-   ['登记契约','在 src/protocol/bot-plugins.ts 增加 HostView，在 src/plugins/official/catalog.ts 登记清单、契约与对应操作。保留现有默认关联。新入口由用户按 Bot 关联。'],
-   ['实现页面','在 desktop/renderer/src/plugins/official/ 新建组件，在该目录 index.tsx 的 presenters 登记。数据通过明确授权的语义接口读取。禁止传入脚本、任意地址或文件路径。'],
-   ['校验权限','沿用 src/service/bot-plugins.ts 和 desktop/bot-plugin-api.ts 的身份、单聊成员、版本和窗口校验。关联不授予 Bot 读取页面、调用模型或发送的权限。'],
-   ['验收','覆盖关联、撤销、重启、越权、并发、迟到结果、窄窗口和草稿保留。运行 npm run check、npm run typecheck:desktop，在隔离服务上构建桌面前端并运行 scripts/check-bot-plugin-layout.mjs。提交分支 PR，等待审查。'],
-  ],
-  example:brief,
- },
+ header:teamPluginGuide,
 } as const;
 export type GuideTopic=keyof typeof authoringGuides;
 

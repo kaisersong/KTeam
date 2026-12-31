@@ -34,6 +34,20 @@ function mcpValue(v:Record<string,unknown>,prior:any={}){
 const validToolName=(name:string)=>/^[A-Za-z][\w.-]{0,159}$/.test(name);
 async function snapshot(){const core=await sharedRuntime(),file=join(core.getConfigDir(),'integrations.json'),snap=new core.ProtectedJsonFile(file).readPublic();return {...snap,config:(()=>{const defaults=integrationDefaults(),saved=snap.value??{};return {...defaults,...saved,approval:saved.approval===undefined?defaults.approval:parseApprovalSettings(saved.approval),voice:{...defaults.voice,...saved.voice}};})(),file};}
 export async function readIntegrations(section?:string,includeDisabled=false){const snap=await snapshot(),config=snap.config;for(const path of snap.credentialPaths as string[][]){const [group,id]=path;const selected=group==='web'&&(!section||['search','fetch'].includes(section))&&path.at(-1)===(config.web as any)[id!]?.provider+'ApiKey'||group==='mail'&&(!section||section==='mail')&&(includeDisabled||config.mail[id!]?.enabled)||group==='mcp'&&(!section||section==='mcp')&&(includeDisabled||config.mcp[id!]?.enabled)||group==='voice'&&id==='realtimeApiKey'&&section==='realtime'||group==='voice'&&id!=='realtimeApiKey'&&(!section||section==='voice')&&config.voice.asrEnabled&&(path[1]==='profiles'?config.voice.defaultProfileId===path[2]:!config.voice.defaultProfileId);if(!selected)continue;let node=config as any;for(const part of path.slice(0,-1))node=node[part]??={};node[path.at(-1)!]=snap.resolve(path);}return config;}
+/** Resolve only the selected page connection. Listing the sources never opens its credentials. */
+export async function pageConnections(){
+ const snap=await snapshot();
+ return {revision:snap.digest,servers:snap.config.mcp,headers:(id:string)=>{
+  const result:Record<string,string>={};
+  for(const path of snap.credentialPaths as string[][]){
+   if(path[0]!=='mcp'||path[1]!==id||path[2]!=='headers')continue;
+   const name=path[3];
+   if(!name||!(/^(authorization|x-api-key)$/i.test(name))||Object.hasOwn(result,name.toLowerCase()))fail();
+   result[name!.toLowerCase()]=required(snap.resolve(path),16384);
+  }
+  return result;
+ }};
+}
 export async function integrationRevision(){const core=await sharedRuntime();return digest(join(core.getConfigDir(),'integrations.json'));}
 /** Voice preferences do not revoke active model/tool execution. */
 export async function runtimeIntegrationRevision(){const snap=await snapshot();const raw=snap.digest==='missing'?integrationDefaults():JSON.parse(readFileSync(snap.file,'utf8'));delete raw.voice;if(raw.approval?.mode==='auto-review'&&raw.approval.rules?.length===0)delete raw.approval;if(raw.$xiaokCredentials){raw.$xiaokCredentials.entries=raw.$xiaokCredentials.entries.filter((r:any)=>r.path[0]!=='voice');if(!raw.$xiaokCredentials.entries.length)delete raw.$xiaokCredentials;}return createHash('sha256').update(JSON.stringify(raw)).digest('hex');}

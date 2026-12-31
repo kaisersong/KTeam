@@ -13,9 +13,10 @@ const registrations:{manifest:unknown;id:string;contract:string;operation:HostVi
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id=z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/);
 const reserved=new Set(['语音','通话','语音通话','语音输入','会话详情','详情','信息','模型','切换模型','选择模型','模型选择','设置','插件','插件设置','更多','更多插件','管理插件','系统','审批','确认发送','确认','发送','more','settings','model','voice','call','info','details']);
-const normalize=(name:string)=>name.normalize('NFKC').replace(/\s/gu,'').toLowerCase();
-const title=z.string().refine(name=>name===name.trim()&&[...name].length<=16&&
+export const normalize=(name:string)=>name.normalize('NFKC').replace(/\s/gu,'').toLowerCase();
+export const menuTitle=z.string().refine(name=>name===name.trim()&&[...name].length<=16&&
  /^[\p{L}\p{N}][\p{L}\p{N} ·._-]*$/u.test(name)&&!/\p{Default_Ignorable_Code_Point}/u.test(name)&&!reserved.has(normalize(name)));
+const title=menuTitle;
 const manifestSchema=z.strictObject({
  manifestVersion:z.literal(2),hostApi:z.literal(1),id:z.string().regex(/^kteam\.[a-z][a-z0-9_-]{0,47}$/),
  name:title,version:z.string().regex(/^\d+\.\d+\.\d+$/),
@@ -60,13 +61,13 @@ export function compileOfficialPlugins(packages:typeof registrations){
 
 export const officialPlugins=compileOfficialPlugins(registrations);
 
-export function validateBotLayout(value:unknown):BotPluginLayout{
+export function validateBotLayout(value:unknown,routes:ReadonlyMap<string,unknown>=officialPlugins.routes):BotPluginLayout{
  const parsed=layoutSchema.safeParse(value);
  if(!parsed.success)throw new KTeamError('invalid_bot_plugin_layout');
  const {entries,pinned}=parsed.data,keys=new Set<string>(),titles=new Set<string>();
  for(const entry of entries){
   const name=normalize(entry.title),owner=officialPlugins.names.get(name);
-  if(!officialPlugins.routes.has(entry.key)||keys.has(entry.key)||titles.has(name)||(owner&&owner!==entry.key))
+  if(!routes.has(entry.key)||keys.has(entry.key)||titles.has(name)||(owner&&owner!==entry.key))
    throw new KTeamError('invalid_bot_plugin_layout');
   keys.add(entry.key);
   titles.add(name);

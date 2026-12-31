@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {ChevronDown,ChevronRight,NotebookPen,Plus,RefreshCw,SquareSlash,Trash2} from 'lucide-react';
 import {api,type Bot} from './api';
 import {Modal} from './components';
-import {OfficialPluginSettings} from './bot-plugin-settings';
+import {PluginHeaderSettings} from './bot-plugin-settings';
 import {PluginGuide} from './plugin-guide';
 import {CommandTexts,PluginInstaller,pluginMessage,reviewCommand,type InstallerStart} from './plugin-installer';
 import type {InstalledPlugin,PluginRegistryView} from '../../../src/protocol/plugins';
@@ -47,7 +47,7 @@ export function PluginSettings({bots}:{bots:Bot[]}){
  };
  return <div className="pc-settings">
   <PluginGuide example={()=>void example()}/>
-  <OfficialPluginSettings bots={bots}/>
+  <PluginHeaderSettings bots={bots}/>
   <section className="pc-shortcuts" aria-label="快捷指令">
    <div className="pc-heading">
     <h2>快捷指令</h2>

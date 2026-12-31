@@ -1,6 +1,7 @@
 import {ProductLogo,ProductSelect} from './product-logo';
 import type {BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import {PluginDialog} from './plugins/official';
+import {TeamPageDialog} from './plugins/team';
 import {useAimpMessages} from './aimp-conversation';
 import {ComposerTools} from './composer-tools';
 import {useJointWithSkill} from './joint-composer';
@@ -834,7 +835,12 @@ function App(){
   if(target.toolCallId)void showGeneratedFile({roomId:target.roomId,toolCallId:target.toolCallId})
    .catch(error=>setError(explain(error)));
  }}/>}
- {(activePlugin||modal==='assistant-today')&&<PluginDialog operation={activePlugin?.operation??'brief_today'}
+ {activePlugin?.operation==='team_page'?<TeamPageDialog surface={activePlugin} close={()=>setModal(undefined)} draft={text=>{
+  const target=activePlugin.roomId;
+  if(activeRoom.current!==target)return;
+  setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));
+  setModal(undefined);
+ }}/>: (activePlugin||modal==='assistant-today')&&<PluginDialog operation={activePlugin?.operation??'brief_today'}
   rooms={rooms} onClose={()=>setModal(undefined)} onPlan={customizeDailyPlan}
   onKnowledge={term=>{setOntologyTerm(term);setSettingsTab('ontology');setModal('settings');}}
   onTask={(target,text)=>{

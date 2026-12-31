@@ -14,9 +14,9 @@ export function BotMenuMark({icon,size=18}:{icon:BotMenuIcon;size?:number}){
  return <Icon size={size} aria-hidden="true"/>;
 }
 
-export function BotMenuButtons({menus,open}:{menus:MenuPreference[];open:(key:string)=>void}){
+export function BotMenuButtons({menus,open,source}:{menus:MenuPreference[];open:(key:string)=>void;source?:(key:string,title:string)=>string}){
  return <>{menus.map(({key,title,icon})=>
-  <button key={key} type="button" className="icon-button" title={title} aria-label={title} aria-haspopup="dialog"
+  <button key={key} type="button" className="icon-button" title={source?title+' · '+source(key,title):title} aria-label={title} aria-haspopup="dialog"
    onClick={()=>open(key)}><BotMenuMark icon={icon}/></button>
  )}</>;
 }

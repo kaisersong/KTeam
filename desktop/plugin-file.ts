@@ -1,4 +1,5 @@
 import {constants} from 'node:fs';
+import {parseDataJson} from '../src/protocol/json.js';
 import {KTeamError} from '../src/errors.js';
 import {lstat,open} from 'node:fs/promises';
 import {parsePluginSource,pluginSourceLimit} from './plugin-source.js';
@@ -23,8 +24,22 @@ async function readBounded(selected:string){
   }finally{await file.close();}
 }
 
+export function parseTeamSource(source:string,kind:'team'|'paste'|'rows'){
+ if(typeof source!=='string'||Buffer.byteLength(source)>pluginSourceLimit)throw new KTeamError('plugin_source_too_large');
+ const value=source.trim();
+ const fenced=kind==='paste'&&/^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i.exec(value);
+ let parsed:unknown;
+ try{parsed=parseDataJson(fenced?fenced[1]!:value,pluginSourceLimit);}
+ catch{throw new KTeamError('invalid_plugin_json');}
+ if(kind==='rows'){
+  if(!Array.isArray(parsed))throw new KTeamError('team_plugin_rows');
+ }else if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new KTeamError('invalid_plugin_json');
+ else if('manifestVersion' in parsed&&parsed.manifestVersion===1)throw new KTeamError('team_plugin_shortcut');
+ return parsed;
+}
+
 // The selected path never leaves the native picker. The renderer only receives a validated preview.
-export async function readSelectedPlugin(selected:string){
+export async function readSelectedPlugin(selected:string,kind:'team'|'rows'|'shortcut'='shortcut'){
  if(!/\.json$/i.test(selected))throw invalid();
  const bytes=await readBounded(selected).catch(error=>{
   if(error instanceof Error&&error.message==='plugin_source_too_large')throw error;
@@ -33,5 +48,5 @@ export async function readSelectedPlugin(selected:string){
  let source:string;
  try{source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
  catch{throw invalid();}
- return parsePluginSource(source,'file');
+ return kind==='shortcut'?parsePluginSource(source,'file'):parseTeamSource(source,kind);
 }

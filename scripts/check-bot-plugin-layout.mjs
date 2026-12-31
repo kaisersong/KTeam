@@ -1,5 +1,6 @@
 // Run after npm run build and the Vite desktop build. Use a private profile with live local owners.
 import assert from 'node:assert/strict';
+import {checkTeamPlugins} from './check-team-plugins.mjs';
 import {checkPluginAuthoring} from './check-plugin-authoring.mjs';
 import {readSelectedPlugin} from '../dist/desktop/plugin-file.js';
 import {join,resolve,sep} from 'node:path';
@@ -41,9 +42,9 @@ try{
  let selected=false;
  const choose=text=>{writeFileSync(picked,text);selected=true;};
  const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value),{nativeActions:{
-  pickPluginManifest:async()=>{
+  pickPluginManifest:async kind=>{
    if(!selected)return null;
-   selected=false;return readSelectedPlugin(picked);
+   selected=false;return readSelectedPlugin(picked,kind);
   },
  }});
  const page=await browser.newPage({viewport:{width:1280,height:850},locale:'zh-CN'});
@@ -53,6 +54,7 @@ try{
   calls.push(method);
   if(['send','sendAttachments','startWork','refreshDailyWork','openWebLink'].includes(method))throw Error('unexpected_action');
   const result=await dispatchDesktop(api,method,args);
+  if(result?.ok===false)throw Error(result.code??'desktop_request_failed');
   if(method==='openBotHeader'&&pauseOpen)await pauseOpen();
   return result;
  });
@@ -79,6 +81,7 @@ try{
   assert.deepEqual(await pinned(),['简报','本体星云','更多插件']);
   await screenshot('assistant');
   await checkPluginAuthoring({page,api,screenshot,choose});
+  await checkTeamPlugins({page,api,screenshot,choose,assistant,agent});
   await button('简报').waitFor();
   const fit=async(width,name)=>{
    await page.setViewportSize({width,height:800});
@@ -106,6 +109,7 @@ try{
   assert.equal(calls.filter(item=>item==='dailyWorkToday'||item==='ontologyMap').length,0);
   const composer=page.locator('.composer textarea').first();
   await composer.fill('待确认草稿');
+  const priorOpens=calls.filter(name=>name==='openBotHeader').length;
   const pending=Promise.withResolvers(),release=Promise.withResolvers();
   pauseOpen=()=>{pending.resolve();return release.promise;};
   await button('简报').dblclick();
@@ -115,7 +119,7 @@ try{
   release.resolve();pauseOpen=undefined;
   await page.locator('.room-item').filter({hasText:'小K助理'}).first().click();
   await button('简报').waitFor();
-  assert.equal(calls.filter(name=>name==='openBotHeader').length,1);
+  assert.equal(calls.filter(name=>name==='openBotHeader').length,priorOpens+1);
   assert.equal(calls.filter(name=>name==='dailyWorkToday').length,0);
   await button('简报').click();
   await page.locator('.assistant-team-attention').waitFor();

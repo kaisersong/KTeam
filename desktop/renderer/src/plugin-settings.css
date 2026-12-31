@@ -18,13 +18,26 @@
 .pc-actions button,.pc-dialog-footer button {white-space:nowrap}
 .pc-settings button:focus-visible,.pc-dialog :is(button,summary,textarea,input):focus-visible,.pc-installed summary:focus-visible {outline:2px solid var(--green);outline-offset:2px}
 .pc-official {margin:24px 0 20px}
-.pc-official .bp-target {margin:0;font-size:12px;color:var(--text-secondary);width:275px;max-width:65%;white-space:nowrap}
+.pc-official .bp-target {margin:12px 0 0;font-size:12px;color:var(--text-secondary);width:275px;max-width:65%;white-space:nowrap}
 .pc-official .bp-target select {min-height:34px;color:var(--text-primary);padding:6px 10px;width:min(205px,65%)}
 .pc-official .bp-list {margin:3px 0 0}
 .pc-official .bp-item {padding:12px 0}
 .pc-official .bp-item:last-child {border:0}
 .pc-official .bp-footer:not([hidden]) {margin-top:10px}
 .bp-footer[hidden] {display:none}
+.pc-team-status,.pc-team-menus>div {display:flex;align-items:center;gap:10px;line-height:1.6}
+.pc-team-status {color:var(--green);margin:10px 0;padding:9px 11px;border-radius:8px;background:var(--hover-surface)}
+.pc-team .pc-installed .pc-actions {justify-content:flex-end}
+.pc-team .pc-installed .pc-actions .text-button {margin-right:auto;padding-left:0}
+.pc-team-menus {padding:10px 13px;margin:14px 0;border:1px solid var(--line);border-radius:10px}
+.pc-team-menus>div {padding:5px 0}
+.pc-team-menus svg {color:var(--green)}
+.pc-team-menus small {margin-left:auto;color:var(--text-secondary)}
+.pc-team .pc-checksum {font-size:12px;color:var(--text-secondary);margin-top:12px}
+.pc-team .pc-checksum summary {cursor:pointer}
+.pc-team .pc-checksum code {user-select:text;display:block;padding:8px 0}
+.pc-team .pc-warning {font-size:13px}
+.pc-team .pc-error {white-space:pre-wrap;user-select:text}
 .pc-shortcuts {padding-top:20px;border-top:1px solid var(--line)}
 .pc-shortcuts code,.pc-dialog .pc-note code,.pc-caption code {font:12px ui-monospace,monospace;background:var(--hover-surface);padding:2px 5px;border-radius:5px;color:var(--text-primary);white-space:nowrap}
 .pc-try,.pc-options button {border:1px solid var(--line);border-radius:12px;text-align:left;width:100%;padding:14px 16px}
