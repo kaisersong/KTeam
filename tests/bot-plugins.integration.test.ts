@@ -23,9 +23,10 @@ const create=async(f:Awaited<ReturnType<typeof realUpstreams>>,store:TeamStore)=
  const {roomId,botId}=await coordinator.bootstrap(user);
  const member=await coordinator.createMember({name:'项目助理',modelId:'fixture',requestId:randomUUID()},user);
  const target={botId:member.bot.id,roomId:member.roomId};
+ const assistantDirect=await coordinator.direct(botId,user);
  const second=await coordinator.newConversation({botId:target.botId,requestId:randomUUID()},user);
  const group=await coordinator.createGroup({title:'协作小组',memberAgentIds:[botId,target.botId],requestId:randomUUID()},user);
- return {assistant:{roomId,botId},target,other:{botId:target.botId,roomId:second.roomId},group};
+ return {assistant:{roomId,botId},assistantDirect:{botId,roomId:assistantDirect.roomId},target,other:{botId:target.botId,roomId:second.roomId},group};
 };
 
 test('official plugins use real Bot and room membership, explicit previews, independent layouts and restart-safe revisions',async()=>{
@@ -33,7 +34,7 @@ test('official plugins use real Bot and room membership, explicit previews, inde
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
  const store=new TeamStore(root);
  try{
-  const {assistant,target,other,group}=await create(f,store);
+  const {assistant,assistantDirect,target,other,group}=await create(f,store);
   store.close();
   initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl});
   host=await startHost({root,upstream});
@@ -59,7 +60,13 @@ test('official plugins use real Bot and room membership, explicit previews, inde
   await assert.rejects(api.getBotPlugins({...assistant,requestSource:'user'} as any),/unknown_field/);
   await assert.rejects(api.getBotPlugins({...assistant,roomId:target.roomId}),/bot_plugin_forbidden/);
   await assert.rejects(headers({...target,roomId:group.room.roomId}),/bot_plugin_forbidden/);
+  assert.notEqual(assistantDirect.roomId,assistant.roomId);
+  const directMenu=await headers(assistantDirect);
+  assert.equal((await api.openBotHeader(open(directMenu))).operation,'brief_today');
   const initial=await headers(assistant);
+  assert.deepEqual(directMenu.layout,initial.layout);
+  assert.notEqual(directMenu.scope,initial.scope);
+  await assert.rejects(call('/v1/app/bot-plugins/open',{windowId,...open(initial),roomId:assistantDirect.roomId}),/bot_plugin_changed/);
   assert.deepEqual(initial.layout.entries.map(item=>item.title),['简报','本体星云']);
   assert.equal((await api.openBotHeader(open(initial))).operation,'brief_today');
   const nebulaKey=initial.layout.pinned[1]!;
@@ -102,6 +109,7 @@ test('official plugins use real Bot and room membership, explicit previews, inde
   const defaults=await headers(assistant);
   assert.deepEqual(defaults.layout,initial.layout);
   await api.applyBotPluginChange(await preview(defaults,empty));
+  assert.deepEqual((await api.getBotPlugins(assistantDirect)).layout,empty);
   await assert.rejects(call('/v1/app/bot-plugins/open',{windowId,...open(defaults)}),/bot_plugin_changed/);
   const pending=await preview(overflow,empty);
   await host.close();host=undefined;

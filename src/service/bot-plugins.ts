@@ -37,7 +37,9 @@ export class BotPlugins {
   const roomId=text(allowCanonical&&input.roomId===undefined?canonical:input.roomId,'room_id');
   const local=()=>{
    const settings=this.store.settings(roomId),binding=this.store.state<RoomBinding>('conversation:'+roomId);
-   if(!settings||settings.kind!==(assistant?'assistant':'direct')||!binding||binding.kind!==settings.kind||
+   // An assistant can also have a normal direct conversation. Only the assistant may own an assistant room.
+   const personal=settings?.kind==='direct'||(assistant&&settings?.kind==='assistant');
+   if(!settings||!personal||!binding||binding.kind!==settings.kind||
       binding.members.length!==1||binding.members[0]?.botId!==botId||this.store.state('deleted-conversation:'+roomId)||
       this.store.state('source-changing:'+botId))forbidden();
    return {revision:settings.revision,binding};
