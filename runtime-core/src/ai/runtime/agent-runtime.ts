@@ -597,13 +597,15 @@ export class AgentRuntime {
             emitIterationLimit(iteration + 1, iteration + 1);
             return;
           }
-          // Let the subagent executor validate delegated output before deciding whether the turn failed.
-          if (this.providerSurfaceKind === 'cli-subagent') return;
+          // Delegated children may publish a structured result even when the model returns no text.
+          if (this.providerSurfaceKind === 'cli-subagent' && this.observationOwner) return;
           // 模型只返回了 thinking（无 text/tool_use），视为空响应自动重试
           if (emptyRetries < AgentRuntime.MAX_EMPTY_RETRIES) {
             emptyRetries++;
             continue;
           }
+          // Ordinary sub-agents retry first; the executor then fails on a missing final reply.
+          if (this.providerSurfaceKind === 'cli-subagent') return;
           throw new Error('模型未返回任何文本或工具调用（已重试 2 次）');
         }
 
