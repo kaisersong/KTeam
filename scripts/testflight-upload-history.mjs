@@ -26,10 +26,17 @@ export async function uploadHistory(app,get){
   });
 }
 
-export function requireAvailable(rows){
-  if(!Array.isArray(rows)||rows.length>1||(rows.length===1&&rows[0]!=='AWAITING_UPLOAD, no_upload_date')){
+export function requireAvailable(rows,recovery=false){
+  // Only an approved recovery may reuse the original, still empty upload slot.
+  if(!Array.isArray(rows)||rows.length>1||(rows.length===1&&(!recovery||rows[0]!=='AWAITING_UPLOAD, no_upload_date'))){
     throw Error('upload_not_available');
   }
+}
+
+export function completePage({data,links,meta}){
+  if(!Array.isArray(data)||links?.next||meta?.paging?.total!=null&&meta.paging.total!==data.length)
+    throw Error('incomplete_response');
+  return data;
 }
 
 async function check(){
@@ -45,13 +52,11 @@ async function check(){
     url.search=new URLSearchParams(params).toString();
     const res=await fetch(url,{method:'GET',redirect:'error',headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(20000)});
     if(!res.ok)throw Error('HTTP '+res.status);
-    const {data,links}=await res.json();
-    if(!Array.isArray(data)||links?.next)throw Error('incomplete_response');
-    return data;
+    return completePage(await res.json());
   });
   if(!result.length)console.log('::notice title=TestFlight::No matching iOS upload records at query time.');
   for(const row of result)console.log('::notice title=TestFlight::Apple upload: '+row);
-  if(process.argv[2]==='--ensure-available')requireAvailable(result);
+  if(process.argv[2]==='--ensure-available')requireAvailable(result,!!process.env.RECOVERY_RUN);
 }
 
 if(import.meta.main){

@@ -66,16 +66,16 @@ export class WorkInsights extends InsightWriter {
    finally{release();}
   };
  }
- begin(attempt:Attempt){
+ begin({purpose,agent:agentId,model:modelId,retry}:Attempt){
   return this.pending<Reading>(b=>{
-   const agent=this.slots.assign(b.control,'agent',attempt.agent);
-   const model=this.slots.assign(b.control,'model',attempt.model);
+   const agent=this.slots.assign(b.control,'agent',agentId);
+   const model=this.slots.assign(b.control,'model',modelId);
    const add=(batch:Batch,day:number,n:Partial<Usage>)=>{
-    batch.add('purpose',day,[attempt.purpose],n);
+    batch.add('purpose',day,[purpose],n);
     batch.add('agent',day,[agent],n);
     batch.add('model',day,[model],n);
    };
-   add(b,b.control.highDay,{requests:1,retries:attempt.retry?1:0});
+   add(b,b.control.highDay,{requests:1,retries:retry?1:0});
    return {keys:[['agent',agent],['model',model]],apply(batch,day,value){
     const delta=reported(value);
     if(delta)add(batch,day,delta);

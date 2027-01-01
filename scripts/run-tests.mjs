@@ -2,6 +2,7 @@ import {spawnSync,execFileSync} from 'node:child_process';
 import {readdirSync,mkdirSync,readFileSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {withMobileInstall} from './mobile-install.mjs';
+import {verifyReleaseChecks} from './release-regressions.mjs';
 import {parseStats,assertStats,assertFloor,floorFor,shardSpec,partition,digest} from './test-report.mjs';
 
 export function windowsTestWatchdog({count}){
@@ -27,10 +28,12 @@ export function runTests(){
   });
   if(result.error)throw result.error;
   if(result.status!==0){process.exitCode=result.status??1;return;}
-  const stats=parseStats(readFileSync(tap,'utf8'));assertStats(stats);if(shard.count===1)assertFloor(stats,floorFor(process.platform));
+  const results=readFileSync(tap,'utf8');
+  const stats=parseStats(results);assertStats(stats);if(shard.count===1)assertFloor(stats,floorFor(process.platform));
+  const releaseChecks=verifyReleaseChecks(files,selected,results);
   const revision=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
   writeFileSync(report,JSON.stringify({revision,platform:process.platform,arch:process.arch,node:process.versions.node,shard,inventory:files.map(name=>({name,sha256:digest(readFileSync(name))})),files:selected,stats},null,2));
-  console.log(JSON.stringify({testReport:report,declared:stats.tests,skipped:stats.skipped,shard,fullFloor:floorFor(process.platform)}));
+  console.log(JSON.stringify({testReport:report,declared:stats.tests,skipped:stats.skipped,shard,fullFloor:floorFor(process.platform),releaseChecks}));
  });
 }
 

@@ -69,21 +69,27 @@ export function failedJob(id,repo,read,sameSource,requireMainRevision=false){
   if(String(run.id)!==id||run.repository?.full_name!==repo||run.event!=='workflow_dispatch'||
      run.path!=='.github/workflows/mobile.yml'||run.head_branch!=='main'||run.conclusion!=='failure'||
      !/^[a-f0-9]{40}$/.test(sha)||!sameSource(sha))throw Error('unexpected_release');
-  const latest=read('runs/'+id+'/jobs?filter=latest').jobs;
+  const {jobs:latest,total_count}=read('runs/'+id+'/jobs?filter=latest');
+  if(!Array.isArray(latest)||latest.length!==total_count||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)
+    throw Error('incomplete_run');
+  const step=(job,name,conclusion)=>{
+    const matches=job.steps?.filter(s=>s.name===name);
+    return matches?.length===1&&matches[0].conclusion===conclusion;
+  };
   const jobs=latest.filter(j=>j.name==='testflight');
   const [job]=jobs;
   if(jobs.length!==1||String(job.run_id)!==id||!Number.isSafeInteger(job.id)||job.id<=0||
-     job.conclusion!=='failure'||!job.steps.some(s=>s.name==='Archive and upload to TestFlight'&&s.conclusion==='failure')){
+     job.run_attempt!==run.run_attempt||job.head_sha!==sha||
+     job.conclusion!=='failure'||!step(job,'Archive and upload to TestFlight','failure')){
     throw Error('unexpected_job');
   }
   if(requireMainRevision){
     // A tag-only build also has a main head_sha, but skips the selected-revision guard.
     const verified=latest.filter(j=>j.name==='verify');
-    const passed=(j,name)=>j.steps.filter(s=>s.name===name&&s.conclusion==='success').length===1;
     if(verified.length!==1||String(verified[0].run_id)!==id||verified[0].conclusion!=='success'||
-       verified[0].head_sha!==sha||job.head_sha!==sha||
-       !passed(verified[0],'Require the selected main revision for mobile-only builds')||
-       !passed(job,'Verify release source and version'))throw Error('unverified_main_revision');
+       verified[0].head_sha!==sha||verified[0].run_attempt!==run.run_attempt||
+       !step(verified[0],'Require the selected main revision for mobile-only builds','success')||
+       !step(job,'Verify release source and version','success'))throw Error('unverified_main_revision');
   }
   return job.id;
 }

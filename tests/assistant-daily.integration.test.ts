@@ -23,6 +23,21 @@ import {startHost} from '../src/service/server.js';
 import {quickReplyProbe} from './helpers/daily-quick-reply-probe.js';
 import {realUpstreams} from './helpers/real-upstreams.js';
 
+async function pairedPhone(api:ReturnType<typeof createDesktopAPI>){
+ const settings=await api.changeMobileSettings({action:'enable'}),invite=await api.changeMobileSettings({action:'invite'});
+ const url='ws://127.0.0.1:'+settings.port+'/mobile/connect';
+ const {inviteId,secret,publicKey}=invite.payload;
+ const pair=await mobileClient(url,{credentialId:inviteId,secret,publicKey});
+ try{
+  await pair.call('pair',{name:'每日工作验收手机'});
+  await api.changeMobileSettings({action:'approve',id:inviteId,fingerprint:mobilePairFingerprint(mobileB64(pair.key.publicKey)),allowApprovals:false});
+  const device=await pair.call('pair',{name:'每日工作验收手机'});
+  await pair.call('pair',{action:'finish'});
+  return {device,connect:(port=settings.port)=>mobileClient('ws://127.0.0.1:'+port+'/mobile/connect',
+   {credentialId:device.deviceId,secret:device.secret,publicKey:device.publicKey},pair.key)};
+ }finally{pair.close();}
+}
+
 test('conversation drafts reach the authenticated desktop bridge and persist only after user confirmation',async()=>{
  const upstream=await realUpstreams();
  const root=join(upstream.root,'host');
@@ -32,7 +47,6 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
  process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
  process.env.KTEAM_MODEL_CONFIG_DIR=modelRoot;
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
- let pair:Awaited<ReturnType<typeof mobileClient>>|undefined;
  let phone:Awaited<ReturnType<typeof mobileClient>>|undefined;
  const analysis={title:'交付概览',sections:[
   {kind:'metric',label:'已完成',value:3},{kind:'metric',label:'待验收',value:1},
@@ -86,16 +100,8 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   assert.ok(assistant.roomId,JSON.stringify(assistant));
   await assert.rejects(hostRequest(root,'kteam-companion','/v1/assistant/proactivity',{enabled:false}),/assistant_scope_required/);
   assert.equal((await api.assistantState()).enabled,true);
-  const settings=await api.changeMobileSettings({action:'enable'}),invite=await api.changeMobileSettings({action:'invite'});
-  const url='ws://127.0.0.1:'+settings.port+'/mobile/connect';
-  const {inviteId,secret,publicKey}=invite.payload;
-  pair=await mobileClient(url,{credentialId:inviteId,secret,publicKey});
-  await pair.call('pair',{name:'每日工作验收手机'});
-  await api.changeMobileSettings({action:'approve',id:inviteId,fingerprint:mobilePairFingerprint(mobileB64(pair.key.publicKey)),allowApprovals:false});
-  const device=await pair.call('pair',{name:'每日工作验收手机'});
-  await pair.call('pair',{action:'finish'});
-  pair.close();
-  phone=await mobileClient(url,{credentialId:device.deviceId,secret:device.secret,publicKey:device.publicKey},pair.key);
+  const {device,connect}=await pairedPhone(api);
+  phone=await connect();
   assert.ok((await phone.call('hello')).capabilities.includes('assistant_daily_work'));
   await assert.rejects(phone.call('dailyWork.today',{roomId:'foreign-room'}),/assistant_scope_required/);
   await assert.rejects(phone.call('dailyWork.confirm',{roomId:'foreign-room',operationId:'foreign-daily-plan'}),/assistant_scope_required/);
@@ -339,7 +345,6 @@ test('conversation drafts reach the authenticated desktop bridge and persist onl
   }finally{cardStore.close();}
 
  }finally{
-  pair?.close();
   phone?.close();
   await host?.close();
   provider.closeAllConnections();
@@ -359,6 +364,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
  let host:Awaited<ReturnType<typeof startHost>>|undefined;
  let store:TeamStore|undefined;
  let daily:AssistantDaily|undefined;
+ let phone:Awaited<ReturnType<typeof mobileClient>>|undefined;
  const drafts:string[]=[];
  const local=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
@@ -405,11 +411,19 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    await daily.close();
    const retryPath='/v1/assistant/daily/reply-draft/retry';
    await assert.rejects(hostRequest(root,'kteam-companion',retryPath,{}),/assistant_scope_required/);
-   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts,
+   const {connect}=await pairedPhone(api);
+   phone=await connect();
+   const probe=await quickReplyProbe({api,store,modelRoot,roomId,publish,drafts,phone,
     retryDraft:value=>hostRequest(root,'kteam-main',retryPath,value)});
    assert.equal(drafts.length,4);
+   phone.close();
    await host.close();
    host=await startHost({root,upstream:options});
+   phone=await connect((await api.mobileSettings()).port);
+   for(const [operationId,status] of [['daily-phone-reply','sent'],['daily-phone-lost','unconfirmed']]){
+    const saved=await phone.call('operations.get',{operationId});
+    assert.equal(saved.result.status,status);
+   }
    assert.equal((await api.sendDailyReply(probe.event)).status,'unconfirmed');
    assert.equal((await api.sendDailyReply(probe.chat)).status,'sent');
    const change={messageId:probe.original.messageId,itemId:probe.original.itemId};
@@ -424,6 +438,7 @@ test('private meeting reminders reach the transcript and confirmed replies survi
    assert.equal(probe.count(),5);
   }
  }finally{
+  phone?.close();
   await daily?.close();
   local.closeAllConnections();
   await new Promise<void>(done=>local.close(()=>done()));

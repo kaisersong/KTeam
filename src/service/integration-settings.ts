@@ -12,7 +12,7 @@ import {defaultApprovalSettings} from '../protocol/approval-settings.js';
 import {parsePersonalWords} from '../protocol/voice-personal-words.js';
 import {parseApprovalSettings} from './approval-settings.js';
 import {verifyMail} from '../runtime/mail-connector.js';
-import {clearMcpAuthRejected,getMcpAuthRejection} from './mcp-auth-state.js';
+import {clearMcpAuthRejected,getMcpAuthRejection,observeMcpAuth} from './mcp-auth-state.js';
 
 export const integrationDefaults=()=>({web:{search:{provider:'duckduckgo'},fetch:{provider:'basic'}},memory:{enabled:true,autoCompact:true,retrievalLimit:10,embedding:{provider:'local',model:'all-MiniLM-L6-v2',apiUrl:'http://localhost:11434/v1',dimensions:384}},voice:{voice:'',rate:180,asrEnabled:false,audioDucking:true,baseUrl:'',model:'',language:'zh',personalWords:[] as string[],profiles:{} as Record<string,any>,defaultProfileId:''},approval:defaultApprovalSettings(),tools:{disabled:[] as string[],descriptions:{} as Record<string,string>},mcp:{} as Record<string,any>,cua:{enabled:false,command:'',args:['mcp'] as string[]},mail:{} as Record<string,any>});
 const digest=(file:string)=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):'missing';
@@ -33,8 +33,21 @@ function mcpValue(v:Record<string,unknown>,prior:any={}){
  else fail();return next;
 }
 const validToolName=(name:string)=>/^[A-Za-z][\w.-]{0,159}$/.test(name);
-async function snapshot(){const core=await sharedRuntime(),file=join(core.getConfigDir(),'integrations.json'),snap=new core.ProtectedJsonFile(file).readPublic();return {...snap,config:(()=>{const defaults=integrationDefaults(),saved=snap.value??{};return {...defaults,...saved,approval:saved.approval===undefined?defaults.approval:parseApprovalSettings(saved.approval),voice:{...defaults.voice,...saved.voice}};})(),file};}
-export async function readIntegrations(section?:string,includeDisabled=false){const snap=await snapshot(),config=snap.config;for(const path of snap.credentialPaths as string[][]){const [group,id]=path;const selected=group==='web'&&(!section||['search','fetch'].includes(section))&&path.at(-1)===(config.web as any)[id!]?.provider+'ApiKey'||group==='mail'&&(!section||section==='mail')&&(includeDisabled||config.mail[id!]?.enabled)||group==='mcp'&&(!section||section==='mcp')&&(includeDisabled||config.mcp[id!]?.enabled)||group==='voice'&&id==='realtimeApiKey'&&section==='realtime'||group==='voice'&&id!=='realtimeApiKey'&&(!section||section==='voice')&&config.voice.asrEnabled&&(path[1]==='profiles'?config.voice.defaultProfileId===path[2]:!config.voice.defaultProfileId);if(!selected)continue;let node=config as any;for(const part of path.slice(0,-1))node=node[part]??={};node[path.at(-1)!]=snap.resolve(path);}return config;}
+async function snapshot(){const core=await sharedRuntime(),file=join(core.getConfigDir(),'integrations.json'),snap=new core.ProtectedJsonFile(file).readPublic();return {...snap,get digest(){return snap.digest;},config:(()=>{const defaults=integrationDefaults(),saved=snap.value??{};return {...defaults,...saved,approval:saved.approval===undefined?defaults.approval:parseApprovalSettings(saved.approval),voice:{...defaults.voice,...saved.voice}};})(),file};}
+export async function readIntegrations(section?:string,includeDisabled=false){
+ return resolveIntegrations(await snapshot(),section,includeDisabled);
+}
+
+export async function readHarnessIntegrations(){
+ const snap=await snapshot();
+ const integrations=resolveIntegrations(snap);
+ const servers=Object.values(integrations.mcp).filter((row:any)=>row.enabled).map((row:any)=>row.name);
+ // Keep the execution guard and the auth listener bound to the same resolved snapshot.
+ return {integrations,settingsRevision:runtimeRevisionOf(snap),onMcpAuthStateChanged:observeMcpAuth(snap.digest,servers)};
+}
+
+function resolveIntegrations(snap:Awaited<ReturnType<typeof snapshot>>,section?:string,includeDisabled=false){
+ const config=snap.config;for(const path of snap.credentialPaths as string[][]){const [group,id]=path;const selected=group==='web'&&(!section||['search','fetch'].includes(section))&&path.at(-1)===(config.web as any)[id!]?.provider+'ApiKey'||group==='mail'&&(!section||section==='mail')&&(includeDisabled||config.mail[id!]?.enabled)||group==='mcp'&&(!section||section==='mcp')&&(includeDisabled||config.mcp[id!]?.enabled)||group==='voice'&&id==='realtimeApiKey'&&section==='realtime'||group==='voice'&&id!=='realtimeApiKey'&&(!section||section==='voice')&&config.voice.asrEnabled&&(path[1]==='profiles'?config.voice.defaultProfileId===path[2]:!config.voice.defaultProfileId);if(!selected)continue;let node=config as any;for(const part of path.slice(0,-1))node=node[part]??={};node[path.at(-1)!]=snap.resolve(path);}return config;}
 /** Resolve only the selected page connection. Listing the sources never opens its credentials. */
 export async function pageConnections(){
  const snap=await snapshot();
@@ -51,7 +64,20 @@ export async function pageConnections(){
 }
 export async function integrationRevision(){const core=await sharedRuntime();return digest(join(core.getConfigDir(),'integrations.json'));}
 /** Voice preferences do not revoke active model/tool execution. */
-export async function runtimeIntegrationRevision(){const snap=await snapshot();const raw=snap.digest==='missing'?integrationDefaults():JSON.parse(readFileSync(snap.file,'utf8'));delete raw.voice;if(raw.approval?.mode==='auto-review'&&raw.approval.rules?.length===0)delete raw.approval;if(raw.$xiaokCredentials){raw.$xiaokCredentials.entries=raw.$xiaokCredentials.entries.filter((r:any)=>r.path[0]!=='voice');if(!raw.$xiaokCredentials.entries.length)delete raw.$xiaokCredentials;}return createHash('sha256').update(JSON.stringify(raw)).digest('hex');}
+export async function runtimeIntegrationRevision(){return runtimeRevisionOf(await snapshot());}
+function runtimeRevisionOf(snap:Awaited<ReturnType<typeof snapshot>>){
+ const serialized=existsSync(snap.file)?readFileSync(snap.file,'utf8'):undefined;
+ const revision=serialized===undefined?'missing':createHash('sha256').update(serialized).digest('hex');
+ if(revision!==snap.digest)throw new KTeamError('integration_changed',409);
+ const raw=serialized===undefined?integrationDefaults():JSON.parse(serialized);
+ delete raw.voice;
+ if(raw.approval?.mode==='auto-review'&&raw.approval.rules?.length===0)delete raw.approval;
+ if(raw.$xiaokCredentials){
+  raw.$xiaokCredentials.entries=raw.$xiaokCredentials.entries.filter((r:any)=>r.path[0]!=='voice');
+  if(!raw.$xiaokCredentials.entries.length)delete raw.$xiaokCredentials;
+ }
+ return createHash('sha256').update(JSON.stringify(raw)).digest('hex');
+}
 function safeView(value:any,paths:string[][]){const out=structuredClone(value),has=(path:string[])=>paths.some(p=>JSON.stringify(p)===JSON.stringify(path));for(const group of ['search','fetch'])for(const key of ['tavilyApiKey','braveApiKey','firecrawlApiKey','deepseekApiKey','jinaApiKey']){out.web[group]['has'+key[0]!.toUpperCase()+key.slice(1)]=has(['web',group,key]);delete out.web[group][key];}if(has(['voice','realtimeApiKey']))out.voice.hasRealtimeApiKey=true;delete out.voice.realtimeApiKey;out.voice.hasApiKey=has(['voice','apiKey']);delete out.voice.apiKey;for(const [id,profile]of Object.entries(out.voice.profiles??{}) as [string,any][]){for(const key of ['apiKey','appKey','accessKey']){if(key==='apiKey'||profile.provider==='volcengine')profile['has'+key[0]!.toUpperCase()+key.slice(1)]=has(['voice','profiles',id,key]);delete profile[key];}}for(const [id,server]of Object.entries(out.mcp) as [string,any][]){server.envKeys=paths.filter(p=>p[0]==='mcp'&&p[1]===id&&p[2]==='env').map(p=>p[3]);server.headerKeys=paths.filter(p=>p[0]==='mcp'&&p[1]===id&&p[2]==='headers').map(p=>p[3]);delete server.env;delete server.headers;}for(const [id,account]of Object.entries(out.mail) as [string,any][]){account.hasPassword=has(['mail',id,'password']);delete account.password;}return out;}
 export class IntegrationSettings{
  private busy=false;private disposed=false;private installer?:AbortController;private installation?:Promise<void>;
@@ -156,7 +182,8 @@ export class IntegrationSettings{
  }
 
  async save(value:unknown){if(this.busy)throw new KTeamError('integration_busy',409);this.busy=true;try{const input=record(value);fields(input,['expectedRevision','section','value','id','remove']);const core=await sharedRuntime(),file=join(core.getConfigDir(),'integrations.json');if(input.expectedRevision!==digest(file))throw new KTeamError('integration_changed',409);const snap=await snapshot(),config=snap.config,section=String(input.section);if(!['web','memory','voice','realtime','mcp','cua','mail','tools','approval'].includes(section))fail();
-  if(input.remove!==undefined){if(input.remove!==true||!['mcp','mail'].includes(section))fail();const id=required(input.id,80);if(!Object.hasOwn((config as any)[section],id))throw new KTeamError('integration_not_found',404);if(section==='mcp'&&config.mcp[id]?.name)clearMcpAuthRejected(config.mcp[id].name);delete (config as any)[section][id];}
+  const changedMcp=new Set<string>();
+  if(input.remove!==undefined){if(input.remove!==true||!['mcp','mail'].includes(section))fail();const id=required(input.id,80);if(!Object.hasOwn((config as any)[section],id))throw new KTeamError('integration_not_found',404);if(section==='mcp'&&config.mcp[id]?.name)changedMcp.add(config.mcp[id].name);delete (config as any)[section][id];}
   else{const v=record(input.value);
    if(section==='web'){fields(v,['search','fetch']);for(const kind of ['search','fetch']){const row=record(v[kind]),allowed=kind==='search'?['duckduckgo','tavily','brave','firecrawl','deepseek']:['basic','jina','firecrawl','deepseek'];fields(row,kind==='search'?['provider','tavilyApiKey','braveApiKey','firecrawlApiKey','deepseekApiKey']:['provider','jinaApiKey','firecrawlApiKey','deepseekApiKey','firecrawlBaseUrl']);if(!allowed.includes(String(row.provider)))fail();const next={...(config.web as any)[kind],provider:row.provider};for(const [k,val]of Object.entries(row))if(k!=='provider')next[k]=k.endsWith('Url')&&val?url(val):str(val,16384);(config.web as any)[kind]=next;}}
    if(section==='memory'){fields(v,['enabled','autoCompact','retrievalLimit','embedding']);config.memory={...config.memory,enabled:bool(v.enabled),autoCompact:bool(v.autoCompact),retrievalLimit:number(v.retrievalLimit,1,30)};if(v.embedding!==undefined){const e=record(v.embedding);fields(e,['provider','model','apiUrl','dimensions']);if(!['local','api'].includes(String(e.provider)))fail();const apiUrl=url(e.apiUrl);if(e.provider==='api'&&!['127.0.0.1','localhost','[::1]'].includes(new URL(apiUrl).hostname))throw new KTeamError('memory_embedding_loopback_required');config.memory.embedding={provider:e.provider as 'local'|'api',model:required(e.model,160),apiUrl,dimensions:number(e.dimensions,1,4096)};}}
@@ -198,10 +225,12 @@ export class IntegrationSettings{
     if(config.voice.asrEnabled&&!config.voice.defaultProfileId&&(!config.voice.baseUrl||!config.voice.model))fail();
    }
    if(section==='cua'){fields(v,['enabled','command','args']);config.cua={enabled:bool(v.enabled),command:str(v.command),args:strings(v.args)};if(config.cua.enabled&&!config.cua.command.trim())fail();if(config.cua.enabled&&process.platform!=='darwin')throw new KTeamError('cua_macos_required');}
-   if(section==='mcp'){const id=input.id===undefined?'mcp-'+randomUUID():required(input.id,80);if(input.id!==undefined&&!Object.hasOwn(config.mcp,id))throw new KTeamError('integration_not_found',404);if(Object.keys(config.mcp).length>=32&&!input.id)fail();const priorName=config.mcp[id]?.name;config.mcp[id]=mcpValue(v,config.mcp[id]??{});if(Object.entries(config.mcp).some(([other,row])=>other!==id&&(row as any).name===config.mcp[id].name))fail();if(priorName)clearMcpAuthRejected(priorName);clearMcpAuthRejected(config.mcp[id].name);}
+   if(section==='mcp'){const id=input.id===undefined?'mcp-'+randomUUID():required(input.id,80);if(input.id!==undefined&&!Object.hasOwn(config.mcp,id))throw new KTeamError('integration_not_found',404);if(Object.keys(config.mcp).length>=32&&!input.id)fail();const priorName=config.mcp[id]?.name;config.mcp[id]=mcpValue(v,config.mcp[id]??{});if(Object.entries(config.mcp).some(([other,row])=>other!==id&&(row as any).name===config.mcp[id].name))fail();if(priorName)changedMcp.add(priorName);changedMcp.add(config.mcp[id].name);}
    if(section==='mail'){fields(v,['name','enabled','username','password','imapHost','imapPort','imapSecure','smtpHost','smtpPort','smtpSecure']);const id=input.id===undefined?'mail-'+randomUUID():required(input.id,80);if(input.id!==undefined&&!Object.hasOwn(config.mail,id))throw new KTeamError('integration_not_found',404);if(Object.keys(config.mail).length>=16&&!input.id)fail();const prior=config.mail[id]??{},next={...prior,name:required(v.name,80),enabled:bool(v.enabled),username:required(v.username,320),imapHost:host(v.imapHost),imapPort:number(v.imapPort,1,65535),imapSecure:bool(v.imapSecure),smtpHost:v.smtpHost?host(v.smtpHost):'',smtpPort:number(v.smtpPort,1,65535),smtpSecure:bool(v.smtpSecure),...(v.password!==undefined?{password:str(v.password,16384)}:{})};if(next.enabled&&!next.password&&!snap.credentialPaths.some((p:string[])=>JSON.stringify(p)===JSON.stringify(['mail',id,'password'])))throw new KTeamError('mail_password_required');config.mail[id]=next;}
   }
-  new core.ProtectedJsonFile(file).saveKTeamPublic(config,input.expectedRevision);return await this.view();
+  new core.ProtectedJsonFile(file).saveKTeamPublic(config,input.expectedRevision);
+  for(const name of changedMcp)clearMcpAuthRejected(name);
+  return await this.view();
  }finally{this.busy=false;}}
  async importMcp(value:unknown){
   if(this.busy)throw new KTeamError('integration_busy',409);this.busy=true;

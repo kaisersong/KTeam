@@ -71,6 +71,10 @@ export function classifyPostDispatchUncertainError(
 ): OutcomeUncertainReason | undefined {
   if (signalAborted || isAbortError(error)) return 'interrupted';
   const { message, code, status } = extractErrorDetails(error);
+  // The HTTP peer explicitly declined this call. A "timeout" mentioned
+  // inside the rejection body is not evidence of a lost write receipt.
+  if ((status === 401 || status === 403) &&
+      (code === 'MCP_AUTH_REJECTED' || error instanceof Error && error.name === 'SdkHttpError')) return undefined;
   const combined = code ? `${code} ${message}` : message;
   if (TIMEOUT_PATTERN.test(combined)) return 'timeout';
   if ((typeof status === 'number' && status >= 500 && status <= 599) || TRANSPORT_DISCONNECT_PATTERN.test(combined)) {

@@ -25,6 +25,8 @@ test('spoken requests can omit punctuation, but mentions and requests to wait st
   '问问Beta，怎么处理？先别真发','请Beta拟个标题只写草稿','问问Beta，怎么处理不用发出去',
   '问问 Beta，周一可以吗？不用发出去','让 beta 帮我写一段等我确认后再发','问问beta今天去吗 先不联系',
   '让Beta整理行程，先给我过目','问问beta，明天还去吗? 别 真 的 发','问下beta怎么处理？只问小k',
+  '问问 Beta，周三有空吗？暂缓','问问Beta怎么处理，先等等','请 Beta 帮我起草一封信',
+  '问 Beta，明天能开会吗？仅拟稿','问 Beta：“周一有空吗？”','问问Beta，引用：上次是几点？',
   '问问beta 的价格是多少','问问beta是什么意思','问问beta怎么用','问问beta，是什么产品',
   '问问beta是谁','问问Beta和Alpha谁更快','帮我问Beta，明天去不去，顺便问Alpha后天呢'
  ])assert.equal(parse(draft),undefined,draft);

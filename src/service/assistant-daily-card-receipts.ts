@@ -43,13 +43,17 @@ export function dailyAttentionHandled(store:TeamStore,item:DailyItem,roomId:stri
  return !!roomId&&!!key&&dailyReplyReceipt(store,roomId,{key})?.status==='sent';
 }
 
+export function assertPublishedAttention(store:TeamStore,identity:{roomId:string;botId:string},messageId:string,itemId:string){
+ const receipt=store.state<Receipt>(key(messageId));
+ if(!receipt||receipt.roomId!==identity.roomId||receipt.botId!==identity.botId||
+  !receipt.card.brief?.attention.some(row=>row.id===itemId))throw new KTeamError('daily_attention_not_found',404);
+}
+
 export function setAssistantDailyAttention(store:TeamStore,identity:{roomId:string;botId:string},raw:unknown){
  const parsed=action.safeParse(raw);
  if(!parsed.success)throw new KTeamError('invalid_input',400);
  const {messageId,itemId,handled,expectedRevision}=parsed.data;
- const receipt=store.state<Receipt>(key(messageId));
- if(!receipt||receipt.roomId!==identity.roomId||receipt.botId!==identity.botId||
-  !receipt.card.brief?.attention.some(row=>row.id===itemId))throw new KTeamError('daily_attention_not_found',404);
+ assertPublishedAttention(store,identity,messageId,itemId);
  const current=attentionState(store,itemId);
  if(current.handled===handled)return {ok:true,state:current};
  if(current.revision!==expectedRevision)return {ok:true,state:current,conflict:true};

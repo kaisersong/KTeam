@@ -205,6 +205,7 @@ jobs:
       - name: Archive and upload to TestFlight
         working-directory: mobile
         env:
+          VERIFIED_REVISION: ${{ needs.verify.outputs.revision }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           RECOVERY_RUN: ${{ inputs.recovery_run }}
           APPLE_API_KEY_ID: ${{ secrets[inputs.recovery_run && format('IOS_KEY_ID_{0}', github.run_id) || 'APPLE_API_KEY_ID'] }}
@@ -220,18 +221,17 @@ jobs:
           export APPLE_AUTH_KEY_PATH="$signing_dir/AuthKey.p8"
           printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 -D > "$APPLE_AUTH_KEY_PATH"
           unset APPLE_API_KEY_P8_BASE64
-          # Read release tooling from the dispatch commit without touching the app checkout.
-          mkdir "$signing_dir/scripts" "$signing_dir/mobile"
-          git show "$GITHUB_SHA:scripts/inspect-testflight.mjs" > "$signing_dir/scripts/inspect-testflight.mjs"
-          if [[ -n "$RECOVERY_RUN" ]]; then
-            cp app.json "$signing_dir/mobile/"
-            git show "$GITHUB_SHA:scripts/testflight-upload-history.mjs" > "$signing_dir/scripts/testflight-upload-history.mjs"
-          fi
+          # Run the dispatch commit's checks against the selected Git object.
+          # Never take identity or signing helpers from the generated iOS tree.
+          test "$(git rev-parse HEAD)" = "$VERIFIED_REVISION"
+          mkdir -p "$signing_dir/scripts" "$signing_dir/mobile/scripts"
+          for script in scripts/inspect-testflight.mjs scripts/testflight-upload-history.mjs mobile/scripts/testflight-status.mjs; do
+            git show "$GITHUB_SHA:$script" > "$signing_dir/$script"
+          done
+          git show "$VERIFIED_REVISION:mobile/app.json" > "$signing_dir/mobile/app.json"
           check_available() {
-            node scripts/testflight-status.mjs ensure-new
-            if [[ -n "$RECOVERY_RUN" ]]; then
-              node "$signing_dir/scripts/testflight-upload-history.mjs" --ensure-available
-            fi
+            node "$signing_dir"/mobile/scripts/testflight-status.mjs ensure-new
+            node "$signing_dir/scripts/testflight-upload-history.mjs" --ensure-available
           }
           check_available
           cat > "$signing_dir/export.plist" <<PLIST
@@ -256,16 +256,14 @@ jobs:
           xcodebuild -workspace ios/KTeam.xcworkspace -scheme KTeam -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
             "${auth[@]}" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" archive -quiet 2>&1 | summarize || report_xcode_failure archive
-          if [[ -n "$RECOVERY_RUN" ]]; then
-            plist="$RUNNER_TEMP/KTeam.xcarchive/Products/Applications/KTeam.app/Info.plist"
-            test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.kteam.mobile
-            test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$(node -p 'require("./app.json").expo.version')"
-            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(node -p 'require("./app.json").expo.ios.buildNumber')"
-            check_available
-          fi
+          plist="$RUNNER_TEMP/KTeam.xcarchive/Products/Applications/KTeam.app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.kteam.mobile
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$(node -p 'require(process.argv[1]).expo.version' "$signing_dir/mobile/app.json")"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(node -p 'require(process.argv[1]).expo.ios.buildNumber' "$signing_dir/mobile/app.json")"
+          check_available
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/KTeam.xcarchive" \
             -exportPath "$RUNNER_TEMP/kteam-testflight" -exportOptionsPlist "$signing_dir/export.plist" "${auth[@]}" 2>&1 | summarize || report_xcode_failure export
-          node scripts/testflight-status.mjs wait
+          node "$signing_dir"/mobile/scripts/testflight-status.mjs wait
 
   recover_testflight:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.inspect_run && inputs.recovery_run != ''

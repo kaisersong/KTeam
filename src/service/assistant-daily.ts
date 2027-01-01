@@ -616,7 +616,8 @@ export class AssistantDaily {
     throw new KTeamError('daily_reply_changed',409);
    signal.throwIfAborted();
    assertCurrent();
-   return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(route.recipient,text,this.controller.signal));
+   return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(route.recipient,text,this.controller.signal),
+    {botId:identity.botId,planRevision:plan.revision,sourceRevision:route.revision,destination:route.recipient});
   }
   const {item,verify}=await this.accessibleItem(input.itemId);
   const current=dailyQuickReply(item,text=>text,plan.config.timeZone,reply.choices);
@@ -630,7 +631,8 @@ export class AssistantDaily {
   assertCurrent();
   const target=item.replyTarget!;
   const destination=target.kind==='organizer'?{openId:target.id}:{groupId:target.id,replyTo:item.originalId!};
-  return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(destination,text,this.controller.signal));
+  return dispatchDailyReply(this.store,identity.roomId,reply,input,text=>this.sources.sendReply!(destination,text,this.controller.signal),
+   {botId:identity.botId,planRevision:plan.revision,sourceRevision:item.source.revision,destination});
  }
  replyStyle(identity:{roomId:string;botId:string},raw?:unknown){
   if(identity.roomId!==this.assistantRoom())throw new KTeamError('assistant_scope_required',403);
