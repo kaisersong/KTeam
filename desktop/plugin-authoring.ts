@@ -1,5 +1,6 @@
 import type {PluginManifest} from '../src/protocol/plugins.js';
 import {teamPluginGuide} from './team-plugin-guide.js';
+import {bloodStarter,wasmPluginGuide} from './wasm-plugin-guide.js';
 
 export const meetingExample={
  manifestVersion:1,id:'meeting-notes',name:'会议助手',version:'1.0.0',
@@ -23,6 +24,7 @@ export const authoringGuides={
   example:meetingExample,
  },
  header:teamPluginGuide,
+ wasm:wasmPluginGuide,
 } as const;
 export type GuideTopic=keyof typeof authoringGuides;
 
@@ -31,5 +33,5 @@ export function instructionsForAgent(topic:GuideTopic,requirement=''){
  const guide=authoringGuides[topic];
  return [guide.task,requirement.trim()&&'我的需求\n'+requirement.trim(),guide.intro,
   ...guide.steps.map(([title,content],i)=>(i+1)+'. '+title+'\n'+content),
-  '清单示例\n'+JSON.stringify(guide.example,null,2)].filter(Boolean).join('\n\n');
+  topic==='wasm'?'可编译示例\n\n'+bloodStarter:'清单示例\n'+JSON.stringify(guide.example,null,2)].filter(Boolean).join('\n\n');
 }

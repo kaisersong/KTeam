@@ -47,6 +47,7 @@ asarUnpack:
   - build/plugins/**
   - build/host.cjs
   - build/native-child.cjs
+  - build/plugin-worker.cjs
   - build/agent-cli.cjs
   - build/ontology-source.cjs
   - build/shared/**

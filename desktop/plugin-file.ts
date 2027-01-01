@@ -40,7 +40,7 @@ export function parseTeamSource(source:string,kind:'team'|'paste'|'rows'){
 
 // The selected path never leaves the native picker. The renderer only receives a validated preview.
 export async function readSelectedPlugin(selected:string,kind:'team'|'rows'|'shortcut'='shortcut'){
- if(!/\.json$/i.test(selected))throw invalid();
+ if(!/\.json$/i.test(selected)&&!(kind==='team'&&/\.kteam$/i.test(selected)))throw invalid();
  const bytes=await readBounded(selected).catch(error=>{
   if(error instanceof Error&&error.message==='plugin_source_too_large')throw error;
   throw invalid();

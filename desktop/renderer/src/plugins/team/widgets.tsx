@@ -13,7 +13,7 @@ export function Inputs({fields,values,change}:{fields:TeamInput[];values:EditVal
     {item.kind==='select'?<select {...props}><option value="">请选择</option>
      {item.options.map(value=><option key={value}>{value}</option>)}</select>:
      item.kind==='textarea'?<textarea {...props} rows={3} maxLength={512}/>:
-     <input {...props} type={item.kind} step={item.kind==='number'?'any':undefined} maxLength={512}/>}
+     <input {...props} type={item.kind} {...(item.kind==='number'?{min:item.min,max:item.max,step:item.integer?1:'any'}:{})} maxLength={512}/>}
    </label>;
   })}
  </div>;

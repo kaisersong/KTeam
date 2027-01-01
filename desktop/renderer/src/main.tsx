@@ -843,7 +843,7 @@ function App(){
   if(target.toolCallId)void showGeneratedFile({roomId:target.roomId,toolCallId:target.toolCallId})
    .catch(error=>setError(explain(error)));
  }}/>}
- {activePlugin?.operation==='team_page'?<TeamPageDialog surface={activePlugin} close={()=>setModal(undefined)} draft={text=>{
+ {activePlugin?.operation==='team_page'?<TeamPageDialog key={activePlugin.handle} surface={activePlugin} close={()=>setModal(undefined)} draft={text=>{
   const target=activePlugin.roomId;
   if(activeRoom.current!==target)return;
   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));

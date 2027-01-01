@@ -7,6 +7,7 @@ import {Modal} from '../../components';
 import {formData,metricText,pageSummary,projectedRows,type EditValues,type Selection} from './model';
 import {Chart,Filters,Inputs,Table} from './widgets';
 import {QueryForm} from './query';
+import {ComputeForm,LocalMark} from './compute';
 import './page.css';
 
 type Page=Extract<BotPluginSurface,{operation:'team_page'}>;
@@ -20,6 +21,8 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
  const [values,edit]=useState<EditValues>({}),[checked,check]=useState(new Set<string>());
  const [busy,setBusy]=useState(false),[status,notice]=useState(''),[error,setError]=useState('');
  const [review,setReview]=useState(false);
+ const [computed,setComputed]=useState<{params:TeamRow;message?:string}>();
+ const [stale,setStale]=useState(false);
  const mounted=useRef(true);
  useEffect(()=>{
   mounted.current=true;
@@ -31,7 +34,7 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
   setRows(data);setOrigin(label);filter(initial);check(new Set());edit({});setError('');notice('');
  };
  const valid=view.sections.every(item=>item.kind!=='form'||!!formData(item.fields,values));
- const summary=review?pageSummary(view,visible,selection,values,checked,selected):'';
+ const summary=review&&!stale?pageSummary(view,visible,selection,values,checked,selected,computed):'';
  const changeStep=(next:boolean)=>{notice('');setError('');setReview(next);};
  const perform=async(action:'file'|'copy'|'draft')=>{
   if(busy)return;
@@ -50,11 +53,15 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
   }catch(reason){setError(action==='copy'&&reason instanceof DOMException?'请选中上方文字手动复制。':explain(reason));}
   finally{setBusy(false);}
  };
- const available=!columns.length||!!origin;
- return <Modal title={review?'预览汇总':view.title} className={'tp-page tp-'+page.presentation} onClose={()=>review?changeStep(false):close()}>
+ const available=view.compute?!!computed&&!stale:!columns.length||!!origin;
+ const filtered=!!selection.group||!!selection.text.trim();
+ const full=view.compute&&table&&view.sections.length>=4;
+ return <Modal title={review?'预览汇总':view.title} className={'tp-page tp-'+page.presentation+(full?' tp-sheet':'')} onClose={()=>review?changeStep(false):close()}>
   <div className="tp-origin">
    <Puzzle size={14}/><span title={page.id}>团队插件 · {page.name} {page.version}</span>
+   {view.compute&&<LocalMark/>}
    {!!origin&&<span>{origin} · {rows.length} 条</span>}
+   {computed&&!stale&&!!columns.length&&<span>{filtered?visible.length+' / ':''}{rows.length} 条</span>}
    {!review&&view.allowImport&&<button type="button" className="text-button" disabled={busy} onClick={()=>void perform('file')}>
     <FileUp size={14}/>导入数据</button>}
   </div>
@@ -65,13 +72,21 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
    {summary.length>12000&&<p>汇总较长，请复制需要的部分。</p>}
   </div>}
   <div className="tp-scroll" hidden={review}>
+   {view.compute&&<ComputeForm target={target} spec={view.compute}
+    clear={()=>{if(computed)setStale(true);setError('');notice('');}}
+    result={({rows,message},params)=>{
+     setRows(rows);setComputed({message,params});setStale(false);filter(initial);
+     if(JSON.stringify(computed?.params)!==JSON.stringify(params))check(new Set());
+    }}/>}
+   {stale?<p className="tp-result" role="status">下方是上次结果，重新计算后可继续操作。</p>:
+    computed?.message&&!filtered&&<p className="tp-result" role="status">{computed.message}</p>}
    {page.query&&<QueryForm query={page.query} target={target} result={replace} clear={()=>replace([],'')}/>}
    {view.allowImport&&<details className="tp-import">
     <summary>如何更新数据</summary>
     <p>选择一个 JSON 数组，每行包含下方所有列。最多 1000 行、512 KB。仅在当前页面使用，重新导入会清空本页填写内容。</p>
     <pre>{JSON.stringify([Object.fromEntries(columns.map(c=>[c.id,c.kind==='number'?1:c.label]))],null,2)}</pre>
    </details>}
-   {available&&<>
+   {(available||stale)&&<div className="tp-content" inert={stale}>
     {!!columns.length&&<Filters rows={rows} columns={columns} selection={selection} change={filter} filterBy={table?.filterBy}/>}
     <div className="tp-grid">
      {view.sections.map((item,i)=>{
@@ -101,7 +116,7 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
       }
      })}
     </div>
-   </>}
+   </div>}
   </div>
   {error&&<p className="pc-error" role="alert">{error}</p>}
   <footer>
@@ -110,7 +125,7 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
     <button type="button" className="primary" disabled={busy||summary.length>12000} onClick={()=>void perform('draft')}>填入聊天框</button></>:
    <>
     {(selection.group||selection.text)&&<button type="button" className="text-button" onClick={()=>filter(initial)}><RotateCcw size={14}/>重置筛选</button>}
-    <small>{!available?view.allowImport?'请先导入数据':'请先查询数据':!valid?'请核对必填项':'关闭后不保留本页输入'}</small>
+   <small>{!available?view.compute?'只使用本页参数和随包数据':view.allowImport?'请先导入数据':'请先查询数据':!valid?'请核对必填项':'关闭后不保留本页输入'}</small>
     <button type="button" className="primary" disabled={!available||!valid||busy} onClick={()=>changeStep(true)}>预览汇总<ArrowRight size={14}/></button>
    </>}
   </footer>
