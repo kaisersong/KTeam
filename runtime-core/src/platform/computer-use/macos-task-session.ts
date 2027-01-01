@@ -2,11 +2,11 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createHmac, randomBytes } from 'node:crypto';
 import { execFile } from '../../../../src/runtime/harness-child-process.js';
+import { macosCuaDriver as driver, standardCuaArgs } from '../../../../src/runtime/cua-catalog.js';
 import { classifyCuaRuntimeFailure } from '../mcp/cua-runtime-failure.js';
 import type { CuaConnection } from '../mcp/cua-connection-manager.js';
 import { normalizeMcpRuntimeToolResult } from '../../ai/mcp/runtime/client.js';
 
-const driver = '/Applications/CuaDriver.app/Contents/MacOS/cua-driver';
 const requirement = 'identifier "com.trycua.driver" and anchor apple generic and certificate leaf[subject.OU] = "YCK386LBJ7"';
 const secret = randomBytes(32);
 const renewed = new Map<string, string>();
@@ -51,8 +51,8 @@ function invoke(command: string, args: string[], data: unknown, signal: AbortSig
  * This adapter sits below the native ABI, never retries or remaps input. */
 export function taskWindowConnection(connection: CuaConnection, config: { type: string; command?: string; args?: string[] },
   task: string | undefined, timeout: number, assertCurrent?: () => Promise<void>, structuredTree = false): CuaConnection {
-  if (process.platform !== 'darwin' || !task || config.type !== 'stdio' || config.args?.length !== 1 ||
-      config.args[0] !== 'mcp' || !config.command || !isAbsolute(config.command) || realpathSync(config.command) !== driver) return connection;
+  if (process.platform !== 'darwin' || !task || config.type !== 'stdio' || !standardCuaArgs(config.args) ||
+      !config.command || !isAbsolute(config.command) || realpathSync(config.command) !== driver) return connection;
   return {
     dispose: () => connection.dispose(),
     async callToolResult(name, input, options) {

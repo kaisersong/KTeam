@@ -5,6 +5,7 @@ import {createReadStream} from 'node:fs';
 import {lstat,readdir,realpath} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {isDeepStrictEqual,promisify} from 'node:util';
+import {connectCuaCatalog} from '../src/runtime/cua-catalog.js';
 import {findCuaDriver,parseCuaPermissions} from '../src/service/cua-driver.js';
 
 export const treeBudget=6000;
@@ -93,7 +94,8 @@ type ToolClient=Pick<Client,'listTools'|'callTool'>&{
  receiptTree?:(pid:number,windowId:number,signal:AbortSignal)=>Promise<Item|undefined>;
 };
 
-const sessionTools=['start_session','end_session','set_agent_cursor_motion','get_window_state','check_permissions','get_recording_state','run_steps'];
+const sessionTools=['start_session','end_session','get_window_state','check_permissions','get_recording_state','run_steps'];
+const observedTools=new Set([...sessionTools,'click','set_value','type_text','set_agent_cursor_motion','set_agent_cursor_enabled','set_agent_cursor']);
 
 type Transport=Pick<Client,'listTools'|'callTool'|'close'>;
 type OpenReader=(signal:AbortSignal)=>Promise<Transport>;
@@ -206,12 +208,17 @@ export function bindAssistTools(client:Transport,assertCurrent:ToolClient['asser
    const properties=(name:string)=>tools.catalog?.find(t=>t.name===name)?.inputSchema.properties;
    const motion=properties('set_agent_cursor_motion');
    const timing=motion?.timing,glide=motion?.glide_duration_ms,dwell=motion?.dwell_after_click_ms;
-   if(!record(timing)||timing.type!=='string'||!Array.isArray(timing.enum)||!timing.enum.includes('fixed')||
-      !record(glide)||glide.type!=='number'||!record(dwell)||dwell.type!=='number'||
-      !sessionTools.every(name=>{
-       const field=properties(name)?.session;
-       return record(field)&&field.type==='string';
-      }))return;
+   const canAnimate=record(motion?.session)&&motion.session.type==='string'&&
+    record(timing)&&timing.type==='string'&&Array.isArray(timing.enum)&&timing.enum.includes('fixed')&&
+    record(glide)&&glide.type==='number'&&record(dwell)&&dwell.type==='number';
+   const overlay=['set_agent_cursor_enabled','set_agent_cursor'].find(name=>{
+    const fields=properties(name);
+    return record(fields?.session)&&fields.session.type==='string'&&record(fields.enabled)&&fields.enabled.type==='boolean';
+   });
+   if(!sessionTools.every(name=>{
+    const field=properties(name)?.session;
+    return record(field)&&field.type==='string';
+   }))return;
    check(signal);
    session='kt-'+randomUUID().slice(0,18);
    const opened=await tools.callTool({name:'start_session',arguments:{}},{signal,timeout:3000});
@@ -235,24 +242,25 @@ export function bindAssistTools(client:Transport,assertCurrent:ToolClient['asser
    // A refused cosmetic setting keeps the private session's default.
    tools.prepareMotion=async active=>{
     tools.prepareMotion=undefined;
-    // The window guide has already animated the destination. Don't
-    // replay a second animation on dispatch. A zero glide selects the
-    // driver's long default, so use its smallest nonzero interval.
-    const effects=motion?.effects;
-    const flags=record(effects)&&record(effects.properties)?effects.properties:undefined;
-    const supported=['squish','ripple'].every(key=>{
-     const option=flags?.[key];
-     return record(option)&&Array.isArray(option.enum)&&option.enum.includes('off');
-    });
-    const args={timing:'fixed',glide_duration_ms:1,dwell_after_click_ms:0,
-     ...(supported?{effects:{squish:'off',ripple:'off'}}:{})};
-    await tools.callTool({name:'set_agent_cursor_motion',arguments:args},{signal:active,timeout:3000});
-    check(active);
-    const overlay=properties('set_agent_cursor_enabled');
-    if(record(overlay?.session)&&overlay.session.type==='string'&&record(overlay.enabled)&&overlay.enabled.type==='boolean'){
+    if(canAnimate){
+     // The window guide has already animated the destination. Don't
+     // replay a second animation on dispatch. A zero glide selects the
+     // driver's long default, so use its smallest nonzero interval.
+     const effects=motion?.effects;
+     const flags=record(effects)&&record(effects.properties)?effects.properties:undefined;
+     const supported=['squish','ripple'].every(key=>{
+      const option=flags?.[key];
+      return record(option)&&Array.isArray(option.enum)&&option.enum.includes('off');
+     });
+     const args={timing:'fixed',glide_duration_ms:1,dwell_after_click_ms:0,
+      ...(supported?{effects:{squish:'off',ripple:'off'}}:{})};
+     await tools.callTool({name:'set_agent_cursor_motion',arguments:args},{signal:active,timeout:3000});
+     check(active);
+    }
+    if(overlay){
      // KTeam draws the pointer itself. Only suppress the duplicate cursor
      // on this private session. Older drivers retain the short glide.
-     await tools.callTool({name:'set_agent_cursor_enabled',arguments:{enabled:false}},{signal:active,timeout:3000});
+     await tools.callTool({name:overlay,arguments:{enabled:false}},{signal:active,timeout:3000});
      check(active);
     }
    };
@@ -280,17 +288,21 @@ export async function connectDriver(command:string,signal:AbortSignal,version:st
 
 async function connectTransport(command:string,signal:AbortSignal,version:string){
  const [{Client},{StdioClientTransport}]=await Promise.all([import('@modelcontextprotocol/client'),import('@modelcontextprotocol/client/stdio')]);
- await verifySignature(command,signal);
- await assertVersion(command,version,signal);
- check(signal);
- const client=new Client({name:'kteam-screen-assist',version:'1.0.0'},{capabilities:{}});
- const transport=new StdioClientTransport({command,args:['mcp'],stderr:'ignore',maxBufferSize:10*1024*1024});
  try{
-  await client.connect(transport,{signal,timeout:5000});
-  await assertVersion(command,version,signal);
-  return client;
+  const {connection}=await connectCuaCatalog({type:'stdio',command,args:['mcp']},async launch=>{
+   await verifySignature(command,signal);
+   await assertVersion(command,version,signal);
+   check(signal);
+   const client=new Client({name:'kteam-screen-assist',version:'1.0.0'},{capabilities:{}});
+   const transport=new StdioClientTransport({command,args:launch.args,stderr:'ignore',maxBufferSize:10*1024*1024});
+   try{
+    await client.connect(transport,{signal,timeout:5000});
+    await assertVersion(command,version,signal);
+    return {client,close:()=>client.close()};
+   }catch(error){await client.close().catch(()=>{});throw error;}
+  },{signal,timeout:3000});
+  return connection.client;
  }catch(error){
-  await client.close().catch(()=>{});
   check(signal);
   if(error instanceof Error&&error.message==='assist_changed')throw error;
   return fail();
@@ -302,14 +314,16 @@ async function connectTransport(command:string,signal:AbortSignal,version:string
 async function capabilities(client:ToolClient,signal:AbortSignal,afterDispatch?:Promise<unknown>){
  check(signal);
  const {tools}=await client.listTools(undefined,{signal,timeout:3000,cacheMode:'refresh'});
- const used=tools.filter(t=>t.name==='click'||t.name==='set_value'||t.name==='type_text'||t.name==='set_agent_cursor_enabled'||sessionTools.includes(t.name))
+ const used=tools.filter(t=>observedTools.has(t.name))
   .sort((a,b)=>a.name.localeCompare(b.name));
  if(new Set(used.map(t=>t.name)).size!==used.length)return fail();
  const prior=client.catalog;
  if(prior&&!isDeepStrictEqual(used,prior))return fail('assist_changed');
  const properties=(name:string)=>used.find(t=>t.name===name)?.inputSchema.properties;
  const window=properties('get_window_state');
- if(!window||!['display_only','pid','window_id','include_accessibility_tree','include_screenshot','max_dimension'].every(k=>Object.hasOwn(window,k)))return fail();
+ if(!window||!['display_only','pid','window_id','include_accessibility_tree','include_screenshot'].every(k=>Object.hasOwn(window,k)))return fail();
+ const imageLimit=window.max_image_dimension;
+ if(!Object.hasOwn(window,'max_dimension')&&(!record(imageLimit)||imageLimit.type!=='integer'))return fail();
  const permission=properties('check_permissions');
  if(!record(permission?.prompt)||permission.prompt.type!=='boolean')return fail('assist_permission');
  const supportsNoWait=(name:'click'|'set_value'|'type_text')=>{
@@ -364,6 +378,10 @@ export async function guardTools(client:ToolClient,signal:AbortSignal,afterDispa
  // A long observation or approval must not carry old privileges to input.
  const call=async(name:Read,args:Item)=>{
   if(name==='get_recording_state')await capabilities(client,signal);
+  if(name==='get_window_state'&&tree&&!Object.hasOwn(tree,'max_dimension')&&args.max_dimension!==undefined){
+   const {max_dimension,...rest}=args;
+   return read(name,{...rest,max_image_dimension:max_dimension});
+  }
   return read(name,args);
  };
  const limit=tree?.max_depth;

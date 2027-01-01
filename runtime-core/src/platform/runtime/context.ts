@@ -1,4 +1,5 @@
 import { captureHarnessProcessOwner, execFile, withHarnessProcessOwner } from '../../../../src/runtime/harness-child-process.js';
+import { connectCuaCatalog } from '../../../../src/runtime/cua-catalog.js';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import type { Tool, ToolExecutionContext } from '../../types.js';
@@ -449,18 +450,20 @@ async function connectWorkspaceMcpServers(
 
       const frozenSnapshot = freezeServerSnapshot(server);
       const { CuaConnectionManager } = await import('../mcp/cua-connection-manager.js');
-      const { createMacosCuaConnection, macosCuaCatalog, selectMacosCuaAbiProfile, MACOS_TOKEN_CUA_ABI_PROFILE, MACOS_041_CUA_ABI_PROFILE } = await import('../computer-use/macos-cua-connection.js');
+      const { createMacosCuaConnection, macosCuaCatalog, selectMacosCuaAbiProfile, usesElementTokens } = await import('../computer-use/macos-cua-connection.js');
       const { taskWindowConnection } = await import('../computer-use/macos-task-session.js');
       const cuaManager = new CuaConnectionManager(async () => {
-        await assertCurrent?.();
-        const conn = await createMcpClientConnection(server.name, frozenSnapshot, { onAimpMessage });
-        registerDisposable(conn);
+        const { connection: conn, catalog: list, launch: selected } = await connectCuaCatalog(frozenSnapshot, async launch => {
+          await assertCurrent?.();
+          const link = await createMcpClientConnection(server.name, launch, { onAimpMessage });
+          if (!registerDisposable(link)) throw new Error('CUA connection closed');
+          return link;
+        }, { timeout: frozenSnapshot.timeout?.catalog ?? globalCatalogTimeoutMs });
         const callToolTimeoutMs = frozenSnapshot.timeout?.call ?? globalCallToolTimeoutMs;
         try {
-          const schemas = (await conn.client.listTools(undefined, { timeout: frozenSnapshot.timeout?.catalog ?? globalCatalogTimeoutMs })).tools;
-          const catalog = macosCuaCatalog(schemas);
+          const catalog = macosCuaCatalog(list.tools);
           const profile = selectMacosCuaAbiProfile(catalog);
-          const resumable = (profile === MACOS_TOKEN_CUA_ABI_PROFILE || profile === MACOS_041_CUA_ABI_PROFILE)
+          const resumable = usesElementTokens(profile)
             && catalog.some(op => op.name === 'get_session') && catalog.some(op => op.name === 'check_permissions');
           const format = catalog.find(op => op.name === 'get_window_state')?.properties.tree_format;
           const structuredTree = format?.type === 'string' && format.enum?.includes('both') === true;
@@ -474,7 +477,7 @@ async function connectWorkspaceMcpServers(
               return normalizeMcpRuntimeToolResult(result);
             },
             dispose: () => conn.dispose(),
-          }, frozenSnapshot, resumable ? cuaSession : undefined, callToolTimeoutMs, assertCurrent, structuredTree));
+          }, selected, resumable ? cuaSession : undefined, callToolTimeoutMs, assertCurrent, structuredTree));
         } catch (error) {
           await conn.close();
           throw error;
