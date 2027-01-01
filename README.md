@@ -20,6 +20,10 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 If the driver appeared unavailable after an update, open **Settings → 工具管理 → 电脑操作** after upgrading KTeam. When computer control is enabled, KTeam checks the connection automatically and shows “已开启” once the driver is ready.
 
+### Find replies to group reports
+
+In automatic collaboration groups, KTeam asks another eligible member to assess a forwarded issue, giving the group lead priority. Click **查看回复** (View reply) next to the report to find the answer. If no one can take the review or the assessment is incomplete, **引用追问** (Quote and follow up) lets you edit a draft before sending.
+
 ### Team plugins and subtask status in 0.20
 
 #### Ask your team's agent to build a plugin
