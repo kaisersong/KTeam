@@ -5,7 +5,7 @@ import type {TeamStore} from './team-store.js';
 type Outcome='succeeded'|'failed'|'cancelled';
 type Status='executing'|'unknown'|Outcome;
 export interface OperationRequest {
- module:'tool-approval'|'routine-return';
+ module:'tool-approval'|'routine-return'|'daily-reply';
  operation:string;
  idempotencyKey:string;
  target:Record<string,unknown>;

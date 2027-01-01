@@ -3,8 +3,7 @@ import {PeerInbox,PeerInboxWorker} from '../service/peer-inbox.js';
 import type {RoutineSessionScope} from '../protocol/routine-execution.js';
 import {discussionToolAllowed} from './discussion-tools.js';
 import {MailConnectors} from '../service/mail-connectors.js';
-import {integrationRevision} from '../service/integration-settings.js';
-import {clearMcpAuthRejected,recordMcpAuthRejected} from '../service/mcp-auth-state.js';
+import type {observeMcpAuth} from '../service/mcp-auth-state.js';
 import {runtimeOutputPage} from './runtime-output.js';
 import {harnessLocation,harnessMemoryDirectory,acquireHarnessStorage} from './harness-storage.js';
 import {createHash} from 'node:crypto';
@@ -20,7 +19,7 @@ export interface HarnessRuntimeOwner {rawMemory?:{sessionId:string;source:TurnSo
 const key=(input:unknown)=>createHash('sha256').update(JSON.stringify(input)).digest('hex');
 // One host owner opens each scope once. Runtime history is private model state,
 // never a writable Room transcript or an authoritative project/task store.
-export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpListener;peerInbox?:PeerInbox;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
+export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpListener;peerInbox?:PeerInbox;attachmentFirst?:boolean;concisePrompt?:boolean;discussionOnly?:boolean;toolApprovalPort?:any;toolPolicy?:any;integrations?:any;onMcpAuthStateChanged?:ReturnType<typeof observeMcpAuth>;scope:HarnessSessionScope;cwd:string;defaultWorkspaceRoot?:string;readDirectories?:DirectoryAccess[];adapter:any;model:string;system:string;query?:string;tools:any[];catalog:any;permissions:any;permissionManagerForCwd:any;onPrompt:any;onPromptForCwd:any;bindTool:(tool:any,cwd?:string)=>any;assertCurrent:()=>Promise<void>;onCloseFailure?:()=>void;processOwner?:any;onEvent?:(event:any)=>void}):Promise<HarnessRuntimeOwner>{
  const {core,scope,cwd}=input;
  const {identity,directory}=harnessLocation(scope,cwd);
  const memoryDirectory=harnessMemoryDirectory(scope,cwd,scope.managedWorkspace);
@@ -61,7 +60,7 @@ export async function openHarnessSession(input:{core:any;onPeerMessage?:AimpList
    onEvent:event=>input.onEvent?.(event),
   });
   const onAimpMessage:AimpListener=event=>peerWorker!.accept(event);
-  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,onMcpAuthStateChanged:({serverName,rejected,rejectedAt}:{serverName:string;rejected:boolean;rejectedAt?:string})=>{if(rejected){void integrationRevision().then(rev=>recordMcpAuthRejected(serverName,rev,rejectedAt)).catch(()=>{});}else{clearMcpAuthRejected(serverName);}},kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
+  platform=await core.withHarnessProcessOwner(input.processOwner,()=>core.createPlatformRuntimeContext({cwd,onAimpMessage,onMcpAuthStateChanged:input.onMcpAuthStateChanged,kteamCuaSession,builtinCommands:[],assertCurrent:input.assertCurrent,privateStateRoots:[scope.root],stateRootDir:join(directory,'platform'),teamService,reminderMode:'local',kteamMcpAllowed:(name:string)=>!input.discussionOnly&&!disabledMcp.has(name)&&(input.toolPolicy?.mcpAllowed(name)??true),kteamDisableLsp:input.discussionOnly||input.toolPolicy&&!input.toolPolicy.opaqueAllowed,kteamMcpServers:(()=>{const servers=core.loadSettingsMcpServers();for(const r of Object.values(integration.mcp) as any[]){const {name,enabled,...config}=r;if(enabled)servers[name]=config;else delete servers[name];}return servers;})(),kteamCuaServer:!input.discussionOnly&&integration.cua.enabled?{type:'stdio',command:integration.cua.command,args:integration.cua.args}:undefined}));
   if(input.toolPolicy?.restricted&&input.toolPolicy.scope.files.mode!=='inherit'){platform.sandboxPolicy=input.toolPolicy.sandbox;platform.sandboxEnforcer=core.createSandboxEnforcer(platform.sandboxPolicy);}
   else if(input.defaultWorkspaceRoot)platform.sandboxPolicy.expandAllowedPaths([input.defaultWorkspaceRoot]);
   await platform.mcpReady;

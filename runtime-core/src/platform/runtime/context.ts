@@ -580,6 +580,9 @@ async function connectWorkspaceMcpServers(
       await assertCurrent?.();
       const connectResult = await tryConnect(server.name, launchServer, { onAimpMessage });
       if (connectResult.status === 'disabled') {
+        if (isMcpHttp401AuthError(connectResult.error)) {
+          onMcpAuthStateChanged?.({ serverName: server.name, rejected: true, rejectedAt: new Date().toISOString() });
+        }
         capabilityHealth.push({
           kind: 'mcp',
           name: connectResult.serverName,
@@ -611,6 +614,9 @@ async function connectWorkspaceMcpServers(
           toolsResult = await activeConnection.client.listTools(undefined, { timeout: catalogTimeoutMs });
         } catch (error) {
           if (!connected || shouldStop() || revision !== catalogRevision) return serverTools.length;
+          if (isMcpHttp401AuthError(error)) {
+            onMcpAuthStateChanged?.({ serverName: server.name, rejected: true, rejectedAt: new Date().toISOString() });
+          }
           replaceServerTools([]);
           throw error;
         }

@@ -29,16 +29,17 @@ export function useDelegation(input:Input){
   if(!skill||!stamp||!request||!route?.to||disabled||active.current||current.current!==stamp)return;
   active.current=true;setPosting(true);
   try{
-   if(!await skill.current()||current.current!==stamp){
+   if(!await skill.current().catch(()=>false)||current.current!==stamp){
     input.notice('委托条件已变化，未发送。请重新核对。');
     skill.reload();return;
    }
-   // A local client may resume taking work after the preview was rendered.
-   // Also check for newly added, removed or replaced names. Never reroute.
-   const list=await api.bots().catch(()=>undefined);
-   if(!Array.isArray(list?.bots)||current.current!==stamp||
-      JSON.stringify(resolveSingle(request,network,list.bots))!==JSON.stringify(route)){
-    input.notice('本地收件状态已变化或无法核对，未发送。请重新核对收件人。');return;
+   // Don't use the cached directory that produced the preview. A returning
+   // local session or a new namesake can change the meaning of a short name.
+   const [list,fresh]=await Promise.all([api.bots(),api.aimpNetwork()]).catch(()=>[]);
+   if(!Array.isArray(list?.bots)||fresh?.status!=='connected'||network?.status!=='connected'||
+      fresh.address!==network.address||current.current!==stamp||
+      JSON.stringify(resolveSingle(request,fresh,list.bots))!==JSON.stringify(route)){
+    input.notice('收件人或权限已变化或无法核对，未发送。请重新核对。');return;
    }
    if(attempt.current?.stamp!==stamp)
     attempt.current={stamp,waitId:'w_'+crypto.randomUUID().replaceAll('-','')};

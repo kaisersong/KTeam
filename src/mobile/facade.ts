@@ -22,7 +22,9 @@ import { messageReactions,roomMessageMarks,type RoomDetails } from "../protocol/
 import { routineExecutionMode } from "../protocol/routine-execution.js";
 import type { MobileRoomWindow } from "../protocol/mobile-room-window.js";
 import { mobileOverviewSections, type MobileOverview } from "../protocol/mobile-sync.js";
-import { publishedDailyReply, setAssistantDailyAttention } from "../service/assistant-daily-card-receipts.js";
+import { assertPublishedAttention, publishedDailyReply, setAssistantDailyAttention } from "../service/assistant-daily-card-receipts.js";
+import { dailyReplyReceipt } from "../service/assistant-daily-replies.js";
+import { operationHash } from "../service/operation-receipts.js";
 
 const dailyCardWrites = new Set(["dailyWork.cardReply", "dailyWork.cardAttention", "dailyWork.cardAddress"]);
 const dailyWorkWrites=new Set(["dailyWork.watch","dailyWork.preset","dailyWork.confirm","dailyWork.refresh","dailyWork.snooze","dailyWork.replyDraft", ...dailyCardWrites]);
@@ -104,12 +106,11 @@ export class MobileFacade {
       if (!dailyWorkWrites.has(method)) throw new KTeamError("daily_source_unavailable", 409);
     }
     const id = "mobile-operation:" + p.id + ":" + operationId,
-      digest = createHash("sha256")
-        .update(JSON.stringify({ method, input: payload }))
-        .digest("hex"),
+      legacyDigest = () => requestIdFor(JSON.stringify({ method, input: payload })),
+      digest = dailyCardWrites.has(method) ? operationHash({method, input:payload}) : legacyDigest(),
       prior = this.store.operation(id);
     if (prior) {
-      if (prior.digest !== digest)
+      if (prior.digest !== digest && prior.digest !== legacyDigest())
         throw new KTeamError("mobile_operation_conflict", 409);
       if(prior.method==="tasks.review"&&["unknown","executing"].includes(prior.status)){
         const recovered=await this.reviewReceipt(p,prior);
@@ -157,12 +158,16 @@ export class MobileFacade {
     );
     try {
       const requestId=requestIdFor(id);
+      const replyKey = method === "dailyWork.cardReply" ? publishedDailyReply(
+        this.store, this.deps.automation.assistant.identity(),
+        {messageId:text(payload.messageId,"message_id"), itemId:text(payload.itemId,"item_id")},
+      ).reply.key : undefined;
       const result = await this.write(p, method, payload, requestId),
         current = this.store.operation(id);
       const receipt=method==="dailyWork.confirm"?{appliedRevision:result.appliedRevision}
         :method==="dailyWork.watch"||method==="dailyWork.preset"||method==="dailyWork.refresh"||method==="dailyWork.snooze"?{ok:true}:result;
       this.store.saveOperation(
-        { ...current, status: "completed", result:receipt },
+        { ...current, status: "completed", result:receipt, ...(replyKey ? {replyKey} : {}) },
         current.revision,
       );
       return result;
@@ -293,10 +298,18 @@ export class MobileFacade {
       return op.result;
     }
     if (dailyCardWrites.has(op.method)) {
-      if (op.method !== "dailyWork.cardAttention") {
-        publishedDailyReply(this.store, this.deps.automation.assistant.identity(), {
+      const identity = this.deps.automation.assistant.identity();
+      if (op.method === "dailyWork.cardAttention") {
+        assertPublishedAttention(this.store, identity, op.sourceMessageId, op.sourceItemId);
+      } else {
+        const { reply } = publishedDailyReply(this.store, identity, {
           messageId: op.sourceMessageId, itemId: op.sourceItemId,
         });
+        // A concurrent desktop send can finish after this phone's first read.
+        if (op.method === "dailyWork.cardReply" && op.replyKey) {
+          if (op.replyKey !== reply.key) throw new KTeamError("daily_reply_changed", 409);
+          return dailyReplyReceipt(this.store, identity.roomId, reply) ?? op.result;
+        }
       }
       return op.result;
     }

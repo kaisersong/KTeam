@@ -23,20 +23,23 @@ async function get(path,params){
  url.search=new URLSearchParams(params).toString();
  const response=await fetch(url,{headers:{authorization:'Bearer '+token()},redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!response.ok)throw Error('app_store_connect_'+response.status);
- const {data}=await response.json();
- if(!Array.isArray(data))throw Error('app_store_connect_invalid_response');
+ const {data,links,meta}=await response.json();
+ if(!Array.isArray(data)||links?.next||meta?.paging?.total!=null&&meta.paging.total!==data.length)
+  throw Error('app_store_connect_invalid_response');
  return data;
 }
 
 const apps=await get('apps',{'filter[bundleId]':expo.ios.bundleIdentifier,'fields[apps]':'bundleId',limit:'2'});
-if(apps.length!==1||apps[0].attributes?.bundleId!==expo.ios.bundleIdentifier)throw Error('testflight_app_registration_missing');
+if(apps.length!==1||apps[0].attributes?.bundleId!==expo.ios.bundleIdentifier||!/^\d+$/.test(apps[0].id))
+ throw Error('testflight_app_registration_missing');
 const appId=apps[0].id;
 const exactBuild=async()=>{
  const rows=await get('builds',{
   'filter[app]':appId,'filter[preReleaseVersion.version]':expo.version,'filter[preReleaseVersion.platform]':'IOS',
   'filter[version]':expo.ios.buildNumber,'fields[builds]':'version,processingState',limit:'2',
  });
- if(rows.length>1)throw Error('testflight_build_identity_ambiguous');
+ if(rows.length>1||rows.some(row=>row.type!=='builds'||!row.id||row.attributes?.version!==expo.ios.buildNumber))
+  throw Error('testflight_build_identity_ambiguous');
  return rows[0];
 };
 

@@ -21,6 +21,8 @@ export function isMcpHttp401AuthError(error: unknown, depth = 0): boolean {
   if (!error || typeof error !== "object" || depth > 3) return false;
 
   const rec = error as Record<string, unknown>;
+  // A JSON-RPC error describes the tool, not the HTTP status of its response.
+  if (typeof rec.code === "number" && rec.code < 0 && rec.status == null && rec.statusCode == null) return false;
   if (typeof rec.message === "string" && NON_AUTH_401_EXCLUSION.test(rec.message)) {
     return false;
   }

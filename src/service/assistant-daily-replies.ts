@@ -7,6 +7,7 @@ import {changeContactAddress,contactAddress,openingContactAddress,personalizedRe
 import {isMeetingProposal} from './assistant-message-attention.js';
 import {messageCalendarDate} from './assistant-calendar-context.js';
 import type {TeamStore} from './team-store.js';
+import {OperationReceipts,operationHash,type OperationRequest} from './operation-receipts.js';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const replyIdValid=(id:string)=>/^[\w.][\w.:-]{0,127}$/.test(id);
@@ -72,27 +73,43 @@ export function dailyReplyReceipt(store:TeamStore,room:string,reply:Pick<DailyQu
 }
 
 /** Reserve the external effect before the child process starts. A lost result stays reserved across restarts. */
-export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,action:Pick<DailyReplyAction,'choice'|'addressRevision'|'editedText'|'editedSalutation'>,send:(text:string)=>Promise<void>):Promise<DailyReplyReceipt>{
+export async function dispatchDailyReply(store:TeamStore,room:string,reply:DailyQuickReply,
+ action:Pick<DailyReplyAction,'choice'|'addressRevision'|'editedText'|'editedSalutation'>,send:(text:string)=>Promise<void>,
+ scope?:{botId:string;planRevision:number;sourceRevision:string;destination:DirectRecipient}):Promise<DailyReplyReceipt>{
  const key=receiptKey(room,reply.key);
+ const receipts=new OperationReceipts(store);
  const claim=store.transaction(()=>{
+  // Historical cards share a read-only projection by original message, even
+  // when the suggestions differ. Returning it never authorizes another send.
   const previous=dailyReplyReceipt(store,room,reply);
-  if(previous)return {owner:false,receipt:previous};
+  if(previous)return {receipt:previous};
   const preview=personalizedReply(store,room,reply);
   if((preview.address?.revision??0)!==(action.addressRevision??0))throw new KTeamError('daily_address_changed',409);
   const suggested=preview.choices[action.choice];
   if(!suggested)throw new KTeamError('daily_reply_changed',409);
   const text=action.editedText??suggested;
+  const request:OperationRequest={
+   module:'daily-reply',operation:'send',idempotencyKey:operationHash([room,reply.key]),
+   target:{room,bot:scope?.botId,source:reply.key,destination:scope?.destination},
+   confirmation:{version:reply.version,text,choice:action.choice,addressRevision:action.addressRevision??0},
+   authorizationGeneration:scope?.planRevision??reply.version,permissionRevision:scope?.sourceRevision??reply.version,
+  };
+  // The claim and the legacy projection must survive a crash together. A
+  // missing projection is not evidence that an external write never started.
+  if(receipts.begin(request).reused)throw new KTeamError('daily_reply_changed',409);
   const receipt:DailyReplyReceipt={status:'unconfirmed',text};
   store.setState(key,receipt);
   const editedSalutation=preview.address?.nickname?(replacedReplySalutation(suggested,text)??action.editedSalutation):undefined;
   const nickname=reply.address&&action.editedText!==undefined&&text!==suggested
    ?openingContactAddress(text,reply.address.name,editedSalutation):undefined;
-  return {owner:true,receipt,nickname};
+  return {request,receipt,nickname};
  });
- if(!claim.owner)return claim.receipt;
- try{await send(claim.receipt.text);}catch{return claim.receipt;}
+ const {request}=claim;
+ if(!request)return claim.receipt;
+ try{await send(claim.receipt.text);}catch{receipts.markUnknown(request);return claim.receipt;}
  const receipt:DailyReplyReceipt={status:'sent',text:claim.receipt.text};
  store.transaction(()=>{
+  receipts.complete(request,{status:'succeeded',reference:request.idempotencyKey});
   store.setState(key,receipt);
   if(claim.nickname)changeContactAddress(store,room,reply,claim.nickname,action.addressRevision??0);
  });

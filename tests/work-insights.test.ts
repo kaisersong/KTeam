@@ -10,7 +10,7 @@ import {TeamStore} from '../src/service/team-store.js';
 import {queueGroupDiscussion} from '../src/service/group-conversation.js';
 import {reviewExhaustedResearch} from '../src/service/research-summary.js';
 import {submittedFrom} from '../src/service/insights/transitions.js';
-import {WorkInsights} from '../src/service/insights/collector.js';
+import {WorkInsights,type Attempt} from '../src/service/insights/collector.js';
 import {insightActions,quality,type InsightControl} from '../src/protocol/work-insights.js';
 import {localDay,tables} from '../src/service/insights/tables.js';
 
@@ -62,6 +62,30 @@ test('one receipt, one original day, independent cache and usage coverage, no na
  }
  db.close();
 });
+test('复用请求对象时迟到回执仍归原用途、原日期和原模型，暂停前的回执不跨段补记',()=>{
+ const {db,stats,advance,set}=setup();
+ try{
+  const attempt:Attempt={...request};
+  const first=stats.begin(attempt)!;
+  advance(day);
+  Object.assign(attempt,{purpose:'voice',model:'next-model',agent:'next-agent',retry:true});
+  const second=stats.begin(attempt)!;
+  second({input:25,output:1,cached:0});
+  first({input:50,output:2,cached:40});
+  first({input:1000,output:1});
+  const pending=stats.begin(attempt)!;
+  set('pause');advance(day);set('resume');
+  pending({input:999,output:1,cached:999});
+  const view=stats.read('week',{model:[{id:request.model,name:'原模型',route:'local'},{id:'next-model',name:'新模型',route:'local'}]});
+  assert.equal(view.state,'running');
+  assert.deepEqual(view.trend.map(row=>[row.requests,row.reported,row.input,row.reads,row.cached]),[[1,1,50,1,40],[2,1,25,1,0],[0,0,0,0,0]]);
+  assert.equal(view.purposes.find(row=>row.purpose==='dialog')?.cached,40);
+  assert.equal(view.purposes.find(row=>row.purpose==='voice')?.cached,0);
+  assert.equal(view.models.find(row=>row.name==='原模型')?.input,50);
+  assert.equal(view.models.find(row=>row.name==='新模型')?.input,25);
+ }finally{db.close();}
+});
+
 test('no model or mail receipt escapes a transaction that can still roll back a matching attempt',()=>{
  const {db,stats}=setup();
  const account=stats.begin(request)!;

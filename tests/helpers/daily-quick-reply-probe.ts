@@ -17,7 +17,8 @@ import type {TeamStore} from '../../src/service/team-store.js';
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 
 /** Exercise the desktop bridge, private transcript, actual connector child process and persistent receipt together. */
-export async function quickReplyProbe(input:{drafts?:string[];retryDraft?:(value:unknown)=>Promise<unknown>;api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;openFullMessage?:(messageId:string,text:string)=>Promise<void>;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
+export async function quickReplyProbe(input:{
+ phone?:{call:(method:string,input:Record<string,unknown>)=>Promise<any>};drafts?:string[];retryDraft?:(value:unknown)=>Promise<unknown>;api:ReturnType<typeof createDesktopAPI>;store:TeamStore;modelRoot:string;roomId:string;openFullMessage?:(messageId:string,text:string)=>Promise<void>;clickLegacy?:(messageId:string)=>Promise<void>;editInCard?:(messageId:string,text:string)=>Promise<void>;publish:(input:BriefDelivery)=>Promise<string>}){
  const {api,store,modelRoot,roomId,publish}=input;
  const binDir=join(modelRoot,'tools','yzj-cli',process.platform+'-'+process.arch);
  const fixture=join(modelRoot,'reply-fixture.json'),effects=join(modelRoot,'reply-effects.jsonl');
@@ -198,7 +199,28 @@ console.log(JSON.stringify({success:true,data}));
   await assert.rejects(send(sendChoice),/daily_recipient_unavailable/);
   assert.equal(sent().length,0);
   state.directory.push('sender');update();
-  const requests=await Promise.all([send(sendChoice),send(sendChoice)]);
+  const {phone}=input;
+  const mobile={roomId,...sendChoice,operationId:'daily-phone-reply'};
+  const phoneSend=(payload:typeof mobile)=>phone!.call('dailyWork.cardReply',payload);
+  if(phone){
+   await assert.rejects(phoneSend({...mobile,roomId:'other-room'}),/assistant_scope_required/);
+   await assert.rejects(phoneSend({...mobile,itemId:event.item.id,operationId:'daily-wrong-item'}),/daily_reply_changed/);
+   assert.equal(sent().length,0);
+  }
+  const requests=await Promise.all([send(sendChoice),phone?phoneSend(mobile):send(sendChoice)]);
+  if(phone){
+   assert.equal((await phoneSend(mobile)).status,'sent');
+   assert.equal((await phoneSend({operationId:mobile.operationId,...sendChoice,roomId})).status,'sent');
+   assert.equal((await phone.call('operations.get',{operationId:mobile.operationId})).result.status,'sent');
+   await assert.rejects(phoneSend({...mobile,choice:0}),/mobile_operation_conflict/);
+   await assert.rejects(phoneSend({...mobile,roomId:'other-room'}),/assistant_scope_required/);
+   assert.equal((await phoneSend({...mobile,operationId:'daily-duplicate'})).status,'sent');
+   const changed=structuredClone(old);
+   Object.assign(changed.card.brief.attention[0]!.reply,{key:event.reply.key});
+   store.setState(cardKey,changed);
+   await assert.rejects(phone.call('operations.get',{operationId:mobile.operationId}),/daily_reply_changed/);
+   store.setState(cardKey,old);
+  }
   assert.ok(requests.some(result=>result.status==='sent'));
   assert.deepEqual(sent(),[['im','message','send','--to-open-id','sender','--msg-type','text','--content',saved.reply.choices[1]]]);
   const replay=await send(later.action);
@@ -207,10 +229,17 @@ console.log(JSON.stringify({success:true,data}));
   await assert.rejects(send(event.action),/daily_reply_changed/);
   meeting.meetOrganizers[0]='host-open-id';state.loseReceipt=true;update();
   const uncertainText='任老师，这次我无法参加。';
-  assert.equal((await send({...event.action,editedText:uncertainText})).status,'unconfirmed');
+  const uncertain={...event.action,editedText:uncertainText};
+  if(phone){
+   const lost={roomId,...uncertain,operationId:'daily-phone-lost'};
+   for(let i=0;i<2;i++)assert.equal((await phone.call('dailyWork.cardReply',lost)).status,'unconfirmed');
+  }else assert.equal((await send(uncertain)).status,'unconfirmed');
   assert.equal((await send({...event.action,choice:1})).status,'unconfirmed');
   assert.deepEqual(sent()[1],['im','message','send','--to-open-id','host-open-id','--msg-type','text','--content',uncertainText]);
   assert.equal(sent().length,2);
+  const effects=store.operations().filter(row=>row.module==='daily-reply');
+  assert.deepEqual(effects.map(row=>row.status).sort(),['succeeded','unknown']);
+  assert.doesNotMatch(JSON.stringify(effects),/测试联系人|任老师|sender|host-open-id|original-chat|林姐/);
   assert.equal(store.stateEntries('assistant-contact-address:').length,1);
   const history=await api.conversationHistory({roomId,tail:true});
   assert.deepEqual(history.messages.find((row:any)=>row.messageId===later.action.messageId).assistantDailyCard.brief.attention[0].reply.receipt,replay);

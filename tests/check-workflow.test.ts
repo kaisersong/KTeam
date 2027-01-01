@@ -205,20 +205,21 @@ const inspector=()=>import(pathToFileURL(join(root,'scripts/inspect-testflight.m
 test('only an exact failed upload from this repository and this mobile source is eligible for inspection',async()=>{
  const {failedJob}=await inspector();
  const repo='example/project';
- const run={id:301,head_sha:'a'.repeat(40),repository:{full_name:repo},path:'.github/workflows/mobile.yml',
+ const run={id:301,run_attempt:4,head_sha:'a'.repeat(40),repository:{full_name:repo},path:'.github/workflows/mobile.yml',
   event:'workflow_dispatch',head_branch:'main',conclusion:'failure'};
- const job={id:409,run_id:301,name:'testflight',conclusion:'failure',steps:[{name:'Archive and upload to TestFlight',conclusion:'failure'}]};
+ const job={id:409,run_id:301,run_attempt:4,head_sha:run.head_sha,name:'testflight',conclusion:'failure',steps:[{name:'Archive and upload to TestFlight',conclusion:'failure'}]};
  const select=(delta={},jobs:unknown[]=[job],same=true)=>failedJob('301',repo,
-  (path:string)=>path==='runs/301'?{...run,...delta}:{jobs},(sha:string)=>same&&sha===run.head_sha);
+  (path:string)=>path==='runs/301'?{...run,...delta}:{jobs,total_count:jobs.length},(sha:string)=>same&&sha===run.head_sha);
  assert.equal(select(),409);
- const verify={name:'verify',run_id:301,conclusion:'success',head_sha:run.head_sha,
+ const verify={name:'verify',run_id:301,run_attempt:4,conclusion:'success',head_sha:run.head_sha,
   steps:[{name:'Require the selected main revision for mobile-only builds',conclusion:'success'}]};
  const sign={...job,head_sha:run.head_sha,steps:[{name:'Verify release source and version',conclusion:'success'},...job.steps]};
- const recover=(jobs:unknown[],same=true)=>failedJob('301',repo,(path:string)=>path==='runs/301'?run:{jobs},
+ const recover=(jobs:unknown[],same=true)=>failedJob('301',repo,(path:string)=>path==='runs/301'?run:{jobs,total_count:jobs.length},
   (sha:string)=>same&&sha===run.head_sha,true);
  assert.equal(recover([verify,sign]),409);
  assert.throws(()=>recover([verify,sign],false),/unexpected_release/);
- for(const jobs of [[sign],[verify,verify,sign],[verify,{...sign,steps:job.steps}],[verify,{...sign,head_sha:'b'.repeat(40)}],
+ for(const jobs of [[sign],[verify,verify,sign],[verify,{...sign,steps:job.steps}],[verify,{...sign,steps:[{...sign.steps[0],conclusion:'skipped'},...sign.steps]}],
+  [{...verify,run_attempt:3},sign],
   [{...verify,run_id:302},sign],[{...verify,head_sha:'b'.repeat(40)},sign],[{...verify,conclusion:'failure'},sign],
   [{...verify,steps:[{...verify.steps[0],conclusion:'skipped'}]},sign]]){
   assert.throws(()=>recover(jobs),/unverified_main_revision/);
@@ -226,7 +227,8 @@ test('only an exact failed upload from this repository and this mobile source is
  for(const delta of [{id:302},{path:'.github/workflows/release.yml'},{event:'pull_request'},
   {head_branch:'other'},{repository:{full_name:'other/project'}},{conclusion:'success'}])assert.throws(()=>select(delta));
  assert.throws(()=>select({},[job],false));
- for(const jobs of [[],[job,job],[{...job,run_id:302}],[{...job,steps:[]}],[{...job,conclusion:'skipped'}]]){
+ assert.throws(()=>failedJob('301',repo,(path:string)=>path==='runs/301'?run:{jobs:[job],total_count:2},()=>true),/incomplete_run/);
+ for(const jobs of [[],[job,job],[{...job,run_attempt:3}],[{...job,head_sha:'b'.repeat(40)}],[{...job,steps:[...job.steps,...job.steps]}],[{...job,run_id:302}],[{...job,steps:[]}],[{...job,conclusion:'skipped'}]]){
   assert.throws(()=>select({},jobs));
  }
  for(const id of ['', '0', '../', '30\n1','12?filter=all']){
@@ -279,13 +281,17 @@ test('the read-only upload query is restricted to the exact iOS app, version and
 });
 
 test('recovery stops on a received file, Apple errors, unknown or ambiguous upload history',async()=>{
- const {requireAvailable}=await import(pathToFileURL(join(root,'scripts/testflight-upload-history.mjs')).href);
+ const {requireAvailable,completePage}=await import(pathToFileURL(join(root,'scripts/testflight-upload-history.mjs')).href);
  const waiting='AWAITING_UPLOAD, no_upload_date';
  requireAvailable([]);
- requireAvailable([waiting]);
+ assert.throws(()=>requireAvailable([waiting]),/upload_not_available/);
+ requireAvailable([waiting],true);
+ assert.deepEqual(completePage({data:[],meta:{paging:{total:0}}}),[]);
+ for(const page of [{data:[],links:{next:'another'}},{data:[],meta:{paging:{total:1}}},{data:null}])
+  assert.throws(()=>completePage(page),/incomplete_response/);
  for(const rows of [undefined,{},[waiting,waiting],[waiting+', unclassified'],['AWAITING_UPLOAD, uploaded'],
   ['FAILED, no_upload_date'],['PROCESSING, uploaded'],['COMPLETE, uploaded'],['UNKNOWN']]){
-  assert.throws(()=>requireAvailable(rows),/upload_not_available/);
+  for(const recovery of [true,false])assert.throws(()=>requireAvailable(rows,recovery),/upload_not_available/);
  }
 });
 
@@ -296,7 +302,11 @@ test('Xcode failures preserve nonzero status and never proceed to the next relea
  assert.match(sign,/report_xcode_failure\(\)[\s\S]*?local code=\$\?[\s\S]*?exit "\$code"/);
  assert.match(sign,/ensure-new[\s\S]*?xcodebuild -workspace[\s\S]*?archive -quiet[^\n]+report_xcode_failure archive[\s\S]*?xcodebuild -exportArchive[\s\S]*?report_xcode_failure export[\s\S]*?testflight-status\.mjs wait/);
  assert.doesNotMatch(sign,/\btee\b|\.log\b/);
- assert.match(sign,/if \[\[ -n "\$RECOVERY_RUN" \]\]; then\s+node "[^"]*testflight-upload-history\.mjs" --ensure-available/);
+ assert.doesNotMatch(sign,/if .*RECOVERY_RUN/);
+ assert.match(sign,/check_available\(\) \{\s+node .*testflight-status\.mjs ensure-new\s+node .*testflight-upload-history\.mjs" --ensure-available\s+\}/);
+ assert.equal(sign.match(/^check_available$/gm)?.length,2);
+ assert.equal(testflight.steps.at(-1).env.VERIFIED_REVISION,'${{ needs.verify.outputs.revision }}');
+ assert.ok(sign.includes('git show "$VERIFIED_REVISION:mobile/app.json"'));
  assert.match(inspect.steps.at(-1).run,/ensure-new[\s\S]*?testflight-upload-history\.mjs/);
  const lookup=read('scripts/testflight-upload-history.mjs');
  assert.match(lookup,/method:'GET',redirect:'error'/);

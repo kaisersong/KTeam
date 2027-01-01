@@ -525,9 +525,16 @@ jobs:
           if missing or unexpected or empty:
               raise SystemExit(f"Invalid release assets: missing={missing}, unexpected={unexpected}, empty={empty}")
           lines = []
+          installers = []
           for name in names:
+              if name.endswith((".dmg", ".zip", ".exe")):
+                  size = (root / name).stat().st_size
+                  installers.append(f"| {name} | {size} | {size / 1048576:.2f} |")
               digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
               lines.append(f"{digest}  {name}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("### 安装包体积\n\n| 文件 | 字节 | MiB |\n|---|---:|---:|", file=summary)
+              print(*installers, sep="\n", file=summary)
           (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
           print("\n".join(lines))
           PY
