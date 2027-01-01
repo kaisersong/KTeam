@@ -1,7 +1,7 @@
 type Post={roomId?:string;messageId:string;sourceRef?:{kind?:string;relayId?:string};sender:{kind:string;logicalAgentId?:string}};
 type Job={id:string;roomId:string;originId:string;trigger?:string;state:string;reason?:string;activeBotId?:string;
  results?:{botId:string;messageId:string;taskRef?:string}[]};
-type Status={text:string;replyId?:string;canQuote?:boolean};
+type Status={text:string;replyId?:string;memberId?:string;canQuote?:boolean};
 
 /** Keep a member submission next to its own receipt, even with unrelated replies in between. */
 export function groupRelayStatus(post:Post,jobs:Job[]):Status|undefined{
@@ -13,7 +13,7 @@ export function groupRelayStatus(post:Post,jobs:Job[]):Status|undefined{
  if(job.state==='delivered'){
   const receipt=job.results?.[0];
   if(receipt?.taskRef&&receipt.messageId&&receipt.botId!==post.sender.logicalAgentId&&receipt.botId===job.activeBotId)
-   return {text:'查看回复',replyId:receipt.messageId};
+   return {text:'查看回复',replyId:receipt.messageId,memberId:receipt.botId};
  }
  if(job.state==='unknown')return {text:'回复是否送达还需核对，请先查看群消息。'};
  if(job.state==='blocked'){
@@ -26,6 +26,6 @@ export function groupRelayStatus(post:Post,jobs:Job[]):Status|undefined{
   }
  }
  if(job.state==='queued')return {text:'等待成员接手'};
- if(job.state==='running')return {text:'成员正在查看'};
+ if(job.state==='running')return {text:'正在查看',memberId:job.activeBotId};
  if(job.state==='noop'&&job.reason==='group_review_unchanged')return {text:'相同内容已有评估'};
 }

@@ -57,6 +57,10 @@ for(const routeKind of ['assistant','direct','group'])test('original runtime and
    assert.equal(rows.length,2);assert.equal(rows[0].text,report);assert.equal(rows[0].sender.logicalAgentId,sender.bot.id);
    assert.equal(rows[1].sender.logicalAgentId,targetId);assert.match(rows[1].text,/P0-1[\s\S]*P0-2/);
    const original=(await api.conversationMessage({roomId:groupId,messageId:rows[0].messageId})).message;
+   const update=await api.conversationUpdates({roomId:groupId,tail:true});
+   const post=update.messages.messages.find((row:any)=>row.messageId===original.messageId);
+   assert.deepEqual(post.sourceRef,{kind:'assistant_relay',relayId:rows[0].sourceRef.relayId,verifiedExecution:false});
+   assert.equal(groupRelayStatus(post,update.work.jobs)?.replyId,rows[1].messageId);
    const other=await hostRequest(root,'kteam-companion',work);
    assert.equal(groupRelayStatus(original,[job])?.replyId,rows[1].messageId);
    assert.equal(groupRelayStatus(original,other.jobs as any[])?.replyId,rows[1].messageId);
