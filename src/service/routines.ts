@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {KTeamError,fields,record,text} from '../errors.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
+import {routineAttempt,withRunReceipt} from './routine-run-receipts.js';
 import {profile} from './bot-profile.js';
 import {routineSchedule,routineTimeZone,nextRoutineAt,validTime,type RoutineSchedule} from '../protocol/routine-schedule.js';
 import {routineExecutionMode,routineTaskKind,routineContinuation,routineThreadId,type RoutineTaskKind,type RoutineContinuation} from '../protocol/routine-execution.js';
@@ -41,9 +42,9 @@ export class Routines {
  private projection(row:any){return {id:row.id,roomId:row.roomId,botId:row.botId,name:row.name,prompt:row.prompt,schedule:row.schedule,timeZone:row.timeZone,maxRuns:row.maxRuns,endAt:row.endAt??null,conversationReview:row.conversationReview===true,...this.runScope(row),overlap:'skip',enabled:row.enabled,revision:row.revision,nextAt:row.nextAt??null,runCount:row.runCount,reason:row.reason??null,lastError:row.lastError??null,retryAt:row.retryAt??null,deleted:!!row.deletedAt};}
  private runs(id:string){return this.store.operationsWithPrefix('routine-run:'+id+':');}
  private runJob(run:any){
-  let job=run.jobId?this.store.job(run.jobId):null;const seen=new Set<string>();
-  while(job&&!seen.has(job.id)&&seen.size<32){seen.add(job.id);const op=this.store.operation('work-recovery:'+job.id),next=op?.jobId?this.store.job(op.jobId):null;if(!next||next.recoveryOf!==job.id||next.roomId!==job.roomId||next.originId!==job.originId||!routineWork(next))break;job=next;}
-  return job;
+  const attempt=routineAttempt(this.store,run);
+  if(!attempt&&run.outcome==='enqueued')return {state:'unknown',reason:'routine_scope_changed',needsReview:true};
+  return attempt?.job;
  }
  /** Validate a scheduler receipt, never interpret its run ID as a chat message. */
  private recordedRun(job:any){
@@ -77,7 +78,7 @@ export class Routines {
    const active=records.find(({job})=>job&&activeStates.includes(job.state))?.job;
    return {...this.projection(row),activeJobId:active?.id??null,canReplace:!!active&&active.trigger==='routine'&&active.state!=='stopping'&&!active.stopResultUnknown,
     needsReview:records.some(({job})=>job&&requiresReview(row,job)),
-    runs:records.slice(0,20).map(({run,job})=>({id:run.id,scheduledAt:run.scheduledAt,trial:run.trial===true,observedAt:run.observedAt??null,jobId:job?.id??null,threadId:run.threadId??null,state:job?.needsReview?'needs_review':job?.state??run.outcome,reason:job?.reason??run.reason??null,resultMessageIds:(job?.results??[]).map((result:any)=>result.messageId)}))};
+    runs:records.slice(0,20).map(({run,job})=>({id:run.id,scheduledAt:run.scheduledAt,trial:run.trial===true,observedAt:run.observedAt??null,jobId:job?.id??null,threadId:run.threadId??null,retryCount:run.retryCount??0,state:job?.stopResultUnknown||job?.routineReturn?.status==='unknown'?'unknown':job?.needsReview?'needs_review':job?.state??run.outcome,reason:job?.reason??run.reason??null,resultMessageIds:(job?.results??[]).map((result:any)=>result.messageId)}))};
   })};
  }
  async save(value:unknown,assertCurrent=()=>{}){
@@ -179,13 +180,15 @@ export class Routines {
    const scheduledAt=this.now(),jobId='job-'+hash(runId).slice(0,32),execution=this.runScope(row,jobId);
    const runMode=previous?.routine.mode??mode;
    this.store.enqueueFollowup({id:jobId,roomId,originId:runId,trigger:'routine',routine:{id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion,...execution,...(row.conversationReview?{conversationReview:true}:{}),trial:true,mode:runMode}});
-   this.store.saveOperation({id:runId,...request,mode:runMode,scheduledAt,jobId,...execution,outcome:'enqueued',trial:true},0);
+   this.store.saveOperation(withRunReceipt(this.store,{id:runId,...request,mode:runMode,scheduledAt,jobId,...execution,outcome:'enqueued',trial:true}),0);
    return {ok:true,jobId,reused:false};
   };
   const initial=this.store.transaction<TrialResult|{join:Promise<TrialResult>}|undefined>(()=>{
    assertCurrent();
    const prior=this.store.operation(runId)??this.store.operation(actionId);
    if(prior){
+    if(prior.roomId!==roomId||prior.routineId!==id||prior.outcome==='enqueued'&&!routineAttempt(this.store,prior))
+     throw new KTeamError('routine_scope_changed',409);
     if(prior.routineRevision!==input.expectedRevision||(onActive!=='cancel'&&prior.mode!==mode)||(prior.onActive??'reject')!==onActive||prior.cancelJobId!==cancelJobId||prior.waitJobId!==waitJobId)
      throw new KTeamError('routine_request_conflict',409);
     if(prior.outcome==='stopping'){
@@ -284,15 +287,35 @@ export class Routines {
  async recordDeliveredResult(job:any){
   if(!routineWork(job)||job.state!=='delivered'||!job.routine?.id)return;
   const last=job.results?.at(-1);if(!last?.messageId)return;
-  let text='';
-  try{text=String(((await this.upstream.conversationMessage(job.roomId,last.messageId)) as any).message?.text??'');}catch{return;}
-  const previous=this.store.jobs().filter(item=>item.id!==job.id&&item.routine?.id===job.routine.id&&item.state==='delivered'&&item.results?.length).sort((a,b)=>Date.parse(b.finishedAt??'')-Date.parse(a.finishedAt??'')||b.id.localeCompare(a.id))[0];
+  // A thread may span several runs. Never save an object supplied by a late callback.
+  const owner=()=>{
+   const current=this.store.job(job.id);
+   if(current?.state!=='delivered'||!routineWork(current)||current.originId!==job.originId||
+      current.roomId!==job.roomId||current.routine?.id!==job.routine.id||
+      current.routine?.threadId!==job.routine.threadId||hash(current.results??[])!==hash(job.results))return;
+   return current;
+  };
+  const current=owner();
+  if(!current||current.routine.resultDigest)return;
+  let text:string;
+  try{
+   const {message}=await this.upstream.conversationMessage(current.roomId,last.messageId) as any;
+   if(message?.roomId!==current.roomId||message.messageId!==last.messageId||
+      message.sender?.logicalAgentId!==last.botId||message.sourceRef?.kind!=='aimp_reply'||
+      message.sourceRef.taskRef!==last.taskRef||typeof message.text!=='string')return;
+   text=message.text;
+  }catch{return;}
+  const previous=this.store.jobs(current.roomId).filter(item=>item.routine?.id===current.routine.id&&item.routine.scheduledAt<current.routine.scheduledAt&&item.state==='delivered'&&item.results?.length).sort((a,b)=>b.routine.scheduledAt-a.routine.scheduledAt||b.id.localeCompare(a.id))[0];
   let unchanged=false;
   if(previous?.results?.at(-1)?.messageId){
    try{const prior=String(((await this.upstream.conversationMessage(previous.roomId,previous.results.at(-1).messageId)) as any).message?.text??'');unchanged=prior.length>0&&prior===text;}catch{unchanged=false;}
   }
-  job.routine={...job.routine,unchanged,resultDigest:hash(text)};
-  this.store.save(job);
+  this.store.transaction(()=>{
+   const latest=owner();
+   if(!latest||latest.routine.resultDigest)return;
+   latest.routine={...latest.routine,unchanged,resultDigest:hash(text)};
+   this.store.save(latest);
+  });
  }
 
  async wake(){
@@ -322,7 +345,7 @@ export class Routines {
      const jobId=outcome==='enqueued'?'job-'+hash(runId).slice(0,32):undefined;
      const execution=jobId?this.runScope(row,jobId):undefined;
      if(jobId)this.store.enqueueFollowup({id:jobId,roomId:row.roomId,originId:runId,trigger:'routine',routine:{id:row.id,botId:row.botId,name:row.name,prompt:row.prompt,scheduledAt,configVersion:row.configVersion,...execution,...(row.conversationReview?{conversationReview:true}:{})}});
-     this.store.saveOperation({id:runId,roomId:row.roomId,routineId:row.id,scheduledAt,observedAt:now,jobId,...execution,outcome},0);
+     this.store.saveOperation(withRunReceipt(this.store,{id:runId,roomId:row.roomId,routineId:row.id,scheduledAt,observedAt:now,jobId,...execution,outcome}),0);
     }
     // A final queued occurrence remains enabled until it is admitted/settled; nextAt ends recurrence.
     this.store.saveOperation({...row,nextAt:enabled?next:null,enabled:true,runCount,reason:enabled?null:'routine_schedule_ended',lastError:null,retryAt:null,readFailures:0},row.revision);

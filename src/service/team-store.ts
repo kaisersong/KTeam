@@ -5,6 +5,7 @@ import {isLocalLimit} from '../protocol/execution-failure.js';
 import {chargeWork,settleWork} from './root-budget.js';
 import {budgetExceeded,callBudgetPolicy,chargeDailyCalls,serviceScope} from './call-budgets.js';
 import {captureApproval} from './tool-lifecycle.js';
+import {captureRunReceipt,isRoutineAttempt,withRunReceipt} from './routine-run-receipts.js';
 import {stagedDeliveryEnabled} from './staged-delivery.js';
 import {installViewRevisions} from './view-revisions.js';
 import {workPage,projectGeneratedFiles,visibleJobSql} from './work-projection.js';
@@ -192,9 +193,16 @@ export class TeamStore {
  hasUnconfirmedFleetStops(){return !!this.db.prepare("SELECT 1 FROM team_jobs WHERE json_extract(value_json,'$.stopCause')='fleet' AND (json_extract(value_json,'$.stopResultUnknown')=1 OR state='unknown' OR json_extract(value_json,'$.failure.code') IN ('native_stop_unconfirmed','harness_runtime_close_failed')) LIMIT 1").get();}
  settings(roomId:string):TeamSettings|null{const row=this.db.prepare('SELECT value_json FROM team_settings WHERE room_id=?').get(roomId);return row?roomSettings(JSON.parse(String(row.value_json))):null;}
  configure(value:TeamSettings,expectedRevision:number){const previous=this.settings(value.roomId);if((previous?.revision??0)!==expectedRevision)throw new KTeamError('team_revision_conflict',409);const next=roomSettings({...value,revision:expectedRevision+1});this.db.prepare('INSERT INTO team_settings VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET value_json=excluded.value_json').run(value.roomId,JSON.stringify(next));return next;}
- enqueueFollowup(value:any){const parentId=value.groupResponse?.sourceJobId??value.peer?.rootJobId??value.masterRelay?.rootJobId;
+ enqueueFollowup(value:any):void{const parentId=value.groupResponse?.sourceJobId??value.peer?.rootJobId??value.masterRelay?.rootJobId;
+  if((parentId||isRoutineAttempt(value))&&!this.db.isTransaction)return this.transaction(()=>this.enqueueFollowup(value));
   const parent=parentId?this.job(parentId):undefined;
-  const job={...(parent?.stagedDelivery||parent?.stagedDraftPrivate?{stagedDraftPrivate:true}:{}),scopeRevision:this.settings(value.roomId)?.revision,...value,state:this.settings(value.roomId)?.paused?'held':'queued',calls:0,createdAt:new Date().toISOString()};this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));}
+  // The send may finish after stopWork has already swept the dispatch queue.
+  const cancelled=parent&&(['stopping','stopped','cancelled'].includes(parent.state)||parent.state==='unknown'&&parent.stopCause);
+  const job={...(parent?.stagedDelivery||parent?.stagedDraftPrivate?{stagedDraftPrivate:true}:{}),scopeRevision:this.settings(value.roomId)?.revision,...value,...(cancelled?{state:'cancelled',reason:'team_stopped',cancelledByJobId:parent.id,finishedAt:new Date().toISOString()}:{state:this.settings(value.roomId)?.paused?'held':'queued'}),calls:0,createdAt:new Date().toISOString()};
+  const result=this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(job.id,job.roomId,job.originId,job.state,JSON.stringify(job));
+  if(result.changes&&job.trigger==='recovery')captureRunReceipt(this,job);
+  if(result.changes&&cancelled)this.linkCancellations(parent,[job.id]);
+ }
  enqueue(id:string,roomId:string,originId:string){const state=this.settings(roomId)?.paused?'held':'queued';this.db.prepare('INSERT OR IGNORE INTO team_jobs VALUES(?,?,?,?,?)').run(id,roomId,originId,state,JSON.stringify({id,roomId,originId,state,...(stagedDeliveryEnabled(roomId)?{stagedDelivery:true}:{}),scopeRevision:this.settings(roomId)?.revision,...(state==='held'?{reason:'team_paused'}:{}),calls:0,createdAt:new Date().toISOString()}));}
  private changePausedQueue(previous:TeamSettings,next:TeamSettings){
   const from=next.paused?'queued':'held',to=next.paused?'held':'queued';
@@ -207,6 +215,8 @@ export class TeamStore {
     THEN json_set(value_json,'$.scopeRevision',?) ELSE value_json END,'$.state',?) AS moved
     FROM team_jobs WHERE room_id=? AND state=? AND ${visibleJobSql}) AS affected WHERE team_jobs.id=affected.id`)
    .run(to,to,previous.revision,next.revision,to,next.roomId,from);
+  for(const row of this.db.prepare("SELECT value_json FROM team_jobs WHERE room_id=? AND state=? AND origin_id GLOB 'routine-run:*'").all(next.roomId,to))
+   captureRunReceipt(this,JSON.parse(String(row.value_json)));
  }
  pause(roomId:string){
   this.db.exec('BEGIN IMMEDIATE');try{
@@ -248,6 +258,24 @@ export class TeamStore {
     (json_extract(o.value_json,'$.chosen') IN ('stop','scope_change_held','narrowed') AND EXISTS (
      SELECT 1 FROM product_operations f WHERE f.id='staged-interrupt:'||j.id AND json_extract(f.value_json,'$.messageId')=b.origin_id)))`)
    .all(roomId,JSON.stringify(messageIds)) as {messageId:string;roomId:string;jobId:string;status:string}[];
+ }
+ private linkCancellations(root:any,ids:string[]){
+  if(!ids.length||!isRoutineAttempt(root))return;
+  const run=this.operation(root.originId);
+  if(run?.attemptJobId!==root.id||run.roomId!==root.roomId)return;
+  const stoppedChildren=[...new Set([...(run.stoppedChildren??[]),...ids])];
+  this.saveOperation({...run,stoppedChildren},run.revision);
+ }
+ cancelQueuedChildren(root:any):void{
+  if(!this.db.isTransaction)return this.transaction(()=>this.cancelQueuedChildren(root));
+  const ids:string[]=[];
+  for(const job of this.stagedActiveJobs(root.id)){
+   if(job.id===root.id||!['queued','held'].includes(job.state))continue;
+   job.state='cancelled';job.stopCause=root.stopCause??'manual';job.reason='team_stopped';
+   job.finishedAt=new Date().toISOString();job.cancelledByJobId=root.id;
+   this.save(job);ids.push(job.id);
+  }
+  this.linkCancellations(root,ids);
  }
  stagedActiveJobs(rootId:string):any[]{
   return this.db.prepare(`SELECT value_json FROM team_jobs WHERE ${visibleJobSql} AND state IN ('queued','held','routing','running','waiting','stopping')
@@ -320,6 +348,12 @@ export class TeamStore {
    .all(roomId,author).map(row=>({relayReviewKeys:JSON.parse(String(row.keys)) as string[],activeBotId:row.bot,results:[JSON.parse(String(row.receipt))]}));
  }
  jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE '+visibleJobSql+(roomId?' AND room_id=?':'')+' ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
+ unsettledRoutineReturns(roomId?:string):any[]{
+  return this.db.prepare(`SELECT value_json FROM team_jobs WHERE origin_id GLOB 'routine-run:*'
+   AND state IN ('unknown','stopped','blocked')
+   AND json_extract(value_json,'$.routineReturn.status') IN ('unknown','executing')`+(roomId?' AND room_id=?':''))
+   .all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));
+ }
  automaticInputRooms():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.roomId') AS roomId FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided')").all().map(row=>String(row.roomId));}
  automaticInputRecords(roomId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided','needs_review')"+(roomId?" AND json_extract(value_json,'$.roomId')=?":"")+" ORDER BY CASE WHEN json_extract(value_json,'$.status')='needs_review' THEN 1 ELSE 0 END,json_extract(value_json,'$.sequence'),rowid LIMIT 1000").all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  workInputRecords(roomId?:string,jobId?:string):any[]{return this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'work-input:*' AND "+(roomId?"json_extract(value_json,'$.roomId')=?":"json_extract(value_json,'$.status') IN ('preparing','waiting_boundary','staged','injected')")+(jobId?" AND json_extract(value_json,'$.jobId')=?":"")+" ORDER BY json_extract(value_json,'$.createdAt') DESC LIMIT 100").all(...(roomId?[roomId]:[]),...(jobId?[jobId]:[])).map(row=>JSON.parse(String(row.value_json)));}
@@ -430,17 +464,30 @@ export class TeamStore {
   });
  }
  save(job:any):void{
+  const routine=isRoutineAttempt(job);
+  if(routine&&!this.db.isTransaction)return this.transaction(()=>this.save(job));
   if(this.insights?.running&&['delivered','blocked','unknown','stopped','cancelled','noop'].includes(job.state)){
    if(!this.db.isTransaction)return this.transaction(()=>this.save(job));
    this.changes?.capture(job);
   }
   this.db.prepare('UPDATE team_jobs SET state=?,value_json=? WHERE id=?').run(job.state,JSON.stringify(job),job.id);
+  if(routine){
+   captureRunReceipt(this,job);
+   if(['stopping','stopped','cancelled'].includes(job.state))this.cancelQueuedChildren(job);
+  }
  }
  claim(excludedRooms:string[]=[],peerOnly=false,availability:{bots?:string[];discussions?:string[]}={}){
   if(this.workPaused())return null;
   this.db.prepare("UPDATE team_jobs SET state='blocked',value_json=json_set(value_json,'$.state','blocked','$.reason','group_dependency_failed') WHERE state='queued' AND "+visibleJobSql+" AND EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.state IN ('blocked','unknown','stopped','cancelled'))").run();
   const row=this.db.prepare("SELECT value_json FROM team_jobs WHERE state='queued' AND "+visibleJobSql+" AND (json_extract(value_json,'$.afterJobId') IS NULL OR json_extract(value_json,'$.afterJobId') IN (SELECT id FROM team_jobs WHERE state IN ('delivered','noop'))) AND (room_id NOT IN (SELECT value FROM json_each(?)) OR json_extract(value_json,'$.trigger') IN ('group-response','group-discussion') OR json_extract(value_json,'$.groupPlanPending')=1) AND (?=0 OR json_extract(value_json,'$.groupPlanPending')=1 OR json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion')) AND (CASE WHEN json_extract(value_json,'$.trigger')='group-discussion' OR json_extract(value_json,'$.groupPlanPending')=1 THEN '' ELSE coalesce(json_extract(value_json,'$.groupResponse.botId'),json_extract(value_json,'$.peer.toBotId'),json_extract(value_json,'$.groupPlan.ownerId'),json_extract(value_json,'$.execution.botId'),json_extract(value_json,'$.activeBotId'),'') END) NOT IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.dependsOnJobIds') dependency LEFT JOIN team_jobs parent ON parent.id=dependency.value WHERE parent.id IS NULL OR parent.state NOT IN ('delivered','noop')) ORDER BY CASE WHEN json_extract(value_json,'$.trigger') IN ('peer','assistant-relay','group-response','group-discussion') THEN 0 ELSE 1 END,rowid LIMIT 1").get(JSON.stringify(excludedRooms),peerOnly?1:0,JSON.stringify(availability.bots??[]));if(!row)return null;
-  const job=JSON.parse(String(row.value_json));job.state='routing';job.claimedAt=new Date().toISOString();const changed=this.db.prepare("UPDATE team_jobs SET state='routing',value_json=? WHERE id=? AND state='queued'").run(JSON.stringify(job),job.id);return changed.changes===1?job:null;
+  const job=JSON.parse(String(row.value_json));job.state='routing';job.claimedAt=new Date().toISOString();
+  const claim=()=>{
+   const changed=this.db.prepare("UPDATE team_jobs SET state='routing',value_json=? WHERE id=? AND state='queued'").run(JSON.stringify(job),job.id);
+   if(!changed.changes)return null;
+   captureRunReceipt(this,job);
+   return job;
+  };
+  return isRoutineAttempt(job)&&!this.db.isTransaction?this.transaction(claim):claim();
  }
  callCount(key:string){return Number(this.db.prepare('SELECT calls FROM team_call_budgets WHERE day=?').get(key)?.calls??0);}
  incrementCallCount(key:string){this.db.prepare('INSERT INTO team_call_budgets VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1').run(key);}
@@ -539,8 +586,28 @@ export class TeamStore {
  markSeen(roomId:string,sequences:number[]){const statement=this.db.prepare('INSERT OR IGNORE INTO team_seen VALUES(?,?)');for(const seq of sequences)statement.run(roomId,seq);}
  seen(roomId:string):number[]{return this.db.prepare('SELECT sequence FROM team_seen WHERE room_id=? ORDER BY sequence').all(roomId).map(row=>Number(row.sequence));}
  recover():void{
-  if(this.insights?.running&&!this.db.isTransaction)return this.transaction(()=>this.recover());
+  if(!this.db.isTransaction)return this.transaction(()=>this.recover());
+  const interrupted=this.db.prepare("SELECT id FROM team_jobs WHERE state IN ('routing','running','stopping') AND origin_id GLOB 'routine-run:*'").all();
   if(this.changes)for(const job of this.db.prepare("SELECT room_id AS roomId,origin_id AS originId FROM team_jobs WHERE state IN ('routing','running','stopping')").all())this.changes.capture(job);
-  this.db.prepare("UPDATE team_jobs SET state='unknown',value_json=json_set(value_json,'$.state','unknown','$.reason','host_restarted_result_unknown','$.recoveredAt',?) WHERE state IN ('routing','running','stopping')").run(new Date().toISOString());}
+  this.db.prepare("UPDATE team_jobs SET state='unknown',value_json=json_set(value_json,'$.state','unknown','$.reason','host_restarted_result_unknown','$.recoveredAt',?) WHERE state IN ('routing','running','stopping')").run(new Date().toISOString());
+  // A crash between sending and recording the response cannot authorize a replay.
+  for(const row of this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'operation-receipt:*' AND json_extract(value_json,'$.status')='executing'").all()){
+   const claim=JSON.parse(String(row.value_json));
+   this.saveOperation({...claim,status:'unknown',updatedAt:Date.now()},claim.revision);
+  }
+  for(const row of interrupted){
+   const job=this.job(String(row.id));
+   if(job?.routineReturn?.status==='executing'){
+    job.routineReturn.status='unknown';this.save(job);
+   }else captureRunReceipt(this,job);
+  }
+  if(!this.state('routine-run-receipts-v1')){
+   for(const row of this.db.prepare("SELECT value_json FROM product_operations WHERE id GLOB 'routine-run:*' AND json_type(value_json,'$.retryCount') IS NULL").all()){
+    const run=JSON.parse(String(row.value_json)),next=withRunReceipt(this,run);
+    if(next!==run)this.saveOperation(next,run.revision);
+   }
+   this.setState('routine-run-receipts-v1',true);
+  }
+ }
  close(){this.insights?.close();this.db.close();}
 }

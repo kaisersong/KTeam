@@ -63,6 +63,8 @@ test('a directory approval links both waiting calls to the same real grant and p
   f.approvals.permissions.revoke({id:grant.id});
   const revoked=f.read(grant.id);
   assert.equal(revoked.status,'revoked');assert.deepEqual(revoked.history.slice(0,1),active.history);
+  await assert.rejects(f.approvals.decide(input),/tool_approval_changed/);
+  assert.equal(f.approvals.permissions.list().length,0);
   assert.throws(()=>f.approvals.permissions.revoke({id:grant.id}),/tool_permission_changed/);
   assert.deepEqual(f.read(grant.id),revoked);
   assert.deepEqual(f.read(p!.id),allowed);assert.deepEqual(f.read(sibling),automatic);
@@ -167,6 +169,25 @@ test('a new authenticated host looks up archived approvals by ID with no transcr
   assert.deepEqual(await api.toolLifecycle({id:card!.id}),saved);
   assert.deepEqual(await api.toolLifecycle({id}),found);
  }finally{await host?.close();f.close();}
+});
+
+test('a legacy decision is upgraded once without issuing a new grant or accepting a different target',async()=>{
+ const f=fixture();
+ try{
+  const receipt=f.store.saveOperation({...scope,id:'tool-approval:old',status:'completed',toolName:'write',
+   hash:'old-confirmation',input:{file_path:join(f.root,'first'),content:'PRIVATE_PAYLOAD'},
+   decision:'allow_once',cwd:f.root,permissionEpoch:0,decidedAt:Date.now()-100,expiresAt:Date.now()+30000},0);
+  const input={id:receipt.id,expectedHash:receipt.hash,decision:receipt.decision};
+  for(let i=0;i<2;i++)assert.ok((await f.approvals.decide(input)).reused);
+  const records=f.store.operationsWithPrefix('operation-receipt:');
+  assert.equal(records.length,1);
+  assert.equal(records[0].latestReceipt.reference,receipt.id);
+  assert.doesNotMatch(JSON.stringify(records),/PRIVATE_PAYLOAD/);
+  assert.equal(f.approvals.permissions.list().length,0);
+  f.store.saveOperation({...receipt,input:{...receipt.input,file_path:join(f.root,'other')}},receipt.revision);
+  await assert.rejects(f.approvals.decide(input),/receipt_conflict|approval_changed/);
+  assert.deepEqual(f.store.operationsWithPrefix('operation-receipt:'),records);
+ }finally{f.close();}
 });
 
 test('legacy authorization indexing uses exact grant IDs and keeps revoked grants out of the permissions list',()=>{

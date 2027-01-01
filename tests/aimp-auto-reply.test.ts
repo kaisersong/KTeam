@@ -566,6 +566,43 @@ test('a real signed local webhook receives just one matched proposal, secrets st
  assert.doesNotMatch(readFileSync(join(f.root,'aimp-auto-reply.sqlite'),'latin1'),/private-signature-fixture/);
 });
 
+
+for(const mode of ['revoked','lost','other_event','server_error','denied'] as const){
+ test('webhook preserves authorization generation and receipt after restart: '+mode,async t=>{
+  const f=await fixture(t),secret='webhook-local-fixture-secret'.repeat(2);
+  let calls=0;
+  const handler=createServer(async(req,res)=>{
+   for await(const _chunk of req){/* drain the complete request before simulating a lost response */}
+   calls++;
+   if(mode==='lost'){res.destroy();return;}
+   if(mode==='other_event'){res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({answer:'other',event_id:'foreign'}));return;}
+   if(mode==='server_error'){res.writeHead(503).end();return;}
+   if(mode==='denied'){res.writeHead(403).end();return;}
+   await f.policy(false);
+   await new Promise<void>(done=>setTimeout(done,5));
+   await f.rule(rule);
+   res.writeHead(429).end();
+  });
+  await new Promise<void>(done=>handler.listen(0,'127.0.0.1',done));
+  t.after(()=>{handler.close();});
+  const addr=handler.address();assert.ok(addr&&typeof addr!=='string');
+  const rule={target:'webhook',url:'http://127.0.0.1:'+addr.port+'/hook',secret};
+  await f.rule(rule);
+  const event=f.add('first');
+  await f.scan();
+  await f.restart();
+  f.ctl.messages.push({...event,id:'redelivery'});
+  await f.scan();
+  assert.equal(calls,1);
+  assert.equal(f.ctl.send,0);
+  assert.equal(f.ctl.turns,0);
+  assert.equal(f.status('first'),mode==='denied'?'failed':mode==='revoked'?'blocked':'uncertain');
+  // An envelope predating the replacement grant is ineligible even for the queue.
+  assert.equal(f.status('redelivery'),mode==='revoked'?undefined:'blocked');
+  assert.doesNotMatch(readFileSync(join(f.root,'aimp-auto-reply.sqlite'),'latin1'),/webhook-local-fixture-secret/);
+ });
+}
+
 for(const mode of ['unknown','timeout','input_rejected','interrupted','revoked','lost','restart'] as const){
  test('tracked task returns a bounded signed failure once with fresh grants: '+mode,async t=>{
   const f=await fixture(t);

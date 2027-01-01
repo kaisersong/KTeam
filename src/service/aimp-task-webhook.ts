@@ -8,7 +8,12 @@ import {setTimeout as delay} from 'node:timers/promises';
 export interface WebhookTask {
   id:string;thread:string;from:string;to:string;body:string;
   url?:string;secret?:string;signal?:AbortSignal;
+  // Host callback only. A sender cannot supply or renew an authorization.
+  authorize?:()=>Promise<boolean>;
 }
+
+export class WebhookOutcomeUnknown extends Error {}
+export class WebhookNotAuthorized extends Error {}
 
 export function validateAimpWebhook(url:string,secret:string):void {
   if (typeof url!=='string'||url.length>2048||/[\s\\?#]/.test(url)||
@@ -44,10 +49,12 @@ export async function postTaskWebhook(task:WebhookTask):Promise<string> {
   const payload=Buffer.from(JSON.stringify({version:1,event:'task.proposed',event_id:eventId,id,thread,from,to,body}));
   async function attempt():Promise<string|null> {
     signal.throwIfAborted();
+    if(task.authorize&&!await task.authorize())throw new WebhookNotAuthorized('webhook_not_authorized');
+    signal.throwIfAborted();
     const at=String(Math.floor(Date.now()/1000));
     const signature=createHmac('sha256',secret).update(at+'.').update(payload).digest('hex');
     return new Promise((resolve,reject)=>{
-      const fail=()=>reject(Error('webhook_failed'));
+      const fail=()=>reject(new WebhookOutcomeUnknown('webhook_result_unknown'));
       const req=(local?http:https)({
         hostname:ip,port:u.port||443,path:u.pathname,method:'POST',agent:false,signal,
         ...(local?{}:{servername:u.hostname,rejectUnauthorized:true}),
@@ -57,7 +64,10 @@ export async function postTaskWebhook(task:WebhookTask):Promise<string> {
         res.once('error',fail);
         // Only retry explicit throttling before acceptance. A lost response,
         // 5xx or ambiguous acknowledgement must never replay an external action.
-        if(res.statusCode===429){res.destroy();resolve(null);return;}
+        if(res.statusCode===429){resolve(null);res.destroy();return;}
+        if([400,401,403,404,405,410,413,415,422].includes(res.statusCode??0)){
+          reject(Error('webhook_rejected'));res.destroy();return;
+        }
         if(res.statusCode!==200||!/^application\/json(?:;|$)/i.test(res.headers['content-type']??'')){
           res.destroy();fail();return;
         }

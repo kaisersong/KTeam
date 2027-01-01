@@ -1,4 +1,5 @@
 import {isLocalLimit} from '../protocol/execution-failure.js';
+import {reconcileRoutineReturn,returnRoutineFailure} from './routine-failure-return.js';
 import {chargeWork,noteUsage,verifiedAssistantRecovery} from './root-budget.js';
 import {publishGroupAnswer} from './group-answer.js';
 import {assertGroupPost,relayAudience,relayOwner,remainingReview,reviewResult,reviewSystem} from './group-relay-review.js';
@@ -152,13 +153,25 @@ export class TeamAutomation {
  }
  async retirePriorClaims(roomId?:string){
   const jobs=this.store.jobs(roomId).filter(job=>['unknown','stopped','blocked'].includes(job.state));
+  const known=new Set(jobs.map(job=>job.id));
+  for(const job of this.store.unsettledRoutineReturns(roomId))if(!known.has(job.id))jobs.push(job);
   for(const roomId of new Set(jobs.map(job=>String(job.roomId)))){
    if(!this.accepting)return;
    try{
     const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];
     const owned=new Set(jobs.filter(job=>job.roomId===roomId).flatMap(job=>[job.task?.taskRef,...(job.members??[]).map((botId:string)=>'task_'+digest(id(job.id+botId+'request')).slice(0,32))]));
     const confirmed=new Set(tasks.filter(task=>['halted','delivered','rejected','expired','cancelled'].includes(task.state)).map(task=>task.taskRef));
-    for(const task of tasks)if(this.accepting&&owned.has(task.taskRef)&&['proposed','committed','working','blocked'].includes(task.state)){await this.stopTask(roomId,task,'旧主机工作已停止，结果需核对，不自动重放');confirmed.add(task.taskRef);}
+    const returns=new Map(jobs.filter(job=>job.roomId===roomId&&job.routineReturn&&routineWork(job)).map(job=>[job.task?.taskRef,job]));
+    for(const task of tasks){
+     const job=returns.get(task.taskRef);
+     if(job){
+      if(job.routineReturn.status!=='succeeded')await reconcileRoutineReturn(this.store,job,task);
+      continue;
+     }
+     if(this.accepting&&owned.has(task.taskRef)&&['proposed','committed','working','blocked'].includes(task.state)){
+      await this.stopTask(roomId,task,'旧主机工作已停止，结果需核对，不自动重放');confirmed.add(task.taskRef);
+     }
+    }
     for(const job of jobs.filter(job=>job.roomId===roomId&&job.stopResultUnknown&&confirmed.has(job.task?.taskRef))){
      const processes=this.store.operationsWithPrefix('harness-process:'+job.id+':');
      if(!processes.length||processes.some(row=>row.state!=='stopped')||this.store.state('harness-fence:'+job.activeBotId))continue;
@@ -338,11 +351,8 @@ export class TeamAutomation {
   const active=[...this.active.values()].filter(item=>owns(item.job));
   const waiting=this.store.waitingJobs().filter(job=>owns(job)&&!active.some(item=>item.job.id===job.id));
   if(!active.length&&!waiting.length)throw new KTeamError('stop_protocol_result_unknown',503);
-  for(const job of this.store.jobs(roomId)){
-   if(job.groupResponse?.sourceJobId===jobId&&['queued','held'].includes(job.state)){
-    job.state='cancelled';job.reason='team_stopped';job.finishedAt=new Date().toISOString();this.store.save(job);
-   }
-  }
+  // Routine saves cancel queued children in the same transaction as the parent stop.
+  if(!routineWork(root))this.store.cancelQueuedChildren(root);
   for(const item of active){
    if(item.job.currentHandoffId)this.handoffs?.cancel(item.job);
    item.job.stopCause='manual';item.job.state='stopping';this.store.save(item.job);
@@ -369,9 +379,10 @@ export class TeamAutomation {
    if(!paused)this.store.resume(roomId);
   }
  }
- private async stopTask(roomId:string,task:any,message:string){
+ private async stopTask(roomId:string,task:any,message:string,routineJob?:any){
   const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];
   const current=tasks.find(t=>t.taskRef===task.taskRef);if(!current||['accepted','delivered','halted','cancelled','declined'].includes(current.state))return;
+  if(routineJob)return returnRoutineFailure(this.upstream,this.store,routineJob,current);
   await this.upstream.aimp(roomId,'event',{id:randomId(),roomId,threadId:current.threadId,taskRef:current.taskRef,targetEvent:{id:current.headId,hash:current.headHash},act:'stop',body:message,payload:{kind:'task.stop@1',must_understand:true,reason:message}});
  }
  private assertBinding(botId:string,captured:{revision:number;fingerprint:string;modelId:string}){const actual=this.store.binding(botId);if(this.store.state('source-changing:'+botId)||!actual||actual.revision!==captured.revision||actual.fingerprint!==captured.fingerprint||actual.modelId!==captured.modelId)throw new KTeamError('model_binding_changed',409);}
@@ -1106,7 +1117,7 @@ export class TeamAutomation {
    if(error instanceof KTeamError&&['work_waiting_for_members','work_waiting_for_approval'].includes(error.code)&&!signal.aborted&&this.handoffs?.wantsPause(job)){heartbeat?.stop();try{await this.handoffs.park(job);return;}catch(parkError){error=parkError;}}
    this.invalidateHandoffChildren(job.id);
    job.failure=await captureExecutionFailure(error,job,executionSignal);if(signal.aborted&&!['harness_runtime_close_failed','native_stop_unconfirmed'].includes(job.failure.code))job.failure.code='team_stopped';
-   if(job.task){try{await this.stopTask(job.roomId,job.task,'本次工作已停止，等待核对或重新分派');}catch{job.stopResultUnknown=true;}}
+   if(job.task){try{await this.stopTask(job.roomId,job.task,'本次工作已停止，等待核对或重新分派',!signal.aborted&&routineWork(job)?job:undefined);}catch{job.stopResultUnknown=true;}}
    job.state=signal.aborted?'stopped':error instanceof KTeamError&&['upstream_operation_unknown','native_result_unknown','native_stop_unconfirmed','tool_batch_execution_unknown','tool_approval_result_unknown'].includes(error.code)?'unknown':'blocked';job.reason=signal.aborted?'team_stopped':job.failure.code;job.finishedAt=job.failure.at;
    if(!signal.aborted&&job.stagedDelivery&&job.execution?.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(job.failure.code))job.reason='staged_routing_not_started';
    if(job.failure.code==='execution_timeout')job.stopCause='timeout';
