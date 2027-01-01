@@ -28,8 +28,15 @@ export function groupMentionTargets(message:any):string[]{
 }
 export function mentionAgentAddress(id:string){return 'agent://kteam.local/'+encodeURIComponent(id);}
 
+export function unquotedText(text:string){
+ return text
+  .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm,' ')
+  .replace(/^\s*>[^\n]*/gm,' ')
+  .replace(/(`+)[^\n]*?\1/g,' ');
+}
+
 /** Resolve plain-text Bot mentions against the current roster. Ignore quoted code and ambiguous names. */
-export function plainMentionTargets(text:string,members:MentionMember[]):string[]{
+export function plainMentionTargets(text:string,members:MentionMember[],scope:'anywhere'|'leading'='anywhere'):string[]{
  const names=new Map<string,Set<string>>();
  for(const {address,name} of members){
   const key=name.trim().toLowerCase();
@@ -39,17 +46,19 @@ export function plainMentionTargets(text:string,members:MentionMember[]):string[
   names.set(key,addresses);
  }
  const longestFirst=[...names.entries()].sort(([a],[b])=>b.length-a.length);
- const visible=text
-  .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm,' ')
-  .replace(/^\s*>[^\n]*/gm,' ')
-  .replace(/(`+)[^\n]*?\1/g,' ')
-  .toLowerCase();
+ const visible=unquotedText(text).toLowerCase();
+ let end=0;
  const targets=new Set<string>();
  for(const match of visible.matchAll(/(?:^|[\s,，。！？：:、;；（(「『【\[])@/g)){
-  const rest=visible.slice(match.index+match[0].length);
+  const start=match.index+match[0].length;
+  if(scope==='leading'&&!/^[ \t,，、]*$/.test(visible.slice(end,start-1)))break;
+  const rest=visible.slice(start);
   const resolved=longestFirst.find(([name])=>rest.startsWith(name)&&
    /^(?:$|[\s,，。!?！？：:、;；）)」』】\]]|\.(?![\p{L}\p{N}_]))/u.test(rest.slice(name.length)));
-  if(resolved?.[1].size===1)for(const address of resolved[1])targets.add(address);
+  if(resolved?.[1].size===1){
+   end=start+resolved[0].length;
+   for(const address of resolved[1])targets.add(address);
+  }else if(scope==='leading')break;
  }
  return [...targets];
 }
