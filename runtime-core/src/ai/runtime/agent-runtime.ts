@@ -597,6 +597,8 @@ export class AgentRuntime {
             emitIterationLimit(iteration + 1, iteration + 1);
             return;
           }
+          // Let the subagent executor validate delegated output before deciding whether the turn failed.
+          if (this.providerSurfaceKind === 'cli-subagent') return;
           // 模型只返回了 thinking（无 text/tool_use），视为空响应自动重试
           if (emptyRetries < AgentRuntime.MAX_EMPTY_RETRIES) {
             emptyRetries++;
