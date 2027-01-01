@@ -1,3 +1,4 @@
+import {access,submission} from './host-decisions.js';
 import {assistantAnswer} from '../ontology/ask.js';
 import {AssistantInboxTriage} from './assistant-inbox-triage.js';
 import {callBudgetView,saveCallBudgets} from './call-budgets.js';
@@ -227,7 +228,9 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         const dispatchId='codex-dispatch:'+input.id;
         if(teamStore.operation(dispatchId))throw new KTeamError('message_id_conflict',409);
         await new BotCapabilities(upstream,teamStore).validateCommand(input.room_id,String(input.body??''));
-        if(input.from!==LOCAL_HUMAN)throw new KTeamError('sender_identity_mismatch',403);if(teamStore.operation('composer-send:'+input.id))throw new KTeamError('attachment_id_conflict',409);if(teamStore.operation('work-input:'+input.id)&&!teamStore.operation('work-input:'+input.id).automatic)throw new KTeamError('work_input_id_conflict',409);
+        const prior=teamStore.operation('work-input:'+input.id);
+        const conflict=submission(input.from===LOCAL_HUMAN,!!teamStore.operation('composer-send:'+input.id),!!prior&&!prior.automatic);
+        if(conflict)throw new KTeamError(conflict,conflict==='sender_identity_mismatch'?403:409);
         await coordinator.guardConversation(input.room_id);
         const managed=!!teamStore.settings(input.room_id);
         const result=await collaboration.send(input,envelope=>{if(!managed)return;teamStore.transaction(()=>{
@@ -327,18 +330,18 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       const client = tokens.find(entry => equal(entry.token, bearer));
       if (!client) throw new KTeamError('authentication_required', 401);
       const url = new URL(req.url ?? '/', 'http://kteam.local');
-      const compatible = req.headers['x-kteam-api-version'] === String(API_VERSION)
-        && req.headers['x-kteam-schema-version'] === String(SCHEMA_VERSION);
+      const permission=access(req.headers['x-kteam-api-version']===String(API_VERSION),
+        req.headers['x-kteam-schema-version']===String(SCHEMA_VERSION),req.method==='GET');
       if (url.pathname === '/v1/handshake' && req.method === 'GET') {
         return send(res, 200, { ok: true, product: 'KTeam', clientId: client.id,
           apiVersion: API_VERSION, schemaVersion: SCHEMA_VERSION, ownerEpoch: owner.epoch, instanceId,
-          access: compatible ? 'read_write' : 'read_only',
+          access:permission,
           aimp: { specification: AIMP_SPEC, wire: AIMP_WIRE, implementedBaseline:'3.1-experimental', sessionNegotiation:false, templates:false, fastJoin:false, enabledLevels: ['L0'], compatibilityClaim: null,
             executionEnabled: false, localDiscussionPolicy:'experimental',reason:'full_core_l2_profile_not_verified' },
           capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace',...(client.id==='kteam-main'?[botHeaderCapability,teamPluginCapability,teamWasmCapability,officialPluginCapability]:[])],
         });
       }
-      if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
+      if (permission==='upgrade') throw new KTeamError('client_upgrade_required', 409);
       if(url.pathname==='/v1/ontology' && req.method==='POST'){
         if(client.id!=='kteam-main')throw new KTeamError('user_action_required',403);
         return send(res,200,{ok:true,result:await ontology.admin(await body(req))});

@@ -1,0 +1,6 @@
+Package {
+    name: "kernel"
+    version: "1.0.0"
+    caps: []
+    ffi: Ffi { symbols: ["host_policy"] }
+}
