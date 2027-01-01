@@ -68,6 +68,22 @@ export interface NamedSubAgentSession {
   dispose(): Promise<void>;
 }
 
+export async function completeSubAgentResult(
+  text: string,
+  toolStarted: boolean,
+  signal?: AbortSignal,
+  delegated?: { complete(text: string): Promise<string> },
+): Promise<string> {
+  const result = delegated ? await delegated.complete(text) : text;
+  if (!signal?.aborted && result.length === 0) {
+    const warning = toolStarted
+      ? ' (tool calls were already executed during this turn; verify state before retrying)'
+      : '';
+    throw new Error(`SUBAGENT_EMPTY_OUTPUT: Subtask finished with no output and was marked as failed${warning}`);
+  }
+  return result;
+}
+
 export async function createNamedSubAgentSession(
   options: Omit<ExecuteNamedSubAgentOptions, 'prompt'>,
 ): Promise<NamedSubAgentSession> {
@@ -192,6 +208,7 @@ export async function createNamedSubAgentSession(
         let finishRun!:()=>void;runTail=new Promise<void>(resolve=>{finishRun=resolve;});
         const chunks: string[] = [];
         let finalResponse = '';
+        let toolStarted = false;
         let iterationLimitReached = false;
         let publicationAttempted = false;
         let failedBinding: {error:unknown}|undefined;
@@ -240,6 +257,8 @@ export async function createNamedSubAgentSession(
                 }, signal, undefined, (event) => {
                     if (event.type === 'max_iterations_reached')
                         iterationLimitReached = true;
+                    if (event.type === 'tool_started' || event.type === 'tool_finished')
+                        toolStarted = true;
                     if (event.type === 'tool_started')
                         finalResponse = '';
                     if (event.type === 'tool_finished')
@@ -247,11 +266,9 @@ export async function createNamedSubAgentSession(
                 });
                 if (iterationLimitReached)
                     throw new Error('SUBAGENT_ITERATION_LIMIT: task did not finish within its iteration budget');
-                let result = chunks.join('').trim();
-                if (delegated) {
-                    publicationAttempted = true;
-                    result = await delegated.complete(result);
-                }
+                const text = chunks.join('').trim();
+                publicationAttempted = delegated !== undefined;
+                const result = await completeSubAgentResult(text, toolStarted, signal, delegated);
                 if (!signal?.aborted)
                     options.onCompleted?.();
                 reporter.finish(signal?.aborted ? 'interrupted' : 'completed', signal?.aborted ? undefined : finalResponse.trim());

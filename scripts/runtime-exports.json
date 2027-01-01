@@ -23,6 +23,13 @@
   "src/ai/tools/native-readonly-context.ts": [
     "createNativeReadonlyExecutionContext"
   ],
+  "src/ai/agents/subagent-executor.ts": [
+    "executeNamedSubAgent",
+    "completeSubAgentResult"
+  ],
+  "src/ai/tools/subagent.ts": [
+    "createSubAgentTool"
+  ],
   "src/ai/runtime/model-failure.ts": [
     "getModelFailure",
     "classifyModelFailure"
