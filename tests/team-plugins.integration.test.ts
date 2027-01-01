@@ -10,6 +10,7 @@ import {teamPluginGuide} from '../desktop/team-plugin-guide.js';
 import {wasmPluginGuide} from '../desktop/wasm-plugin-guide.js';
 import {botPluginChange,type BotPluginDescription,type BotPluginLayout,type BotPluginsView} from '../src/protocol/bot-plugins.js';
 import {teamPluginCapability,teamWasmCapability,type TeamManifest,type TeamPreview} from '../src/protocol/team-plugins.js';
+import {officialPluginCapability} from '../src/protocol/official-plugins.js';
 import {wasmLibrary} from './helpers/team-wasm.js';
 import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
@@ -68,8 +69,14 @@ test('independent packages survive owner restart, preserve only compatible links
  const companion=(route:string,value?:unknown)=>hostRequest(root,'kteam-companion',route,value);
  assert.ok(((await f.call('/v1/handshake')).capabilities as string[]).includes(teamPluginCapability));
  assert.ok(!((await companion('/v1/handshake')).capabilities as string[]).includes(teamPluginCapability));
- for(const sub of ['list','plan','commit','verify','dismiss','data','sources','query','compute'])
+ assert.ok(((await f.call('/v1/handshake')).capabilities as string[]).includes(officialPluginCapability));
+ assert.ok(!((await companion('/v1/handshake')).capabilities as string[]).includes(officialPluginCapability));
+ for(const sub of ['list','plan','commit','verify','dismiss','data','sources','query','compute','official','official-refresh','official-plan'])
   await assert.rejects(companion('/v1/app/team-plugins/'+sub,{}),/app_settings_forbidden/);
+ assert.equal((await api.officialPlugins('local')).catalogRevision,0);
+ await assert.rejects(api.officialPlugins('other' as any),/unknown_field/);
+ await assert.rejects(api.previewOfficialPlugin({action:'install',id:'kteam.brief',expectedRevision:0,catalogRevision:0,source:'extra'} as any),/unknown_field/);
+ await assert.rejects(api.previewOfficialPlugin({action:'install',id:'kteam.brief',expectedRevision:0,catalogRevision:0}),/team_plugin_changed/);
  for(const method of ['pickPluginManifest','readSelectedPlugin','teamPluginHttp'])
   await assert.rejects(dispatchDesktop(api,method,[]),/desktop_method_forbidden/);
  await assert.rejects(dispatchDesktop(api,'previewTeamPluginFile',[{path:'x.json'}]),/unknown_field/);

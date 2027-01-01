@@ -2,13 +2,15 @@ import {fields,KTeamError,record} from '../src/errors.js';
 import type {BotPluginOpen,BotPluginStamp} from '../src/protocol/bot-plugins.js';
 import type {TeamComputeResult,TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamRow,TeamSources} from '../src/protocol/team-plugins.js';
 import {parseTeamSource} from './plugin-file.js';
+import type {OfficialRegistry,OfficialRequest} from '../src/protocol/official-plugins.js';
+import type {TeamReview} from '../src/protocol/team-plugins.js';
 
 type Call=(route:string,value?:unknown)=>Promise<any>;
 type Proof=Omit<BotPluginOpen,'reference'>&{handle:string;windowId:string};
 type Picker=(kind:'team'|'rows')=>Promise<unknown>;
 function changed():never{throw new KTeamError('team_plugin_changed',409);}
 
-export function teamPluginAPI(call:Call,windowId:string,handshake:(wasm?:boolean)=>Promise<BotPluginStamp>,active:(target:TeamPageTarget)=>Proof,pick?:Picker){
+export function teamPluginAPI(call:Call,windowId:string,handshake:(wasm?:boolean,official?:boolean)=>Promise<BotPluginStamp>,active:(target:TeamPageTarget)=>Proof,pick?:Picker){
  const route='/v1/app/team-plugins/';
  async function plan(value:unknown):Promise<TeamPreview>{
   const manifest=record(value).manifest as {provider?:{kind?:string}}|undefined;
@@ -24,6 +26,14 @@ export function teamPluginAPI(call:Call,windowId:string,handshake:(wasm?:boolean
   return result;
  }
  return {
+  officialPlugins:async(mode:'local'|'refresh'):Promise<OfficialRegistry>=>{
+   if(mode!=='local'&&mode!=='refresh')throw new KTeamError('unknown_field');
+   return call(route+(mode==='local'?'official':'official-refresh'),{...await handshake(true,true),windowId});
+  },
+  previewOfficialPlugin:async(input:OfficialRequest):Promise<TeamReview>=>{
+   fields(record(input),['action','id','expectedRevision','catalogRevision']);
+   return call(route+'official-plan',{...input,...await handshake(true,true),windowId});
+  },
   teamPlugins:async(...args:never[]):Promise<TeamRegistry>=>{
    if(args.length)throw new KTeamError('unknown_field');
    return call(route+'list',{...await handshake(),windowId});

@@ -18,7 +18,9 @@
 .pc-actions button,.pc-dialog-footer button {white-space:nowrap}
 .pc-settings button:focus-visible,.pc-dialog :is(button,summary,textarea,input):focus-visible,.pc-installed summary:focus-visible {outline:2px solid var(--green);outline-offset:2px}
 .pc-official {margin:24px 0 20px}
-.pc-official .bp-target {margin:12px 0 0;font-size:12px;color:var(--text-secondary);width:275px;max-width:65%;white-space:nowrap}
+.pc-official .bp-target {margin:0;font-size:12px;color:var(--text-secondary);width:275px;max-width:65%;white-space:nowrap}
+.op-local {padding-top:18px;border-top:1px solid var(--line)}
+.pc-settings>.pc-callout {margin-bottom:22px}
 .pc-official .bp-target select {min-height:34px;color:var(--text-primary);padding:6px 10px;width:min(205px,65%)}
 .pc-official .bp-list {margin:3px 0 0}
 .pc-official .bp-item {padding:12px 0}
@@ -101,7 +103,7 @@
  .pc-callout>.pc-actions {flex-basis:100%;justify-content:flex-end}
 }
 @container (max-width:420px) {
- .pc-official .pc-heading {align-items:stretch;flex-direction:column;gap:8px}
+ .pc-official .pc-heading,.op-local .pc-heading {align-items:stretch;flex-direction:column;gap:8px}
  .pc-official .bp-target {width:100%;max-width:none}
  .pc-callout {padding:12px}
  .pc-callout>svg,.pc-try>svg {display:none}

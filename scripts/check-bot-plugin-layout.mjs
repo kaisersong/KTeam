@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict';
 import {checkTeamPlugins} from './check-team-plugins.mjs';
 import {checkPluginAuthoring} from './check-plugin-authoring.mjs';
+import {checkOfficialPlugins} from './check-official-plugins.mjs';
+import {readOntologySnapshot} from '../dist/desktop/ontology-snapshot.js';
+import {initProofHost,proofHost} from '../dist/tests/helpers/proof-host.js';
 import {readSelectedPlugin} from '../dist/desktop/plugin-file.js';
 import {join,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -18,12 +21,14 @@ import {createDesktopAPI,dispatchDesktop,DESKTOP_METHODS} from '../dist/desktop/
 const browser=await chromium.launch({channel:process.env.KTEAM_BROWSER_CHANNEL,executablePath:process.env.KTEAM_CHROMIUM});
 const temp=mkdtempSync(join(tmpdir(),'kteam-menu-check-'));
 const output=process.env.KTEAM_PLUGIN_SCREENSHOTS;
+const official=process.env.KTEAM_CHECK_OFFICIAL_PLUGINS==='1';
 const f=await realUpstreams(),root=join(f.root,'app'),upstream=f.upstream.options;
 let host;
 const {HOME,USERPROFILE}=process.env;
 try{
  process.env.HOME=temp;process.env.USERPROFILE=temp;
- initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl});
+ if(official)initProofHost(root,upstream);
+ else initConfig(root,{version:1,brokerUrl:upstream.brokerUrl,kswarmUrl:upstream.kswarmUrl});
  const store=new TeamStore(root);
  const user={requestSource:'user'};
  const coordinator=new TeamCoordinator(f.upstream,store,1,{
@@ -35,13 +40,17 @@ try{
   agent=await coordinator.createMember({name:'项目助理',modelId:'fixture',requestId:'direct'},user);
   await coordinator.createGroup({title:'协作小组',memberAgentIds:[assistant.botId,agent.bot.id],requestId:'group'},user);
  }finally{store.close();}
- host=await startHost({root,upstream});
+ host=official?await proofHost(root,join(temp,'config')):await startHost({root,upstream});
  const calls=[],problems=[];
  let pauseOpen;
  const picked=join(temp,'example.json');
  let selected=false;
  const choose=text=>{writeFileSync(picked,text);selected=true;};
  const api=createDesktopAPI((route,value)=>hostRequest(root,'kteam-main',route,value),{nativeActions:{
+  openOntologySnapshot:async()=>{
+   if(!selected||!official)return null;
+   selected=false;return readOntologySnapshot(picked);
+  },
   pickPluginManifest:async kind=>{
    if(!selected)return null;
    selected=false;return readSelectedPlugin(picked,kind);
@@ -62,7 +71,7 @@ try{
   localStorage.setItem('kteam.ui.activeRoom.v1',room);
   window.kteam=Object.fromEntries(methods.map(method=>[method,(...args)=>window.desktopDispatch(method,args)]));
  },{methods:DESKTOP_METHODS,room:assistant.roomId});
- const assets=resolve('build/renderer');
+ const assets=resolve(process.env.KTEAM_PLUGIN_RENDER_ROOT??'build/renderer');
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());
   const asset=resolve(assets,'.'+decodeURIComponent(url.pathname));
@@ -79,6 +88,9 @@ try{
   await page.goto('http://127.0.0.1/index.html');
   await button('简报').waitFor();
   assert.deepEqual(await pinned(),['简报','本体星云','更多插件']);
+  if(official){
+   await checkOfficialPlugins({page,api,assistant,agent,screenshot,choose});
+  }else{
   await screenshot('assistant');
   await checkPluginAuthoring({page,api,screenshot,choose});
   await checkTeamPlugins({page,api,screenshot,choose,assistant,agent});
@@ -197,9 +209,10 @@ try{
   await separate.applyBotPluginChange({...input,previewId:proposal.previewId});
   await page.locator('dialog.nebula-dialog[open]').waitFor({state:'hidden'});
   await header.waitFor({state:'hidden'});
+  }
   assert.equal(problems.length,0,JSON.stringify(problems));
   assert.ok(!calls.includes('send')&&!calls.includes('sendAttachments'));
-  console.log('Verified official dialogs, overflow, distinct Bot bindings, draft preservation, group isolation and reload.');
+  if(!official)console.log('Verified official dialogs, overflow, distinct Bot bindings, draft preservation, group isolation and reload.');
  }catch(error){
   await screenshot('failure');
   console.error({problems,lastMethods:calls.slice(-14),screen:(await page.locator('body').innerText()).slice(0,500)});

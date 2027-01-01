@@ -1,0 +1,46 @@
+.op-list {
+ --op-dim:var(--text-secondary,var(--muted));
+ container-type:inline-size;
+ margin:0 0 20px;
+}
+.op-list h2,.op-line,.op-title,.op-actions,.op-summary,.op-progress {
+ display:flex;
+ align-items:center;
+ gap:8px;
+}
+.op-list h2 svg,.op-progress svg,.op-get svg {color:var(--green)}
+.op-list .pc-heading .text-button {padding-right:4px}
+.op-row {padding:15px 0;border-bottom:1px solid var(--line)}
+.op-line {gap:13px}
+.op-body {flex:1;min-width:0}
+.op-title {flex-wrap:wrap;gap:3px 9px}
+.op-title strong {font-size:14px;line-height:1.55;font-weight:600}
+.op-line small,.op-summary small {font-size:12px;color:var(--op-dim,var(--text-secondary));font-weight:400;white-space:nowrap}
+.op-body p,.op-detail p {margin:3px 0 0;font-size:12px;line-height:1.55;color:var(--op-dim)}
+.op-actions {flex:none;gap:5px;justify-content:flex-end}
+.op-actions>small {padding-right:6px}
+.op-actions .secondary {padding:6px 12px;min-height:32px;display:inline-flex;align-items:center;gap:5px;width:auto;white-space:nowrap;font-size:13px}
+.op-actions .op-get {color:var(--green);background:var(--selected-surface);border-color:transparent;font-weight:550}
+.op-actions .op-get:hover:not(:disabled) {border-color:var(--green)}
+.op-actions .icon-button {width:30px;height:30px;flex:none}
+.op-actions .icon-button[aria-expanded=true] {background:var(--hover-surface)}
+.op-detail {margin:12px 0 0 49px;background:var(--hover-surface);border-radius:10px;padding:10px 14px}
+.op-detail .pc-actions {margin:4px 0 -4px -10px;gap:3px}
+.op-detail .pc-actions .op-remove {color:var(--text-secondary);margin-left:auto}
+.op-detail .pc-actions .op-remove:hover {color:var(--red)}
+.op-dialog .op-summary {gap:12px;margin-bottom:14px}
+.op-summary small {display:block;margin-top:2px;white-space:normal}
+.op-changes {margin:0 0 10px;line-height:1.7}
+.op-dialog .pc-warning {margin:10px 0}
+.op-dialog .pc-note {margin-top:7px}
+.op-progress {min-height:45px;color:var(--text-secondary)}
+@keyframes op-turn {to {transform:rotate(360deg)}}
+@media (prefers-reduced-motion:no-preference) {
+ .op-loading {animation:op-turn 1.35s linear infinite}
+}
+@container (max-width:440px) {
+ .op-line {align-items:flex-start;display:grid;grid-template-columns:34px minmax(0,1fr);gap:7px 12px}
+ .op-actions {grid-column:2;justify-content:flex-start}
+ .op-actions .icon-button {margin-left:auto}
+ .op-detail {margin-left:0}
+}

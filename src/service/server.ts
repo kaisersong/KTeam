@@ -23,6 +23,7 @@ import {Plugins} from './plugins.js';
 import {BotPlugins} from './bot-plugins.js';
 import {TeamPageSource} from './team-page-source.js';
 import {teamPluginCapability,teamWasmCapability} from '../protocol/team-plugins.js';
+import {officialPluginCapability} from '../protocol/official-plugins.js';
 import {botHeaderCapability} from '../protocol/bot-plugins.js';
 import {WorkFacts} from './work-facts.js';
 import {TeamWorkspace} from './team-workspace.js';
@@ -334,7 +335,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           access: compatible ? 'read_write' : 'read_only',
           aimp: { specification: AIMP_SPEC, wire: AIMP_WIRE, implementedBaseline:'3.1-experimental', sessionNegotiation:false, templates:false, fastJoin:false, enabledLevels: ['L0'], compatibilityClaim: null,
             executionEnabled: false, localDiscussionPolicy:'experimental',reason:'full_core_l2_profile_not_verified' },
-          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace',...(client.id==='kteam-main'?[botHeaderCapability,teamPluginCapability,teamWasmCapability]:[])],
+          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace',...(client.id==='kteam-main'?[botHeaderCapability,teamPluginCapability,teamWasmCapability,officialPluginCapability]:[])],
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
@@ -524,16 +525,21 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           const input=await body(req,large?520*1024:36*1024,parseDataJson);
           switch(url.pathname){
             case '/v1/app/team-plugins/list':return send(res,200,botPlugins.team.list(input));
+            case '/v1/app/team-plugins/official':return send(res,200,await botPlugins.team.officialList(input,false));
             case '/v1/app/team-plugins/commit':return send(res,200,botPlugins.team.commit(input));
             case '/v1/app/team-plugins/dismiss':return send(res,200,pageSource.dismiss(input));
             case '/v1/app/team-plugins/verify':return send(res,200,await pageSource.verify(input));
             case '/v1/app/team-plugins/data':return send(res,200,await pageSource.import(input));
             case '/v1/app/team-plugins/sources':return send(res,200,await pageSource.sources(input));
             case '/v1/app/team-plugins/plan':
+            case '/v1/app/team-plugins/official-refresh':
+            case '/v1/app/team-plugins/official-plan':
             case '/v1/app/team-plugins/compute':
             case '/v1/app/team-plugins/query':{
               const pending=new AbortController();
               res.once('close',()=>pending.abort());
+              if(url.pathname.endsWith('/official-refresh'))return send(res,200,await botPlugins.team.officialList(input,true,pending.signal));
+              if(url.pathname.endsWith('/official-plan'))return send(res,200,await botPlugins.team.officialPlan(input,pending.signal));
               if(url.pathname.endsWith('/plan'))return send(res,200,await botPlugins.team.plan(input,pending.signal));
               if(url.pathname.endsWith('/compute'))return send(res,200,await pageSource.compute(input,pending.signal));
               return send(res,200,await pageSource.query(input,pending.signal));

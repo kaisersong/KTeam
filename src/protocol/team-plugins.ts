@@ -65,6 +65,7 @@ export interface TeamPage {
 }
 export interface TeamPackage {
  id:string;name:string;version:string;description?:string;digest:string;
+ official?:'bundled'|'verified';
  menus:{title:string;icon:BotMenuIcon;presentation:TeamMenu['presentation'];page:string}[];
  contract?:string;reads:{operation:string;inputs:string[]}[];imports:boolean;
  wasm?:{sha256:string;bytes:number;onOpen:string[];notices?:string};

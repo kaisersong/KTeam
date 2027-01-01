@@ -1,4 +1,5 @@
 import type {TeamPage} from './team-plugins.js';
+import type {OfficialWorkspace} from './official-plugins.js';
 
 /** The desktop shell owns all labels, routing and visual assets. No script or arbitrary URI crosses this boundary. */
 export const botHeaderCapability = 'bot_header_v1';
@@ -57,7 +58,7 @@ export type BotPluginSurface = {
   roomId:string;
   revision:number;
   scope:string;
-} & ({operation:HostView}|{operation:'team_page';page:TeamPage;handle:string});
+} & ({operation:HostView;workspace?:OfficialWorkspace}|{operation:'team_page';page:TeamPage;handle:string});
 export const botMenuLimit=3;
 export function visibleBotMenus(layout:BotPluginLayout,capacity:number){
   const seen=new Set<BotMenuIcon>();

@@ -1,3 +1,5 @@
+import type {AgendaWorkspace} from '../../../../../src/protocol/official-plugins';
+import {Agenda} from './agenda';
 import type {PluginNavigation} from './index';
 import {Modal} from '../../components';
 import {AttentionWorkbench} from '../../attention-workbench';
@@ -169,8 +171,14 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
  </section>;
 }
 
-function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:string;title:string}[];onTask:(roomId:string,text:string)=>void;onPlan:()=>void}){
+function AssistantDailyToday({destinations,onTask,onPlan,onOpen,workspace}:{
+ workspace?:AgendaWorkspace;onOpen:PluginNavigation['onOpen'];destinations:{roomId:string;title:string}[];onTask:(roomId:string,text:string)=>void;onPlan:()=>void}){
+ const [active,select]=useState(0);
  const [watchReference,setWatchReference]=useState<string>();
+ const watch=(id:string)=>{
+  setWatchReference(id);
+  if(workspace)select(workspace.tabs.findIndex(tab=>tab.blocks.some(block=>block.kind==='watches')));
+ };
  const [task,setTask]=useState<DailyItem>();
  const [reply,setReply]=useState<{item:DailyItem;text:string|null;localFallback?:boolean}>();
  const [destination,setDestination]=useState('');
@@ -190,24 +198,26 @@ function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:
  const unseen=view?.coverage.filter(row=>row.state!=='ok')??[];
  function list(items:DailyItem[]){
   return <ul className="assistant-daily-items">{items.map(item=><li key={item.id}>
-   <div><strong>{item.title}</strong><small><SourceLogo source={item.source}/>{item.source.label}{item.deadline?' · '+format(item.deadline,timeZone):''}</small>
-    {item.messageReview&&<small>{messagePriorities[item.messageReview.priority]} · {item.messageReview.reason}</small>}
-    <p>{item.detail}</p></div>
+   <div><strong>{item.title}</strong><small><SourceLogo source={item.source}/>{item.source.label}{(!workspace||workspace.fields.includes('deadline'))&&item.deadline?' · '+format(item.deadline,timeZone):''}</small>
+    {(!workspace||workspace.fields.includes('reason'))&&item.messageReview&&<small>{messagePriorities[item.messageReview.priority]} · {item.messageReview.reason}</small>}
+    {(!workspace||workspace.fields.includes('detail'))&&<p>{item.detail}</p>}</div>
    <div className="assistant-daily-actions">
     {(item.url||item.source.kind==='mail')&&<button className="secondary" disabled={busy} onClick={()=>loadOriginal(item.id)}>看原文</button>}
     {(item.source.kind==='mail'||item.source.kind==='yzj-message'&&item.originalId)&&<button className="secondary daily-reply-action" disabled={busy} onClick={()=>setReply({item,text:item.source.kind==='yzj-message'&&!item.suggestedReplies?.length?'':null})}><Reply size={14} aria-hidden="true"/>准备回复</button>}
-    {item.source.kind==='yzj-message'&&item.originalId&&<button className="secondary" disabled={busy} onClick={()=>setWatchReference(item.id)}>请小 K 盯这件事</button>}
+    {item.source.kind==='yzj-message'&&item.originalId&&<button className="secondary" disabled={busy} onClick={()=>watch(item.id)}>请小 K 盯这件事</button>}
     {destinations.length>0&&<button className="secondary" disabled={busy} onClick={()=>prepareTask(item)}>转任务</button>}
     {view?.items.some(row=>row.id===item.id)&&<button className="secondary" disabled={busy} onClick={()=>void act(async()=>setView(await api.snoozeDailyWork({id:item.id})))}>一小时后再看</button>}
    </div>
   </li>)}</ul>;
  }
- return <div className="assistant-daily-today">
+ const settings=<>
   <AssistantDailyPlan showConfirmed onPlan={onPlan} onApplied={reload}/>
   {view?.config&&<div className="assistant-daily-actions">
    <button className="secondary" disabled={busy||view.config.paused} onClick={()=>void act(async()=>{setOriginal(undefined);setView(await api.refreshDailyWork());})}>运行一次</button>
   </div>}
-  <AssistantWatches reference={watchReference} onClearReference={()=>setWatchReference(undefined)}/>
+ </>;
+ const watches=<AssistantWatches reference={watchReference} onClearReference={()=>setWatchReference(undefined)}/>;
+ const feedback=<>
   {error&&<p className="settings-error" role="alert">{error}</p>}
   {unseen.length>0&&<details><summary>有 {unseen.length} 个来源未查完</summary><ul>{unseen.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)}{row.checkedAt?' · '+format(row.checkedAt,timeZone):''}</li>)}</ul></details>}
   {reply&&<section className="proposal-card">
@@ -238,15 +248,27 @@ function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:
    </div>
   </section>}
   {original&&<section className="proposal-card"><h3>{original.subject}</h3><pre>{original.body}</pre><button className="secondary" onClick={()=>setOriginal(undefined)}>关闭原文</button></section>}
+ </>;
+ const history=(slot?:keyof typeof slotLabel)=>{
+  const records=view?.briefs.filter(brief=>!slot||brief.slot===slot);
+  if(!records?.length)return view?<p className="muted">这一时段还没有简报。</p>:null;
+  return records.map(brief=><details key={brief.id}><summary>{brief.day} {slotLabel[brief.slot]}{brief.missed?' · 已错过':brief.delivery?' · '+dailyBriefDeliveryLabels[brief.delivery]:''}</summary>{brief.items.length?list(brief.items):<p>{brief.missed?'本期没有补投。':brief.coverage.some(row=>row.state!=='unavailable')?'已核对的范围内没有新增事项。':'本期没有可确认的来源结果。'}</p>}{brief.coverage.length>0&&<ul>{brief.coverage.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)} · 起点 {format(row.from,timeZone)}</li>)}</ul>}</details>);
+ };
+ if(workspace)return <div className="assistant-daily-today">
+  <Agenda {...{workspace,active,select,feedback,list,history,settings,watches}} hasPlan={!!view?.config}
+   items={view?.items} team={<AttentionWorkbench onOpen={onOpen}/>}/>
+ </div>;
+ return <div className="assistant-daily-today">
+  {settings}{watches}{feedback}
   {view?.items.some(item=>item.urgent)&&<section><h3>需要你处理</h3>{list(view.items.filter(item=>item.urgent).slice(0,3))}{view.items.filter(item=>item.urgent).length>3&&<details><summary>还有 {view.items.filter(item=>item.urgent).length-3} 项需要处理</summary>{list(view.items.filter(item=>item.urgent).slice(3))}</details>}</section>}
   {!!view?.items.some(item=>!item.urgent)&&<section><h3>接下来的安排和关注事项</h3>{list(view.items.filter(item=>!item.urgent))}</section>}
-  {!!view?.briefs.length&&<section><h3>简报</h3>{view.briefs.map(brief=><details key={brief.id}><summary>{brief.day} {slotLabel[brief.slot]}{brief.missed?' · 已错过':brief.delivery?' · '+dailyBriefDeliveryLabels[brief.delivery]:''}</summary>{brief.items.length?list(brief.items):<p>{brief.missed?'本期没有补投。':brief.coverage.some(row=>row.state!=='unavailable')?'已核对的范围内没有新增事项。':'本期没有可确认的来源结果。'}</p>}{brief.coverage.length>0&&<ul>{brief.coverage.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)} · 起点 {format(row.from,timeZone)}</li>)}</ul>}</details>)}</section>}
+  {!!view?.briefs.length&&<section><h3>简报</h3>{history()}</section>}
  </div>;
 }
 
-export function BriefDialog({rooms,onClose,onPlan,onTask,onOpen}:Pick<PluginNavigation,'rooms'|'onClose'|'onPlan'|'onTask'|'onOpen'>){
- return <Modal title="简报" onClose={onClose}>
-  <AssistantDailyToday onPlan={onPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={onTask}/>
-  <details className="assistant-team-attention"><summary>团队事项</summary><AttentionWorkbench onOpen={onOpen}/></details>
+export function BriefDialog({rooms,onClose,onPlan,onTask,onOpen,workspace}:{workspace?:AgendaWorkspace}&Pick<PluginNavigation,'rooms'|'onClose'|'onPlan'|'onTask'|'onOpen'>){
+ return <Modal title="简报" onClose={onClose} className={workspace?'op-brief':undefined}>
+  <AssistantDailyToday workspace={workspace} onOpen={onOpen} onPlan={onPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={onTask}/>
+  {!workspace&&<details className="assistant-team-attention"><summary>团队事项</summary><AttentionWorkbench onOpen={onOpen}/></details>}
  </Modal>;
 }
