@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "hostApi": 1,
+  "id": "kteam.nebula",
+  "name": "本体星云",
+  "version": "1.0.0",
+  "provider": {
+    "kind": "host",
+    "contract": "knowledge.nebula.v1"
+  },
+  "actions": [
+    {
+      "id": "read",
+      "operation": "knowledge_nebula",
+      "effect": "read"
+    }
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "explore",
+        "title": "本体星云",
+        "read": "read",
+        "native": true
+      }
+    ],
+    "menus": [
+      {
+        "id": "explore",
+        "slot": "bot.header",
+        "title": "本体星云",
+        "icon": "orbit",
+        "view": "explore",
+        "presentation": "dialog"
+      }
+    ]
+  }
+}

@@ -1,0 +1,64 @@
+.bp-header {display:flex;align-items:center;position:relative;gap:inherit;flex:none}
+.bp-header[hidden] {display:none}
+.bp-header .icon-button,.bp-settings .icon-button {flex:none}
+.bp-header button:focus-visible,.bp-settings button:focus-visible {outline:2px solid var(--green);outline-offset:1px}
+.bp-header>.icon-button[aria-expanded=true],.bp-icons .icon-button[aria-pressed=true] {background:var(--selected-surface);color:var(--green)}
+.bp-popover {
+ position:absolute;top:calc(100% + 9px);right:0;z-index:30;
+ width:296px;max-width:calc(100vw - 24px);max-height:min(68vh,400px);overflow:auto;
+ display:grid;gap:2px;padding:6px;border:1px solid var(--line);border-radius:14px;
+ color:var(--text-primary);background:var(--paper,#fff);box-shadow:var(--popup-shadow);
+}
+.bp-popover-item,.bp-line,.bp-open,.bp-manage,.bp-pin-controls,.bp-footer,.bp-footer>span,.bp-target,.bp-preview {display:flex;align-items:center}
+.bp-popover-item,.bp-open,.bp-manage {border-radius:9px}
+.bp-popover-item {padding-right:4px}
+.bp-popover-item:hover,.bp-manage:hover {background:var(--hover-surface)}
+.bp-open,.bp-manage {gap:10px;text-align:left;padding:10px;min-width:0;font-size:13px}
+.bp-open {flex:1}
+.bp-open>svg,.bp-manage>svg {flex:none;color:var(--green)}
+.bp-open span,.bp-name strong,.bp-name small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-open small,.bp-name small {display:block;font-size:11px;margin-top:3px;color:var(--text-secondary,var(--muted))}
+.bp-manage {border-top:1px solid var(--line);margin-top:2px;padding-top:11px}
+.bp-pin-controls {flex:none}
+.bp-pin-controls .icon-button {width:26px;height:28px}
+.bp-pin-controls button:disabled {opacity:.3}
+.bp-pin-controls [aria-pressed=true] {color:var(--green)}
+.bp-target {justify-content:space-between;gap:12px;margin:15px 0 8px;font-weight:500}
+.bp-target select {width:min(260px,65%);min-width:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;color:inherit;background:var(--paper)}
+.bp-settings {min-width:0;color:var(--text-primary);container-type:inline-size}
+.bp-settings>.settings-description {margin:10px 0 16px;color:var(--text-secondary,var(--muted));font-size:13px;line-height:1.6}
+.bp-preview {gap:15px;min-height:46px;background:var(--hover-surface);border-radius:12px;padding:9px 16px;color:var(--text-secondary,var(--muted));font-size:12px}
+.bp-preview span {display:flex}
+.bp-preview span:first-child {margin-right:auto}
+.bp-preview small {font-size:12px}
+.bp-list {margin:6px 0 20px}
+.bp-item {padding:15px 0;border-bottom:1px solid var(--line)}
+.bp-line {gap:8px}
+.bp-mark {display:grid;place-items:center;flex:none;width:36px;height:36px;color:var(--green);background:var(--hover-surface);border-radius:11px}
+.bp-name {flex:1;min-width:0;margin-left:3px}
+.bp-name strong {display:block;font-weight:550;line-height:1.45}
+.bp-line .bp-link,.bp-unlink {display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:12px}
+.bp-unlink {color:var(--text-secondary,var(--muted));padding:7px 5px}
+.bp-unlink:hover {color:var(--danger,#ac4135)}
+.bp-settings .bp-editor {border:0;padding:14px;margin:14px 0 0;background:var(--rail);border-radius:12px;min-width:0}
+.bp-editor label {display:flex;align-items:center;gap:12px;font-size:13px}
+.bp-editor label input {flex:1;min-width:0;padding:8px 12px;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:9px}
+.bp-icons {display:flex;gap:4px;flex-wrap:wrap;margin:12px 0}
+.bp-editor button.text-button {font-size:12px;padding:0}
+.bp-footer {justify-content:flex-end;gap:15px}
+.bp-footer>span {color:var(--green);font-size:13px;gap:5px}
+.modal:has(>.bot-tabs) {max-width:660px}
+.modal .bot-tabs {flex-wrap:wrap;gap:4px}
+.modal .bot-tabs>button {padding-inline:11px}
+.bp-editor .text-button {display:inline-flex;width:auto}
+@container (max-width:395px) {
+ .bp-line {gap:2px}
+ .bp-mark {width:28px;height:30px}
+ .bp-name {margin-left:6px}
+ .bp-pin-controls .icon-button {width:23px}
+ .bp-line .bp-unlink {padding-inline:2px}
+}
+@container (max-width:325px) {
+ .bp-line {flex-wrap:wrap;justify-content:flex-end}
+ .bp-name {flex-basis:calc(100% - 40px)}
+}

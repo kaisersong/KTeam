@@ -12,6 +12,8 @@ import {imessageErrors, type IMessageView} from '../../../src/service/imessage/c
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
+import type {TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamSources} from '../../../src/protocol/team-plugins';
+import type {BotPluginTarget,BotPluginsView,BotPluginChange,BotPluginPreview,BotPluginApply,BotPluginOpen,BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
 import type {MemberPresetSetup} from '../../../src/protocol/member-presets';
@@ -134,8 +136,23 @@ export interface KTeamAPI {
  voiceDuplex(input:{action:'start';expectedRevision:string;roomId:string;botId:string}|{action:'audio';id:string;sequence:number;pcm:string;muted:boolean}|{action:'end';id:string}):Promise<{id:string;audio:string;user:string;reply:string;interrupt:number}>;
  voiceDictation(input:unknown):Promise<{id:string;text:string}>;
  voiceStream(input:{action:'start';expectedRevision:string}|{action:'audio'|'finish';id:string;sequence:number;pcm:string}|{action:'cancel';id:string}):Promise<{id:string;text:string}>;transcribeAudio(input:any):Promise<any>;
+ getBotPlugins(input:BotPluginTarget):Promise<BotPluginsView>;
+ previewBotPluginChange(input:BotPluginChange):Promise<BotPluginPreview>;
+ applyBotPluginChange(input:BotPluginApply):Promise<BotPluginsView>;
+ listBotHeader(input:Required<BotPluginTarget>|null):Promise<BotPluginsView|null>;
+ openBotHeader(input:BotPluginOpen):Promise<BotPluginSurface>;
  plugins():Promise<PluginRegistryView>;
+ teamPlugins():Promise<TeamRegistry>;
+ previewTeamPlugin(input:TeamInstallSource):Promise<TeamPreview>;
+ previewTeamPluginFile():Promise<TeamPreview|null>;
+ commitTeamPlugin(input:TeamProposal):Promise<TeamRegistry>;
+ importTeamData(input:TeamPageTarget):Promise<TeamResult|null>;
+ closeTeamPage(input:TeamPageTarget):Promise<void>;
+ verifyTeamPage(input:TeamPageTarget):Promise<{ok:true}>;
+ teamPageSources(input:TeamPageTarget):Promise<TeamSources>;
+ queryTeamPage(input:TeamQuery):Promise<TeamResult>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
+ previewPluginFile():Promise<PluginPreview|null>;
  installPlugin(input:{manifest:PluginManifest;expectedRevision:number;expectedDigest:string}):Promise<PluginRegistryView>;
  changePlugin(input:{id:string;action:'enable'|'disable'|'remove';expectedRevision:number}):Promise<PluginRegistryView>;
  pluginCommands():Promise<{ok:true;commands:PluginCommandChoice[]}>;
@@ -176,7 +193,7 @@ export interface KTeamAPI {
  changeWorkInsights(input:import('../../../src/protocol/work-insights').InsightControl):Promise<{ok:true}>;
  lookupWorkInsights(input:import('../../../src/protocol/work-insights').InsightLookup):Promise<import('../../../src/protocol/work-insights').InsightResults>;
  resumeCreation(input:{id:string}):Promise<any>;inbox():Promise<any>;changeInbox(input:import('../../../src/protocol/inbox').InboxChange):Promise<any>;bootstrap():Promise<{roomId:string;botId:string}>;direct(input:{botId:string}):Promise<{roomId:string}>;proposals(roomId:string):Promise<any>;acceptProposal(input:{roomId:string;proposalId:string;expectedHash:string}):Promise<{roomId:string}>;
- status():Promise<any>;bots():Promise<{bots:Bot[]}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
+ status():Promise<any>;bots():Promise<{bots:Bot[];botPluginVersion?:string}>;teams():Promise<{rooms:Room[]}>;models():Promise<any>;runtimes():Promise<any>;
  createBot(input:{name:string;modelId:string;requestId:string;expectedFingerprint?:string;setup?:MemberPresetSetup}):Promise<any>;
  createTeam(input:{title:string;goal?:string;memberAgentIds:string[];requestId:string}):Promise<any>;
  createGroupTopic(input:{roomId:string;requestId:string}):Promise<{ok:boolean;rootId:string;topic:{roomId:string;title:string};room?:Room}>;
@@ -216,12 +233,38 @@ const reasons:Record<string,string>={
  obsidian_read_unavailable:'本机 Obsidian 笔记暂时无法读取。',
  ...macPersonalErrors,
  ...imessageErrors,
- plugin_manifest_version:'此插件需要受支持的清单版本。',
+ plugin_manifest_version:'这里只能添加版本 1 的快捷指令。团队插件请点「安装插件」。',
+ team_plugin_changed:'插件或预览已变化，请重新打开后再确认。',
+ team_plugin_version:'版本号没有提高。更新同一插件时，请让 Agent 保留 ID 并提高版本号。',
+ team_plugin_installed:'这个版本已安装，可直接在下方关联 Bot。',
+ team_plugin_limit:'本机最多安装 16 个团队插件。请先移除不再使用的插件。',
+ team_plugin_shortcut:'这是快捷指令，请点「添加指令」。',
+ team_plugin_corrupt:'无法验证本机的插件包，请检查安装记录。',
+ team_plugin_rows:'数据需为 JSON 数组，每行的列名和类型须与页面一致，最多 1000 行。',
+ team_plugin_fields:'请核对必填项、日期、选项和数字范围。',
+ team_source_changed:'连接、会话或授权已改变。请重新选择连接并核对参数。',
+ team_source_contract:'连接不支持该只读查询。请让服务提供方核对契约与返回格式。',
+ team_source_failed:'没有取得可验证的查询结果。没有自动重试，请先核对服务状态。',
+ plugin_picker_unavailable:'当前环境不能选取文件，请粘贴 JSON。',
+ invalid_plugin_file:'请选择可读取的 UTF-8 编码 .json 文件。',
+ invalid_plugin_json:'请提供一个完整的 JSON 对象，去掉前后的解释文字。',
+ plugin_source_too_large:'文件不能超过 512 KB。请把较长的内容拆开。',
+ invalid_plugin_name:'请填写插件名称，最多 80 个字符。',
+ invalid_plugin_description:'描述应为 1 到 300 个字符，也可以省略 description。',
+ invalid_plugin_id:'插件和指令 ID 须以小写字母开头，只可用小写字母、数字和单个连接号，最多 64 个字符。',
+ invalid_plugin_commands:'contributes.commands 中应有 1 到 16 条指令。',
+ invalid_plugin_command_title:'请为每条指令填写名称，最多 100 个字符。',
+ invalid_plugin_version:'请使用 1.0.0 这样的三段版本号，每段最多六位，不加前导零。',
  plugin_preview_changed:'清单内容已变化，请重新预览。',
  plugin_changed:'插件状态已变化，请刷新后重试。',
+ bot_plugin_needs_room:'先和这个 Bot 打开一次单聊，再关联插件。',
+ bot_plugin_changed:'插件设置或会话已变化，请重新查看。',
+ bot_plugin_expired:'插件入口已过期，请刷新后重试。',
+ bot_plugin_forbidden:'无法核对这个 Bot 的单聊身份，请重新打开会话。',
+ invalid_bot_plugin_layout:'请检查入口名称和固定顺序。名称不能重复或占用系统按钮名称。',
  plugin_version_not_newer:'请使用高于已安装版本的插件版本号。',
  plugin_command_duplicate:'插件清单中有重复的命令 ID。',
- invalid_plugin_draft:'插件草稿必须是普通文本，且不能以斜杠开头。',
+ invalid_plugin_draft:'每条指令需填写 1 到 4096 个字符的普通文本，不能以斜杠开头。',
  plugin_limit:'插件数量或本地清单总大小已达到上限。',
  plugin_not_found:'这个插件或命令已移除。',
  splash_title_invalid:'请输入 1 至 100 字的空间名称。',

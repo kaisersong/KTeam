@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "hostApi": 1,
+  "id": "kteam.brief",
+  "name": "简报",
+  "version": "1.0.0",
+  "provider": {
+    "kind": "host",
+    "contract": "assistant.brief.v1"
+  },
+  "actions": [
+    {
+      "id": "read",
+      "operation": "brief_today",
+      "effect": "read"
+    }
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "today",
+        "title": "简报",
+        "read": "read",
+        "native": true
+      }
+    ],
+    "menus": [
+      {
+        "id": "today",
+        "slot": "bot.header",
+        "title": "简报",
+        "icon": "newspaper",
+        "view": "today",
+        "presentation": "dialog"
+      }
+    ]
+  }
+}

@@ -1,5 +1,7 @@
 import {ProductLogo,ProductSelect} from './product-logo';
-import {NebulaDialog} from './nebula-dialog';
+import type {BotPluginSurface} from '../../../src/protocol/bot-plugins';
+import {PluginDialog} from './plugins/official';
+import {TeamPageDialog} from './plugins/team';
 import {useAimpMessages} from './aimp-conversation';
 import {ComposerTools} from './composer-tools';
 import {useJointWithSkill} from './joint-composer';
@@ -15,8 +17,9 @@ import {LINGEE_SESSION_AGENT,isSessionAgentSource,sessionAgentLabel} from '../..
 import {ConversationWorkControls,ConversationRunProgress,ReferencePicker} from './conversation-work-controls';
 import {messageAnchors,type MessageAnchor} from '../../../src/protocol/message-reference';
 import {applyDailyCardUpdates,type DailyCardUpdates} from '../../../src/protocol/assistant-daily-card';
-import {AssistantHeaderActions} from './assistant-header-actions';
-import {AssistantDailyPlan,AssistantDailyToday} from './assistant-daily';
+import {BotPluginHeader} from './bot-plugin-header';
+import {botPluginsChanged} from './bot-plugin-changes';
+import {AssistantDailyPlan} from './plugins/official/brief';
 import {toolApprovalSummary} from '../../../src/protocol/tool-approval-summary';
 import {isPluginCommand} from '../../../src/protocol/plugins';
 import {QuickJump,type JumpTarget} from './quick-jump';
@@ -58,7 +61,7 @@ import type {TeamRolesState} from '../../../src/service/team-roles';
 import {artifactRows,messageFilesByReply} from './message-files';
 import {BotQuestionCard,ToolApprovalCard,ApprovalReceiptNotice} from './harness-status';
 import {WelcomeFlow,AgentConnect,BotEditor,GroupEditor} from './flows';
-import {AttentionInbox,AttentionWorkbench} from './attention-workbench';
+import {AttentionInbox} from './attention-workbench';
 import {WorkWaitingNotice} from './work-waiting';
 import {WorkRecoveryNotice} from './work-recovery';
 import {WorkInsightsPage} from './insights/work-insights';
@@ -68,6 +71,7 @@ import {useGroupActivity} from './use-group-activity';
 import {GroupActivityStage} from './group-activity-stage';
 import type {AppPreferences} from '../../../src/service/app-preferences';
 import './interaction.css';
+import './bot-plugins.css';
 
 const noAttention:string[]=[];
 const rememberedRoom=()=>{try{return localStorage.getItem('kteam.ui.activeRoom.v1');}catch{return null;}};
@@ -89,6 +93,7 @@ function App(){
  const sendingRoomsRef=useRef(new Set<string>());const [sendingRooms,setSendingRooms]=useState<Record<string,boolean>>({});
  const regenerateIntents=useRef(new Map<string,string>());
  const dataRef=useRef<any>(undefined),replyRef=useRef<Message|undefined>(undefined),newChatIntent=useRef<{botId:string;id:string}|undefined>(undefined);dataRef.current=conversationData;replyRef.current=reply;
+ const [pluginSurface,setPluginSurface]=useState<BotPluginSurface>();
  const [memberProfile,setMemberProfile]=useState<{botId:string;roomId:string;tab?:MemberProfileTab}>();
  const [onboarding,setOnboarding]=useState<any>(),[editingBot,setEditingBot]=useState<Bot>(),[inviteId,setInviteId]=useState<string>();
  const[answerReceipts,setAnswerReceipts]=useState<{answerMessageId:string;sourceRoomId:string;jobId:string;status:string}[]>([]);
@@ -149,10 +154,15 @@ function App(){
  const room=rooms.find(room=>room.roomId===roomId),draft=roomId?drafts[roomId]??'':'';
  const topicRoot=room?.kind==='group'?rooms.find(item=>item.roomId===(room.topicRootId??room.roomId)):undefined,groupTopics=topicRoot?.topics??[];
  const setDraft=(text:string)=>{if(roomId)setDrafts(d=>({...d,[roomId]:text}));};
+ const pluginVersion=useRef<string|undefined>(undefined);
  const listGeneration=useRef(0),roomsRef=useRef<Room[]>([]);roomsRef.current=rooms;
  const load=useCallback(async()=>{
   const generation=++listGeneration.current;
-  const [b,r]=await Promise.all([api.bots(),api.teams()]);if(generation!==listGeneration.current)return r.rooms;setError(previous=>recoveredConnectionError(previous,{broker:{available:true},kswarm:{available:true}},explain)?'':previous);setBots(previous=>JSON.stringify(previous)===JSON.stringify(b.bots)?previous:b.bots);const sorted=[...r.rooms].sort((a,b)=>Number(b.kind==='assistant')-Number(a.kind==='assistant'));setRooms(previous=>JSON.stringify(previous)===JSON.stringify(sorted)?previous:sorted);return sorted;
+  const [b,r]=await Promise.all([api.bots(),api.teams()]);if(generation!==listGeneration.current)return r.rooms;
+  if(pluginVersion.current&&pluginVersion.current!==b.botPluginVersion)
+   window.dispatchEvent(new CustomEvent(botPluginsChanged,{detail:{version:b.botPluginVersion}}));
+  pluginVersion.current=b.botPluginVersion;
+  setError(previous=>recoveredConnectionError(previous,{broker:{available:true},kswarm:{available:true}},explain)?'':previous);setBots(previous=>JSON.stringify(previous)===JSON.stringify(b.bots)?previous:b.bots);const sorted=[...r.rooms].sort((a,b)=>Number(b.kind==='assistant')-Number(a.kind==='assistant'));setRooms(previous=>JSON.stringify(previous)===JSON.stringify(sorted)?previous:sorted);return sorted;
  },[]);
  const checkConnection=useCallback(()=>{if(connectionCheck.current)return connectionCheck.current;const request=(async()=>{try{const result=await api.status();setStatus(result);setReconnecting(!result.upstream.ready);setError(previous=>recoveredConnectionError(previous,result.upstream,explain)?'':previous);return result;}catch(error){setReconnecting(true);throw error;}})().finally(()=>{connectionCheck.current=undefined;});connectionCheck.current=request;return request;},[]);
  const initializing=useRef<Promise<void>|undefined>(undefined);
@@ -446,7 +456,10 @@ function App(){
  });
  const customizeDailyPlan=()=>{
   setModal(undefined);
-  if(!draft.trim())setDraft('我想自定义每日工作。');
+  const target=room?.kind==='assistant'?room.roomId:rooms.find(item=>item.kind==='assistant')?.roomId;
+  if(!target){setNotice('请先打开小 K 助理，再自定义每日工作。');return;}
+  if(target!==roomId)select(target);
+  setDrafts(previous=>previous[target]?.trim()?previous:{...previous,[target]:'我想自定义每日工作。'});
   requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
  };
  const open=async(type:string)=>{botCreation.current.abort();botCreation.current=new AbortController();setMemberSetup(undefined);setPresetSubmitted(false);suggestedPresetName.current=undefined;setAgent(BUILTIN);setModal(type);setName('');setSelectedBots([]);requestId.current=crypto.randomUUID();if(type==='bot'){try{const catalog=await api.models();setModels(catalog.models);setModelId(catalog.defaultModelId);}catch(error){setError(explain(error));}}};
@@ -490,7 +503,7 @@ function App(){
   uploads:attachments.claimed?undefined:attachments.rows,
   consumed:()=>{for(const row of attachments.rows)void attachments.cancel(row);if(roomId)setDrafts(values=>values[roomId]===draft?{...values,[roomId]:''}:values);},
  },aimpSkill);
- const send=(mentions:string[]=[])=>{if(isPluginCommand(draft)){setNotice('请从斜杠菜单选择插件命令，确认草稿后再发送。');return;}if(spaceCommand(draft)){if(splashOpening.current)return;splashOpening.current=true;const text=draft,target=roomId;void runSpaceCommand(text,attachments.rows.length,input=>api.openSplash(input)).then(result=>{setNotice(result&&result.space?'已打开本机空间「'+result.space.title+'」。':'已打开本机空间工作台。此模式的链接仅本机可访问。');if(target)setDrafts(d=>d[target]===text?{...d,[target]:''}:d);}).catch(error=>setError(explain(error))).finally(()=>{splashOpening.current=false;});return;}if(skillCommandNeedsList(draft)){setError(room?.kind==='group'?'Skill 命令仅限单聊，请打开某位 Bot 的私聊。':'请在上方选择 Skill，再输入要处理的要求。');return;}if(parseSkillCommand(draft)&&!['assistant','direct'].includes(room?.kind??'')){setError('Skill 命令仅限单聊，请打开某位 Bot 的私聊。');return;}const uploadIds=attachments.rows.map(row=>row.id);if(!roomId||(!draft.trim()&&!uploadIds.length)||busy||sendingRoomsRef.current.has(roomId)||uploadIds.length&&!attachments.ready)return;const text=draft,target=roomId,replyToMessageId=reply?.messageId,previous=sendIdentity.current.get(roomId),id=JSON.stringify(previous?.mentions??[])===JSON.stringify(mentions)&&previous?.text===text&&previous.replyToMessageId===replyToMessageId&&JSON.stringify(previous.uploadIds??[])===JSON.stringify(uploadIds)?previous.id:'msg_'+crypto.randomUUID().replaceAll('-','');sendIdentity.current.set(roomId,{roomId,text,id,replyToMessageId,uploadIds,mentions});follow.current=true;latestAfterSend.current=true;cancelRecheck();const generation=navigation.current,epoch=recheckEpoch.current;const stillCurrent=()=>mounted.current&&recheckEpoch.current===epoch&&navigation.current===generation&&activeRoom.current===target&&sendIdentity.current.get(target)?.id===id;const scheduleIfManaged=(managed:boolean)=>{if(managed&&stillCurrent())sendRecheck.current!.schedule({roomId:target,id,text,replyToMessageId});};sendingRoomsRef.current.add(target);setSendingRooms(rows=>({...rows,[target]:true}));setError('');void (async()=>{try{if(uploadIds.length)await sendAttachmentMessage({roomId:target,text,id,replyToMessageId,uploadIds,mentions});else await api.send({roomId:target,text,id,replyToMessageId,mentions});}catch(error){if(!uploadIds.length&&isUnknownSendReceipt(error)&&stillCurrent()){if(settings)scheduleIfManaged(true);else void api.settings(target).then(s=>scheduleIfManaged(!!s?.settings)).catch(()=>{});}if(stillCurrent())throw error;return;}if(replyRef.current?.messageId===replyToMessageId)setReply(undefined);setDrafts(d=>d[target]===text?{...d,[target]:''}:d);if(sendIdentity.current.get(target)?.id===id)sendIdentity.current.delete(target);})().catch(error=>{if(activeRoom.current===target)setError(upstreamRejectionMessage(error,'send')??explain(error));}).finally(()=>{sendingRoomsRef.current.delete(target);setSendingRooms(rows=>({...rows,[target]:false}));void load().catch(()=>{});if(activeRoom.current===target)void refresh();});};
+ const send=(mentions:string[]=[])=>{if(isPluginCommand(draft)){setNotice('请先从菜单选择快捷指令，确认填入的文字后再发送。');return;}if(spaceCommand(draft)){if(splashOpening.current)return;splashOpening.current=true;const text=draft,target=roomId;void runSpaceCommand(text,attachments.rows.length,input=>api.openSplash(input)).then(result=>{setNotice(result&&result.space?'已打开本机空间「'+result.space.title+'」。':'已打开本机空间工作台。此模式的链接仅本机可访问。');if(target)setDrafts(d=>d[target]===text?{...d,[target]:''}:d);}).catch(error=>setError(explain(error))).finally(()=>{splashOpening.current=false;});return;}if(skillCommandNeedsList(draft)){setError(room?.kind==='group'?'Skill 命令仅限单聊，请打开某位 Bot 的私聊。':'请在上方选择 Skill，再输入要处理的要求。');return;}if(parseSkillCommand(draft)&&!['assistant','direct'].includes(room?.kind??'')){setError('Skill 命令仅限单聊，请打开某位 Bot 的私聊。');return;}const uploadIds=attachments.rows.map(row=>row.id);if(!roomId||(!draft.trim()&&!uploadIds.length)||busy||sendingRoomsRef.current.has(roomId)||uploadIds.length&&!attachments.ready)return;const text=draft,target=roomId,replyToMessageId=reply?.messageId,previous=sendIdentity.current.get(roomId),id=JSON.stringify(previous?.mentions??[])===JSON.stringify(mentions)&&previous?.text===text&&previous.replyToMessageId===replyToMessageId&&JSON.stringify(previous.uploadIds??[])===JSON.stringify(uploadIds)?previous.id:'msg_'+crypto.randomUUID().replaceAll('-','');sendIdentity.current.set(roomId,{roomId,text,id,replyToMessageId,uploadIds,mentions});follow.current=true;latestAfterSend.current=true;cancelRecheck();const generation=navigation.current,epoch=recheckEpoch.current;const stillCurrent=()=>mounted.current&&recheckEpoch.current===epoch&&navigation.current===generation&&activeRoom.current===target&&sendIdentity.current.get(target)?.id===id;const scheduleIfManaged=(managed:boolean)=>{if(managed&&stillCurrent())sendRecheck.current!.schedule({roomId:target,id,text,replyToMessageId});};sendingRoomsRef.current.add(target);setSendingRooms(rows=>({...rows,[target]:true}));setError('');void (async()=>{try{if(uploadIds.length)await sendAttachmentMessage({roomId:target,text,id,replyToMessageId,uploadIds,mentions});else await api.send({roomId:target,text,id,replyToMessageId,mentions});}catch(error){if(!uploadIds.length&&isUnknownSendReceipt(error)&&stillCurrent()){if(settings)scheduleIfManaged(true);else void api.settings(target).then(s=>scheduleIfManaged(!!s?.settings)).catch(()=>{});}if(stillCurrent())throw error;return;}if(replyRef.current?.messageId===replyToMessageId)setReply(undefined);setDrafts(d=>d[target]===text?{...d,[target]:''}:d);if(sendIdentity.current.get(target)?.id===id)sendIdentity.current.delete(target);})().catch(error=>{if(activeRoom.current===target)setError(upstreamRejectionMessage(error,'send')??explain(error));}).finally(()=>{sendingRoomsRef.current.delete(target);setSendingRooms(rows=>({...rows,[target]:false}));void load().catch(()=>{});if(activeRoom.current===target)void refresh();});};
  const [loadingOlder,setLoadingOlder]=useState(false);
  const olderRequest=useRef(false);
  // Only an appended message in the foreground gets an entrance. Keep a
@@ -675,6 +688,13 @@ function App(){
   finally{await Promise.allSettled([checkConnection(),refresh({force:true})]);setFleetBusy(false);}
  };
  const directBot=room?.kind!=='group'?roomBots[0]:undefined;
+ const pluginBot=room&&(room.kind==='assistant'||room.kind==='direct')
+  ?bots.find(item=>item.id===(room.botId??(roomBots.length===1?directBot?.id:undefined))):undefined;
+ const activePlugin=modal==='bot-plugin'&&pluginSurface&&pluginSurface.roomId===room?.roomId&&pluginSurface.botId===pluginBot?.id?pluginSurface:undefined;
+ useEffect(()=>{
+  if(modal==='bot-plugin'&&!activePlugin)setModal(undefined);
+  if(modal!=='bot-plugin'&&pluginSurface)setPluginSurface(undefined);
+ },[modal,activePlugin,pluginSurface]);
  const directConnection=roomConnection?.roomId===room?.roomId?roomConnection?.connection:undefined;
  const agentSettingsLabel=directBot?.binding?.model
   ??(directBot?.connection?.status==='connected'?sessionAgentLabel(directBot.connection.driver):'Agent 与模型');
@@ -720,7 +740,11 @@ function App(){
  openVoiceSettings={()=>{setSettingsTab('voice');setModal('settings');}} openModelSettings={()=>{setSettingsTab('models');setModal('settings');}}
  requestAssist={assistRequest?.roomId===room.roomId?assistRequest.requestId:undefined} consumeRequest={()=>setAssistRequest(undefined)} notice={setNotice} openComputerSettings={()=>{setSettingsTab('tools');setModal('settings');}}
  allowNotes={room.kind==='direct'&&settings?.delivery!=='external-agent'}
- refresh={async()=>{await load();await refresh({latest:true});}}/>}{room.kind==='assistant'&&<AssistantHeaderActions open={setModal}/>}
+ refresh={async()=>{await load();await refresh({latest:true});}}/>}{pluginBot&&<BotPluginHeader
+  key={room.roomId+':'+pluginBot.id} botId={pluginBot.id} roomId={room.roomId} disabled={!!modal||!!memberProfile}
+  active={activePlugin} notice={setNotice} close={()=>setModal(undefined)}
+  open={surface=>{if(activeRoom.current===surface.roomId){setPluginSurface(surface);setModal('bot-plugin');}}}
+  manage={()=>{setEditingBot(pluginBot);setEditingTab('plugins');setModal('bot-settings');}}/>}
  {room.kind==='group'&&<button className="agent-pill" aria-haspopup="dialog" onClick={()=>setModal('team-coordinator')}><span>{groupCoordinator?groupCoordinator.name+' · 负责人':'选择负责人'}</span><ChevronDown size={12}/></button>}{directBot&&<button className="model-pill" aria-label="Agent 与模型设置" title={agentSettingsLabel} onClick={()=>{setEditingTab('agent');setEditingBot(directBot);setModal('bot-settings');}}><ProductLogo product={directBot.binding?.model??directBot.connection?.driver} provider={models.find(m=>m.id===directBot.binding?.modelId)} size={17}/><span>{agentSettingsLabel}</span><ChevronDown size={12} aria-hidden="true"/></button>}{room.kind!=='group'&&<button className="icon-button" aria-label="会话详情" title="会话详情" aria-expanded={!!panel} onClick={()=>panel?closeWorkDetails():setPanel('details')}><Info size={19}/></button>}</div></header>
  {room.kind==='group'&&topicRoot&&<GroupTopicTabs key={'group-topics:'+topicRoot.roomId} topics={groupTopics} currentRoomId={room.roomId} rootRoomId={topicRoot.roomId} groupTitle={topicRoot.title} busy={busy||reconnecting||topicCreating} onSelect={select} onCreate={()=>void createTopic()} onDelete={requestDeleteTopic}/>}
  <ConversationWorkControls key={room.roomId} roomId={room.roomId} jobs={jobs} attention={workAttention} routingStatus={routingJob?{jobId:routingJob.id,label:routingLabel+(routingWait?' · 尚未派发':'')}:undefined} bots={bots} disabled={busy||reconnecting} recoveryJob={recoveryJob} onContinue={workRecovery?.canContinue?continueWork:undefined} onFiles={workRecovery?.hasGeneratedFiles?()=>setPanel('library'):undefined} onOpen={openWorkDetails} onAttention={openConfirmation} onAppend={(jobId,independent)=>{setAppendText('');appendIdentity.current=undefined;setAppendJob({roomId:room.roomId,jobId,independent});}} onStop={jobId=>void act(()=>api.stopWork({roomId:room.roomId,jobId}))}/> <div className="conversation-work-statuses">{status?.workPaused===true&&<span className="conversation-work-status" role="status">全部工作已暂停</span>}{waitingJob&&<WorkWaitingNotice key={waitingJob.id} job={waitingJob} resultIds={waitingResultIds} onResult={(id,botId,messageId)=>{const exchange=waitingExchanges.find(exchange=>exchange.id===id);if(exchange)openPeerExchange(exchange,botId,messageId);}} bots={bots} busy={busy} onOpenConfirmation={openConfirmation} onSource={()=>showWorkOrigin(waitingJob.originId)} onMember={botId=>setMemberProfile({botId,roomId:room.roomId})} onDetails={()=>openWorkDetails(waitingJob.id)} onPause={()=>void act(()=>api.pause(room.roomId))}/>}
@@ -811,12 +835,18 @@ function App(){
   if(target.toolCallId)void showGeneratedFile({roomId:target.roomId,toolCallId:target.toolCallId})
    .catch(error=>setError(explain(error)));
  }}/>}
- {modal==='ontology-orbit'&&<NebulaDialog onClose={()=>setModal(undefined)} onSources={()=>{setOntologyTerm(undefined);setSettingsTab('ontology');setModal('settings');}}
-  onKnowledge={term=>{setOntologyTerm(term);setSettingsTab('ontology');setModal('settings');}}/>}
- {modal==='assistant-today'&&<Modal title="简报" onClose={()=>setModal(undefined)}><AssistantDailyToday onPlan={customizeDailyPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={(target,text)=>{
+ {activePlugin?.operation==='team_page'?<TeamPageDialog surface={activePlugin} close={()=>setModal(undefined)} draft={text=>{
+  const target=activePlugin.roomId;
+  if(activeRoom.current!==target)return;
   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));
-  select(target);
- }}/><details className="assistant-team-attention"><summary>团队事项</summary><AttentionWorkbench onOpen={value=>{select(value.roomId);if(value.message)setRaw(value.message);}}/></details></Modal>}
+  setModal(undefined);
+ }}/>: (activePlugin||modal==='assistant-today')&&<PluginDialog operation={activePlugin?.operation??'brief_today'}
+  rooms={rooms} onClose={()=>setModal(undefined)} onPlan={customizeDailyPlan}
+  onKnowledge={term=>{setOntologyTerm(term);setSettingsTab('ontology');setModal('settings');}}
+  onTask={(target,text)=>{
+   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));
+   select(target);
+  }} onOpen={value=>{select(value.roomId);if(value.message)setRaw(value.message);}}/>}
  {modal==='message-reference'&&room&&<Modal title="引用其他会话的消息" onClose={()=>setModal(undefined)}><ReferencePicker room={room} rooms={rooms} onInsert={reference=>{setDraft([draft,reference.quote].filter(Boolean).join('\n\n'));setModal(undefined);requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());}}/></Modal>}
  {appendJob?.roomId===roomId&&appendJob&&<Modal title={appendJob.independent?"另提问题":"补充当前工作"} onClose={()=>setAppendJob(undefined)}>
   <textarea value={appendText} maxLength={6000} aria-label="补充要求" onChange={event=>setAppendText(event.target.value)}/>
@@ -827,7 +857,7 @@ function App(){
  {modal==='welcome'&&<WelcomeFlow onPrepared={async id=>{await load();setOnboarding((await api.onboarding()).onboarding);setRoomId(current=>current??id);}} state={onboarding??{}} onClose={()=>setModal(undefined)} onConnect={id=>{setEditingBot(undefined);setInviteId(id);setModal('connect');}} onDone={async id=>{const [initial,catalog]=await Promise.all([api.onboarding(),api.models()]);setOnboarding(initial.onboarding);setModels(catalog.models);setModelId(catalog.defaultModelId);setNeedsModel(catalog.models.length===0);await load();select(id);}}/>}
  {modal==='connect'&&<AgentConnect key={(editingBot?.id??'new')+(inviteId??'')} bot={editingBot} initial={inviteId} onClose={()=>setModal(undefined)} onSave={async id=>{if(onboarding?.status!=='done'&&!editingBot){const saved=await api.saveOnboarding({step:'connect',inviteId:id});setOnboarding(saved.onboarding);}}} onDone={async id=>{if(onboarding?.status!=='done'&&!editingBot){const result=await api.finishOnboarding({roomId:id});setOnboarding(result.onboarding);}await load();select(id);}}/>}
  {memberProfile&&!modal&&bots.find(bot=>bot.id===memberProfile.botId)&&<MemberProfile key={memberProfile.botId+':'+memberProfile.roomId} bot={bots.find(bot=>bot.id===memberProfile.botId)!} roomId={memberProfile.roomId} initialTab={memberProfile.tab} onTabChange={tab=>setMemberProfile(previous=>previous?{...previous,tab}:previous)} onClose={()=>setMemberProfile(undefined)} onSettings={tab=>{setEditingBot(bots.find(bot=>bot.id===memberProfile.botId));setEditingTab(tab);setModal('bot-settings');}} onNavigate={tab=>{select(memberProfile.roomId);setPanel(tab);}} onNew={()=>newMemberConversation(bots.find(bot=>bot.id===memberProfile.botId)!)} onWork={id=>{select(memberProfile.roomId);setNotificationJob(id);setPanel('inspector');}} onMessage={id=>void act(async()=>{const target=memberProfile.roomId,result=await api.conversationMessage({roomId:target,messageId:id});select(target);setRaw(result.message);})}/>}
- {modal==='bot-settings'&&editingBot&&<BotEditor onMailSettings={()=>{setConnectorTarget('mail');setSettingsTab('connectors');setModal('settings');}} roomId={memberProfile?.botId===editingBot.id?memberProfile.roomId:roomBots.some(bot=>bot.id===editingBot.id)?room?.roomId:undefined} key={editingBot.id+':'+editingTab} initialTab={editingTab} bot={editingBot} onOpenRoom={id=>{select(id);setModal(undefined);}} onClose={()=>setModal(undefined)} onSaved={async()=>{await load();await refresh();}} onConnect={()=>{setInviteId(undefined);setModal('connect');}}/>}
+ {modal==='bot-settings'&&editingBot&&<BotEditor pluginRoomId={pluginBot?.id===editingBot.id?room?.roomId:undefined} onMailSettings={()=>{setConnectorTarget('mail');setSettingsTab('connectors');setModal('settings');}} roomId={memberProfile?.botId===editingBot.id?memberProfile.roomId:roomBots.some(bot=>bot.id===editingBot.id)?room?.roomId:undefined} key={editingBot.id+':'+editingTab} initialTab={editingTab} bot={editingBot} onOpenRoom={id=>{select(id);setModal(undefined);}} onClose={()=>setModal(undefined)} onSaved={async()=>{await load();await refresh();}} onConnect={()=>{setInviteId(undefined);setModal('connect');}}/>}
  {modal==='rename'&&room&&<GroupEditor key={room.roomId} room={room} settings={settings} onClose={()=>setModal(undefined)} onDone={async()=>{await load();await refresh();}}/>}
  </div></UserProfileProvider>;
 }

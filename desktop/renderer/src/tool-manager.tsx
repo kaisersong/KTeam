@@ -2,6 +2,7 @@ import {useId,type ReactNode} from 'react';
 import {WebToolsSettings} from './integration-settings';
 import {CUASettings} from './computer-control-settings';
 import {MCPSettings} from './mcp-settings';
+import type {Bot} from './api';
 import {PluginSettings} from './plugin-settings';
 import {SettingsTabs} from './settings-shared';
 
@@ -14,7 +15,7 @@ const tabs:{id:ToolsTab;label:string}[]=[
  {id:'mcp',label:'MCP 服务器'},
 ];
 
-export function ToolsSettings({tab,onTabChange,skills}:{tab:ToolsTab;onTabChange:(tab:ToolsTab)=>void;skills:ReactNode}){
+export function ToolsSettings({tab,onTabChange,skills,bots}:{bots:Bot[];tab:ToolsTab;onTabChange:(tab:ToolsTab)=>void;skills:ReactNode}){
  const group=useId();
  return <>
   <section className="settings-block settings-tabs-heading">
@@ -25,7 +26,7 @@ export function ToolsSettings({tab,onTabChange,skills}:{tab:ToolsTab;onTabChange
    {tab==='web'&&<WebToolsSettings/>}
    {tab==='computer'&&<CUASettings/>}
    {tab==='skills'&&skills}
-   {tab==='plugins'&&<PluginSettings/>}
+   {tab==='plugins'&&<PluginSettings bots={bots}/>}
    {tab==='mcp'&&<MCPSettings/>}
   </div>
  </>;

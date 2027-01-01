@@ -20,6 +20,10 @@ import {dailyBriefPublisher} from './assistant-daily-delivery.js';
 import {AssistantDaily} from './assistant-daily.js';
 import {AssistantDailySources} from './assistant-daily-sources.js';
 import {Plugins} from './plugins.js';
+import {BotPlugins} from './bot-plugins.js';
+import {TeamPageSource} from './team-page-source.js';
+import {teamPluginCapability} from '../protocol/team-plugins.js';
+import {botHeaderCapability} from '../protocol/bot-plugins.js';
 import {WorkFacts} from './work-facts.js';
 import {TeamWorkspace} from './team-workspace.js';
 import {groupDirectoryApproval} from './group-directory-approval.js';
@@ -77,7 +81,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { chmodSync, existsSync, lstatSync, unlinkSync } from 'node:fs';
 import { timingSafeEqual, randomUUID, X509Certificate } from 'node:crypto';
 import { KTeamError, record,fields,text } from '../errors.js';
-import { parseJson } from '../protocol/json.js';
+import { parseDataJson,parseJson } from '../protocol/json.js';
 import { AIMP_SPEC, AIMP_WIRE,validateL0,intentHash } from '../protocol/aimp.js';
 import { Upstreams, type UpstreamOptions } from '../adapters/upstream.js';
 import { CLIENTS, clientToken, ensurePrivateRoot, socketPath, type ClientId } from './config.js';
@@ -112,14 +116,14 @@ function equal(a: string, b: string) {
   const x = Buffer.from(a), y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
-async function body(req: IncomingMessage,maxBytes=256*1024): Promise<unknown> {
+async function body(req: IncomingMessage,maxBytes=256*1024,parse=parseJson): Promise<unknown> {
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
     if (size > maxBytes) throw new KTeamError('message_too_large', 413);
     chunks.push(chunk);
   }
-  try { return parseJson(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)),maxBytes); }
+  try { return parse(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)),maxBytes); }
   catch (error) { if (error instanceof KTeamError) throw error; throw new KTeamError('invalid_utf8'); }
 }
 function send(res: ServerResponse, status: number, value: unknown) {
@@ -161,6 +165,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     return onboarding.ensureConfigured();
   }),integrationSettings=new IntegrationSettings(),enterpriseConnectors=new EnterpriseConnectors({configRoot:process.env.KTEAM_MODEL_CONFIG_DIR??join(options.root,'runtime')}),mailConnectors=new MailConnectors();
   const conversations=new ConversationService(options.root,upstream,teamStore);
+  const botPlugins=new BotPlugins(teamStore,upstream,{instanceId,ownerEpoch:owner.epoch},Date.now,changes.upstreamWrite);
+  const pageSource=new TeamPageSource(botPlugins);
   const approvals=new ToolApprovals(teamStore);
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
@@ -328,7 +334,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           access: compatible ? 'read_write' : 'read_only',
           aimp: { specification: AIMP_SPEC, wire: AIMP_WIRE, implementedBaseline:'3.1-experimental', sessionNegotiation:false, templates:false, fastJoin:false, enabledLevels: ['L0'], compatibilityClaim: null,
             executionEnabled: false, localDiscussionPolicy:'experimental',reason:'full_core_l2_profile_not_verified' },
-          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace'],
+          capabilities: ['independent-model-settings','bundled-services','conversation-pins','peer-exchange-summary','working-bot-presence','master-team-awareness','bot-private-conversations','owned-platform-runtime','inline-a2ui','kteam-harness','existing-agent-roster','broker-owned-teams','aimp-l0-message','bounded-history','bounded-model-discussion','human-delivery-review','project-collaboration-v1','root-work-budget-v1','conversation-first-coordinator','guided-onboarding','original-agent-session-link','direct-local-agents','builtin-runtime-readiness','conversation-workspace',...(client.id==='kteam-main'?[botHeaderCapability,teamPluginCapability]:[])],
         });
       }
       if (req.method !== 'GET' && !compatible) throw new KTeamError('client_upgrade_required', 409);
@@ -513,6 +519,34 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         if(url.pathname==='/v1/app/enterprise-connectors'&&req.method==='GET')return send(res,200,await enterpriseConnectors.view());
         if(url.pathname==='/v1/app/enterprise-connectors'&&req.method==='POST')return send(res,200,await enterpriseConnectors.control(await body(req)));
         if(url.pathname==='/v1/app/integrations/cua'&&req.method==='POST')return send(res,200,await integrationSettings.controlCua(await body(req)));
+        if(req.method==='POST'&&url.pathname.startsWith('/v1/app/team-plugins/')){
+          const large=['/v1/app/team-plugins/plan','/v1/app/team-plugins/data'].includes(url.pathname);
+          const input=await body(req,large?520*1024:36*1024,parseDataJson);
+          switch(url.pathname){
+            case '/v1/app/team-plugins/list':return send(res,200,botPlugins.team.list(input));
+            case '/v1/app/team-plugins/plan':return send(res,200,botPlugins.team.plan(input));
+            case '/v1/app/team-plugins/commit':return send(res,200,botPlugins.team.commit(input));
+            case '/v1/app/team-plugins/dismiss':return send(res,200,pageSource.dismiss(input));
+            case '/v1/app/team-plugins/verify':return send(res,200,await pageSource.verify(input));
+            case '/v1/app/team-plugins/data':return send(res,200,await pageSource.import(input));
+            case '/v1/app/team-plugins/sources':return send(res,200,await pageSource.sources(input));
+            case '/v1/app/team-plugins/query':{
+              const pending=new AbortController();
+              res.once('close',()=>pending.abort());
+              return send(res,200,await pageSource.query(input,pending.signal));
+            }
+          }
+        }
+        if(req.method==='POST'&&url.pathname.startsWith('/v1/app/bot-plugins/')){
+          const input=await body(req,16*1024);
+          switch(url.pathname){
+            case '/v1/app/bot-plugins/view':return send(res,200,await botPlugins.list(input,false));
+            case '/v1/app/bot-plugins/header':return send(res,200,await botPlugins.list(input,true));
+            case '/v1/app/bot-plugins/preview':return send(res,200,await botPlugins.preview(input));
+            case '/v1/app/bot-plugins/apply':return send(res,200,await botPlugins.apply(input));
+            case '/v1/app/bot-plugins/open':return send(res,200,await botPlugins.open(input));
+          }
+        }
         if(url.pathname==='/v1/app/plugins'&&req.method==='GET')return send(res,200,new Plugins(teamStore).list());
         if(url.pathname==='/v1/app/plugins/commands'&&req.method==='GET')return send(res,200,new Plugins(teamStore).commands());
         if(req.method==='POST'&&url.pathname.startsWith('/v1/app/plugins/')){
@@ -713,7 +747,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
       if (url.pathname === '/v1/bot-create' && req.method === 'POST') {
         return send(res,201,await coordinator.createMember(await body(req),{requestSource:'user'}));
       }
-      if (url.pathname === '/v1/bots' && req.method === 'GET') {const result=await collaboration.bots();return send(res,200,{...result,bots:result.bots.map(bot=>({...bot,isAssistant:automation.assistant.identity()?.botId===bot.id,binding:teamStore.binding(String(bot.id)),connection:links.forBot(String(bot.id))}))});}
+      if (url.pathname === '/v1/bots' && req.method === 'GET') {const result=await collaboration.bots();return send(res,200,{...result,...(client.id==='kteam-main'?{botPluginVersion:botPlugins.version}:{}),bots:result.bots.map(bot=>({...bot,isAssistant:automation.assistant.identity()?.botId===bot.id,binding:teamStore.binding(String(bot.id)),connection:links.forBot(String(bot.id))}))});}
       if (url.pathname === '/v1/runtimes' && req.method === 'GET') return send(res, 200, await collaboration.runtimes());
       if (url.pathname === '/v1/teams') {
         if (req.method === 'GET') {
@@ -881,7 +915,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
         await sharedListener?.close();
         await dailyWork.close();
         await voiceDuplex?.then(duplex=>duplex.close(),()=>{});
-        screenAssist.close();dictation.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
+        pageSource.close();screenAssist.close();dictation.close();voiceStream.close();links.close();approvals.close();automation.githubReads.close();automation.obsidianReads.close();automation.macPersonal.close();automation.imessage.close();ontology.close();await enterpriseConnectors.close();await mailConnectors.close();await integrationSettings.close();
         await Promise.all([builtinAgent.close(),localAgents.close(),automation.close(),teamRoles.close()]);
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         if(windows&&existsSync(windowsEndpointPath(options.root)))unlinkSync(windowsEndpointPath(options.root));

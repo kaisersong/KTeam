@@ -1,12 +1,15 @@
-import {ProductLogo} from './product-logo';
+import type {PluginNavigation} from './index';
+import {Modal} from '../../components';
+import {AttentionWorkbench} from '../../attention-workbench';
+import {ProductLogo} from '../../product-logo';
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {api,explain} from './api';
-import {AssistantWatches} from './assistant-watch';
-import {AssistantWatchPrompts} from './assistant-watch-prompts';
-import type {WatchPrompt,WatchProposal} from '../../../src/protocol/assistant-watch';
+import {api,explain} from '../../api';
+import {AssistantWatches} from '../../assistant-watch';
+import {AssistantWatchPrompts} from '../../assistant-watch-prompts';
+import type {WatchPrompt,WatchProposal} from '../../../../../src/protocol/assistant-watch';
 import {Check,ChevronRight,Reply} from 'lucide-react';
-import {messagePriorities,dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../src/protocol/assistant-daily-types';
-import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../../../src/protocol/assistant-daily';
+import {messagePriorities,dailyBriefDeliveryLabels,dailyCoverageDescription,dailyPresetIds,dailyPresets,type DailyPreset,type DailyPresetSelection,type DailyBriefDelivery,type AssistantConnectorSetup} from '../../../../../src/protocol/assistant-daily-types';
+import type {DailyConfiguration,DailyCoverage,DailyItem,DailySource} from '../../../../../src/protocol/assistant-daily';
 
 const slots=['morning','midday','evening'] as const;
 const slotLabel={morning:'早报',midday:'午报',evening:'晚报'};
@@ -166,7 +169,7 @@ function DraftCard({draft,previous,onSaved,onChoose}:{draft:Draft;previous:Daily
  </section>;
 }
 
-export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:string;title:string}[];onTask:(roomId:string,text:string)=>void;onPlan:()=>void}){
+function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{roomId:string;title:string}[];onTask:(roomId:string,text:string)=>void;onPlan:()=>void}){
  const [watchReference,setWatchReference]=useState<string>();
  const [task,setTask]=useState<DailyItem>();
  const [reply,setReply]=useState<{item:DailyItem;text:string|null;localFallback?:boolean}>();
@@ -239,4 +242,11 @@ export function AssistantDailyToday({destinations,onTask,onPlan}:{destinations:{
   {!!view?.items.some(item=>!item.urgent)&&<section><h3>接下来的安排和关注事项</h3>{list(view.items.filter(item=>!item.urgent))}</section>}
   {!!view?.briefs.length&&<section><h3>简报</h3>{view.briefs.map(brief=><details key={brief.id}><summary>{brief.day} {slotLabel[brief.slot]}{brief.missed?' · 已错过':brief.delivery?' · '+dailyBriefDeliveryLabels[brief.delivery]:''}</summary>{brief.items.length?list(brief.items):<p>{brief.missed?'本期没有补投。':brief.coverage.some(row=>row.state!=='unavailable')?'已核对的范围内没有新增事项。':'本期没有可确认的来源结果。'}</p>}{brief.coverage.length>0&&<ul>{brief.coverage.map(row=><li key={key(row.source)}><SourceLogo source={row.source}/>{row.source.label} · {dailyCoverageDescription(row)} · 起点 {format(row.from,timeZone)}</li>)}</ul>}</details>)}</section>}
  </div>;
+}
+
+export function BriefDialog({rooms,onClose,onPlan,onTask,onOpen}:Pick<PluginNavigation,'rooms'|'onClose'|'onPlan'|'onTask'|'onOpen'>){
+ return <Modal title="简报" onClose={onClose}>
+  <AssistantDailyToday onPlan={onPlan} destinations={rooms.filter(item=>item.kind==='group'||item.kind==='direct')} onTask={onTask}/>
+  <details className="assistant-team-attention"><summary>团队事项</summary><AttentionWorkbench onOpen={onOpen}/></details>
+ </Modal>;
 }
