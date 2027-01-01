@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {realUpstreams} from './helpers/real-upstreams.js';
+import {WorkRecovery} from '../src/service/work-recovery.js';
+import {saveCallBudgets,callBudgetView} from '../src/service/call-budgets.js';
+import {unlimitedCallBudgets} from '../src/protocol/call-budgets.js';
+import {TeamRoles} from '../src/service/team-roles.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
 import {PeerExchanges} from '../src/service/peer-exchanges.js';
@@ -130,4 +134,153 @@ test('a direct Bot resolves an owned peer by name, delivers with its own identit
   assert.deepEqual((await f.upstream.conversationMessage(f.a.roomId,String(mention.messageId))).message.sourceRef.envelope.mentions,[selected]);
   await assert.rejects(collab.send({...envelope,id:id(),room_id:forbidden,mentions:[agentAddress(f.a.bot.id)]}),/recipient_not_member/);
  }finally{chats.close();await automation?.close();await f.close();}
+});
+
+const report='P0-1 导出文件为空\nP0-2 回调重复。第 2 次仍可复现';
+function assessment(refs:string[]){
+ return JSON.stringify({items:refs.map(ref=>({ref,topic:ref==='P0-1'?'空文件':'重复回调',decision:'待核验',
+  reason:'只有报告，尚缺原始记录',next:'使用隔离请求核对操作回执'}))});
+}
+async function relayFixture(respond:(prompt:any,attempt:number)=>string){
+ const f=await setup(),chats=new PrivateConversations(f.upstream,f.store,f.coordinator,()=>{});
+ const roles=new TeamRoles(f.upstream,f.store);
+ const calls:any[]=[];
+ const automation=new TeamAutomation(f.upstream,f.store,1,async input=>{
+  await input.onRequest?.();
+  assert.deepEqual(input.tools,[]);assert.equal(input.disallowToolCalls,true);
+  assert.equal(input.maxIterations,1);assert.equal(input.onText,undefined);
+  assert.doesNotMatch(input.prompt,/查看KTeam源码|sourceConversation|PRIVATE/);
+  const prompt=JSON.parse(input.prompt);calls.push(prompt);
+  return {text:respond(prompt,calls.length),model:'fixture-model',fingerprint:'frozen',usage:{inputTokens:1,outputTokens:1}};
+ },f.coordinator,undefined,undefined,undefined,undefined,roles);
+ try{
+  await roles.assign(f.roomId,{coordinatorBotId:f.b.bot.id,expectedRevision:0,requestId:id()});
+  const scope=await admission(f,f.a.bot.id,'group-report',f.a.roomId);
+  const send=chats.tools(scope).find(t=>t.definition.name==='send_group_message')!;
+  const post=async(message:string,wait=false)=>JSON.parse(await send.execute({roomId:f.roomId,message,wait},id()));
+  const run=async(message:string)=>{
+   const receipt=await post(message);assert.equal(receipt.completed,false);
+   await automation.tick();
+   return f.store.job(receipt.jobId);
+  };
+  const replies=async()=>(await f.upstream.messages(f.roomId,0,100)).messages.filter((m:any)=>m.sourceRef?.kind==='aimp_reply');
+  return {...f,post,run,calls,replies,roles,automation,async close(){chats.close();await automation.close();await roles.close();await f.close();}};
+ }catch(error){chats.close();await automation.close();await roles.close();await f.close();throw error;}
+}
+
+test('unaddressed member reports get one independent review, real receipts and only changed items are reviewed again',async()=>{
+ const f=await relayFixture(input=>assessment(input.必评编号));
+ try{
+  const first=await f.run(report);
+  assert.equal(first.state,'delivered',first.reason);assert.deepEqual(first.members,[f.b.bot.id]);
+  assert.equal(first.calls,1);assert.equal(first.results.length,1);assert.equal(first.results[0].groupAnswer.role,'primary');
+  const replies=await f.replies();assert.equal(replies.length,1);
+  assert.equal(replies[0].sender.logicalAgentId,f.b.bot.id);assert.equal(replies[0].sourceRef.taskRef,first.results[0].taskRef);
+  assert.match(replies[0].text,/P0-1[\s\S]*P0-2/);assert.match(replies[0].text,/待核验/);
+  const lookup=await f.post(report,true);
+  assert.equal(lookup.completed,true);assert.equal(lookup.messageId,replies[0].messageId);
+  assert.equal((await f.post(report)).jobId,first.id);
+  const again=await f.run('【日报 2031-03-02】\n'+report);
+  assert.equal(again.reason,'group_review_unchanged');assert.equal(f.calls.length,1);
+  const next=await f.run(report.replace('第 2 次','第 3 次'));
+  assert.equal(next.state,'delivered',next.reason);assert.deepEqual(f.calls[1].必评编号,['P0-2']);
+  assert.deepEqual(f.calls[1].已经评估请勿重复,['P0-1']);
+  assert.equal((await f.replies()).length,2);
+  const forged=f.store.job(first.id);
+  forged.results[0].messageId=next.results[0].messageId;f.store.save(forged);
+  await assert.rejects(f.post(report,true),/bot_contact_result_missing/);
+  assert.equal((await f.replies()).length,2);
+ }finally{await f.close();}
+});
+
+test('an acknowledgement, an empty assignment and partial reviews cannot close a required review',async()=>{
+ const f=await relayFixture((prompt,attempt)=>attempt===1?'收到':attempt===2?assessment(prompt.必评编号):attempt===3?'{"members":[]}':assessment(['P0-1']));
+ try{
+  const repaired=await f.run(report);
+  assert.equal(repaired.state,'delivered',repaired.reason);assert.equal(repaired.calls,2);
+  const incomplete=await f.run('更新了复现环境\n'+report);
+  assert.equal(incomplete.state,'blocked');assert.equal(incomplete.reason,'group_review_incomplete');
+  assert.equal(incomplete.calls,2);assert.equal(incomplete.partialText,undefined);assert.equal((await f.replies()).length,1);
+  await f.automation.tick();assert.equal(f.calls.length,4);
+ }finally{await f.close();}
+});
+
+test('quiet, mentions-only, quoted directions, self addressing, no-response and plain notices do not start a public discussion',async()=>{
+ const f=await relayFixture(()=> '{"silent":true}');
+ try{
+  const configure=(mode:'auto'|'mentions',quiet=false)=>{
+   const current=f.store.settings(f.roomId)!;
+   f.store.configure({...current,mode,quiet},current.revision);
+  };
+  configure('mentions');
+  assert.equal((await f.run('> @CTO 请评估\n以下为历史转述')).reason,'mentions_only');
+  configure('auto',true);
+  assert.equal((await f.run(report)).reason,'group_quiet');
+  configure('auto');
+  assert.equal((await f.run('仅同步，无需回复。\n'+report)).reason,'no_new_contribution');
+  assert.equal((await f.run('@开发 请评估这段材料')).reason,'group_review_unavailable');
+  assert.equal(f.calls.length,0);
+  assert.equal((await f.run('例会签到表已归档')).state,'noop');
+  assert.equal(f.calls.length,1);assert.equal((await f.replies()).length,0);
+ }finally{await f.close();}
+});
+
+test('a real group post cannot be substituted and a role change during review prevents publication',async()=>{
+ let change:()=>void=()=>{};
+ const f=await relayFixture(()=>{change();return assessment(['P0-1','P0-2']);});
+ try{
+  const post=await f.post('请评估接口超时');
+  const job=f.store.job(post.jobId);
+  const other=(await f.upstream.sendMessage(f.roomId,{text:'另一个问题',kind:'text',threadId:'other',responsePolicy:'none',contextScope:{kind:'room_only'},idempotencyKey:id()})).message;
+  job.originId=other.messageId;f.store.save(job);
+  await f.automation.tick();
+  assert.equal(f.store.job(post.jobId).reason,'group_relay_scope_changed');
+  const key='team-role-policy:'+f.roomId;
+  change=()=>{const before=f.store.state<any>(key);f.store.setState(key,{...before,revision:before.revision+1,coordinatorBotId:f.master.botId});};
+  const blocked=await f.run(report);
+  assert.equal(blocked.reason,'group_relay_scope_changed');
+  assert.equal(blocked.state,'blocked');assert.equal(f.calls.length,1);assert.equal((await f.replies()).length,0);
+ }finally{await f.close();}
+});
+
+test('a rejected format repair shares both group and delegated limits and cannot turn into normal work',async()=>{
+ const f=await relayFixture(()=> '{"silent":true}');
+ try{
+  const limits=unlimitedCallBudgets();limits.delegation.perTask=1;
+  saveCallBudgets(f.store,{expectedRevision:0,limits});
+  const job=await f.run(report);
+  assert.equal(job.state,'blocked');assert.equal(job.reason,'team_budget_exhausted');
+  assert.equal(f.calls.length,1);assert.equal((await f.replies()).length,0);
+  assert.deepEqual(callBudgetView(f.store).used,{group:1,delegation:1,background:0});
+  const recovery=new WorkRecovery(f.upstream,f.store,f.coordinator);
+  await assert.rejects(recovery.continue(f.roomId,{jobId:job.id,requestId:id()}),/recovery_unavailable/);
+  await recovery.wakeSafe();
+  assert.equal(f.store.jobs(f.roomId).length,1);
+ }finally{await f.close();}
+});
+
+test('unsupported contacts are never launched, the author is not a fallback and restart does not repeat a reply',async()=>{
+ const f=await relayFixture(input=>assessment(input.必评编号));
+ try{
+  const external=(botId:string)=>f.store.bind({...f.store.binding(botId)!,kind:'local-native'});
+  external(f.b.bot.id);
+  const job=await f.run(report);
+  assert.equal(job.state,'delivered',job.reason);assert.deepEqual(job.members,[f.master.botId]);
+  assert.equal((await f.replies()).length,1);
+  external(f.master.botId);
+  const blocked=await f.run(report+'，已补充新的记录');
+  assert.equal(blocked.state,'blocked');assert.equal(blocked.reason,'group_review_unavailable');
+  assert.equal(f.calls.length,1);
+  await f.automation.close();
+  const store=new TeamStore(f.root);
+  try{
+   const coordinator=new TeamCoordinator(f.upstream,store,1,models);
+   const restart=new TeamAutomation(f.upstream,store,1,async()=>{assert.fail('must not repeat a closed group post');},coordinator);
+   try{
+    await restart.tick();
+    assert.equal(store.job(job.id).state,'delivered');assert.equal(store.job(blocked.id).state,'blocked');
+    assert.equal(store.jobs(f.roomId).length,2);assert.equal((await f.replies()).length,1);
+   }finally{await restart.close();}
+  }finally{store.close();}
+ }finally{await f.close();}
 });

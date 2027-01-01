@@ -120,6 +120,16 @@ test('an immediate desktop poll sees each confirmed pin, removal and note throug
  }finally{await host?.close();await f.close();}
 });
 
+test('only the opaque group work key is visible on relays, never a private origin or an execution claim',()=>{
+ const relayId='master-relay:'+'1'.repeat(64);
+ const sourceRef={kind:'assistant_relay',relayId,originRoomId:'private',originMessageId:'source',originTaskRef:'task',verifiedExecution:true};
+ const row={roomId:'sample',messageId:'post',sender:{kind:'agent'},sourceRef};
+ assert.deepEqual(projectMessage(row).sourceRef,{kind:'assistant_relay',relayId,verifiedExecution:false});
+ assert.equal(projectMessage({...row,sender:{kind:'user'}}).sourceRef,undefined);
+ assert.equal(projectMessage({...row,sourceRef:{...sourceRef,recipientLogicalAgentId:'peer'}}).sourceRef,undefined);
+ assert.equal(projectMessage({...row,sourceRef:{...sourceRef,relayId:'private origin'}}).sourceRef,undefined);
+});
+
 test('bounded message projections retain original reply and source semantics without carrying the envelope twice',()=>{
  const reply=projectMessage({messageId:'reply',roomId:'room',sender:{kind:'agent'},text:'answer',roomSequence:3,sourceRef:{kind:'aimp_reply',taskRef:'original-task'}});assert.equal(reply.workRef,'original-task');assert.equal(reply.protocol,'legacy_display_only');assert.equal('envelope' in reply,false);
  const external=projectMessage({messageId:'external',roomId:'room',sender:{kind:'agent'},roomSequence:4,text:'answer',sourceRef:{kind:'external_agent_reply',driver:'fixture-cli'}});assert.equal(external.externalSource?.driver,'fixture-cli');assert.equal(external.externalSource?.verifiedExecution,false);

@@ -3,6 +3,7 @@ import {isDirectoryMember} from './member-directory.js';
 import {createHash} from 'node:crypto';
 import {KTeamError,record,fields,text} from '../errors.js';
 import {findOwnerMessage} from './room-reads.js';
+import {assertGroupPost} from './group-relay-review.js';
 import type {BotContactScope} from './private-conversations.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
@@ -104,13 +105,19 @@ export class BotMessagingRelay {
   try{
    for(;;){
     scope.signal.throwIfAborted();
-    if(!op.wait||op.wait.deadline<=Date.now())throw new KTeamError('handoff_wait_expired',409);
-    if(op.wait.closedAt&&this.store.job(jobId)?.state!=='delivered')throw new KTeamError('bot_contact_result_unknown',409);
+    // A subsequent group lookup may observe an existing reply. It must never
+    // register a new wait, extend a deadline or repeat the original post.
+    const job=this.store.job(jobId);
+    if(!job)throw new KTeamError('bot_contact_result_unknown',409);
+    if(!botId)assertGroupPost(this.store,job,message);
+    if((botId||job.state!=='delivered')&&(!op.wait||op.wait.deadline<=Date.now()))throw new KTeamError('handoff_wait_expired',409);
+    if(op.wait?.closedAt&&job.state!=='delivered')throw new KTeamError('bot_contact_result_unknown',409);
     await this.source(scope);
-    const job=this.store.job(jobId);await this.validate(job);
+    await this.validate(job);
     if(job?.state==='delivered'){
      const receipt=botId?job.results?.find((result:any)=>result.botId===botId):job.results?.at(-1);
-     if(!receipt?.taskRef||job.roomId!==roomId||job.originId!==message.messageId)throw new KTeamError('bot_contact_result_missing');
+     if(!receipt?.taskRef||job.roomId!==roomId||job.originId!==message.messageId||
+       !botId&&(receipt.botId===scope.botId||job.activeBotId!==receipt.botId))throw new KTeamError('bot_contact_result_missing');
      const reply=(await this.upstream.conversationMessage(roomId,receipt.messageId)).message as any;
      await this.validate(job);scope.signal.throwIfAborted();
      if(reply?.messageId!==receipt.messageId||reply.roomId!==roomId||reply.sender?.logicalAgentId!==receipt.botId||

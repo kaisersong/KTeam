@@ -11,7 +11,7 @@ type RecoveryCandidate = {
 };
 type RecoveryView={jobId?:string;memberApprovalExpired?:boolean;approvalExpired?:boolean};
 
-const background = new Set(['assistant-notice','peer','followup','regenerate','group-response']);
+const background = new Set(['assistant-notice','peer','assistant-relay','followup','regenerate','group-response']);
 const interrupted = new Set(['blocked','unknown','stopped']);
 
 export type RecoveryLink = {id:string; state:string};

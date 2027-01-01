@@ -463,7 +463,11 @@ button.artifact-review-number[aria-disabled="false"]:hover{text-decoration:under
 .reference-picker li button{text-align:left;width:100%;white-space:normal;margin:3px 0}
 .reference-picker blockquote{white-space:pre-wrap;max-height:230px;overflow:auto}
 .external-reply-status{display:flex;align-items:center;justify-content:flex-end;gap:8px;color:var(--text-secondary);font-size:12px}
+.external-reply-status.group-relay-status{justify-content:flex-start;flex-wrap:wrap;margin-top:6px;gap:2px 8px;line-height:1.5}
 .external-reply-status .text-button{width:auto;min-height:24px;margin:0;padding:0 2px;font-size:inherit}
+.group-relay-member{max-width:20em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-relay-status .text-button{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:3px 8px;border:1px solid var(--line);border-radius:7px;color:var(--green)}
+.group-relay-status .text-button:hover{border-color:currentColor}
 .reference-source{display:block;margin:4px 0 0 auto}
 .message-attachment-only{width:fit-content;max-width:100%}
 .from-user .message-attachment-only{margin-left:auto}

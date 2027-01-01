@@ -35,6 +35,25 @@ function fixture(t:TestContext){
 }
 const blocked=(cause:string)=>(error:any)=>error.code==='team_budget_exhausted'&&error.details?.causeCode===cause;
 
+test('a group assessment honors its own task and daily caps without double charging the source group',t=>{
+ const {store,room,job,save}=fixture(t);
+ const group=room('group'),direct=room('direct'),limits=unlimitedCallBudgets();
+ limits.group={perTask:1,daily:3};save(limits);
+ const post=(root:any)=>job(group,{trigger:'assistant-relay',masterRelay:{rootJobId:root.id}});
+ const source=job(direct),scheduled=job(direct,{trigger:'routine',routine:{id:'scheduled'}});
+ store.reserveCall(source,direct);
+ store.reserveCall(post(source),group);
+ assert.throws(()=>store.reserveCall(post(source),group),blocked('group_task_call_limit'));
+ store.reserveCall(post(scheduled),group);
+ assert.throws(()=>store.reserveCall(post(scheduled),group),blocked('group_task_call_limit'));
+ const groupRoot=job(group);
+ store.reserveCall(post(groupRoot),group);
+ assert.throws(()=>store.reserveCall(groupRoot,group),blocked('group_task_call_limit'));
+ assert.throws(()=>store.reserveCall(post(job(direct)),group),blocked('group_day_call_limit'));
+ assert.deepEqual(callBudgetView(store).used,{background:1,group:3,delegation:3});
+ assert.equal(rootBudgetView(store,scheduled)?.calls,1);
+});
+
 test('foreground screen and direct requests stay separate from background scans and delegated calls',t=>{
  const {store,room,job,save}=fixture(t);
  const personal=room('assistant'),direct=room('direct'),peer=room('peer'),group=room('group');
