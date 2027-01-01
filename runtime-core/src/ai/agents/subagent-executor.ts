@@ -266,9 +266,19 @@ export async function createNamedSubAgentSession(
                 });
                 if (iterationLimitReached)
                     throw new Error('SUBAGENT_ITERATION_LIMIT: task did not finish within its iteration budget');
-                const text = chunks.join('').trim();
+                const accumulated = chunks.join('').trim();
                 publicationAttempted = delegated !== undefined;
-                const result = await completeSubAgentResult(text, toolStarted, signal, delegated);
+                let result: string;
+                if (delegated) {
+                    // Delegated children may publish a structured result even when the model text is empty.
+                    result = await completeSubAgentResult(accumulated, toolStarted, signal, delegated);
+                } else if (signal?.aborted) {
+                    result = accumulated;
+                } else {
+                    // Judge ordinary completion by the reply after the last tool call, not earlier progress text.
+                    await completeSubAgentResult(finalResponse.trim(), toolStarted, signal);
+                    result = accumulated;
+                }
                 if (!signal?.aborted)
                     options.onCompleted?.();
                 reporter.finish(signal?.aborted ? 'interrupted' : 'completed', signal?.aborted ? undefined : finalResponse.trim());
