@@ -116,6 +116,8 @@ export async function checkOfficialPlugins({page,api,assistant,agent,screenshot,
  await button('版本评审').click();
  const review=dialog('版本评审');
  await visible('.tp-metric strong');
+ assert.equal(await review.locator('.tp-origin span[title="delivery.changes"]').textContent(),
+  '官方插件 · 版本评审 '+all.plugins.find(p=>p.id==='delivery.changes').installed.version);
  await review.getByLabel('文件范围',{exact:true}).selectOption('仅看净减少');
  await button('分析变更').click();
  await visible('.tp-metric:not([inert]) strong');

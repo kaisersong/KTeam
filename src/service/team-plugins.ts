@@ -96,7 +96,8 @@ export class TeamPlugins{
    if(item.enabled!==true)continue;
    const manifest=item.active.manifest;
    const menus=manifest.contributes.menus.map(menu=>{
-    const page=teamPage(manifest,menu);
+    const page:TeamPage=teamPage(manifest,menu);
+    if(item.active.signed)page.official='verified';
     const link=item.links[menu.id];
     if(!link||routes.has(page.key))throw new KTeamError('team_plugin_corrupt',409);
     routes.set(page.key,{operation:'team_page',digest:link,page});

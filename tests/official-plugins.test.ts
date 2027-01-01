@@ -210,8 +210,16 @@ test('downloads are reviewed per window, committed atomically, persisted and nev
 
 test('a local package cannot impersonate or take over an official module, even on migration and rollback',async t=>{
  const f=await fixture(t),id='delivery.changes',key=id+'/review';
+ const pageSource=()=>{
+  const route=f.host.catalog().routes.get(key);
+  assert.ok(route?.operation==='team_page');
+  return route.page.official;
+ };
+ const claimed=await f.host.plan({...proof,action:'install',manifest:{...review('1.0.0'),official:'verified'}});
+ assert.equal(claimed.valid,false);
  const local=await f.host.plan({...proof,action:'install',manifest:review('1.0.0')});
  assert.ok(local.valid);f.commit(local.proposal);
+ assert.equal(pageSource(),undefined);
  const link=f.host.catalog().routes.get(key)?.digest;
  assert.ok(link);
  await f.publish(1,review('1.1.0'));
@@ -222,6 +230,7 @@ test('a local package cannot impersonate or take over an official module, even o
  assert.deepEqual(plan.retired,[]);
  f.commit(plan.proposal);
  f.restart();
+ assert.equal(pageSource(),'verified');
  assert.equal(f.host.catalog().routes.get(key)?.digest,link);
  assert.equal((await f.list()).plugins[2]?.installed?.source,'verified');
  await assert.rejects(f.host.plan({...proof,action:'install',manifest:review('2.0.0')}),/official_plugin_managed/);
@@ -231,6 +240,7 @@ test('a local package cannot impersonate or take over an official module, even o
  assert.equal((await f.list()).plugins[2]?.installed?.version,'1.1.0');
  await f.apply(id,'rollback');
  assert.equal((await f.list()).plugins[2]?.installed?.source,'local');
+ assert.equal(pageSource(),undefined);
  assert.equal(f.host.catalog().routes.get(key)?.digest,link);
  await f.publish(3,review('1.3.0'));
  await f.apply(id);
@@ -238,8 +248,10 @@ test('a local package cannot impersonate or take over an official module, even o
  assert.equal(f.host.catalog().routes.has(key),false);
  const same=await f.host.plan({...proof,action:'install',manifest:review('1.3.0')});
  assert.ok(same.valid);f.commit(same.proposal);
+ assert.equal(pageSource(),undefined);
  assert.equal((await f.list()).plugins[2]?.installed?.source,'local');
  await f.apply(id);
+ assert.equal(pageSource(),'verified');
  assert.equal((await f.list()).plugins[2]?.installed?.source,'verified');
  assert.equal((await f.list()).plugins[2]?.installed?.previousVersion,undefined);
  await f.apply(id,'remove');

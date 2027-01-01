@@ -61,6 +61,7 @@ export interface TeamManifest {
 /** The host sends just the page for the activated menu. The catalog contains no rows or parameter values. */
 export interface TeamPage {
  id:string;name:string;version:string;key:string;presentation:TeamMenu['presentation'];view:TeamView;
+ official?:'verified';
  query?:{contract:string;action:TeamAction};
 }
 export interface TeamPackage {
