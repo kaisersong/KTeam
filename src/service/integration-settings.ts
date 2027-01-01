@@ -1,5 +1,6 @@
 import {vocabularyRoute} from '../protocol/voice-vocabulary.js';
 import {installCuaDriver} from './cua-installer.js';
+import {connectCuaCatalog} from '../runtime/cua-catalog.js';
 import {findCuaDriver,inspectCuaDriver,readCuaDriverVersions,type CuaControlAction} from './cua-driver.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
@@ -63,14 +64,20 @@ export class IntegrationSettings{
   for(const controller of this.mcpChecks.keys())controller.abort();
   await Promise.allSettled([...(this.installation?[this.installation]:[]),...this.mcpChecks.values()]);
  }
- private async probeMcpTools(core:any,config:any,revision:unknown,owned:boolean){
+ private async probeMcpTools(core:any,config:any,revision:unknown,kind:'mcp'|'cua'){
   if(this.disposed)throw new KTeamError('integration_busy',409);
   const controller=new AbortController();
   const processes=new Map<string,string>();
   const probe=async()=>{
-   const connection=await core.createMcpClientConnection('kteam-settings-test',config,{
+   const connect=(launch:typeof config)=>core.createMcpClientConnection('kteam-settings-test',launch,{
     startupSignal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),
    });
+   if(kind==='cua'){
+    const {connection,catalog}=await connectCuaCatalog(config,connect,{signal:controller.signal,timeout:15000});
+    await connection.close();
+    return catalog;
+   }
+   const connection=await connect(config);
    try{return await connection.client.listTools(undefined,{signal:controller.signal,timeout:15000});}
    finally{await connection.close();}
   };
@@ -85,7 +92,7 @@ export class IntegrationSettings{
   };
   const check=async()=>{
    try{
-    if(!owned)return await probe();
+    if(kind!=='mcp'||config.type!=='stdio')return await probe();
     return await core.withHarnessProcessOwner({
      cwd:process.cwd(),signal:controller.signal,
      assertCurrent:async()=>{
@@ -214,7 +221,7 @@ export class IntegrationSettings{
    const row=input.kind==='cua'?config.cua:config.mcp[required(input.id,80)];
    if(!row)throw new KTeamError('integration_not_found',404);
    const target=input.kind==='cua'?{type:'stdio',command:row.command,args:row.args}:row;
-   const list=await this.probeMcpTools(core,target,input.expectedRevision,input.kind==='mcp'&&target.type==='stdio');
+   const list=await this.probeMcpTools(core,target,input.expectedRevision,input.kind);
    if(input.kind==='cua')core.selectMacosCuaAbiProfile(core.macosCuaCatalog(list.tools));
    const secrets:string[]=[];
    for(const values of [row.env,row.headers])for(const value of Object.values(values??{}))if(typeof value==='string'&&value)secrets.push(value);

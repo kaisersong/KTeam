@@ -194,6 +194,37 @@ function scopedClient(open?:OpenReader,assertCurrent:Client['assertCurrent']=asy
  return {...connection,calls,tools,permissions,get closed(){return closed;}};
 }
 
+test('没有旧光标动画的驱动仍使用独立会话，截图尺寸仅按已验证的字段发送',async()=>{
+ for(const scoped of [false,true]){
+  const s=scopedClient();
+  const motion=s.tools.find(t=>t.name==='set_agent_cursor_motion')!;
+  motion.name='set_agent_cursor';
+  motion.inputSchema.properties={enabled:{type:'boolean'},session:{type:scoped?'string':'number'}};
+  const tree=s.tools.find(t=>t.name==='get_window_state')!.inputSchema.properties;
+  delete tree.max_dimension;
+  tree.max_image_dimension={type:'integer'};
+  const call=await guardTools(s.client,live());
+  await call('get_window_state',{pid:5,window_id:7,max_dimension:512});
+  const session=s.calls[0]!.args.session;
+  assert.equal(typeof session,'string');
+  assert.deepEqual(s.calls.at(-1)!.args,{session,pid:5,window_id:7,max_image_dimension:512});
+  const cursor=s.calls.filter(c=>c.name==='set_agent_cursor');
+  assert.deepEqual(cursor.map(c=>c.args),scoped?[{session,enabled:false}]:[]);
+  tree.max_image_dimension.type='string';
+  await assert.rejects(call('get_recording_state',{}),/assist_changed/);
+  await s.close();
+  assert.equal(s.calls.at(-1)!.name,'end_session');
+  assert.ok(s.calls.every(c=>c.args.session===session));
+ }
+ const invalid=scopedClient();
+ const fields=invalid.tools.find(t=>t.name==='get_window_state')!.inputSchema.properties;
+ delete fields.max_dimension;
+ fields.max_image_dimension={type:'string'};
+ await assert.rejects(guardTools(invalid.client,live()),/assist_capture/);
+ assert.equal(invalid.calls.length,0);
+ await invalid.close();
+});
+
 test('短动画只作用于本连接的可见光标，派发同步沿用同一会话，退出清理一次',async()=>{
  const ids=new Set();
  for(let i=0;i<2;i++){

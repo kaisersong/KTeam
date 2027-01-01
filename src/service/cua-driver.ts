@@ -1,9 +1,10 @@
 import {execFile} from 'node:child_process';
-import {accessSync,constants,realpathSync} from 'node:fs';
+import {realpathSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter,join} from 'node:path';
 import {promisify} from 'node:util';
 import {assessAssistWrite} from './assist-write-capability.js';
+import {connectCuaCatalog,driverIn,standardCuaArgs} from '../runtime/cua-catalog.js';
 
 export type CuaControlAction = 'inspect' | 'enable' | 'disable' | 'install';
 export type CuaReadiness = 'ready' | 'driver-missing' | 'permissions-missing' | 'unverified' | 'driver-unavailable';
@@ -22,14 +23,6 @@ export interface CuaDriverVersions {
 const exec=promisify(execFile);
 const unknownPermissions={accessibility:null,screenRecording:null};
 const pathDirectories=()=>(process.env.PATH??'').split(delimiter).filter(Boolean);
-
-function driverIn(directories:string[]){
- for(const dir of directories){
-  const candidate=join(dir,'cua-driver');
-  try{accessSync(candidate,constants.X_OK);return candidate;}catch{}
- }
- return '';
-}
 
 export function findCuaDriver(){
  return process.platform==='darwin'?driverIn([join(homedir(),'.local/bin'),'/usr/local/bin','/opt/homebrew/bin',...pathDirectories()]):'';
@@ -77,7 +70,7 @@ export async function inspectCuaDriver(driver:string,config:{command:string;args
  const command=config.command==='cua-driver'?driverIn(pathDirectories()):config.command||driver;
  let permissions;
  try{
-  if(config.args.length!==1||config.args[0]!=='mcp'||realpathSync(command)!==realpathSync(driver))return {readiness:'unverified',...unknownPermissions};
+  if(!standardCuaArgs(config.args)||realpathSync(command)!==realpathSync(driver))return {readiness:'unverified',...unknownPermissions};
   const result=await exec(driver,['permissions','status','--json'],{timeout:5000,maxBuffer:64*1024});
   permissions=parseCuaPermissions(result.stdout);
  }catch{return {readiness:'unverified',...unknownPermissions};}
@@ -85,17 +78,18 @@ export async function inspectCuaDriver(driver:string,config:{command:string;args
  if(permissions.accessibility!==true||permissions.screenRecording!==true)return {readiness:'unverified',...permissions};
 
  try{
-  await inspectCuaCatalog(command);
+  await inspectCuaCatalog(command,config.args);
   return {readiness:'ready',...permissions};
  }catch{return {readiness:'driver-unavailable',...permissions};}
 }
 
-async function inspectCuaCatalog(command:string){
+async function inspectCuaCatalog(command:string,args=['mcp']){
  const {sharedRuntime}=await import('../runtime/native.js');
  const core=await sharedRuntime();
- const connection=await core.createMcpClientConnection('kteam-cua-readiness',{type:'stdio',command,args:['mcp']},{startupSignal:AbortSignal.timeout(6000)});
+ const signal=AbortSignal.timeout(6000);
+ const {connection,catalog}=await connectCuaCatalog({type:'stdio',command,args},
+  launch=>core.createMcpClientConnection('kteam-cua-readiness',launch,{startupSignal:signal}),{timeout:5000,signal});
  try{
-  const catalog=await connection.client.listTools(undefined,{timeout:5000});
   core.selectMacosCuaAbiProfile(core.macosCuaCatalog(catalog.tools));
   return assessAssistWrite(catalog.tools);
  }finally{await connection.close();}

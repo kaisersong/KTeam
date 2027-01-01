@@ -4,6 +4,9 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {createHarness} from '../src/runtime/harness.js';
+import {sharedRuntime} from '../src/runtime/native.js';
+import {IntegrationSettings} from '../src/service/integration-settings.js';
+import {connectDriver,driver,guardTools} from '../desktop/assist-connection.js';
 import {privateTempDir} from './helpers/private-temp.js';
 
 function fixture(t:TestContext,native=false){
@@ -59,6 +62,55 @@ test('custom macOS drivers keep the original MCP transport without caller labels
 
 // Opt-in with the PID and window ID of a designated test window. No input is sent.
 const probe=process.platform==='darwin'&&process.env.KTEAM_CUA_SESSION_PROBE==='1';
+test('原生驱动可在隔离设置开启、重复检查、重新连接和关闭，协作仅观察指定测试窗口',
+ {skip:!probe},async t=>{
+ const config=privateTempDir(join(tmpdir(),'kteam-window-settings-'));
+ const previous=process.env.KTEAM_MODEL_CONFIG_DIR;
+ const api=new IntegrationSettings();
+ t.after(async()=>{
+  await api.close();
+  if(previous===undefined)delete process.env.KTEAM_MODEL_CONFIG_DIR;else process.env.KTEAM_MODEL_CONFIG_DIR=previous;
+  rmSync(config,{recursive:true,force:true});
+ });
+ process.env.KTEAM_MODEL_CONFIG_DIR=config;
+ assert.equal((await sharedRuntime()).getConfigDir(),config);
+ const initial=await api.view();
+ assert.ok(initial.cuaDriver);
+ assert.equal(initial.settings.cua.enabled,false);
+ const expectedRevision=initial.revision;
+ const check=await api.controlCua({action:'inspect',expectedRevision});
+ assert.ok('cuaStatus' in check&&check.cuaStatus?.readiness==='ready');
+ assert.equal(check.revision,expectedRevision);
+ const enabled=await api.controlCua({action:'enable',expectedRevision});
+ assert.ok('settings' in enabled&&enabled.settings.cua.enabled);
+ assert.deepEqual(enabled.settings.cua.args,['mcp']);
+ const revision=enabled.revision;
+ await assert.rejects(api.controlCua({action:'disable',expectedRevision}),/integration_changed/);
+ const again=await api.controlCua({action:'enable',expectedRevision:revision});
+ assert.ok('revision' in again&&again.revision===revision);
+ const report=await api.test({kind:'cua',expectedRevision:revision});
+ assert.ok(report.ok&&report.tools.includes('get_window_state')&&report.tools.includes('click'));
+ const pid=Number(process.env.KTEAM_CUA_PROBE_PID),window_id=Number(process.env.KTEAM_CUA_PROBE_WINDOW);
+ assert.ok(Number.isSafeInteger(pid)&&pid>0&&Number.isSafeInteger(window_id)&&window_id>0);
+ const signal=AbortSignal.timeout(16000);
+ const {command,version}=await driver(signal);
+ const connection=await connectDriver(command,signal,version,false);
+ try{
+  const call=await guardTools(connection.client,signal);
+  const {data}=await call('get_window_state',{pid,window_id,tree_format:'elements',include_screenshot:false,max_elements:2000});
+  assert.equal(data.pid,pid);
+  assert.equal(data.window_id,window_id);
+  assert.ok(Array.isArray(data.elements)&&data.elements.length>0);
+  const image=await call('get_window_state',{pid,window_id,display_only:true,include_accessibility_tree:false,screenshot_format:'png',max_dimension:512});
+  assert.equal(image.data.pid,pid);
+  assert.equal(image.data.window_id,window_id);
+  assert.ok(image.content.some(row=>row.type==='image'&&row.data));
+  assert.equal((await call('get_recording_state',{})).data.enabled,false);
+ }finally{await connection.close();}
+ await api.controlCua({action:'disable',expectedRevision:revision});
+ assert.equal((await api.view()).settings.cua.enabled,false);
+});
+
 test('a signed macOS driver retains only the current job and binding across approval reconnects',
  {skip:!probe},async t=>{
  const {run}=fixture(t,true);

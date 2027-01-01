@@ -168,6 +168,7 @@
     "createMcpClientConnection"
   ],
   "src/platform/computer-use/macos-cua-connection.ts": [
+    "createMacosCuaConnection",
     "macosCuaCatalog",
     "selectMacosCuaAbiProfile"
   ],
