@@ -10,11 +10,11 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.20.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.0](#whats-new-in-0200) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.20.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.1](#whats-new-in-0201) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.20.0
+## What's new in 0.20.1
 
 ### Ask your team's agent to build a plugin
 
@@ -24,7 +24,11 @@ Open **Settings → 工具管理 → 插件** (Tool management → Plugins). Cli
 
 Choose a bot under **Bot 顶栏**, link a menu item and save. Try **安装插件 → 预览示例插件** to install the project estimator, enter a team size and duration, then add the summary to your chat draft. You can also customize the assistant's briefing and knowledge graph shortcuts here.
 
-[Full 0.20.0 release notes](release-notes/0.20.0.md)
+### More accurate subtask status
+
+Progress updates before a tool call no longer count as a final answer. If a subagent still has no answer after using a tool, KTeam marks the subtask as failed and asks you to check what ran before trying again.
+
+[Full 0.20.1 release notes](release-notes/0.20.1.md)
 
 ## Voice control on Mac
 
