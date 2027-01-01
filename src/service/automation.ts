@@ -1,6 +1,7 @@
 import {isLocalLimit} from '../protocol/execution-failure.js';
 import {chargeWork,noteUsage,verifiedAssistantRecovery} from './root-budget.js';
 import {publishGroupAnswer} from './group-answer.js';
+import {assertGroupPost,relayAudience,relayOwner,remainingReview,reviewResult,reviewSystem} from './group-relay-review.js';
 import {reconcileDeliveryStatus} from '../protocol/delivery-status.js';
 import {parseConversationReviewCommand} from '../protocol/skill-command.js';
 import {conversationReview} from './conversation-review.js';
@@ -415,6 +416,19 @@ export class TeamAutomation {
    }
    const bots=(await this.upstream.listBots()).agents as any[];
    if(members.some(m=>m.status==='active'&&m.subject?.kind==='agent'&&this.store.state('harness-fence:'+m.subject.logicalAgentId)))throw new KTeamError('native_stop_unconfirmed',503);
+   const groupPost=job.trigger==='assistant-relay';
+   let review:Awaited<ReturnType<typeof remainingReview>>|undefined;
+   let audience:ReturnType<typeof relayAudience>|undefined;
+   if(groupPost){
+    if(team.kind!=='group'||!this.privateChats)throw new KTeamError('group_relay_scope_changed',409);
+    assertGroupPost(this.store,job,origin);
+    const roster=bots.filter(bot=>!bot.archivedAt&&members.some(m=>m.status==='active'&&m.subject?.logicalAgentId===bot.id));
+    audience=relayAudience(team,origin.text,roster);
+    if(audience.skip){job.state='noop';job.reason=audience.skip;this.store.save(job);return;}
+    const brief=await remainingReview(this.store,this.upstream,job,origin.text);
+    if(!brief.keys.length){job.state='noop';job.reason='group_review_unchanged';this.store.save(job);return;}
+    if(!audience.directed||brief.required)review=brief;
+   }
    const mentionTargets=team.kind==='group'?groupMentionTargets(origin):[],targeted=mentionTargets.length>0;
    const quoted=team.kind==='group'&&origin.replyToMessageId?await originalMessage(this.upstream,job.roomId,origin.replyToMessageId):undefined;
    const quotedSpeaker=replySpeaker(origin,quoted,members.filter(member=>member.status==='active'&&member.subject?.kind==='agent').map(member=>member.subject.logicalAgentId),mentionTargets);
@@ -424,11 +438,11 @@ export class TeamAutomation {
    const mentionScoped=targeted&&!continuation&&(!job.trigger||job.trigger==='group-discussion'||job.trigger==='recovery');
    if(team.kind==='group'){
     const reason:WorkDispatchEvidence['reason']=continuation||job.trigger==='recovery'?'recovery':
-     job.trigger==='peer'?'handoff':routineWork(job)?'routine':job.trigger==='followup'?'followup':targeted?'mention':quotedSpeaker?'reply':
+     groupPost?'relay':job.trigger==='peer'?'handoff':routineWork(job)?'routine':job.trigger==='followup'?'followup':targeted?'mention':quotedSpeaker?'reply':
       !job.trigger&&origin.sender?.kind==='agent'?'passiveAgent':'passive';
     job.dispatchEvidence={reason,sourceSequence:origin.roomSequence};
    }
-   const eligible=bots.filter(bot=>(!job.artifactReviewBotId||job.artifactReviewBotId===bot.id)&&(!mentionScoped||mentionTargets.includes(mentionAgentAddress(bot.id)))&&(job.trigger!=='recovery'||job.groupPlanPending||!job.recoveryBotIds?.length||job.recoveryBotIds.includes(bot.id))&&!this.store.state('source-changing:'+bot.id)&&(!continuation||continuation.botId===bot.id)&&(!routineWork(job)||job.routine.botId===bot.id)&&(job.trigger!=='followup'||job.followupBotId===bot.id)&&(job.trigger!=='regenerate'||job.regenerationBotId===bot.id)&&(job.trigger!=='peer'||job.peer.toBotId===bot.id)&&(job.trigger!=='group-response'||job.groupResponse.botId===bot.id)&&members.some(member=>member.status==='active'&&member.subject.kind==='agent'&&member.subject.logicalAgentId===bot.id)&&this.store.binding(bot.id)&&(team.kind!=='group'||continuation||routineWork(job)||profile(bot).participation!=='mentions'||bot.id===quotedSpeaker||(targeted?mentionTargets.includes(mentionAgentAddress(bot.id)):String(origin.text).includes('@'+bot.name))));
+   const eligible=bots.filter(bot=>(!groupPost||this.store.binding(bot.id)?.kind==='xiaok-hosted')&&(!job.artifactReviewBotId||job.artifactReviewBotId===bot.id)&&(!mentionScoped||mentionTargets.includes(mentionAgentAddress(bot.id)))&&(job.trigger!=='recovery'||job.groupPlanPending||!job.recoveryBotIds?.length||job.recoveryBotIds.includes(bot.id))&&!this.store.state('source-changing:'+bot.id)&&(!continuation||continuation.botId===bot.id)&&(!routineWork(job)||job.routine.botId===bot.id)&&(job.trigger!=='followup'||job.followupBotId===bot.id)&&(job.trigger!=='regenerate'||job.regenerationBotId===bot.id)&&(job.trigger!=='peer'||job.peer.toBotId===bot.id)&&(job.trigger!=='group-response'||job.groupResponse.botId===bot.id)&&members.some(member=>member.status==='active'&&member.subject.kind==='agent'&&member.subject.logicalAgentId===bot.id)&&this.store.binding(bot.id)&&(team.kind!=='group'||groupPost||continuation||routineWork(job)||profile(bot).participation!=='mentions'||bot.id===quotedSpeaker||(targeted?mentionTargets.includes(mentionAgentAddress(bot.id)):String(origin.text).includes('@'+bot.name))));
    if(job.trigger==='followup'&&(team.revision!==job.settingsRevision||!eligible[0]||!profile(eligible[0]).followup||profile(eligible[0]).revision!==job.profileRevision||this.store.binding(eligible[0].id)?.revision!==job.bindingRevision||this.store.binding(eligible[0].id)?.modelId!==job.bindingModelId||this.store.binding(eligible[0].id)?.fingerprint!==job.bindingFingerprint)){job.state='noop';job.reason='followup_scope_changed';this.store.save(job);return;}
    for(const member of eligible){const scope=parseToolScope(profile(member).toolScope);if(this.store.binding(member.id)?.kind!=='xiaok-hosted'&&restrictedToolScope(scope))throw new KTeamError('bot_tool_scope_external_unverified',409);}
    const peerReview=job.artifactPeerReview as {toolCallId:string;sha256:string}|undefined;
@@ -443,19 +457,24 @@ export class TeamAutomation {
     return {name:preview.name,sha256:peerReview.sha256,content:preview.content};
    };
    const frozenReview=reviewSnapshot();
+   if(!eligible.length&&groupPost)throw new KTeamError('group_review_unavailable',409);
    if(!eligible.length){job.state='noop';job.reason='external_agent_delivery';this.store.save(job);return;}
-   const coordinatorChanged=!peerReview&&team.kind==='group'&&!continuation&&job.trigger!=='routine'&&job.trigger!=='peer'&&job.trigger!=='group-response'&&job.trigger!=='recovery'?await this.teamRoles?.fromMessage(job.roomId,origin):false;
+   const coordinatorChanged=!groupPost&&!peerReview&&team.kind==='group'&&!continuation&&job.trigger!=='routine'&&job.trigger!=='peer'&&job.trigger!=='group-response'&&job.trigger!=='recovery'?await this.teamRoles?.fromMessage(job.roomId,origin):false;
    const directMention=mentionTargets.length===1&&!job.trigger&&!continuation&&!job.groupPlan;
-   const groupRoles=closingResearch?(await this.teamRoles?.view(job.roomId))?.roles:!peerReview&&team.kind==='group'?(routineWork(job)||continuation||directMention?(await this.teamRoles?.view(job.roomId))?.roles:await this.teamRoles?.ready(job.roomId)):undefined;
+   const groupRoles=closingResearch||groupPost?(await this.teamRoles?.view(job.roomId))?.roles:!peerReview&&team.kind==='group'?(routineWork(job)||continuation||directMention?(await this.teamRoles?.view(job.roomId))?.roles:await this.teamRoles?.ready(job.roomId)):undefined;
    const closure=closingResearch?researchClosureSource(this.store,job,groupRoles):undefined;
    if(closure&&(origin.sender?.kind!=='user'||targeted||origin.replyToMessageId||
       messages.filter(message=>message.sender?.kind==='user'&&!message.internal).at(-1)?.messageId!==origin.messageId))
     throw new KTeamError('group_research_closure_scope_changed',409);
    const closureReplies=closure?await researchClosureReplies(this.upstream,job.roomId,closure.receipts):undefined;
    if(team.kind==='group'&&!targeted&&groupRoles&&job.trigger===undefined&&/^(?:谢谢(?:大家|你们|你)?|多谢|好的|好|收到|了解|明白(?:了)?|辛苦了|先这样)[。！!，,.\s]*$/.test(String(origin.text).trim())){job.dispatchEvidence={...job.dispatchEvidence,reason:'acknowledgement'};job.state='noop';job.reason='no_new_action';this.store.save(job);return;}
-   const explicit=eligible.filter(bot=>{if(targeted)return mentionTargets.includes(mentionAgentAddress(bot.id));if(typeof origin.text!=='string')return false;if(origin.text.includes('@'+bot.name))return true;const name=bot.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp('^(?:请|让)?\\s*'+name+'(?:[，,:：\\s]+|你|帮|来|请|负责|处理)').test(origin.text.trim());});
+   const explicit=groupPost?[]:eligible.filter(bot=>{if(targeted)return mentionTargets.includes(mentionAgentAddress(bot.id));if(typeof origin.text!=='string')return false;if(origin.text.includes('@'+bot.name))return true;const name=bot.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp('^(?:请|让)?\\s*'+name+'(?:[，,:：\\s]+|你|帮|来|请|负责|处理)').test(origin.text.trim());});
    if(job.dispatchEvidence?.reason==='passive'&&!job.trigger&&origin.sender?.kind==='user'&&explicit.length)job.dispatchEvidence.reason='explicit';
    let selected:string[]=peerReview?[job.artifactReviewBotId]:continuation?[continuation.botId]:['peer','group-response'].includes(job.trigger)?eligible.map(bot=>bot.id):['routine','followup','regenerate','assistant-notice'].includes(job.trigger)||job.trigger==='recovery'&&job.recoveryBotIds?.length?eligible.map(bot=>bot.id):explicit.map(bot=>bot.id);
+   if(audience){
+    selected=[relayOwner(this.store,job.masterRelay.fromBotId,eligible,audience,groupRoles)];
+    job.routing={members:selected,reason:audience.directed?'成员点名咨询':'由一位其他成员独立评估',source:'team-coordinator',roleRevision:groupRoles?.revision};
+   }
    if(job.trigger==='recovery'&&job.recoveryBotIds?.length)selected=job.recoveryBotIds.filter((botId:string)=>eligible.some(bot=>bot.id===botId));
    if(targeted&&!selected.length&&!continuation&&!job.trigger){job.state='noop';job.reason='mentioned_member_unavailable';this.store.save(job);return;}
    if(team.kind==='group'&&team.mode==='auto'&&groupRoles?.status==='needs_choice'&&!selected.length&&!['peer','followup','regenerate','recovery'].includes(job.trigger)&&groupRoles){const primary=groupRoles.spokespersonBotId;if(primary&&eligible.some(bot=>bot.id===primary)){selected=[primary];job.routing={members:selected,reason:coordinatorChanged?'用户指定负责人':groupRoles.status==='needs_choice'?'一位成员协助确认负责人':'负责人接续',source:'team-coordinator',roleRevision:groupRoles.revision};this.store.save(job);}}
@@ -606,6 +625,13 @@ export class TeamAutomation {
     heartbeat=new ExecutionHeartbeat({leaseUntil:task.leaseUntil,request:operation=>this.upstream.aimp(job.roomId,operation,admission),onLost:error=>child.abort(error)});
     await this.coordinator?.guardConversation(job.roomId);
     const assertBotCurrent=()=>verifyExecutionScope(async()=>{if(job.handoffNeedsHuman)throw new KTeamError('handoff_human_needed',409);this.routines.assertJob(job);await this.handoffs?.guard(job);await this.privateChats?.validatePeer(job);childSignal.throwIfAborted();if(teamAwareness)await this.assistant.validateSources([...awarenessSources.values()]);this.current(team,signal);this.assertBinding(botId,binding);if(this.coordinator)await this.assertRoomMember(job.roomId,botId);await this.upstream.aimp(job.roomId,'execution-check',admission);await this.coordinator?.guardConversation(job.roomId);
+    if(groupPost){
+     assertGroupPost(this.store,job,origin);
+     const roles=(await this.teamRoles?.view(job.roomId))?.roles;
+     const current=((await this.upstream.listBots()).agents as any[]).find(candidate=>candidate.id===botId&&!candidate.archivedAt);
+     if(roles?.revision!==groupRoles?.revision||roles?.signature!==groupRoles?.signature||!current||profile(current).revision!==profile(bot).revision)
+      throw new KTeamError('group_relay_scope_changed',409);
+    }
     if(closure){
      const roles=(await this.teamRoles?.view(job.roomId))?.roles;
      if(JSON.stringify(researchClosureSource(this.store,job,roles))!==JSON.stringify(closure))
@@ -820,7 +846,24 @@ export class TeamAutomation {
     if(job.groupResponse?.routingTimeoutFollowup)
      turnInput.system+='\n上一轮成员分派已超时，本轮只在群里回应用户并说明可核对的进展。不要宣称任务已派发，不执行工具或重放旧操作。';
     let response:any;
-    if(consultation){
+    if(review){
+     if(!consultation||binding.kind!=='xiaok-hosted')throw new KTeamError('group_relay_scope_changed',409);
+     for(let attempt=0;attempt<2;attempt++){
+      await assertBotCurrent();
+      response=await this.turn({insightAgent:botId,modelId:binding.modelId,fingerprint:binding.fingerprint,signal:childSignal,maxIterations:1,tools:[],disallowToolCalls:true,
+       onRequest:turnInput.onRequest,onRequestWitness:turnInput.onRequestWitness,
+       system:reviewSystem+(attempt?' 上次格式不合要求或漏评，请返回完整 JSON，逐项覆盖必评编号。':''),
+       prompt:JSON.stringify({question:origin.text,要求评估:review.required,必评编号:review.refs,已经评估请勿重复:review.covered})});
+      const result=reviewResult(response.text,review);
+      if(result){
+       response.text=result.text;
+       if(result.assessed)job.relayReviewKeys=review.keys;
+       break;
+      }
+      if(response.usageReported!==false)noteUsage(this.store,job,response.usage);
+      if(attempt)throw new KTeamError('group_review_incomplete',409);
+     }
+    }else if(consultation){
      if(binding.kind!=='xiaok-hosted')throw new KTeamError('bot_tool_scope_external_unverified',409);
      await assertBotCurrent();
      response=await this.turn({insightAgent:botId,modelId:binding.modelId,fingerprint:binding.fingerprint,signal:childSignal,maxIterations:1,tools:[],disallowToolCalls:true,
@@ -984,7 +1027,7 @@ export class TeamAutomation {
     };
     // A routing-failure notice is a host diagnostic, not the answer to a recovered request.
     const publicTurn=team.kind==='group'&&!peerReview&&!job.groupResponse?.planningBlocked&&
-     (!job.trigger||['group-response','group-discussion','recovery'].includes(job.trigger));
+     (!job.trigger||groupPost||['group-response','group-discussion','recovery'].includes(job.trigger));
     let sent,groupAnswer;
     if(publicTurn){
      const result=await publishGroupAnswer(this.store,job,botId,response.text,!!closure,async()=>{

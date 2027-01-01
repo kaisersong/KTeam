@@ -3,7 +3,7 @@ import type {BudgetScope,CallBudgetPolicy} from '../protocol/call-budgets.js';
 import {budgetExceeded,callBudgetPolicy} from './call-budgets.js';
 import type {TeamSettings,TeamStore} from './team-store.js';
 
-type Ledger={rootId:string;limit?:number;calls:number;delegatedCalls?:number;tools:number;final:number;inReview:number;
+type Ledger={rootId:string;limit?:number;calls:number;delegatedCalls?:number;groupRelayCalls?:number;tools:number;final:number;inReview:number;
  inputTokens:number;outputTokens:number;unknown:number;pending:number;deadline?:number;revision:number};
 const key=(id:string)=>'root-work-budget:'+id;
 const parent=(j:any)=>j.peer?.rootJobId??j.masterRelay?.rootJobId??j.groupResponse?.sourceJobId??
@@ -130,6 +130,14 @@ export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'
    const delegated=entry.delegatedCalls??0,cap=policy.limits.delegation.perTask;
    if(cap!==null&&delegated>=cap)budgetExceeded('delegation','task');
    entry.delegatedCalls=delegated+1;
+  }
+  // Group work received from a direct conversation or a routine still uses the
+  // group's allowance. Only charge this subset when the root did not already do so.
+  if(persisted.trigger==='assistant-relay'&&budget.source!=='group'&&store.settings(persisted.roomId)?.kind==='group'){
+   const reviews=entry.groupRelayCalls??0,cap=policy.limits.group.perTask;
+   if(cap!==null&&reviews>=cap)budgetExceeded('group','task');
+   entry.groupRelayCalls=reviews+1;
+   budget.scopes.push('group');
   }
   entry.calls++;if(reviewing)entry.inReview++;if(pending)entry.pending++;
  }else{

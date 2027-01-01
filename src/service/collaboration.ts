@@ -115,11 +115,17 @@ export function projectMessage(message:Record<string,unknown>){
     ? introduction.suggestions.filter((item):item is string=>typeof item==='string'&&item.length<=120).slice(0,4) : undefined;
   const artifact=artifactReplyAttachment(message);
   const attachment=artifact??attachmentMessageView(message);
+  // The group only needs the opaque key already used by its own work record.
+  // Source room, private message and upstream task identities stay on the host.
+  const relay=message.sourceRef as {kind?:string;relayId?:string;recipientLogicalAgentId?:string}|undefined;
+  const groupRelay=(message.sender as {kind?:string})?.kind==='agent'&&relay?.kind==='assistant_relay'&&
+    !relay.recipientLogicalAgentId&&typeof relay.relayId==='string'&&/^master-relay:[a-f0-9]{64}$/.test(relay.relayId);
   return {
       messageId: message.messageId, roomId: message.roomId, threadId: message.threadId,
       sender: message.sender,
       text: (message.sender as {kind?:string}|undefined)?.kind==='agent'&&typeof message.text==='string'?inlineCardMessageText(message.text):message.text,
       replyToMessageId:message.replyToMessageId, roomSequence: message.roomSequence, createdAt: message.createdAt,
+      ...(groupRelay?{sourceRef:{kind:'assistant_relay',relayId:relay.relayId,verifiedExecution:false}}:{}),
       ...(attachment?{attachmentView:true}:{}),
       ...(suggestions?{introductionSuggestions:suggestions}:{}),
       ...(artifact?{artifactReplyMessageId:record(message.sourceRef).artifactReplyMessageId}:{}),

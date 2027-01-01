@@ -2,6 +2,7 @@ const reasons = {
  mention: '用户明确提及成员',
  reply: '用户引用了成员的消息',
  explicit: '用户在消息开头指定成员',
+ relay: '群成员转来消息，交由其他成员只读判断',
  passive: '普通群消息，由现有路由判断',
  handoff: '来自已登记的工作交接',
  recovery: '恢复原工作',

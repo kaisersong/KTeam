@@ -305,10 +305,19 @@ export class TeamStore {
    replaced.add(prior.id);current=prior;
   }
   return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE room_id=? AND origin_id=? AND id NOT IN (SELECT value FROM json_each(?))
-   AND coalesce(json_extract(value_json,'$.trigger'),'') IN ('','group-response','group-discussion','recovery')
+   AND coalesce(json_extract(value_json,'$.trigger'),'') IN ('','group-response','group-discussion','recovery','assistant-relay')
    AND coalesce(json_extract(value_json,'$.groupResponse.planningBlocked'),0)=0
    AND (json_extract(value_json,'$.delivery')='room' OR json_array_length(value_json,'$.results')>0
     OR (state='unknown' AND json_extract(value_json,'$.execution.phase')='delivery')) LIMIT 1`).get(roomId,originId,JSON.stringify([...replaced]));
+ }
+ relayReviews(roomId:string,author:string){
+  return this.db.prepare(`SELECT json_extract(value_json,'$.relayReviewKeys') AS keys,
+   json_extract(value_json,'$.activeBotId') AS bot,json_extract(value_json,'$.results[0]') AS receipt
+   FROM team_jobs WHERE room_id=? AND state='delivered' AND id GLOB 'job-master-relay:*'
+   AND json_extract(value_json,'$.trigger')='assistant-relay'
+   AND json_extract(value_json,'$.masterRelay.fromBotId')=?
+   AND json_array_length(value_json,'$.relayReviewKeys')>0 ORDER BY rowid DESC LIMIT 100`)
+   .all(roomId,author).map(row=>({relayReviewKeys:JSON.parse(String(row.keys)) as string[],activeBotId:row.bot,results:[JSON.parse(String(row.receipt))]}));
  }
  jobs(roomId?:string){return this.db.prepare('SELECT value_json FROM team_jobs WHERE '+visibleJobSql+(roomId?' AND room_id=?':'')+' ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>JSON.parse(String(row.value_json)));}
  automaticInputRooms():string[]{return this.db.prepare("SELECT DISTINCT json_extract(value_json,'$.roomId') AS roomId FROM product_operations WHERE id GLOB 'message-handling:*' AND json_extract(value_json,'$.status') IN ('pending','deciding','decided')").all().map(row=>String(row.roomId));}
