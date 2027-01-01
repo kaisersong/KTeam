@@ -10,25 +10,31 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.20.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.1](#whats-new-in-0201) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.20.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.2](#whats-new-in-0202) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.20.1
+## What's new in 0.20.2
 
-### Ask your team's agent to build a plugin
+### Reconnect computer control on Mac
+
+If the driver appeared unavailable after an update, open **Settings → 工具管理 → 电脑操作** after upgrading KTeam. When computer control is enabled, KTeam checks the connection automatically and shows “已开启” once the driver is ready.
+
+### Team plugins and subtask status in 0.20
+
+#### Ask your team's agent to build a plugin
 
 Open **Settings → 工具管理 → 插件** (Tool management → Plugins). Click **复制给 Agent** to copy the development guide and give it to your agent along with your requirements. Choose **安装插件** to preview and install the JSON file it produces. Teams can build and update plugins independently without changing or rebuilding KTeam.
 
-### Open interactive pages from a bot's chat header
+#### Open interactive pages from a bot's chat header
 
 Choose a bot under **Bot 顶栏**, link a menu item and save. Try **安装插件 → 预览示例插件** to install the project estimator, enter a team size and duration, then add the summary to your chat draft. You can also customize the assistant's briefing and knowledge graph shortcuts here.
 
-### More accurate subtask status
+#### More accurate subtask status
 
 Progress updates before a tool call no longer count as a final answer. If a subagent still has no answer after using a tool, KTeam marks the subtask as failed and asks you to check what ran before trying again.
 
-[Full 0.20.1 release notes](release-notes/0.20.1.md)
+[Full 0.20.2 release notes](release-notes/0.20.2.md)
 
 ## Voice control on Mac
 
@@ -289,6 +295,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.20.1** — [Install team plugins, customize bot headers and check final subtask replies](release-notes/0.20.1.md)
 - **0.19.2** — [On-demand voice calls, Yunzhijia reminder cards and MCP authentication feedback](release-notes/0.19.2.md)
 - **0.19.1** — [A lighter desktop app, assistant task delegation, and local work insights](release-notes/0.19.1.md)
 - **0.19.0** — [Reply suggestions, AIMP attachments, and group chat activity](release-notes/0.19.0.md)
