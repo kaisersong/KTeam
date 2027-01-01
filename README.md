@@ -4,6 +4,8 @@
 
 # KTeam
 
+<a href="#tech-stack"><img src="https://raw.githubusercontent.com/anomalyco/blood/72f2e207ce81425e2a731e3090691e75bdf4b88f/docs/assets/blood.svg" alt="Blood for plugins" width="96" /></a>
+
 > Build your AI team and keep work moving. KTeam is a locally running multi-bot collaboration desktop app: several AI members discuss, divide work, and deliver in group chat while you decide and accept.
 
 Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is not authorization, and a reply in discussion is not proof that work is done.
@@ -254,6 +256,16 @@ Optional check: place `SHA256SUMS` next to the package and run `shasum -a 256 -c
 Service data shared with XiaoK in 0.2 does not migrate; reconfigure services in Settings. To reuse models configured in XiaoK, use “Import from XiaoK.”
 
 ---
+
+## Tech stack
+
+| Technology | How KTeam uses it |
+|---|---|
+| Electron, React, TypeScript | Build the desktop app, chat interface, and plugin manager. |
+| Node.js, SQLite | Run local services and store settings, task progress, and usage records. |
+| **[Blood](https://blood-lang.org)**, WebAssembly | The official [Version Review plugin](https://github.com/kaisersong/KTeam-Plugins/blob/review-v1.4.0/plugins/review/main.blood) runs Blood code compiled to Wasm. It filters files and summarizes code changes locally. |
+
+The [host prototype](https://github.com/kaisersong/KTeam/pull/535) also uses Blood for version negotiation, call limits, and receipt handling. The released host still uses TypeScript.
 
 ## Architecture
 

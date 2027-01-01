@@ -4,6 +4,8 @@
 
 # KTeam
 
+<a href="#技术栈"><img src="https://raw.githubusercontent.com/anomalyco/blood/72f2e207ce81425e2a731e3090691e75bdf4b88f/docs/assets/blood.svg" alt="Blood 插件技术" width="96" /></a>
+
 > 组建你的 AI 团队，让工作主动向前。KTeam 是本地运行的多 Bot 协作桌面应用：在群聊里让多名 AI 成员讨论、分工、交付，你随时拍板和验收。
 
 KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意图消息协议）** 之上。这是 KTeam 在技术上与其他多 Agent 工具最大的不同：聊天文字不等于授权，讨论答复也不等于事情已经办完。
@@ -254,6 +256,16 @@ Windows 包暂未签名，第一次运行会出现「Windows 已保护你的电�
 升级后，0.2 里和小K共用的服务数据不会带过来，按界面提示在设置里重新设置一次服务即可；需要原来在小K里配的模型，可以点「从小K导入」。
 
 ---
+
+## 技术栈
+
+| 技术 | 在 KTeam 中的用途 |
+|---|---|
+| Electron、React、TypeScript | 构建桌面客户端、会话界面和插件管理页。 |
+| Node.js、SQLite | 运行本地后台服务，保存设置、任务进度和调用记录。 |
+| **[Blood](https://blood-lang.org)**、WebAssembly | 官方[版本评审插件](https://github.com/kaisersong/KTeam-Plugins/blob/review-v1.4.0/plugins/review/main.blood)用 Blood 编写筛选和统计逻辑，编译为 Wasm 后在本机分析代码变更。 |
+
+[后台宿主原型](https://github.com/kaisersong/KTeam/pull/535)还用 Blood 验证了版本协商、调用限额和回执处理。正式版宿主仍使用 TypeScript。
 
 ## 架构
 
