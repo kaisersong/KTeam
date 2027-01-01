@@ -10,11 +10,11 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**当前版本 0.20.0**　从 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) 下载 macOS Apple 芯片（arm64）、Windows x64 或 Windows ARM64 安装包。Mac 与 Windows 安装版支持自动更新，便携版手动更新。查看 [0.20.0 有什么新功能](#0200-有什么新功能) 或 [历史版本（简略）](#历史版本简略)。
+**当前版本 0.20.1**　从 [GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) 下载 macOS Apple 芯片（arm64）、Windows x64 或 Windows ARM64 安装包。Mac 与 Windows 安装版支持自动更新，便携版手动更新。查看 [0.20.1 有什么新功能](#0201-有什么新功能) 或 [历史版本（简略）](#历史版本简略)。
 
 ---
 
-## 0.20.0 有什么新功能
+## 0.20.1 有什么新功能
 
 ### 让团队的 Agent 为 Bot 开发插件
 
@@ -24,7 +24,11 @@ KTeam 的协作建立在 **AIMP（Agent Intent Messaging Protocol，智能体意
 
 在 **Bot 顶栏** 选定 Bot，关联入口并保存更改。可以先用 **安装插件 → 预览示例插件** 试用「项目估算」，填写人数和周期，查看结果，再把汇总添加到聊天草稿。小 K 的简报和本体星云也可以在这里调整。
 
-[查看 0.20.0 完整发布说明](release-notes/0.20.0.md)
+### 子任务完成状态更准确
+
+子 Agent 调用工具前的进度说明只记录进展。工具执行后，如果模型一直没有给出最终答复，小 K 会标记失败并提醒你先核对已执行的操作。
+
+[查看 0.20.1 完整发布说明](release-notes/0.20.1.md)
 
 ## 在 Mac 上使用语音协作
 
