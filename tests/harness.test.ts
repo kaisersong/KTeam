@@ -121,7 +121,9 @@ test('always allow survives host restart, survives model changes, stays bound to
   const other=join(f.root,'other');mkdirSync(other);for(const candidate of [await make('member-b'),await make('member-a',other)])assert.equal(await candidate.h.registryOptions.permissionManager.check('write',{file_path:'new.txt',content:'x'}),'prompt');
   assert.equal(await (await make('member-a',f.workspace,2)).h.registryOptions.permissionManager.check('write',{file_path:'new.txt',content:'same member'}),'allow');
   const active=await make();assert.equal(await active.h.registryOptions.permissionManager.check('edit',{file_path:'two.txt',old_string:'two',new_string:'x'}),'prompt');assert.equal(await active.h.registryOptions.permissionManager.check('write',{file_path:join(f.workspace,'.env'),content:'secret'}),'deny');
-  const grant=approvals.permissions.list()[0]!;approvals.permissions.revoke({id:grant.id});await assert.rejects(active.h.assertCurrent(),/harness_permissions_changed/);assert.throws(()=>approvals.permissions.revoke({id:grant.id}),/tool_permission_changed/);assert.equal(approvals.permissions.list().length,0);await approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_always'});assert.equal(approvals.permissions.list().length,0);
+  const grant=approvals.permissions.list()[0]!;approvals.permissions.revoke({id:grant.id});await assert.rejects(active.h.assertCurrent(),/harness_permissions_changed/);assert.throws(()=>approvals.permissions.revoke({id:grant.id}),/tool_permission_changed/);assert.equal(approvals.permissions.list().length,0);
+  await assert.rejects(approvals.decide({id:pending.id,expectedHash:pending.hash,decision:'allow_always'}),/tool_approval_changed/);
+  assert.equal(approvals.permissions.list().length,0);
   const next=await make();assert.equal(await next.h.registryOptions.permissionManager.check('write',{file_path:'three.txt',content:'x'}),'prompt');assert.equal(new ToolApprovals(store).permissions.list().length,0);
  }finally{controller.abort();approvals.close();for(const r of registries)r.dispose();store.close();f.close();}
 });

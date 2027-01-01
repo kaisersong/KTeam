@@ -31,6 +31,7 @@ import {sharedRuntime,modelIdentity,runtimeArtifactRevision} from '../runtime/na
 import {processBirth} from '../runtime/platform-process.js';
 import {routineWork} from './routines.js';
 import {imessageSendApproval, imessageSendTool} from '../protocol/imessage-approval.js';
+import {OperationReceipts,type OperationRequest} from './operation-receipts.js';
 export type DirectoryGroup={roomId:string;revision:number;settingsRevision:number;members:{botId:string;name:string;bindingRevision?:number;profileRevision:number;sourceFingerprint?:string}[]};
 type Pending={record:any;resolve:(value:boolean)=>void;assertCurrent:()=>Promise<void>;directoryAccess?:DirectoryAccess};
 type ApprovalDevice={id:string;epoch:number};
@@ -68,6 +69,7 @@ function fileVersion(target:string):FileVersion|undefined{
 }
 export class ToolApprovals{
  readonly permissions:ToolPermissions;
+ private readonly receipts:OperationReceipts;
  private pending=new Map<string,Pending>();private decisionTail=new Map<string,Promise<unknown>>();private closed=false;
  private duplicateDecisions=0;
  private directoryGroupProvider?:(scope:any)=>Promise<DirectoryGroup|undefined>;
@@ -93,6 +95,7 @@ export class ToolApprovals{
  setDurableGuard(guard:(approval:any)=>Promise<void>){this.durableGuard=guard;}
  constructor(private store:TeamStore,private readonly windowApplication=computerWindowApplication,private readonly applicationSigning=computerApplicationSigning){
   this.permissions=new ToolPermissions(store);
+  this.receipts=new OperationReceipts(store);
   const receipts=store.operationsWithPrefix('tool-approval:');
   indexLegacyPermissions(store,receipts);
   for(const old of receipts){
@@ -397,7 +400,7 @@ export class ToolApprovals{
    const deadline=Date.parse(this.store.job(scope.jobId)?.task?.terms?.deadline);
    if(this.applicationGrant(scope.botId,this.windowApproval({...scope,deadline},input,scope)))return true;
   }
-  if(!scope.customAsk&&!access.highRisk&&!scope.requireFreshApproval&&typeof scope.cwd==='string'&&(this.permissions.findDirectory(scope as any,toolName,input,core)||toolName==='bash'&&this.permissions.findCommand(scope as any,input,core)))return true;const directoryGroupScope=await this.groupScope(scope,access);await assertCurrent();signal.throwIfAborted();const displayScope={...scope,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{})};const change={...this.fileChange(toolName,input,directory),...await this.mailChange(toolName,input),...this.skillChange(core,scope,toolName,input)};signal.throwIfAborted();const display=await this.mailDisplay(core,toolName,input,serialized);const id='tool-approval:'+randomUUID(),hash=createHash('sha256').update(JSON.stringify([displayScope,toolName,input,id,...(access.removalBatch?[access.removalBatch]:[]),...(Object.keys(change).length?[change]:[])])).digest('hex'),record={id,...displayScope,...access,...change,toolName,input:structuredClone(input),display,hash,status:'pending',createdAt:Date.now(),expiresAt:Date.now()+120000};this.store.saveOperation(record,0);return new Promise<boolean>(resolve=>{let done=false;const finish=(allowed:boolean,reason='cancelled')=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);this.pending.delete(id);const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason,cancelledAt:Date.now()},actual.revision);resolve(allowed);},cancel=()=>finish(false,'aborted'),timer=setTimeout(()=>finish(false,'expired'),120000);this.pending.set(id,{record,resolve:finish,assertCurrent,directoryAccess:directory});signal.addEventListener('abort',cancel,{once:true});if(signal.aborted||this.closed)cancel();});}
+  if(!scope.customAsk&&!access.highRisk&&!scope.requireFreshApproval&&typeof scope.cwd==='string'&&(this.permissions.findDirectory(scope as any,toolName,input,core)||toolName==='bash'&&this.permissions.findCommand(scope as any,input,core)))return true;const directoryGroupScope=await this.groupScope(scope,access);await assertCurrent();signal.throwIfAborted();const displayScope={...scope,...(directoryGroupScope?{displayRoomId:directoryGroupScope.roomId,directoryGroupScope}:{})};const change={...this.fileChange(toolName,input,directory),...await this.mailChange(toolName,input),...this.skillChange(core,scope,toolName,input)};signal.throwIfAborted();const display=await this.mailDisplay(core,toolName,input,serialized);const id='tool-approval:'+randomUUID(),hash=createHash('sha256').update(JSON.stringify([displayScope,toolName,input,id,...(access.removalBatch?[access.removalBatch]:[]),...(Object.keys(change).length?[change]:[])])).digest('hex'),record={id,...displayScope,permissionEpoch:scope.permissionEpoch??this.permissions.revision(scope as any),...access,...change,toolName,input:structuredClone(input),display,hash,status:'pending',createdAt:Date.now(),expiresAt:Date.now()+120000};this.store.saveOperation(record,0);return new Promise<boolean>(resolve=>{let done=false;const finish=(allowed:boolean,reason='cancelled')=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);this.pending.delete(id);const actual=this.store.operation(id);if(actual?.status==='pending')this.store.saveOperation({...actual,status:'cancelled',reason,cancelledAt:Date.now()},actual.revision);resolve(allowed);},cancel=()=>finish(false,'aborted'),timer=setTimeout(()=>finish(false,'expired'),120000);this.pending.set(id,{record,resolve:finish,assertCurrent,directoryAccess:directory});signal.addEventListener('abort',cancel,{once:true});if(signal.aborted||this.closed)cancel();});}
  /** A diagnostic summary. No target, raw tool input or device identity leaves the aggregation. */
  statistics(){
   const since=Date.now()-86400000;
@@ -417,8 +420,32 @@ export class ToolApprovals{
   }
   return {windowHours:24,categories,duplicateDecisionsSinceStart:this.duplicateDecisions};
  }
+ private decisionRequest(row:any,decision:unknown,applyToGroup:boolean):OperationRequest{
+  const current=this.permissions.revision(row);
+  if(decision!=='deny'&&row.permissionEpoch!==undefined&&row.permissionEpoch!==current)
+   throw new KTeamError('tool_approval_changed',409);
+  return {module:'tool-approval',operation:'decision',idempotencyKey:row.id,
+   target:{toolName:row.toolName,input:row.input,cwd:row.cwd,botId:row.botId,roomId:row.roomId,
+    jobId:row.jobId,bindingRevision:row.bindingRevision,profileRevision:row.profileRevision},
+   confirmation:{approvalId:row.id,expectedHash:row.hash,decision,applyToGroup},
+   authorizationGeneration:row.hash,permissionRevision:row.permissionEpoch??current,expiresAt:row.expiresAt};
+ }
  private reusedDecision(row:any,decision:unknown,applyToGroup:boolean){
-  if(row?.status!=='pending'&&row?.decision===decision&&(row.applyToGroup===true)===applyToGroup){
+  if(row&&['allowed','denied','executing','completed'].includes(row.status)&&row.decision===decision&&(row.applyToGroup===true)===applyToGroup){
+   if(this.closed||row.expiresAt<=Date.now())throw new KTeamError('tool_approval_expired',409);
+   const request=this.decisionRequest(row,decision,applyToGroup);
+   this.store.transaction(()=>{
+    const current=this.store.operation(row.id);
+    if(current?.revision!==row.revision)throw new KTeamError('tool_approval_changed',409);
+    const prior=this.receipts.get(request);
+    if(!prior){
+     // Older decisions are evidence only. Backfill the receipt, never a grant or a tool invocation.
+     if(!Number.isSafeInteger(row.decidedAt))throw new KTeamError('tool_approval_changed',409);
+     this.receipts.begin(request,row.decidedAt);
+     this.receipts.complete(request,{status:'succeeded',reference:row.id});
+    }else if(prior.status!=='succeeded'||prior.latestReceipt?.reference!==row.id)
+     throw new KTeamError('tool_approval_result_unknown',409);
+   });
    this.duplicateDecisions++;
    return {ok:true as const,status:row.status,reused:true};
   }
@@ -480,6 +507,12 @@ export class ToolApprovals{
    throw new KTeamError('tool_approval_changed',409);
   }
   this.store.transaction(()=>{
+   // The human decision shares the same single-use receipt boundary as other
+   // host operations. Its exact target, reviewed hash, authorization revision
+   // and permission epoch are bound together; a changed decision cannot reuse it.
+   const receiptRequest=this.decisionRequest(prior,input.decision,applyToGroup);
+   const claim=this.receipts.begin(receiptRequest);
+   if(claim.reused)throw new KTeamError('operation_conflict',409);
    const applicationGrant=applicationSigning?this.permissions.rememberApplication(prior.botId,applicationSigning,prior.windowAppName):undefined;
    const fileGrant=input.decision==='allow_file'?this.permissions.rememberFile(prior.botId,prior.fileMutation):undefined;
    const grants:Grant[]=automatic?.()??[];
@@ -500,6 +533,7 @@ export class ToolApprovals{
     relatedAuthorizationIds,automaticGrant:automatic?true:undefined,
     applicationGrantId:applicationGrant?.id,fileGrantId:fileGrant?.id,applyToGroup,grantedBotIds:allowed&&grantDirectory?targets.map(target=>target.botId):undefined},prior.revision);
    if(windowGrant)this.rememberWindowApproval(prior.windowApproval,id);
+   this.receipts.complete(receiptRequest,{status:'succeeded',reference:id});
   });
   current.resolve(allowed);
   if(input.decision==='deny'&&access&&!prior.fileMutation){
@@ -574,6 +608,11 @@ export class ToolApprovals{
    if(prior.status==='allowed')await this.assertMailAuthority(prior);
    const current=this.store.operation(id);if(current.revision!==prior.revision||Date.now()>=prior.expiresAt)throw new KTeamError('tool_approval_changed',409);
    if(prior.status==='allowed'){
+    if(prior.permissionEpoch!==undefined&&prior.permissionEpoch!==this.permissions.revision(prior))
+     throw new KTeamError('tool_approval_changed',409);
+    const confirmed=this.receipts.get(this.decisionRequest(prior,prior.decision,prior.applyToGroup===true));
+    if(confirmed&&(confirmed.status!=='succeeded'||confirmed.latestReceipt?.reference!==id))
+     throw new KTeamError('tool_approval_result_unknown',409);
     if(prior.spaceReceipt!==receipt)throw new KTeamError('tool_file_changed',409);
     this.assertRemovalBatch(prior);
     this.assertFileVersion(prior);

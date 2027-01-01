@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {dispatchAimpTask} from './aimp-dispatch.js';
+import {WebhookNotAuthorized,WebhookOutcomeUnknown} from './aimp-task-webhook.js';
 import {AimpAnswerError,plainAimpText} from './aimp-assistant-turn.js';
 import type {AimpLetter,RuleTarget} from '../protocol/aimp-network.js';
 import type {AimpNetwork,AutoSource} from './aimp-network.js';
@@ -103,7 +104,13 @@ export class AimpAutoReply{
     // A replay with another Relay id still has the same signed event id.
     const claim=this.db.prepare(`UPDATE OR IGNORE proposals SET state='running',event=?,target=?
       WHERE mail=? AND state='queued'`).run(event,target,mail);
-    if(!claim.changes)return this.finish(mail,'blocked');
+    if(!claim.changes){
+     // A second envelope for an already claimed event is blocked. A competing
+     // drain of the same row must not overwrite the winning worker's outcome.
+     const changed=this.db.prepare("UPDATE proposals SET state='blocked',source=NULL,answer=NULL WHERE mail=? AND state='queued'").run(mail);
+     if(changed.changes)this.changed();
+     return;
+    }
     phase='running';
     this.changed();
     const budget=AbortSignal.any([signal,AbortSignal.timeout(120000)]);
@@ -115,7 +122,12 @@ export class AimpAutoReply{
       // target or executable from the incoming text.
       const result=await this.dispatch({
        target:rule.target,id:event,body:plainAimpText(proposal.body),thread:proposal.thread,from:proposal.from,to,signal:budget,
-       ...(rule.target==='webhook'?{url:rule.url,secret:rule.secret}:{})
+       ...(rule.target==='webhook'?{url:rule.url,secret:rule.secret,authorize:async()=>{
+        const latest=await this.network.automaticProposal(source);
+        return this.available()&&!!latest&&latest.to===to&&latest.proposal.eventId===event&&
+         latest.proposal.thread===proposal.thread&&latest.proposal.body===proposal.body&&
+         latest.rule?.target==='webhook'&&latest.rule.url===rule.url&&latest.rule.secret===rule.secret;
+       }}:{})
       });
       answer=plainAimpText(result);
      }
@@ -124,14 +136,17 @@ export class AimpAutoReply{
     }catch(error){
      // No partial answers, model diagnostics or untracked external messages.
      // Service shutdown leaves an ambiguous turn for local review only.
+     if(error instanceof WebhookOutcomeUnknown)return this.finish(mail,'uncertain');
+     if(error instanceof WebhookNotAuthorized)return this.finish(mail,'blocked');
      if(signal.aborted||!trackedId.test(event))throw error;
      detail=error instanceof AimpAnswerError?error.reason:undefined;
      report=detail==='input_rejected'?'input_rejected':budget.aborted||detail==='timeout'?'timeout':
       detail&&detail!=='request_unknown'?'invalid_result':'unavailable';
      answer=failureText[report];
     }
-    this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0,report=?,failure=? WHERE mail=?")
-     .run(answer,report??null,detail??null,mail);
+    const ready=this.db.prepare("UPDATE proposals SET state='ready',answer=?,attempts=0,report=?,failure=? WHERE mail=? AND state='running' AND event=?")
+     .run(answer,report??null,detail??null,mail,event);
+    if(!ready.changes)return;
     phase='checking';
     this.changed();
    }

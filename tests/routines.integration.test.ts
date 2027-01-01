@@ -336,7 +336,17 @@ test('interrupted routine recovers from its scheduler receipt, delivers once and
   assert.equal((await notes.data(original.roomId)).shared.revision,0);
   const recovery=new WorkRecovery(f.upstream,f.store,f.coordinator);
   await assert.rejects(recovery.continue('foreign',{jobId:original.id,requestId:'wrong-room'}),/recovery_unavailable|conversation_not_managed/);
-  const run=f.store.operation(original.originId);f.store.saveOperation({...run,jobId:'forged-owner'},run.revision);
+  const run=f.store.operation(original.originId);
+  assert.equal(run.state,'blocked');
+  assert.equal(run.retryCount,0);
+  assert.equal(run.failureReturn.status,'succeeded');
+  const failures=(await f.upstream.messages(original.roomId,0,100)).messages as any[];
+  const events=failures.filter(r=>r.sourceRef?.eventId===run.failureReturn.eventId);
+  assert.equal(events.length,1);
+  assert.equal(events[0].threadId,original.routine.threadId);
+  assert.equal(events[0].sourceRef.taskRef,original.task.taskRef);
+  assert.match(events[0].text,/本次例行任务/);
+  f.store.saveOperation({...run,jobId:'forged-owner'},run.revision);
   await assert.rejects(recovery.continue(original.roomId,{jobId:original.id,requestId:'forged'}),/routine_scope_changed/);
   const changed=f.store.operation(run.id);f.store.saveOperation({...run},changed.revision);
   const resumed=await recovery.continue(original.roomId,{jobId:original.id,requestId:'continue'});assert.equal((await recovery.continue(original.roomId,{jobId:original.id,requestId:'double-click'})).jobId,resumed.jobId);
@@ -348,6 +358,13 @@ test('interrupted routine recovers from its scheduler receipt, delivers once and
   await assert.rejects(automation.routines.trial({...trial,requestId:'cannot-reset',onActive:'cancel',cancelJobId:next.id}),/routine_result_needs_review/);
   assert.equal((await automation.routines.trial({...trial,requestId:'observe',onActive:'wait',waitJobId:next.id})).jobId,next.id);
   await automation.tick();assert.equal(f.store.job(next.id).state,'delivered',JSON.stringify(f.store.job(next.id)));assert.equal(turns,2);await automation.tick();assert.equal(turns,2);
+  const recoveredRun=f.store.operation(original.originId);
+  assert.equal(recoveredRun.state,'delivered');assert.equal(recoveredRun.retryCount,1);
+  assert.equal(recoveredRun.resultOwner.jobId,next.id);
+  assert.equal(recoveredRun.resultOwner.messageId,f.store.job(next.id).results[0].messageId);
+  assert.equal(recoveredRun.jobId,original.id);
+  assert.deepEqual(recoveredRun.source,{roomId:original.roomId,threadId:original.routine.threadId});
+  assert.deepEqual(recoveredRun.source,recoveredRun.returnTarget);
   const shared=(await notes.data(original.roomId)).shared;
   assert.equal(shared.revision,1);assert.equal(shared.text,'recovered');
   assert.deepEqual(shared.sourceMessageIds,[f.store.job(next.id).results[0].messageId]);
@@ -653,4 +670,144 @@ test('replacing a read-only trial preserves its tool restrictions and an older e
   const optOut=await restarted.save({...edit,requestId:'explicit-disable',expectedRevision:saved.revision,conversationReview:false});
   assert.equal(optOut.routine.conversationReview,false);
  }finally{await f.end();}
+});
+
+test('a lost failure response is reconciled against the exact broker event even past the latest job page',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const f=await setup(),send=f.upstream.aimp.bind(f.upstream);
+ let now=Date.now(),drops=0,offline=false,requests=0;
+ const runner=new TeamAutomation(f.upstream,f.store,1,async turn=>{
+  await turn.onRequest?.();requests++;throw new KTeamError('model_request_rejected',400,{message:'PRIVATE_DIAGNOSTIC'});
+ },f.coordinator,undefined,undefined,new ToolApprovals(f.store),undefined,undefined,()=>now);
+ try{
+  f.upstream.aimp=async(room:string,command:string,data?:Record<string,unknown>)=>{
+   if(command==='tasks'&&offline)throw new KTeamError('upstream_unavailable',503);
+   const response=await send(room,command,data);
+   if(command==='event'&&data?.act==='stop'){
+    drops++;offline=true;throw new KTeamError('upstream_operation_unknown',503);
+   }
+   return response;
+  };
+  const {routine}=await runner.routines.save(input(f,now));
+  now+=61000;await runner.tick();
+  const [job]=f.store.jobs(f.member.roomId);
+  const run=f.store.operation(job.originId);
+  assert.equal(run.state,'unknown');
+  assert.equal(run.failureReturn.status,'unknown');
+  assert.equal(drops,1);
+  assert.equal((await runner.routines.list(job.roomId)).items[0]!.needsReview,true);
+  for(let i=0;i<101;i++)f.store.enqueue('other-'+i,job.roomId,'other-source-'+i);
+  assert.ok(!f.store.jobs().some(item=>item.id===job.id));
+  offline=false;
+  await runner.retirePriorClaims();
+  await runner.retirePriorClaims();
+  const confirmed=f.store.operation(run.id);
+  assert.equal(confirmed.failureReturn.status,'succeeded');
+  assert.equal(confirmed.state,'blocked');
+  assert.equal(confirmed.failureReturn.eventId,run.failureReturn.eventId);
+  const events=((await f.upstream.messages(job.roomId,0,100)).messages as any[]).filter(m=>m.sourceRef?.act==='stop');
+  assert.equal(events.length,1);
+  assert.equal(events[0].threadId,run.threadId);
+  assert.equal(events[0].sourceRef?.eventId,run.failureReturn.eventId);
+  assert.doesNotMatch(events[0].text,/PRIVATE_DIAGNOSTIC/);
+  assert.match(events[0].text,/模型服务拒绝/);
+  assert.equal(requests,1);assert.equal(drops,1);
+  assert.equal(f.store.operation(routine.id).runCount,1);
+ }finally{f.upstream.aimp=send;await runner.close();await f.end();}
+});
+
+test('a late callback on a shared routine thread cannot link an earlier run to the next delivery',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const f=await setup();
+ let now=Date.now(),turns=0;
+ const runner=new TeamAutomation(f.upstream,f.store,1,async turn=>{
+  await turn.onRequest?.();
+  return {model:'fixture',text:'Receipt '+(++turns),fingerprint:'fixture',usage:{inputTokens:1,outputTokens:2}};
+ },f.coordinator,undefined,undefined,new ToolApprovals(f.store),undefined,undefined,()=>now);
+ try{
+  const {routine}=await runner.routines.save(input(f,now));
+  const run=async(delta:number)=>{
+   now+=delta;
+   await runner.tick();
+   const row=(await runner.routines.list(f.member.roomId)).items.find(item=>item.id===routine.id)!;
+   const job=f.store.job(row.runs.slice().sort((a,b)=>b.scheduledAt-a.scheduledAt)[0]!.jobId);
+   assert.equal(job.state,'delivered');
+   return job;
+  };
+  const first=await run(61000),second=await run(900000);
+  assert.notEqual(first.originId,second.originId);
+  assert.equal(first.routine.threadId,second.routine.threadId);
+  assert.notEqual(first.results[0].messageId,second.results[0].messageId);
+  assert.match(first.routine.resultDigest,/^[a-f0-9]{64}$/);
+  assert.notEqual(first.routine.resultDigest,second.routine.resultDigest);
+  await runner.routines.recordDeliveredResult(structuredClone(first));
+  const misbound={...first,results:structuredClone(second.results)};
+  try{await runner.routines.recordDeliveredResult(misbound);}
+  catch(error){assert.ok(error instanceof KTeamError&&error.status===409);}
+  for(const job of [first,second]){
+   const current=f.store.job(job.id);
+   assert.deepEqual(current.results,job.results);
+   assert.equal(current.routine.resultDigest,job.routine.resultDigest);
+  }
+  const {messages}=await f.upstream.messages(f.member.roomId,0,100);
+  assert.equal(messages.filter((m:any)=>m.sourceRef?.kind==='aimp_reply').length,2);
+  assert.equal(turns,2);
+ }finally{await runner.close();await f.end();}
+});
+
+test('stopping a routine cancels a queued cross-room post without stopping unrelated work in the destination',async()=>{
+ process.env.KTEAM_RUNTIME_ENTRY=resolve('build/shared/kteam-runtime.mjs');
+ const f=await setup(),user={requestSource:'user' as const};
+ let runner:TeamAutomation|undefined,started=false,dispatched=0,sentId:string|undefined,release!:()=>void;
+ const targetBusy=new Promise<void>(done=>{release=done;});
+ const wait=async(check:()=>boolean)=>{
+  const end=Date.now()+15000;
+  while(!check()&&Date.now()<end)await new Promise(done=>setTimeout(done,20));
+  assert.ok(check(),'expected dispatch boundary');
+ };
+ try{
+  const other=await f.coordinator.createMember({name:'处理员',modelId:'fixture',requestId:'stop-queued-other'},user);
+  const dest=await f.coordinator.createGroup({title:'隔离目标群',memberAgentIds:[f.member.bot.id,other.bot.id],requestId:'stop-queued-group'},user);
+  const target=dest.room.roomId;
+  const output=(text:string)=>({model:'fixture',text,fingerprint:'fixture',usage:{inputTokens:1,outputTokens:2}});
+  runner=new TeamAutomation(f.upstream,f.store,1,async turn=>{
+   await turn.onRequest?.();
+   if(JSON.parse(turn.prompt).question==='QUEUED_ONLY'){dispatched++;return output('{"reply":"unexpected"}');}
+   if(turn.insightAgent===other.bot.id){started=true;await targetBusy;return output('UNRELATED');}
+   const send=turn.tools!.find(t=>t.definition.name==='send_group_message')!;
+   const posted=JSON.parse(String(await send.execute({roomId:target,message:'QUEUED_ONLY',wait:false},{})));
+   assert.ok(posted.sent&&posted.jobId);sentId=posted.jobId;
+   const signal=turn.signal!;
+   await new Promise<void>(done=>{
+    if(signal.aborted)done();else signal.addEventListener('abort',()=>done(),{once:true});
+   });
+   signal.throwIfAborted();
+   return output('unreachable');
+  },f.coordinator,undefined,undefined,new ToolApprovals(f.store));
+  const start=async(id:string,botId:string,roomId:string)=>{
+   const {routine}=await runner!.routines.save({...input(f,Date.now(),id),roomId,botId,prompt:id,enabled:false});
+   return runner!.routines.trial({roomId,id:routine.id,expectedRevision:routine.revision,requestId:'trial-'+id});
+  };
+  const busy=await start('busy',other.bot.id,target),first=runner.tick();
+  await wait(()=>started);
+  const parent=await start('parent',f.member.bot.id,f.member.roomId),second=runner.tick();
+  await wait(()=>!!sentId);
+  assert.equal(f.store.job(sentId!).state,'queued');
+  await runner.stopWork(f.member.roomId,parent.jobId);
+  await second;
+  assert.equal(f.store.job(parent.jobId).state,'stopped');
+  const cancelled=f.store.job(sentId!).state;
+  assert.ok(['stopped','cancelled'].includes(cancelled),cancelled);
+  const stopped=f.store.job(parent.jobId);
+  assert.equal(f.store.job(sentId!).cancelledByJobId,parent.jobId);
+  assert.deepEqual(f.store.operation(stopped.originId).stoppedChildren,[sentId]);
+  const delayed={id:'late-relay',originId:'late-event',roomId:target,trigger:'assistant-relay',masterRelay:{rootJobId:parent.jobId}};
+  f.store.enqueueFollowup(delayed);f.store.enqueueFollowup(delayed);
+  assert.equal(f.store.job(delayed.id).state,'cancelled');
+  assert.deepEqual(f.store.operation(stopped.originId).stoppedChildren,[sentId,delayed.id]);
+  release();await first;await runner.tick();
+  assert.equal(f.store.job(busy.jobId).state,'delivered');
+  assert.equal(f.store.job(sentId!).state,cancelled);
+  assert.equal(dispatched,0);
+ }finally{release();await runner?.close();await f.end();}
 });
