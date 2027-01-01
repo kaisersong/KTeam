@@ -10,21 +10,21 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.19.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.19.2](#whats-new-in-0192) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.20.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.0](#whats-new-in-0200) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.19.2
+## What's new in 0.20.0
 
-### Desktop full-duplex voice, loaded on demand
+### Ask your team's agent to build a plugin
 
-PC desktop full-duplex voice calling is back and now loads lazily only when you start a voice call, keeping the smaller installer size and fast cold startup from 0.19.1.
+Open **Settings → 工具管理 → 插件** (Tool management → Plugins). Click **复制给 Agent** to copy the development guide and give it to your agent along with your requirements. Choose **安装插件** to preview and install the JSON file it produces. Teams can build and update plugins independently without changing or rebuilding KTeam.
 
-### Yunzhijia interactive reminder cards & MCP auth clarity
+### Open interactive pages from a bot's chat header
 
-Assistant reminders for Yunzhijia meetings and attention messages are back as interactive cards with one-click follow-up and reply. Remote MCP tool calls that return HTTP 401 now surface a clear credential-rejection status in Settings.
+Choose a bot under **Bot 顶栏**, link a menu item and save. Try **安装插件 → 预览示例插件** to install the project estimator, enter a team size and duration, then add the summary to your chat draft. You can also customize the assistant's briefing and knowledge graph shortcuts here.
 
-[Full 0.19.2 release notes](release-notes/0.19.2.md)
+[Full 0.20.0 release notes](release-notes/0.20.0.md)
 
 ## Voice control on Mac
 
@@ -285,6 +285,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.19.2** — [On-demand voice calls, Yunzhijia reminder cards and MCP authentication feedback](release-notes/0.19.2.md)
 - **0.19.1** — [A lighter desktop app, assistant task delegation, and local work insights](release-notes/0.19.1.md)
 - **0.19.0** — [Reply suggestions, AIMP attachments, and group chat activity](release-notes/0.19.0.md)
 - **0.18.0** — [Collaboration graph, source checks across messages and meetings, and voice controls](release-notes/0.18.0.md)
