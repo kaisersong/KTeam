@@ -40,7 +40,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {homedir,hostname} from 'node:os';
 import {resolve,join,relative,isAbsolute,sep} from 'node:path';
 import {realpathSync,statSync,readFileSync} from 'node:fs';
-import {readHarnessIntegrations,runtimeIntegrationRevision} from '../service/integration-settings.js';
+import {readHarnessIntegrations,runtimeApprovalMode} from '../service/integration-settings.js';
 import {sharedRuntime,runtimeArtifactRevision} from './native.js';
 import {harnessGroup} from './harness-process.js';
 import {processBirth,shellInvocation} from './platform-process.js';
@@ -289,6 +289,7 @@ export async function createHarness(input:HarnessContext){
   }
   requiresHumanApproval(name:string,args:Record<string,unknown>){return asks(name,args,this.base);}
   async check(name:string,args:Record<string,unknown>){
+   review.mode=await runtimeApprovalMode(settingsRevision);
    const decision=await this.checkDefault(name,args);
    if(decision==='deny')return decision;
    const normalized=normalize(name,args,this.base),rule=matchApprovalRule(review,name,normalized,this.base);
@@ -538,7 +539,8 @@ export async function createHarness(input:HarnessContext){
  const permissionManager=new BoundPermissions({mode:'default',cwd,...rules,allowRules:[...rules.allowRules,'propose_team','propose_skill','read_skill_candidates','schedule_follow_up','update_shared_context','read_material','get_execution_state','get_team_work','ask_user','contact_bot','send_group_message','read_runtime_output','read_context_capture','mail_intent_status']});
  const permissionManagerForCwd=(base:string)=>base===cwd?permissionManager:new BoundPermissions({mode:'default',cwd:base,...rules,allowRules:[...rules.allowRules,'propose_team','propose_skill','read_skill_candidates','schedule_follow_up','update_shared_context','read_material','get_execution_state','get_team_work','ask_user','contact_bot','send_group_message','read_runtime_output','read_context_capture','mail_intent_status']},base);
  const permissionFingerprint=createHash('sha256').update(JSON.stringify(rules)).digest('hex');
- const guard=async()=>{input.signal.throwIfAborted();toolPolicy.validate();if(defaultSpaceAccess&&!directoryAccessCurrent(defaultSpaceAccess))throw new KTeamError('tool_directory_changed',409);for(const [base,epoch] of permissionEpochs){const scope=permissionScope(base);if(scope&&input.permissions!.store.revision(scope)!==epoch)throw new KTeamError('harness_permissions_changed',409);}if(await runtimeIntegrationRevision()!==settingsRevision)throw new KTeamError('integration_changed',409);input.assertSkillsCurrent?.();if(input.scope)assertSkillPins(sourceCatalog,pinnedSkills,input.scope.roomId);await input.assertCurrent();const latest=core.mergeRules(await core.loadSettings(cwd));if(createHash('sha256').update(JSON.stringify(latest)).digest('hex')!==permissionFingerprint)throw new KTeamError('harness_permissions_changed',409);};
+ const validateScope=async()=>{input.signal.throwIfAborted();toolPolicy.validate();if(defaultSpaceAccess&&!directoryAccessCurrent(defaultSpaceAccess))throw new KTeamError('tool_directory_changed',409);for(const [base,epoch] of permissionEpochs){const scope=permissionScope(base);if(scope&&input.permissions!.store.revision(scope)!==epoch)throw new KTeamError('harness_permissions_changed',409);}const mode=await runtimeApprovalMode(settingsRevision);input.assertSkillsCurrent?.();if(input.scope)assertSkillPins(sourceCatalog,pinnedSkills,input.scope.roomId);await input.assertCurrent();const latest=core.mergeRules(await core.loadSettings(cwd));if(createHash('sha256').update(JSON.stringify(latest)).digest('hex')!==permissionFingerprint)throw new KTeamError('harness_permissions_changed',409);return mode;};
+ const guard=async()=>{await validateScope();};
  const sourceCatalog=scopedCatalog(core,cwd,input.scope);await sourceCatalog.reload();if(input.scope)assertSkillPins(sourceCatalog,pinnedSkills,input.scope.roomId);
  const enabled=(skill:any)=>!input.disabledSkills?.includes(skill.name);
  const catalog={...sourceCatalog,list:()=>sourceCatalog.list().filter(enabled),get:(name:string)=>{const skill=sourceCatalog.get(name);return skill&&enabled(skill)?skill:undefined;},resolve:(names:string[])=>sourceCatalog.resolve(names).filter(enabled)};
@@ -565,8 +567,11 @@ export async function createHarness(input:HarnessContext){
   ?' 查询本机 iPhone 或 iPad 时，优先单独执行 iphone-control devices 和 iphone-control wifi list，以最新回执为准。无线清单只列已经启用无线控制的设备，其中 offline 表示设备当前离线。看到 Wi-Fi 才能报告无线连接成功。已启用但仍为 USB 或离线时，报告当前链路和验证条件，不重复配对、安装服务或让用户代跑命令。只有需要改变某台设备的配对时才申请确认，并指定具体设备。':'';
  const enterpriseGuidance=name==='bash'&&input.enterpriseAccountReads
   ?' 操作已连接的云之家账号时，用独立的 yzj-cli 命令查询，沿用当前账号，不设置 endpoint、profile 或 debug。查询审批待办用 yzj-cli approval flow list --type todo。用户要求处理多条审批时，先核对完整清单并排除用户指定的单据，列出每条业务目标。把带有明确单据标识的固定命令用 && 组成一个批次提交确认。查询权限与推进审批的业务确认分别判定。':'';
- const wrapped={...tool,...(tool.permission==='safe'&&mightAskForTool(review,name)?{permission:'write'}:{}),definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(description||scratchGuidance||terminalGuidance||deviceGuidance||enterpriseGuidance?{description:(description??'')+scratchGuidance+terminalGuidance+deviceGuidance+enterpriseGuidance}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
-  input.signal.throwIfAborted();await guard();if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
+ const wrapped={...tool,...(tool.permission==='safe'&&mightAskForTool({...review,mode:'auto-review'},name)?{permission:'write'}:{}),definition:{...tool.definition,...(name===computerUseTool?{inputSchema:computerUseInputSchema(tool.definition.inputSchema)}:{}),...(description||scratchGuidance||terminalGuidance||deviceGuidance||enterpriseGuidance?{description:(description??'')+scratchGuidance+terminalGuidance+deviceGuidance+enterpriseGuidance}:{})},...(tool.companionTools?{companionTools:tool.companionTools.filter((child:any)=>!integrations.tools.disabled.includes(child.definition.name)&&(!input.transientReadOnly||observationToolAllowed(child.definition.name))).map((child:any)=>bind(child,toolCwd))}:{}),async execute(raw:Record<string,unknown>,context:any){
+  input.signal.throwIfAborted();
+  const checkedMode=review.mode;
+  if(await validateScope()!==checkedMode&&checkedMode==='run-all')throw new KTeamError('harness_permissions_changed',409);
+  if(harnessWorkspace(input.workspace)!==cwd)throw new KTeamError('bot_workspace_changed',409);
   const name=tool.definition.name;if(input.transientReadOnly&&!observationToolAllowed(name))throw new KTeamError('readonly_observation_required',403);if(integrations.tools.disabled.includes(name))throw new KTeamError('tool_disabled',403);const args=normalize(name,raw,toolCwd);if(name!==gitInspectionName)toolPolicy.assert(name,args,toolCwd);
   // Keep approved window actions on the driver's explicit window route.
   const screenshotDestination=name===computerUseTool?computerScreenshotDestination(args,toolCwd):undefined;

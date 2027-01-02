@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {createHarness} from '../src/runtime/harness.js';
 import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtime/native.js';
-import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
+import {IntegrationSettings,runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {assignedManagedWorkspace,effectiveWorkspace} from '../src/service/kteam-space.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
@@ -45,6 +45,13 @@ test('a member creates files in its assigned workspace without prompting or over
   },guard),core.isToolApprovalPause);
   assert.equal(parked.resource.version,'missing');
   store.save({...job,state:'waiting'});
+  const settings=new IntegrationSettings();
+  for(const mode of ['run-all','run-all','auto-review']){
+   await settings.save({expectedRevision:(await settings.view()).revision,section:'approval',value:{mode,rules:[]}});
+   await approvals.invalidateApprovalSettings();
+   assert.equal(store.operation(parked.id).status,'pending');
+   assert.equal(store.operation(parked.id).hash,parked.hash);
+  }
   approvals.setPolicyScope(async()=>({managedCreateWorkspace:cwd}));
   await approvals.reconcilePendingPolicy();
   assert.equal(store.operation(parked.id).decision,'policy_managed_create');

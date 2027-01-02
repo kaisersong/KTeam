@@ -63,7 +63,12 @@ export async function pageConnections(){
  }};
 }
 export async function integrationRevision(){const core=await sharedRuntime();return digest(join(core.getConfigDir(),'integrations.json'));}
-/** Voice preferences do not revoke active model/tool execution. */
+/** Mode is checked at tool admission. Rules and connector changes still fence the session. */
+export async function runtimeApprovalMode(expectedRevision:string){
+ const snap=await snapshot();
+ if(runtimeRevisionOf(snap)!==expectedRevision)throw new KTeamError('integration_changed',409);
+ return snap.config.approval.mode;
+}
 export async function runtimeIntegrationRevision(){return runtimeRevisionOf(await snapshot());}
 function runtimeRevisionOf(snap:Awaited<ReturnType<typeof snapshot>>){
  const serialized=existsSync(snap.file)?readFileSync(snap.file,'utf8'):undefined;
@@ -71,7 +76,8 @@ function runtimeRevisionOf(snap:Awaited<ReturnType<typeof snapshot>>){
  if(revision!==snap.digest)throw new KTeamError('integration_changed',409);
  const raw=serialized===undefined?integrationDefaults():JSON.parse(serialized);
  delete raw.voice;
- if(raw.approval?.mode==='auto-review'&&raw.approval.rules?.length===0)delete raw.approval;
+ if(raw.approval?.rules?.length===0)delete raw.approval;
+ else if(raw.approval)raw.approval.mode='auto-review';
  if(raw.$xiaokCredentials){
   raw.$xiaokCredentials.entries=raw.$xiaokCredentials.entries.filter((r:any)=>r.path[0]!=='voice');
   if(!raw.$xiaokCredentials.entries.length)delete raw.$xiaokCredentials;
