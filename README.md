@@ -12,33 +12,33 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.21.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.21.0](#whats-new-in-0210) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.21.1** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.21.1](#whats-new-in-0211) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.21.0
+## What's new in 0.21.1
 
-### Install and update official plugins
+### Group work keeps running
 
-Open **Settings → 工具管理 → 插件** to preview and install Briefing, Knowledge Graph and Release Review. Use **Bot 顶栏** to link entries to a bot. Compatible entries survive updates. You can roll back individual plugins.
+Changing the approval mode or a member's built-in model no longer stops work in progress; the new model applies to later work. A first dispatch that times out before anything runs is retried once. Timeout notices no longer take the place of the owner's final reply.
 
-### Build team plugins with Blood
+### Fewer prompts in full-access mode
 
-Choose **Blood + Wasm** in the development guide and give the example to your agent. Install the resulting `.kteam` file to open a page from the bot toolbar and run calculations locally without a separate service. You still review drafts before sending.
+Public web reads, read-only document queries in custom working folders, routine project commands and environment checks run without a prompt. Deletions, uploads, sensitive paths and explicit deny rules are still stopped.
 
-### Ask about the screen and interrupt a call
+### Deliverables are easier to open
 
-On supported Macs, ask the assistant to inspect the current screen or name an app to switch to. Screen inspection is read-only. Speech pauses when you interrupt and stops once the interruption is confirmed. Voice collaboration uses a local Blood module for pause detection and retains a fallback.
+Files generated in group chats are sent as their own attachment message. Replies over the message limit arrive as a full Markdown attachment. Members can read your uploads when checking facts, with a quote-and-retry action when they cannot.
 
-### Faster search in the knowledge graph
+### Clearer status
 
-Search by name, topic, group or source ID. As you type, KTeam narrows the previous set of matches. Deleting text, changing the query or switching graphs updates the search scope. Results keep their original ranking, including duplicate names and exact IDs.
+Reasoning is collapsed by default. A conversation that is still loading or failed to load says so and offers a retry instead of looking empty.
 
-### Collaboration receipts and work reviews
+### More reliable updates
 
-Tool approvals and scheduled tasks check saved receipts after a restart to prevent duplicate actions and misdirected results. Work reviews attribute late usage reports to the original request.
+Fixed an old background process staying alive when the new version was started from a terminal with certain locale settings.
 
-[Full 0.21.0 release notes](release-notes/0.21.0.md)
+[Full 0.21.1 release notes](release-notes/0.21.1.md)
 
 ## Voice control on Mac
 
@@ -309,6 +309,7 @@ Official releases publish automatically after GitHub Actions passes Mac/Windows 
 
 See [release notes](release-notes/) for the full history.
 
+- **0.21.0** — [Official plugins, Blood plugin development, screen questions during calls and knowledge graph search](release-notes/0.21.0.md)
 - **0.20.1** — [Install team plugins, customize bot headers and check final subtask replies](release-notes/0.20.1.md)
 - **0.19.2** — [On-demand voice calls, Yunzhijia reminder cards and MCP authentication feedback](release-notes/0.19.2.md)
 - **0.19.1** — [A lighter desktop app, assistant task delegation, and local work insights](release-notes/0.19.1.md)
