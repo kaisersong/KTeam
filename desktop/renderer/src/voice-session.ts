@@ -3,6 +3,7 @@ import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {api,type Message} from './api';
 import {base64,microphone,utterance} from './voice-capture';
 import {PauseDetector} from './voice-audio';
+import {ReadbackEcho} from './voice-echo';
 import {SpokenInterruption} from './voice-interruption';
 import {speechSupported} from './platform';
 
@@ -37,6 +38,7 @@ function playback(events:Events){
  const context=new AudioContext({sampleRate:24000});
  const sources=new Set<AudioBufferSourceNode>();
  let next=0;
+ let echo:{reference:ReadbackEcho;start:number;until:number}|undefined;
  let detector:SpokenInterruption|undefined;
  let paused:Promise<void>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
  const release=()=>{
@@ -50,12 +52,12 @@ function playback(events:Events){
  };
  const stop=()=>{
   for(const node of sources){node.onended=null;node.stop();}
-  sources.clear();next=0;release();
+  sources.clear();next=0;echo=undefined;release();
  };
  events.signal.addEventListener('abort',()=>{
   stop();events.closing.push(context.close().then(()=>true,()=>false));
  },{once:true});
- const play=(audio:string)=>{
+ const play=(audio:string,local=false)=>{
   const bytes=Uint8Array.from(atob(audio),c=>c.charCodeAt(0)),samples=new Int16Array(bytes.buffer);
   const buffer=context.createBuffer(1,samples.length,24000),channel=buffer.getChannelData(0);
   for(let i=0;i<samples.length;i++)channel[i]=samples[i]!/32768;
@@ -65,17 +67,27 @@ function playback(events:Events){
     release();events.update({phase:'listening',realtime:true,level:0});
    }
   };
-  next=Math.max(context.currentTime+.015,next);node.start(next);next+=buffer.duration;
+  next=Math.max(context.currentTime+.015,next);
+  if(local)echo={reference:new ReadbackEcho(samples),start:next,until:next+buffer.duration+.32};
+  node.start(next);next+=buffer.duration;
   events.update({phase:'speaking',level:volume(samples)});
  };
  return {stop,play,get playing(){return sources.size>0;},
   microphone(frame:Int16Array){
+   // Feed the same output reference to Chromium's AEC for both voice
+   // paths. Filter any remaining matching local audio, including its tail.
+   if(echo&&context.currentTime>echo.until)echo=undefined;
+   echo?.reference.filter(frame,context.currentTime-echo.start);
    if(!sources.size||paused||context.state!=='running')return;
    if(!(detector??=new SpokenInterruption(80)).push(frame))return;
    // Pause the output clock only. The input keeps flowing until the server
    // confirms a new turn. A false alarm resumes at the same audio sample.
    paused=context.suspend().catch(()=>{});
-   timer=setTimeout(release,640);
+   events.update({phase:'hearing'});
+   timer=setTimeout(()=>{
+    release();
+    if(sources.size&&!events.signal.aborted)events.update({phase:'speaking'});
+   },640);
   },
   muted(){detector=undefined;},
  };
@@ -92,45 +104,7 @@ function retryDelay(signal:AbortSignal,ms:number){
 async function duplex(config:any,events:Events,{roomId,botId}:Target){
  const {signal,fail,update}=events;
  const player=playback(events);
- // Never pass a screen answer to a network speech synthesizer. The caption
- // remains available when this machine has no local Mandarin voice.
- let line:SpeechSynthesisUtterance|undefined;
- let watchdog:ReturnType<typeof setTimeout>|undefined,tail:ReturnType<typeof setTimeout>|undefined;
- const stopAnswer=()=>{
-  clearTimeout(tail);tail=undefined;
-  if(!line)return;
-  line=undefined;clearTimeout(watchdog);window.speechSynthesis.cancel();
- };
- const finishAnswer=()=>{
-  if(!line)return;
-  line=undefined;clearTimeout(watchdog);
-  // System speech isn't part of the Web Audio echo reference. Include the
-  // speaker tail and queued input before showing that we're listening again.
-  tail=setTimeout(()=>{
-   tail=undefined;
-   if(!signal.aborted)update({phase:'listening',level:0});
-  },240);
- };
- signal.addEventListener('abort',stopAnswer,{once:true});
- const readAnswer=(text:string)=>{
-  stopAnswer();
-  try{
-   const synth=window.speechSynthesis;
-   const voice=synth?.getVoices().find(v=>v.localService&&/^zh[-_](?:CN|Hans)/iu.test(v.lang));
-   if(!voice||signal.aborted||events.muted())return;
-   const speech=line=new window.SpeechSynthesisUtterance(text);
-   speech.voice=voice;speech.lang=voice.lang;
-   speech.onstart=()=>{if(line===speech)update({phase:'speaking'});};
-   speech.onend=speech.onerror=()=>{if(line===speech)finishAnswer();};
-   watchdog=setTimeout(()=>{
-    if(line!==speech)return;
-    finishAnswer();synth.cancel();
-   },Math.min(120_000,8000+text.length*650));
-   synth.speak(speech);
-  }catch{finishAnswer();}
- };
- // macOS populates the list asynchronously on the first request.
- window.speechSynthesis?.getVoices?.();
+ let windowAnswer=false,spoken=false,muteRevision=0;
  let sequence=0,interrupt=0,waiting=false,user='',reply='',quiet:ReturnType<typeof setTimeout>|undefined;
  let id='',turn=0,fresh=false,attempt=0,connectedAt=0;
  let opening:Promise<{id:string}>|undefined,closing=Promise.resolve(true);
@@ -153,7 +127,7 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
  const connect=async(reason?:unknown)=>{
   const recovering=!!id;
   if(recovering){
-   clear();player.stop();stopAnswer();clearTimeout(quiet);
+   clear();player.stop();windowAnswer=spoken=false;clearTimeout(quiet);
    if(!await close())throw Error('voice_call_failed');
   }
   while(!signal.aborted){
@@ -184,7 +158,7 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
  if(signal.aborted)return;
  const exchange=async()=>{
   if(!id||waiting||signal.aborted)return;
-  const muted=events.muted();
+  const muted=events.muted(),revision=muteRevision;
   if(!muted&&queue.length<3)return;
   waiting=true;
   const frames=queue.splice(0,10);
@@ -196,22 +170,30 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
    // A handshake alone doesn't count as recovery on a flapping link.
    if(attempt&&performance.now()-connectedAt>=15_000)attempt=0;
    const started=packet.interrupt!==interrupt;
-   if(packet.windowAnswer)player.stop();
-   if(started){stopAnswer();player.stop();interrupt=packet.interrupt;if(!fresh)turn++;}
+   if(started||windowAnswer!==!!packet.windowAnswer){
+    player.stop();spoken=false;windowAnswer=!!packet.windowAnswer;
+   }
+   if(started){interrupt=packet.interrupt;if(!fresh)turn++;}
    // Both sides are snapshots. A changed interrupt is a new caption pair,
    // including when the same words are spoken twice.
    if(started||user!==packet.user||reply!==packet.reply){
     clearTimeout(quiet);
-    const read=packet.windowAnswer&&packet.reply&&(started||reply!==packet.reply);
     fresh=false;user=packet.user;reply=packet.reply;
-    const phase=player.playing||line||tail?'speaking':reply?'listening':'hearing';
+    const phase=player.playing?'speaking':reply?'listening':'hearing';
     update({turn,user,reply,phase,realtime:true});
-    if(read)readAnswer(reply);
     if(phase==='hearing'&&events.phoneId)quiet=setTimeout(()=>{
      if(!signal.aborted&&!player.playing)update({phase:user?'thinking':'listening'});
     },650);
    }
-   if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
+   // The one-shot readback can arrive many snapshots after its caption.
+   // Do not replay it on an ASR revision or across a mute/unmute cycle.
+   if(packet.audio&&windowAnswer){
+    if(!spoken&&reply&&!muted&&!events.muted()&&revision===muteRevision){
+     spoken=true;clearTimeout(quiet);
+     try{player.play(packet.audio,true);}
+     catch{player.stop();update({phase:'listening',level:0});}
+    }
+   }else if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
   }catch(e){
    if(!signal.aborted)await connect(e).catch(fail);
   }finally{
@@ -221,16 +203,14 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
   }
  };
  events.onMute?.(()=>{
-  if(line||tail){stopAnswer();update({phase:'listening',level:0});}
+  muteRevision++;
+  if(windowAnswer){spoken=true;player.stop();update({phase:'listening',level:0});}
   clear();void exchange();
  });
  await listen(events,frame=>{
   // Keep the microphone reservation but never replay audio from an outage.
   if(!id)return;
   if(events.muted()){clear();return;}
-  // Keep the duplex clock alive without turning local readback into a
-  // new command. Remote playback still allows spoken interruptions.
-  if(line||tail)frame.fill(0);
   player.microphone(frame);
   queue.push(frame);
   if(queue.length>75)fail(Error('voice_request_timeout'));

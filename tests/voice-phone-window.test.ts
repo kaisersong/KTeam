@@ -48,3 +48,46 @@ test('看屏权限不足时说明原因，下一轮仍能正常交谈',async()=>
  const next={...packet,interrupt:2,user:'你好'};
  assert.deepEqual(lane.audio(next,false),next);
 });
+
+test('先显示看屏全文，稍后只派发一次本地短播报，通话中的通用回答始终被丢弃',async()=>{
+ const answer='当前窗口是文本编辑，你正在编辑一份文档。文档中提到今年上半年的业务情况，光标在文末。';
+ let resolve!:(samples:Buffer)=>void;
+ const voice=new Promise<Buffer>(done=>{resolve=done;});
+ const spoken:string[]=[];
+ const lane=new PhoneWindow('phone',async()=>answer,async text=>{spoken.push(text);return voice;});
+ const query={...packet,user:'我现在打开的是什么界面？在干嘛？'};
+ lane.audio(query,false);await setImmediate();
+ assert.deepEqual(spoken,['当前窗口是文本编辑，你正在编辑一份文档。']);
+ const pending=lane.audio(query,false);
+ assert.equal(pending.reply,answer);assert.equal(pending.audio,'');
+ const pcm=Buffer.from([1,2,3,4]);
+ resolve(pcm);await setImmediate();
+ assert.equal(lane.audio(query,false).audio,'AQIDBA==');assert.ok(!pcm.some(Boolean));
+ assert.equal(lane.audio({...query,user:query.user+'。'},false).audio,'');
+ assert.equal(spoken.length,1);
+ lane.close();
+});
+
+test('合成期间静音、换轮、挂断或者本机语音失败都不能播放过期内容或阻断下一轮',async()=>{
+ for(const mode of ['mute','new','close','fail','odd']){
+  let resolve!:(samples:Buffer)=>void;
+  const voice=new Promise<Buffer>(done=>{resolve=done;});
+  let signal:AbortSignal|undefined;
+  const lane=new PhoneWindow('phone',async()=>'已打开',async(_text,s)=>{
+   signal=s;
+   if(mode==='fail')throw Error('failed');
+   return voice;
+  });
+  const next={...packet,interrupt:2,user:'你好'};
+  lane.audio(packet,false);await setImmediate();
+  assert.equal(lane.audio(packet,false).reply,'已打开');
+  if(mode==='mute')lane.audio(packet,true);
+  if(mode==='new')lane.audio(next,false);
+  if(mode==='close')lane.close();
+  const broken=mode==='odd'||mode==='fail';
+  assert.equal(signal?.aborted,!broken);
+  resolve(Buffer.alloc(mode==='odd'?3:4,9));await setImmediate();
+  assert.equal(lane.audio(packet,false).audio,'');
+  if(mode!=='close')assert.deepEqual(lane.audio(next,false),next);
+ }
+});

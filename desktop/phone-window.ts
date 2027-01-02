@@ -1,8 +1,19 @@
 import {phoneWindowIntent} from '../src/service/voice-phone-intent.js';
 
 export type CallAudio={user:string;reply:string;audio:string;interrupt:number;final?:boolean;windowAnswer?:boolean};
-type Job={turn:number;controller:AbortController;answer?:string};
+type Job={turn:number;controller:AbortController;answer?:string;audio?:Buffer};
 type Work=(id:string,turn:number,signal:AbortSignal)=>Promise<string>;
+type Speech=(text:string,signal:AbortSignal)=>Promise<Buffer|undefined>;
+
+// Speak a short introduction while leaving the complete explanation in
+// the caption. Never read out part of a word or an unfinished instruction.
+function readback(answer:string){
+ const text=answer.replace(/[*`#]/gu,'').trim();
+ if([...text].length<=28)return text;
+ const lead=[...text].slice(0,32).join('');
+ const end=lead.match(/^.{5,}?[。！？!?\n]/u)?.[0]??lead.match(/^.{5,}[，,；;。！？\n]/u)?.[0];
+ return end?.trim().replace(/[，,；;]$/u,'。')||'详细内容请看字幕。';
+}
 function explain(error:unknown){
  const code=error instanceof Error?error.message:'';
  if(/assist_opt_in|assist_disabled/.test(code))return '请先在电脑操作设置中开启窗口协作和语音操作当前窗口。';
@@ -23,10 +34,11 @@ export class PhoneWindow {
  private consumed=false;
  private suppressed=false;
  private closed=false;
- constructor(readonly id:string,private work:Work){}
+ constructor(readonly id:string,private work:Work,private speak?:Speech){}
  cancel(){
   this.consumed=this.suppressed=true;
   this.job?.controller.abort();
+  this.job?.audio?.fill(0);
   this.job=undefined;
  }
  close(){this.closed=true;this.cancel();}
@@ -43,13 +55,26 @@ export class PhoneWindow {
    this.suppressed=true;
    const job:Job={turn:packet.interrupt,controller:new AbortController()};
    this.job=job;
-   void this.work(this.id,job.turn,job.controller.signal).catch(explain).then(answer=>{
-    if(this.job===job&&!job.controller.signal.aborted)job.answer=answer;
-   });
+   const {signal}=job.controller;
+   void this.work(this.id,job.turn,signal).catch(explain).then(async answer=>{
+    if(this.job!==job||signal.aborted)return;
+    job.answer=answer;
+    if(!this.speak||!answer)return;
+    // Never block the audio pump on synthesis. Only the live job can
+    // publish audio, even if a cancelled synthesizer finishes late.
+    const audio=await this.speak(readback(answer),signal);
+    if(!audio?.length)return;
+    if(this.job!==job||signal.aborted||audio.length%2||audio.length>1_920_000)audio.fill(0);
+    else job.audio=audio;
+   }).catch(()=>{/* Preserve the caption if local speech is unavailable. */});
   }
   // A partial may mute a premature generic response but never start work.
-  if(this.suppressed||!packet.final&&phoneWindowIntent(packet.user))
-   return {...packet,audio:'',reply:this.job?.answer??'',windowAnswer:true};
+  if(this.suppressed||!packet.final&&phoneWindowIntent(packet.user)){
+   const job=this.job;
+   const audio=job?.audio?.toString('base64')??'';
+   if(job?.audio){job.audio.fill(0);job.audio=undefined;}
+   return {...packet,audio,reply:job?.answer??'',windowAnswer:true};
+  }
   return packet;
  }
 }

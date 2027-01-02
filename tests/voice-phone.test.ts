@@ -392,54 +392,58 @@ test('中断上一轮后忽略迟到的读取失败，待回复时静音不吞�
  assert.deepEqual(a.reads,['answer']);assert.equal(a.playing,'');assert.equal(a.tracks,0);
 });
 
-test('窗口结果仅由本机中文语音播报一次，被打断即停，缺少语音时仍保留字幕',async t=>{
+const screen={interrupt:1,user:'我现在打开的是什么界面？',reply:'正在查看文档。',windowAnswer:true,audio:''};
+
+test('本机朗读晚于字幕且只播一次，插话首音上行，四帧暂停，换轮即彻底停播',async t=>{
  t.mock.timers.enable({apis:['setTimeout','setInterval']});
- let turn=1;
- const spoken:string[]=[];
- const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>
-  input.action==='audio'?{user:'打开云之家',reply:'已打开',windowAnswer:true,interrupt:turn,audio:''}:{id:'duplex'}});
- const local={lang:'zh-CN',localService:true};
- Object.assign(a.w,{SpeechSynthesisUtterance:class{constructor(public text:string){}},speechSynthesis:{
-  getVoices:()=>[{lang:'zh-CN',localService:false},local],
-  speak:(line:any)=>{assert.equal(line.voice,local);spoken.push(line.text);line.onstart();},
-  cancel:()=>spoken.push('停')
+ const inputs:Buffer[]=[];
+ const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
+  if(input.action!=='audio')return {id:'duplex'};
+  inputs.push(Buffer.from(input.pcm,'base64'));
+  if(inputs.length===1)return screen;
+  if(inputs.length===5)return {...playing,interrupt:2,user:'等一下',audio:'',reply:''};
+  return {...screen,user:screen.user+(inputs.length>2?'。':''),audio:Buffer.alloc(48000).toString('base64')};
  }});
- await a.start();
- for(let i=0;i<3;i++){a.feed(3,200);await setImmediate();}
- t.mock.timers.tick(80);
- assert.deepEqual(spoken,['已打开']);assert.equal(a.frames.at(-1)?.phase,'speaking');
- turn++;a.w.speechSynthesis.getVoices=()=>[];a.feed(3,200);await setImmediate();
- assert.deepEqual(spoken,['已打开','停']);assert.equal(a.frames.at(-1)?.reply,'已打开');
+ await a.start();a.feed(3,0);await setImmediate();
+ assert.equal(a.frames.at(-1)?.reply,screen.reply);assert.deepEqual(a.requests,[]);
+ a.feed(3,0);await setImmediate();a.feed(3,0);await setImmediate();
+ assert.deepEqual(a.requests,['play']);
+ a.feed(3,syllable);await setImmediate();
+ assert.deepEqual(inputs[3],Buffer.concat([0,1,2].map(i=>Buffer.from(syllable(i).buffer))));
+ a.feed(1,()=>syllable(3));assert.deepEqual(a.requests,['play','pause-24000']);
+ a.feed(2,0);await setImmediate();t.mock.timers.tick(900);await setImmediate();
+ assert.deepEqual(a.requests,['play','pause-24000','silence','resume-24000']);
+ assert.equal(a.frames.at(-1)?.user,'等一下');assert.equal(a.tracks,1);
  a.command({id:'one',action:'stop'});await setImmediate();
 });
 
-for(const end of ['onend','onerror','timeout'] as const){
- test('窗口朗读期间保持音频时钟，不回传扬声器内容，随后自动恢复收音 '+end,async t=>{
-  t.mock.timers.enable({apis:['setTimeout','setInterval']});
-  const audio:Buffer[]=[],lines:SpeechSynthesisUtterance[]=[];
-  let cancelled=0;
+test('看屏播报误触暂停后继续，静音马上停止且恢复时不重放',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>
+  input.action==='audio'?{...screen,audio:playing.audio}:{id:'duplex'}});
+ await a.start();a.feed(3,0);await setImmediate();a.feed(6,syllable);await setImmediate();
+ assert.equal(a.requests.at(-1),'pause-24000');
+ t.mock.timers.tick(640);await setImmediate();assert.equal(a.requests.at(-1),'resume-24000');
+ a.command({id:'one',action:'mute'});await setImmediate();
+ a.command({id:'one',action:'unmute'});a.feed(3,0);await setImmediate();
+ assert.deepEqual(a.requests,['play','pause-24000','resume-24000','silence']);
+ a.command({id:'one',action:'stop'});await setImmediate();
+});
+
+test('看屏音频损坏或收包期间静音再解除，保留字幕，通话不重拨',async t=>{
+ for(const stale of [true,false]){
+  let release!:()=>void,starts=0;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
   const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
-   if(input.action!=='audio')return {id:'duplex'};
-   audio.push(Buffer.from(input.pcm,'base64'));
-   return {user:audio.length===1?'看屏':'看屏。',reply:'这是文档',windowAnswer:true,interrupt:1,audio:''};
+   if(input.action==='start'){starts++;return {id:'duplex'};}
+   await gate;
+   return {...screen,audio:stale?playing.audio:'bad audio!'};
   }});
-  Object.assign(a.w,{SpeechSynthesisUtterance:class{},speechSynthesis:{
-   getVoices:()=>[{lang:'zh-CN',localService:true}],
-   speak:(line:any)=>{lines.push(line);line.onstart();},
-   cancel:()=>cancelled++
-  }});
-  const feed=async()=>{a.feed(3,syllable);await setImmediate();};
-  await a.start();await feed();await feed();
-  assert.equal(lines.length,1);
-  assert.ok(audio[0]!.some(Boolean));
-  assert.deepEqual(audio[1],Buffer.alloc(1920));
-  if(end==='timeout')t.mock.timers.tick(10600);
-  else lines[0]![end]!(new Event(end) as SpeechSynthesisErrorEvent);
-  t.mock.timers.tick(200);await feed();
-  assert.deepEqual(audio[2],Buffer.alloc(1920));
-  t.mock.timers.tick(130);await feed();t.mock.timers.tick(80);
-  assert.ok(audio[3]!.some(Boolean));assert.equal(a.frames.at(-1)?.phase,'listening');
-  assert.equal(cancelled,Number(end==='timeout'));assert.equal(a.tracks,1);
+  await a.start();a.feed(3,0);await setImmediate();
+  if(stale){a.command({id:'one',action:'mute'});a.command({id:'one',action:'unmute'});}
+  release();await setImmediate();
+  assert.equal(a.frames.at(-1)?.reply,screen.reply);
+  assert.deepEqual(a.requests,[]);assert.equal(starts,1);
   a.command({id:'one',action:'stop'});await setImmediate();
- });
-}
+ }
+});

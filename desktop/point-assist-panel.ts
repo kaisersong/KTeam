@@ -8,6 +8,7 @@ import {voicePanelInput} from './voice-takeover.js';
 import {VoiceWindowPreferences} from './voice-window-preferences.js';
 import {ScreenAssist} from './screen-assist.js';
 import {PhoneWindow,type CallAudio} from './phone-window.js';
+import {phoneSpeech} from './phone-speech.js';
 import {trustedFrame,type createDesktopAPI} from './semantic-api.js';
 import {MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
 
@@ -499,7 +500,7 @@ export function installPointAssistPanel(options:Dependencies){
      return Promise.reject(Error('assist_busy'));
     const lane=new VoiceBar(options.call,undefined,undefined,{notify:()=>{},performance:new VoicePerformance(options.root),panelBounds:()=>active.window.getBounds()});
     return lane.phoneTurn(target,id,turn,signal);
-   });
+   },phoneSpeech);
   }
   if(phone.screen&&input.id===phone.screen.id){
    if(input.action==='end')phone.screen.close();
