@@ -68,18 +68,20 @@ function runWorker(location:string,rebind=false,command=request,body='<p>hello</
   check.equal(++requests,lookups);
   check.equal(options.agent,false);
   options.lookup(target.hostname,{},(error,address)=>{check.ifError(error);check.equal(address,'93.184.216.34');});
-  check.deepEqual(Object.keys(options.headers).sort(),['accept','user-agent']);
+  if(fixture.compressed)check.equal(options.headers['accept-encoding'],'gzip');
+  check.deepEqual(Object.keys(options.headers).sort(),fixture.compressed?['accept','accept-encoding','user-agent']:['accept','user-agent']);
   return {on(){return this;},end(){
    const first=requests===1;
    if(!first)check.equal(target.pathname,'/article');
-   const response=Readable.from([Buffer.from(fixture.body)]);
+   const data=fixture.body==='oversized'?Buffer.alloc(2097153):Buffer.from(fixture.body);
+   const response=Readable.from([fixture.compressed?require('node:zlib').gzipSync(data):data]);
    response.statusCode=first?302:200;
-   response.headers=first?{location:fixture.location}:{};
+   response.headers=first?{location:fixture.location}:fixture.compressed?{'content-encoding':'gzip'}:{};
    done(response);
   }};
  };
  `;
- return spawnSync(process.execPath,['-e',fixture+publicApiReadWorker,JSON.stringify(options),JSON.stringify({location,rebind,body})],
+ return spawnSync(process.execPath,['-e',fixture+publicApiReadWorker,JSON.stringify(options),JSON.stringify({location,rebind,body,compressed:command.includes('--compressed')})],
   {encoding:'utf8',env:{},timeout:5000});
 }
 
@@ -148,4 +150,16 @@ test('anonymous link extraction matches and deduplicates only stdin',unix,()=>{
  assert.equal(result.stdout.trim(),'href="/news"\nhref="/suite"');
  for(const extra of ['-u file','-u -o out','-u --files0-from=-','-u --compress-program=sh','-u > out'])
   assert.equal(spacePublicRead(command.replace('sort -u','sort '+extra)),undefined);
+});
+
+test('anonymous compressed feed reads cap decoded bytes before filtering and keep destination checks',unix,()=>{
+ const command=String.raw`curl -sL --compressed --max-time 15 "https://example.org/feed/" | grep -oE '<link>https://example\.org/[^<]+</link>' | head -n 15`;
+ const entry='<link>https://example.org/post</link>';
+ const result=runWorker('/article',false,command,'<item>'+entry+'</item>');
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stdout.trim(),entry);
+ assert.notEqual(runWorker('/article',false,command,'oversized').status,0);
+ assert.notEqual(runWorker('/article',true,command).status,0);
+ for(const flag of ['-d body','-o file','-H "Cookie: test"','--config file'])
+  assert.equal(spacePublicRead(command.replace('--compressed','--compressed '+flag)),undefined);
 });

@@ -219,13 +219,14 @@ export function spacePublicUrl(raw:string){
 
 export const publicApiReadWorker=publicHttpRequest+String.raw`
 const spaceUrl=${spacePublicUrl.toString()};
-const {url,timeout,filters,userAgent,accept,format,fail,openApiPaths,spaceRead,redirect,destination}=JSON.parse(process.argv[1]);
+const {url,timeout,filters,userAgent,accept,format,fail,openApiPaths,spaceRead,redirect,destination,compressed}=JSON.parse(process.argv[1]);
 const fromShell=typeof fail==='boolean',started=Date.now();
 const github=new URL(url).hostname==='api.github.com',service=github?'GitHub API':'公开 API';
 const limit=2*1024*1024;
 (async()=>{
  const original=new URL(url),signal=AbortSignal.timeout(timeout*1000);
  const headers={'user-agent':userAgent||'KTeam','accept':accept||(spaceRead?'*/*':github?'application/vnd.github+json':'application/json')};
+ if(spaceRead&&compressed)headers['accept-encoding']='gzip';
  let target=original,response;
  for(let hop=0;;hop++){
   if(spaceRead&&(!spaceUrl(target.href)||target.origin!==original.origin))throw Error('公开读取地址超出允许范围');
@@ -256,6 +257,12 @@ const limit=2*1024*1024;
   }
  }finally{response.destroy();}
  let output=Buffer.concat(parts);
+ if(spaceRead&&compressed&&destination!=='/dev/null'){
+  const encoding=String(response.headers['content-encoding']||'identity').trim().toLowerCase();
+  // Cap decoded bytes independently of the wire size before invoking any filter.
+  if(encoding==='gzip')output=require('node:zlib').gunzipSync(output,{maxOutputLength:limit});
+  else if(encoding!=='identity')throw Error('不支持的公开网页压缩格式');
+ }
  if(openApiPaths){
   const paths=JSON.parse(output.toString('utf8')).paths;
   if(!paths||typeof paths!=='object'||Array.isArray(paths))throw Error('OpenAPI paths 无效');
