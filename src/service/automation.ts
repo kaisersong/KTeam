@@ -1085,7 +1085,8 @@ export class TeamAutomation {
     const attachments=this.conversations&&this.coordinator?await publishGeneratedAttachments({
      upstream:this.upstream,store:this.store,conversations:this.conversations,jobId:job.id,roomId:job.roomId,botId,
      replyMessageId:message.messageId,replyText:String(message.text),document,admission,
-     guard:async()=>{const revision=await this.coordinator!.guardConversation(job.roomId);await assertBotCurrent();this.current(team,signal);return revision;},
+     // Group rooms have no frozen roster, so their current revision is the fence.
+     guard:async()=>{const revision=await this.coordinator!.guardConversation(job.roomId)??Number((await this.upstream.membership(job.roomId) as any).room.revision);await assertBotCurrent();this.current(team,signal);return revision;},
     }):[];
     if(pendingBrief&&briefSource&&this.privateChats){
      try{

@@ -88,7 +88,8 @@ export const ownedByCurrentUser=(member:ProcessMember,deps:Pick<PlatformDeps,'ge
 export function processBirth(pid:number,deps:PlatformDeps=sharedDeps()):string{
  if(!Number.isSafeInteger(pid)||pid<=0)throw new Error('invalid_pid');
  if(deps.platform==='win32')return (deps.nativeObservation?windowsProcessObservation(['birth',String(pid)]):undefined)??powershell(deps,`$p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = ${pid}"; if ($p -and $p.CreationDate) { [string]$p.CreationDate.ToFileTimeUtc() }`).trim();
- return deps.exec('/bin/ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',timeout:2000}).trim();
+ // The birth string is stored and compared across launches, so it must not follow the caller's locale.
+ return deps.exec('/bin/ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',timeout:2000,env:{...deps.env,LC_ALL:'C'}}).trim();
 }
 const missing=()=>Object.assign(new Error('process_group_missing'),{code:'ESRCH'});
 /**

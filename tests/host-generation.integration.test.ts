@@ -11,6 +11,8 @@ import {initStandalone} from '../src/runtime/managed-services.js';
 import {hostRequest} from '../src/service/client.js';
 import {desktopGeneration} from '../desktop/host-generation.js';
 
+// A day-month locale inherited from a terminal must not hide the running host.
+if(process.platform==='darwin'){delete process.env.LC_ALL;delete process.env.LC_TIME;process.env.LANG='en_SG.UTF-8';}
 async function fixture(){
  const parent=privateTempDir(join(tmpdir(),'kteam-gen-')),build=join(parent,'app-build');mkdirSync(build);
  for(const name of ['service-owner.cjs','service-child.cjs','services'])symlinkSync(resolve('build',name),join(build,name));

@@ -143,7 +143,11 @@ export async function publishGeneratedAttachments(input:{
     sentFileIds.add(file.fileId);
     delivered.push({ref:`message://${roomId}/${message.messageId}`,version:1,sha256:hash(message.text),media_type:'text/plain'});
    }
-  }catch(error){if(toolCallId===null)throw error;/* The original reply and file receipts stay available. Unknown sends are observed only. */}
+  }catch(error){
+   if(toolCallId===null)throw error;
+   // The original reply and file receipts stay available. Unknown sends are observed only.
+   console.warn(JSON.stringify({event:'kteam-attachment-publish-failed',jobId,code:error instanceof KTeamError?error.code:'attachment_publish_failed'}));
+  }
  }
  if(document&&!delivered.length)throw new KTeamError('aimp_artifact_verification_failed',409);
  return delivered;

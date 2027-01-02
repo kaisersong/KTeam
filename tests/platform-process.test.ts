@@ -20,6 +20,7 @@ test('POSIX census keeps the exact ps invocation and group/zombie filtering',()=
 test('POSIX birth uses ps lstart; Linux takes the same path',()=>{
  const {deps,calls}=fake('linux','Thu Nov 12 09:00:00 2026\n');
  assert.equal(processBirth(77,deps),'Thu Nov 12 09:00:00 2026');assert.deepEqual([calls[0]!.file,...calls[0]!.args],['/bin/ps','-p','77','-o','lstart=']);
+ assert.equal(calls[0]!.options.env.LC_ALL,'C');
 });
 
 test('Windows census lists the root and every live descendant via PowerShell CIM, never wmic',()=>{
