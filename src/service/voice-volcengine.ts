@@ -22,7 +22,7 @@ export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Rec
  return stream.result.finally(()=>signal?.removeEventListener('abort',stream.close));
 }
 
-export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary,control=false){
+export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary,protectLead=false){
  const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
  const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
  let hadWords=false,explicitSilence=false;
@@ -50,7 +50,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
    opened=true;
    // Keep a short leading subject through a breath. The provider may
    // otherwise drop it before the local pause detector closes the turn.
-   const endpoint=control?{force_to_speech_time:2000}:undefined;
+   const endpoint=protectLead?{force_to_speech_time:2000}:undefined;
    socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full',...endpoint,corpus}})),true));
    for(const packet of pending)socket.send(packet);
    pending.length=0;
@@ -109,7 +109,10 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
  });
  // A disconnect may precede the next microphone packet.
  void result.catch(()=>{});
- return {result,close:close!,get explicitSilence(){return explicitSilence;},get recoverable(){return recoverable;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
+ return {result,close:close!,
+  // A withdrawn partial is still evidence that the server heard speech.
+  get awaitingFirstWord(){return opened&&!ended&&!failure&&!hadWords&&socket.readyState===WebSocket.OPEN;},
+  get explicitSilence(){return explicitSilence;},get recoverable(){return recoverable;},get blankPreview(){return blankPreview;},get finalPreview(){return finalPreview;},get partial(){
   if(failure&&failure.code!=='voice_no_speech')throw failure;
   return partial;
  },write(bytes:Buffer,final:boolean,silent=false){

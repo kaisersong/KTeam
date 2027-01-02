@@ -320,7 +320,7 @@ test('静音尾部可预取识别结果，但只能用最终收音确认，续�
    await send(0);
    await wait(()=>!!connections[n]?.pcm[1]&&(!enabled||connections[n]!.final));
    assert.equal(connections[n]!.final,enabled);
-   assert.equal(connections[n]!.speechStart,enabled?2000:undefined);
+   assert.equal(connections[n]!.speechStart,undefined);
    if(mode==='error'){
     await wait(()=>server.clients.size===0);
     await assert.rejects(send(19,false),/voice_transcription_failed/);
@@ -344,6 +344,7 @@ test('静音尾部可预取识别结果，但只能用最终收音确认，续�
     const result=await send(0,true,true);
     assert.deepEqual(result,{ok:true,text:extended?'请隐藏侧栏，然后显示侧栏。':'请隐藏侧栏。'});
     assert.ok(connections.at(-1)!.final);
+    assert.equal(connections.at(-1)!.speechStart,undefined);
     if(extended||!enabled)assert.deepEqual(Buffer.concat(connections.at(-1)!.pcm),Buffer.concat(chunks));
     assert.equal(connections.length,n+(extended?2:1));
     await assert.rejects(send(0,true,true),/voice_stream_closed/);
@@ -352,6 +353,98 @@ test('静音尾部可预取识别结果，但只能用最终收音确认，续�
  }finally{
   controller.abort();for(const socket of server.clients)socket.terminate();server.close();await f.close();
  }
+});
+
+test('控制流仅在短开头未出字且停顿后恢复时保护首词一次，撤回、取消或失败不能触发重放',async()=>{
+ const {AssistVoiceAudio}=await import('../src/service/assist-voice.js');
+ const {WebSocketServer}=createRequire(import.meta.url)('ws');
+ const f=await fixture(),server=new WebSocketServer({server:f.server}),controller=new AbortController();
+ const streams:{audio:Buffer[];force?:number;ready:boolean}[]=[];
+ let mode='';
+ const wait=async(check:()=>boolean)=>{
+  for(let i=0;i<180&&!check();i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(check(),mode);
+ };
+ server.on('connection',(socket:any,req:any)=>{
+  assert.equal(req.headers['x-api-key'],'TEST_LEAD');
+  const stream:typeof streams[number]={audio:[],ready:false};
+  streams.push(stream);
+  const reply=(text:string,final=false)=>{
+   const payload=gzipSync(Buffer.from(JSON.stringify({result:{text}})));
+   const prefix=Buffer.alloc(12);prefix.set([0x11,final?0x93:0x91,0x11,0]);
+   prefix.writeInt32BE(final?-1:1,4);prefix.writeUInt32BE(payload.length,8);
+   socket.send(Buffer.concat([prefix,payload]));
+  };
+  socket.on('message',(data:Buffer)=>{
+   if(data[1]!>>4===1){
+    stream.force=JSON.parse(gunzipSync(data.subarray(8)).toString()).request.force_to_speech_time;
+    return;
+   }
+   stream.audio.push(gunzipSync(data.subarray(8)));
+   if(data[1]!&2){
+    if(mode==='drop'&&stream.force)socket.terminate();
+    else reply('大家继续讨论。',true);
+   }else if(stream.audio.length===1){
+    if(mode==='partial'||mode==='withdraw')reply('大家');
+    if(mode==='withdraw')reply('');
+    // The pong follows both partials, including the withdrawal.
+    socket.once('pong',()=>{stream.ready=true;});
+    socket.ping();
+   }
+  });
+ });
+ try{
+  const profile={name:'语音',baseUrl:f.baseUrl.replace('http:','ws:'),provider:'volcengine',apiKey:'TEST_LEAD',model:'bigmodel',resourceId:'volc.bigasr.sauc.duration'};
+  const voice={...integrationDefaults().voice,asrEnabled:true,defaultProfileId:'live',profiles:{live:profile}};
+  const state=await f.settings.save({section:'voice',expectedRevision:(await f.settings.view()).revision,value:voice});
+  const audio=new AssistVoiceAudio(state.revision,true,controller.signal);
+  for(mode of ['resume','ordinary','partial','withdraw','short','long','brief','noise','limit','cancel','drop','changed']){
+   const n=streams.length,enabled=mode!=='ordinary';
+   const start=await audio.handle({action:'start'},enabled);
+   assert.ok('id'in start&&start.id);
+   const id=start.id;
+   const chunks:Buffer[]=[];
+   let sequence=0;
+   const send=(frames:number,loud=false,final=false)=>{
+    const chunk=Buffer.alloc(640*frames,loud?15:0);
+    chunks.push(chunk);
+    return audio.handle({action:final?'finish':'audio',id,sequence:sequence++,pcm:chunk.toString('base64')},enabled);
+   };
+   await send(mode==='short'?4:10,true);
+   await wait(()=>!!streams[n]?.ready);
+   assert.equal(streams[n]!.force,undefined);
+   if(mode==='long'){await send(10,true);await send(6,true);}
+   if(mode==='limit')for(let i=0;i<12;i++)await send(10);
+   await send(10);await send(10);await send(mode==='brief'?9:10);
+   await send(2,true);
+   assert.equal(streams.length,n+1);
+   if(mode==='changed'){
+    await f.settings.save({section:'realtime',expectedRevision:state.revision,value:{apiKey:'CHANGED'}});
+    await assert.rejects(send(1,true),/integration_changed/);
+    assert.equal(streams.length,n+1);
+    continue;
+   }
+   await send(1,mode!=='noise');
+   const restart=['resume','cancel','drop'].includes(mode);
+   if(restart){
+    await wait(()=>!!streams[n+1]?.ready);
+    assert.equal(streams[n+1]!.force,2000);
+    if(mode==='cancel'){
+     await audio.handle({action:'cancel',id});
+     await assert.rejects(send(1,false,true),/voice_stream_closed/);
+     assert.equal(streams.length,n+2);
+     continue;
+    }
+    await send(10);await send(10);await send(10);await send(5,true);
+   }
+   const result=send(1,false,true);
+   if(mode==='drop')await assert.rejects(result,/voice_transcription_failed/);
+   else assert.deepEqual(await result,{ok:true,text:'大家继续讨论。'});
+   assert.equal(streams.length,n+(restart?2:1),mode);
+   assert.deepEqual(Buffer.concat(streams.at(-1)!.audio),Buffer.concat(chunks),mode);
+   await assert.rejects(send(1,false,true),/voice_stream_closed/);
+  }
+ }finally{controller.abort();for(const client of server.clients)client.terminate();server.close();await f.close();}
 });
 
 test('导航尾词丢失只在同一控制录音中重识别一次，不使用预览补词或更换操作',async()=>{
