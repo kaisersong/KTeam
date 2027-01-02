@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {relationGraph} from '../desktop/renderer/src/ontology-map.js';
 import {
-  describe,focusScene,indexGraph,kinds,neighbors,overview,searchGraph,type NebulaGraph,type Scene,
+  createGraphSearch,describe,focusScene,indexGraph,kinds,neighbors,overview,searchGraph,type NebulaGraph,type Scene,
 } from '../desktop/renderer/src/ontology-nebula-model.js';
 
 const fixture:NebulaGraph={
@@ -99,4 +99,19 @@ test('上万节点的缩放层级不截断搜索和两跳记录，共享记录�
   const focus=focusScene(neighbors(searchGraph(stars,'示例')[0]!));
   assert.equal(focus.lines.length,12001);
   assert.equal(focus.points.find(p=>p.star.id==='g0')!.level,0);
+});
+
+test('连续搜索保留图谱顺序，支持回删、换词、重复输入及切换快照',()=>{
+  const {stars}=indexGraph({nodes:[
+    {id:'G18',kind:'message',label:'评审批次',origin:'云之家'},
+    {id:'G19',kind:'message',label:'评审',origin:'云之家'},
+    {id:'G17',kind:'message',label:'评',origin:'审批'},
+    {id:'H1',kind:'meeting',label:'评审',origin:'飞书',time:10},
+  ],edges:[]});
+  const search=createGraphSearch(stars);
+  for(const query of ['评','评审','评审批','不存在','不存在的','评','评','  ','Ｇ','Ｇ１','G19','云之家 · 群消息 G18','飞书','H1']){
+    assert.deepEqual(search(query).map(s=>s.id),searchGraph(stars,query).map(s=>s.id));
+  }
+  assert.deepEqual(search('评审').map(s=>s.id),['H1','G19','G18']);
+  assert.deepEqual(createGraphSearch([])('评审'),[]);
 });
