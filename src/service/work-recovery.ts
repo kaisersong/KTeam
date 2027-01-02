@@ -85,6 +85,18 @@ function expiredConfirmation(store:TeamStore,job:any):Confirmation|undefined{
  }
 }
 
+// Historical owners may have completed their members before a timeout
+// acknowledgement suppressed the final reply. Only review a returned batch.
+function timeoutReview(store:TeamStore,job:any){
+ if(job?.trigger!=='recovery'||!job.currentHandoffId||job.state!=='noop'||job.stopResultUnknown)return;
+ const stage=store.operation(job.currentHandoffId);
+ if(!stage?.taskRef||stage.jobId!==job.id||stage.roomId!==job.roomId||stage.botId!==job.activeBotId||
+    stage.status!=='returned'||job.handoffResume?.operationId!==stage.id||!stage.children?.length||
+    !stage.children.every((child:any)=>handoffChildJob(store,job,child)?.state==='delivered'))return;
+ const replies=priorDiscussion(store,job);
+ if(replies)return {taskRef:stage.taskRef,replies};
+}
+
 interface RecoveryReply {
  botId:string;
  messageId:string;
@@ -97,6 +109,7 @@ interface RecoveryBrief {
  draftAvailable?:boolean;
  reviewGroupStages?:boolean;
  memberApprovalExpired?:boolean;
+ reviewTimeoutDelivery?:boolean;
  failure?:{code:string;phase:string};
  completedReplies?:RecoveryReply[];
  unexecutedReply?:RecoveryReply;
@@ -148,6 +161,10 @@ export async function readRecoveryContext(upstream:Upstreams,store:TeamStore,job
  if(job.recoveryContext?.reviewDiscussion===true){
   if(!prior||prior.roomId!==job.roomId||prior.originId!==job.originId||job.recoveryAutomatic!==false||
      store.operation('work-recovery:'+prior.id)?.jobId!==job.id)throw new KTeamError('recovery_unavailable',409);
+  if(job.recoveryContext.reviewTimeoutDelivery){
+   const completedReplies=await verifiedDiscussion(upstream,job.roomId,timeoutReview(store,prior));
+   return {sourceJobId:prior.id,sourceState:prior.state,reviewTimeoutDelivery:true,reviewGroupStages:true,completedReplies,limited:false};
+  }
   const completedReplies=await verifiedDiscussion(upstream,job.roomId,expiredConfirmation(store,prior)?.discussion);
   return {sourceJobId:prior.id,sourceState:prior.state,memberApprovalExpired:true,reviewGroupStages:true,completedReplies,limited:false};
  }
@@ -519,8 +536,9 @@ export class WorkRecovery {
   const selected=input.expiredApproval!==undefined;
   if((autoId&&confirmation)||(selected&&(!confirmation||input.expiredApproval!==confirmation.witness||autoId)))
    throw new KTeamError('recovery_unavailable',409);
-  const reviewTask=confirmation?.reviewTask,discussion=confirmation?.discussion;
-  if(discussion&&!selected)throw new KTeamError('recovery_unavailable',409);
+  const timeout=!autoId&&!selected&&input.unexecutedReplyId===undefined&&prior?.roomId===roomId?timeoutReview(this.store,prior):undefined;
+  const reviewTask=confirmation?.reviewTask,discussion=timeout??confirmation?.discussion;
+  if(discussion&&!selected&&!timeout)throw new KTeamError('recovery_unavailable',409);
   if(reviewTask||discussion){
    // Keep the delivered receipt intact. Only its owner may review the remaining
    // work in a fresh admission, after verifying both parent and child effects.
@@ -551,7 +569,7 @@ export class WorkRecovery {
   const concurrent = this.store.operation(operationId);
   if (concurrent) return {ok: true, jobId: concurrent.jobId, reused: true};
   if(unexecutedReply){const task=tasks.find(task=>task.taskRef===unexecutedReply.taskRef);if(!task||!['delivered','accepted'].includes(task.state)||task.artifactVerification?.verified!==true)throw new KTeamError('recovery_waiting_stop',409);}
-  else if (!(selected?this.describe(roomId,tasks,this.store.jobs(roomId),discussion?prior:this.store.job(jobId)):this.view(roomId,tasks))?.canContinue)
+  else if (!(selected||timeout?this.describe(roomId,tasks,this.store.jobs(roomId),discussion?prior:this.store.job(jobId)):this.view(roomId,tasks))?.canContinue)
    throw new KTeamError('recovery_waiting_stop', 409);
   if(discussion){
    const task=tasks.find(t=>t.taskRef===discussion.taskRef);
@@ -575,6 +593,7 @@ export class WorkRecovery {
    if(autoId&&(this.store.operation(autoId)||this.store.jobs(roomId).some(job=>job.state==='waiting')))throw new KTeamError('recovery_in_progress',409);
    const old = this.store.operation(operationId);
    if (old) return {ok: true, jobId: old.jobId, reused: true};
+   if(timeout&&JSON.stringify(timeoutReview(this.store,this.store.job(jobId)))!==JSON.stringify(timeout))throw new KTeamError('recovery_unavailable',409);
    if(confirmation&&(expiredConfirmation(this.store,this.store.job(jobId))?.witness!==confirmation.witness||
       this.store.hasActiveWork(roomId)))throw new KTeamError('recovery_unavailable',409);
    if(prior.stagedDelivery&&this.store.operation('staged-interrupt:'+jobId)?.revision!==stagedFence?.revision)throw new KTeamError('recovery_in_progress',409);
@@ -588,7 +607,7 @@ export class WorkRecovery {
    if(autoId)this.store.saveOperation({id:autoId,sourceJobId:jobId,status:'queued'},0);
    this.store.saveOperation({id: operationId, jobId: nextId, sourceJobId: jobId, requestId, status: 'queued'}, 0);
    this.store.enqueueFollowup({id: nextId, roomId, originId: prior.originId, trigger: 'recovery', memorySource:prior.memorySource, ...(prior.stagedDelivery?{stagedPriorJobId:prior.id,stagedDelivery:true}:{}), ...(prior.groupPlanPending||prior.routingRepair?.fallback==='discussion'?{groupPlanPending:true}:{}), ...(prior.groupPlan&&prior.routingRepair?.fallback!=='discussion'?{groupPlan:structuredClone(prior.groupPlan)}:{}), ...(prior.groupResponse?{groupResponse:structuredClone(prior.groupResponse)}:{}), ...(routine?{routine}:{}), recoveryOf: jobId, recoveryAutomatic:!!autoId, recoveryBotIds: botIds,
-    recoveryContext: {sourceJobId: jobId,unexecutedReply,...(reviewTask||discussion?{memberApprovalExpired:true}:{}),
+    recoveryContext: {sourceJobId: jobId,unexecutedReply,...(timeout?{reviewTimeoutDelivery:true}:reviewTask||discussion?{memberApprovalExpired:true}:{}),
      ...(discussion?{reviewDiscussion:true}:{}),reviewGroupStages:prior.groupPlan?.mode==='work'&&!!(prior.recoveryContext?.reviewGroupStages||prior.task||prior.currentHandoffId||prior.groupPlan.stageOperations?.some(Boolean)||this.store.operationsWithPrefix('work-handoff:').some(op=>op.jobId===prior.id))},
     recoveryBindings: Object.fromEntries(botIds.map(id => [id, this.store.binding(id)]))});
    for(const queued of this.store.jobs(roomId).filter(job=>dependent(job)&&job.afterJobId===prior.id)){queued.afterJobId=nextId;this.store.save(queued);}
