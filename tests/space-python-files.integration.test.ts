@@ -412,3 +412,18 @@ test('run-all verifies every literal file in a loop before allowing metadata and
  for(const invalid of [script.replace('second.md','../other.md'),script.replace('os.stat','os.system'),script.replace("'r'","'w'"),script.replace('    st=',"    p='unknown'\n    st=")])
   assert.notEqual(await h.registryOptions.permissionManager.check('bash',request(invalid)),'allow');
 });
+
+test('report checks can verify the declared file and list only the exact working directory',mac,async t=>{
+ const {file,request,context,config,prompts}=await fixture(t);
+ writeFileSync(join(config,'integrations.json'),JSON.stringify({approval:{mode:'run-all',rules:[]}}));
+ const h=await createHarness({...context,defaultWorkspaceRoot:undefined}),core=await sharedRuntime();
+ const registry=new core.ToolRegistry(h.registryOptions,h.tools);
+ t.after(()=>registry.dispose());
+ const script=["python3 - <<'EOF'",'import os, re','from html.parser import HTMLParser',
+  'path='+JSON.stringify(file('input.txt')),'assert os.path.isfile(path) and os.path.getsize(path)==14',"raw=open(path,'r').read()",
+  'print(len(raw),sorted(os.listdir('+JSON.stringify(context.workspace)+')))','EOF'].join('\n');
+ assert.match(await registry.executeTool('bash',request(script)),/14 .*input.txt/);
+ assert.deepEqual(prompts,[]);
+ for(const invalid of [script.replace('os.listdir('+JSON.stringify(context.workspace),"os.listdir('..'"),script.replace('os.path.isfile(path)',"os.path.isfile('other')"),script.replace('os.listdir','os.remove')])
+  assert.notEqual(await h.registryOptions.permissionManager.check('bash',request(invalid)),'allow');
+});

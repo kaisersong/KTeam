@@ -38,6 +38,7 @@ files={}
 read_only=False
 metadata_import=False
 metadata_calls=[]
+listings=set()
 bindings={}
 for stmt in tree.body:
     if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,(ast.Constant,ast.List,ast.Tuple)):
@@ -67,15 +68,24 @@ for n in ast.walk(tree):
         if any(a.name=='os' for a in n.names): metadata_import=True
         if any(a.name in ('os','zipfile','xml.etree.ElementTree') for a in n.names): read_only=True
     if isinstance(n,ast.ImportFrom):
-        assert n.level==0 and n.module=='email' and all(a.name=='policy' and not a.asname for a in n.names)
+        assert n.level==0 and n.module in ('email','html.parser')
+        symbol='policy' if n.module=='email' else 'HTMLParser'
+        assert all(a.name==symbol and not a.asname for a in n.names)
     if isinstance(n,ast.Name):
         assert not n.id.startswith('_') and n.id not in {'exec','eval','compile','globals','locals','vars','input','getattr','setattr','delattr','breakpoint','exit','quit','help','memoryview'}
     if isinstance(n,ast.Attribute):
         if isinstance(n.value,ast.Name) and n.value.id=='os':
-            assert n.attr in ('stat','path')
+            assert n.attr in ('stat','path','listdir')
         assert not n.attr.startswith('_') and n.attr not in {'open','system','popen','load_module','read_file','FileIO'}
     if not isinstance(n,ast.Call): continue
     assert isinstance(n.func,(ast.Name,ast.Attribute))
+    if isinstance(n.func,ast.Attribute) and n.func.attr=='listdir':
+        assert isinstance(n.func.value,ast.Name) and n.func.value.id=='os'
+        assert len(n.args)<=1 and not n.keywords
+        listings.add(literal(resolve_operand(n.args[0])) if n.args else '.')
+    if isinstance(n.func,ast.Attribute) and n.func.attr in ('isfile','getsize'):
+        assert len(n.args)==1 and not n.keywords
+        metadata_calls.append(n.args[0])
     if isinstance(n.func,ast.Attribute) and n.func.attr=='stat':
         assert isinstance(n.func.value,ast.Name) and n.func.value.id=='os'
         assert len(n.args)==1 and not n.keywords
@@ -111,7 +121,7 @@ for n in ast.walk(tree):
         assert name not in files or files[name]==mode
         files[name]=mode
 if metadata_import:
-    assert metadata_calls
+    assert metadata_calls or listings
     for arg in metadata_calls:
         if isinstance(arg,ast.Name) and arg.id in loops:
             values=resolve_operand(loops[arg.id].iter)
@@ -150,7 +160,7 @@ if any('/' in name and not name.startswith('/') for name in files):
             assert all(a.name=='re' for a in n.names)
         if isinstance(n,ast.Attribute):
             assert isinstance(n.ctx,ast.Load) and n.attr in methods
-print(json.dumps(files))
+print(json.dumps([files,sorted(listings)]))
 `;
 const worker=String.raw`
 import sys,os,io,json,base64,builtins,contextlib,resource
@@ -180,7 +190,13 @@ safe={name:getattr(builtins,name) for name in ('__import__','print','len','enume
 import types
 def metadata(name):
     with access(name,files[name]['mode']) as f: return os.fstat(f.fileno())
-metadata_only=types.SimpleNamespace(stat=metadata,path=types.SimpleNamespace(basename=os.path.basename))
+def listdir(path='.'):
+    if path not in spec['listings']: raise PermissionError('directory not bound')
+    return os.listdir(spec['cwd'])
+def isfile(name):
+    metadata(name)
+    return True
+metadata_only=types.SimpleNamespace(stat=metadata,listdir=listdir,path=types.SimpleNamespace(basename=os.path.basename,isfile=isfile,getsize=lambda name:metadata(name).st_size))
 def scoped_import(name,*args,**kwargs):
     if name=='os': return metadata_only
     return builtins.__import__(name,*args,**kwargs)
@@ -235,14 +251,15 @@ export function spaceFileVersion(path:string){
  return undefined;
 }
 
-const parsed=new Map<string,Record<string,string>|null>();
+type PythonInputs=[Record<string,string>,string[]];
+const parsed=new Map<string,PythonInputs|null>();
 function analyze(runtime:Runtime,program:string){
  const key=createHash('sha256').update(runtime.python+'\0'+program).digest('hex');
  if(parsed.has(key))return parsed.get(key);
  const {command,args}=sandbox(runtime,[]);
  const result=spawnSync(command,[...args,'-c',inspect],{cwd:'/',input:program,encoding:'utf8',timeout:2500,maxBuffer:65536,env});
  if(result.error)return;
- const files:Record<string,string>|null=result.status===0?JSON.parse(result.stdout):null;
+ const files:PythonInputs|null=result.status===0?JSON.parse(result.stdout):null;
  if(parsed.size>=64)parsed.delete(parsed.keys().next().value!);
  parsed.set(key,files);
  return files;
@@ -261,8 +278,10 @@ export function spacePythonFiles(command:string,base:string,root=base,workspace=
   if(!runtime||canonicalFile(cwd)!==cwd||!statSync(cwd).isDirectory())return;
   const directory=statSync(cwd,{bigint:true});
   const parent={cwd,dev:String(directory.dev),ino:String(directory.ino)};
-  const parsed=analyze(runtime,program);
-  if(!parsed)return;
+  const analysis=analyze(runtime,program);
+  if(!analysis)return;
+  const [parsed,listings]=analysis;
+  if(listings.length&&(cwd!==base||base!==workspace||listings.some(name=>name!=='.'&&name!==cwd)))return;
   // A caller-supplied workdir or cd must not expand a nested query to another member's tree.
   const nested=Object.keys(parsed).some(name=>name.includes('/'));
   if(nested&&(!insideDirectory(workspace,base)||!insideDirectory(workspace,cwd)||
@@ -293,9 +312,11 @@ export function spacePythonFiles(command:string,base:string,root=base,workspace=
    segments.push(segment);
    preview.push([count?'count':'first',name,Number(first?.[1]??0)]);
   }
+  // The literal directory is a separate read subject. Never grant a subtree.
+  if(listings.length)reads.push({name:cwd,path:cwd,mode:'list',version:null});
   const invocation=sandbox(runtime,reads.map(f=>f.path));
   return {...invocation,parent,args:[...invocation.args,'-c',worker],reads,writes,segments,
-   stdin:JSON.stringify({program,files:Object.fromEntries(files.map(file=>[file.name,file])),preview})};
+   stdin:JSON.stringify({program,cwd,listings,files:Object.fromEntries(files.map(file=>[file.name,file])),preview})};
  }catch{return;}
 }
 export type SpacePythonPlan=NonNullable<ReturnType<typeof spacePythonFiles>>;
