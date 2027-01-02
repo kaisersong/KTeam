@@ -515,13 +515,14 @@ const browserAgent=/^Mozilla\/5\.0 \((?:Macintosh; Intel Mac OS X \d{1,2}(?:_\d{
 function publicCurlOptions(words:Word[],jsonUrl?:(raw:string)=>string|undefined,output:'file'|'stdout'='file',space=false){
  const args=words.map(word=>word.value);
  if(words.some(word=>word.unquotedGlob))return;
- const options={url:'',destination:'',redirect:false,fail:false,timeout:output==='stdout'?15:30,format:'',userAgent:'',accept:''};
+ const options={compressed:false,url:'',destination:'',redirect:false,fail:false,timeout:output==='stdout'?15:30,format:'',userAgent:'',accept:''};
  for(let i=0;i<args.length;i++){
   const argument=args[i]!;
   const attached=/^-(m|A|H|X|o|w)(.+)$/.exec(argument);
   const value=attached?'-'+attached[1]:argument;
   const operand=()=>attached?attached[2]:args[++i];
   if(space&&['-H','--header'].includes(value))return;
+  if(space&&value==='--compressed'){options.compressed=true;continue;}
   if(/^-[fsSL]+$/.test(value)){options.fail ||= value.includes('f');options.redirect ||= value.includes('L');continue;}
   if(['--fail','--silent','--show-error','--location'].includes(value)){options.fail ||= value==='--fail';options.redirect ||= value==='--location';continue;}
   if(['-A','--user-agent'].includes(value)){
