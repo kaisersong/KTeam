@@ -447,3 +447,29 @@ test('看屏音频损坏或收包期间静音再解除，保留字幕，通话�
   a.command({id:'one',action:'stop'});await setImmediate();
  }
 });
+
+test('服务尚未确认新轮时，暂停后仍在说话就终止看屏朗读，不会每隔 640 毫秒抢话',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const audio:Buffer[]=[];
+ let next=false;
+ const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
+  if(input.action!=='audio')return {id:'duplex'};
+  audio.push(Buffer.from(input.pcm,'base64'));
+  return next?{...screen,interrupt:2,user:'换个话题',reply:'',windowAnswer:false}:{...screen,audio:playing.audio};
+ }});
+ await a.start();a.feed(3,0);await setImmediate();
+ a.feed(4,syllable);await setImmediate();
+ assert.equal(a.requests.at(-1),'pause-24000');
+ a.feed(7,syllable);await setImmediate();
+ assert.ok(!a.requests.includes('silence'));
+ a.feed(4,syllable);await setImmediate();
+ assert.deepEqual(a.requests,['play','pause-24000','silence','resume-24000']);
+ t.mock.timers.tick(750);a.feed(3,200);await setImmediate();
+ assert.ok(audio.at(-1)!.readInt16LE(640)>200);
+ assert.equal(a.frames.at(-1)?.phase,'hearing');
+ next=true;a.feed(3,0);await setImmediate();
+ t.mock.timers.tick(2500);a.feed(3,200);await setImmediate();
+ assert.equal(audio.at(-1)!.readInt16LE(640),200);assert.equal(a.frames.at(-1)?.user,'换个话题');
+ assert.equal(a.requests.filter(r=>r==='play').length,1);
+ a.command({id:'one',action:'stop'});await setImmediate();
+});

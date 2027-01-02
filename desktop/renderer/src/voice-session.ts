@@ -3,6 +3,7 @@ import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {api,type Message} from './api';
 import {base64,microphone,utterance} from './voice-capture';
 import {PauseDetector} from './voice-audio';
+import {boostQuietSpeech} from './voice-microphone';
 import {ReadbackEcho} from './voice-echo';
 import {SpokenInterruption} from './voice-interruption';
 import {speechSupported} from './platform';
@@ -40,11 +41,11 @@ function playback(events:Events){
  let next=0;
  let echo:{reference:ReadbackEcho;start:number;until:number}|undefined;
  let detector:SpokenInterruption|undefined;
+ let afterPause=0,confirmed=0;
  let paused:Promise<void>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
  const release=()=>{
-  detector=undefined;
+  detector=undefined;afterPause=0;confirmed=0;clearTimeout(timer);
   if(!paused)return;
-  clearTimeout(timer);
   const pending=paused;paused=undefined;
   void pending.then(()=>{
    if(!events.signal.aborted&&!paused)return context.resume();
@@ -60,7 +61,9 @@ function playback(events:Events){
  const play=(audio:string,local=false)=>{
   const bytes=Uint8Array.from(atob(audio),c=>c.charCodeAt(0)),samples=new Int16Array(bytes.buffer);
   const buffer=context.createBuffer(1,samples.length,24000),channel=buffer.getChannelData(0);
-  for(let i=0;i<samples.length;i++)channel[i]=samples[i]!/32768;
+  // Keep some acoustic headroom for the near speaker during local speech.
+  const scale=(local ? .68 : 1)/32768;
+  for(let i=0;i<samples.length;i++)channel[i]=samples[i]!*scale;
   const node=context.createBufferSource();node.buffer=buffer;node.connect(context.destination);
   sources.add(node);node.onended=()=>{
    if(sources.delete(node)&&!sources.size){
@@ -78,10 +81,31 @@ function playback(events:Events){
    // paths. Filter any remaining matching local audio, including its tail.
    if(echo&&context.currentTime>echo.until)echo=undefined;
    echo?.reference.filter(frame,context.currentTime-echo.start);
-   if(!sources.size||paused||context.state!=='running')return;
+   if(confirmed>0){
+    // An interruption picked up at a distance can be much quieter than
+    // the preceding question. Use bounded gain only after a second voiced
+    // onset with the output silent. Stop at the next turn or after 2 s.
+    confirmed--;
+    boostQuietSpeech(frame);
+    return;
+   }
+   if(!sources.size)return;
+   if(paused){
+    // A delayed ASR start must not let the answer resume over a person
+    // who is still speaking. Ignore the acoustic tail, then require a
+    // fresh syllable independent of the one that triggered the pause.
+    if(echo&&++afterPause>7&&(detector??=new SpokenInterruption(80)).push(frame)){
+     stop();confirmed=100;
+     timer=setTimeout(()=>{
+      if(!events.signal.aborted)events.update({phase:'listening',level:0});
+     },2000);
+    }
+    return;
+   }
+   if(context.state!=='running')return;
    if(!(detector??=new SpokenInterruption(80)).push(frame))return;
-   // Pause the output clock only. The input keeps flowing until the server
-   // confirms a new turn. A false alarm resumes at the same audio sample.
+   // Pause the output clock only. A false alarm resumes at the same sample.
+   detector=undefined;
    paused=context.suspend().catch(()=>{});
    events.update({phase:'hearing'});
    timer=setTimeout(()=>{
