@@ -7,8 +7,10 @@ import {test} from 'node:test';
 import {createDesktopAPI,dispatchDesktop} from '../desktop/semantic-api.js';
 import {readSelectedPlugin} from '../desktop/plugin-file.js';
 import {teamPluginGuide} from '../desktop/team-plugin-guide.js';
+import {wasmPluginGuide} from '../desktop/wasm-plugin-guide.js';
 import {botPluginChange,type BotPluginDescription,type BotPluginLayout,type BotPluginsView} from '../src/protocol/bot-plugins.js';
-import {teamPluginCapability,type TeamManifest,type TeamPreview} from '../src/protocol/team-plugins.js';
+import {teamPluginCapability,teamWasmCapability,type TeamManifest,type TeamPreview} from '../src/protocol/team-plugins.js';
+import {wasmLibrary} from './helpers/team-wasm.js';
 import {hostRequest} from '../src/service/client.js';
 import {initConfig} from '../src/service/config.js';
 import {TeamCoordinator} from '../src/service/coordination.js';
@@ -66,7 +68,7 @@ test('independent packages survive owner restart, preserve only compatible links
  const companion=(route:string,value?:unknown)=>hostRequest(root,'kteam-companion',route,value);
  assert.ok(((await f.call('/v1/handshake')).capabilities as string[]).includes(teamPluginCapability));
  assert.ok(!((await companion('/v1/handshake')).capabilities as string[]).includes(teamPluginCapability));
- for(const sub of ['list','plan','commit','verify','dismiss','data','sources','query'])
+ for(const sub of ['list','plan','commit','verify','dismiss','data','sources','query','compute'])
   await assert.rejects(companion('/v1/app/team-plugins/'+sub,{}),/app_settings_forbidden/);
  for(const method of ['pickPluginManifest','readSelectedPlugin','teamPluginHttp'])
   await assert.rejects(dispatchDesktop(api,method,[]),/desktop_method_forbidden/);
@@ -272,4 +274,87 @@ test('a real, explicitly selected HTTP MCP source gets only the confirmed form f
  release();
  await assert.rejects(reply,/bot_plugin_changed|team_source_changed/);
  assert.equal(calls.filter(row=>row.method==='tools/call').length,5);
+});
+
+test('local computation needs a current window and linked Bot, survives restart and can roll back without a server',async t=>{
+ const f=await fixture();
+ t.after(f.close);
+ const {root,api,agent,assistant}=f;
+ const header=await f.call('/v1/handshake');
+ assert.ok((header.capabilities as string[]).includes(teamWasmCapability));
+ const companion=await hostRequest(root,'kteam-companion','/v1/handshake');
+ assert.ok(!(companion.capabilities as string[]).includes(teamWasmCapability));
+ const template=wasmPluginGuide.example;
+ const {id}=template,values={price:4.25,units:7};
+ const basic:TeamManifest={...template,provider:{kind:'local'},contributes:{
+  menus:template.contributes.menus,views:[{id:'quote',title:'报价测算',sections:[{kind:'note',text:'静态报价页'}]}],
+ }};
+ const provider={...wasmLibrary(),data:{quote:[{key:'bundled rows only'}]}};
+ const plugin:TeamManifest={...template,version:'1.1.0',provider};
+ const older=createDesktopAPI(async (route,value)=>{
+  const response=await f.call(route,value);
+  if(route==='/v1/handshake')return {...response,capabilities:(response.capabilities as string[]).filter(c=>c!==teamWasmCapability)};
+  return response;
+ });
+ await assert.rejects(plan(older,plugin),/client_upgrade_required/);
+ await assert.rejects(plan(api,{...plugin,provider:wasmLibrary('imports')}),/team_wasm_invalid/);
+ assert.equal((await api.teamPlugins()).plugins.length,0);
+ await api.commitTeamPlugin((await plan(api,basic)).proposal);
+ const view=await api.getBotPlugins(agent);
+ const menu=view.catalog.find((p:BotPluginDescription)=>p.id===id)!.menus[0]!,key=menu.key;
+ const layout={entries:[menu],pinned:[key]};
+ await change(api,view,layout);
+ const activate=async(client:API)=>{
+  const header=(await client.listBotHeader(agent))!;
+  const surface=await client.openBotHeader(open(header,key));
+  assert.ok(surface.operation==='team_page');
+  assert.ok(!JSON.stringify(surface).includes('bundled rows only'));
+  assert.ok(!JSON.stringify(surface).includes(provider.module));
+  return {target:target(header,key,surface.handle),values};
+ };
+ const old=await activate(api);
+ await assert.rejects(api.computeTeamPage(old),/bot_plugin_forbidden/);
+ const proposal=await plan(api,plugin);
+ assert.equal(proposal.candidate.wasm?.sha256,provider.sha256);
+ assert.deepEqual(proposal.retired,[]);
+ assert.ok(!JSON.stringify(proposal).includes(provider.module));
+ const saved=await api.commitTeamPlugin(proposal.proposal);
+ assert.deepEqual(await api.commitTeamPlugin(proposal.proposal),saved);
+ assert.equal(saved.plugins[0]?.previousVersion,'1.0.0');
+ assert.deepEqual((await api.getBotPlugins(agent)).layout,layout);
+ assert.ok(!(await api.getBotPlugins(assistant)).layout.entries.some((e:{key:string})=>e.key===key));
+ await assert.rejects(api.computeTeamPage(old),/bot_plugin_changed/);
+ const args=await activate(api);
+ const response=await dispatchDesktop(api,'computeTeamPage',[args]);
+ assert.deepEqual(response,{ok:true,rows:[{name:'金额',amount:29.75}]});
+ await assert.rejects(api.computeTeamPage({...args,values:{price:2}}),/team_plugin_fields/);
+ await assert.rejects(api.computeTeamPage({...args,values:{price:-1,units:7}}),/team_plugin_fields/);
+ await assert.rejects(api.computeTeamPage({...args,values:{price:1,units:1.5}}),/team_plugin_fields/);
+ await assert.rejects(api.computeTeamPage({...args,values:{...values,roomId:assistant.roomId}}),/team_plugin_fields/);
+ await assert.rejects(api.computeTeamPage({...args,target:{...args.target,...assistant}}),/bot_plugin_changed/);
+ await assert.rejects(dispatchDesktop(api,'computeTeamPage',[{...args,module:provider.module}]),/unknown_field/);
+ await assert.rejects(f.window().computeTeamPage(args),/bot_plugin_changed/);
+ await assert.rejects(api.teamPageSources(args.target),/bot_plugin_forbidden/);
+ await api.listBotHeader(assistant);
+ await assert.rejects(api.computeTeamPage(args),/bot_plugin_changed/);
+ await f.restart();
+ const later=f.window();
+ assert.deepEqual(await later.computeTeamPage(await activate(later)),response);
+ const back=review(await later.previewTeamPlugin({action:'rollback',id,expectedRevision:(await later.teamPlugins()).revision}));
+ assert.deepEqual(back.retired,[]);
+ await later.commitTeamPlugin(back.proposal);
+ assert.deepEqual((await later.getBotPlugins(agent)).layout,layout);
+ await assert.rejects(later.computeTeamPage(await activate(later)),/bot_plugin_forbidden/);
+ const slow=await plan(later,{...plugin,provider:wasmLibrary('spin')});
+ await later.commitTeamPlugin(slow.proposal);
+ const active=await activate(later);
+ const pair=[later.computeTeamPage(active),later.computeTeamPage(active)];
+ const observed=Promise.allSettled(pair);
+ await assert.rejects(Promise.race(pair),/team_wasm_busy/);
+ await later.closeTeamPage(active.target);
+ const rejected=await observed;
+ assert.ok(rejected.every(r=>r.status==='rejected'));
+ assert.ok(rejected.some(r=>r.status==='rejected'&&/team_plugin_changed|bot_plugin_changed/.test(String(r.reason))));
+ await later.commitTeamPlugin((await plan(later,{...plugin,version:'1.2.0'})).proposal);
+ assert.deepEqual(await later.computeTeamPage(await activate(later)),response);
 });

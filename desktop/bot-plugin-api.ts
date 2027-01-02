@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {KTeamError} from '../src/errors.js';
 import {teamPluginAPI} from './team-plugin-api.js';
-import {teamPluginCapability,type TeamPageTarget} from '../src/protocol/team-plugins.js';
+import {teamPluginCapability,teamWasmCapability,type TeamPageTarget} from '../src/protocol/team-plugins.js';
 import {API_VERSION,SCHEMA_VERSION} from '../src/service/api-version.js';
 import {botHeaderCapability,type BotPluginApply,type BotPluginChange,type BotPluginOpen,type BotPluginsView,
  type BotPluginTarget,type BotPluginPreview,type BotPluginSurface} from '../src/protocol/bot-plugins.js';
@@ -14,12 +14,13 @@ export function botPluginAPI(call:Call,pick?:(kind:'team'|'rows')=>Promise<unkno
  const windowId=randomUUID();
  let navigation=0,header:BotPluginsView|undefined;
  let page:(TeamPageTarget&{instanceId:string;ownerEpoch:number})|undefined;
- const handshake=async(team=false)=>{
+ const handshake=async(team=false,wasm=false)=>{
   const h=await call('/v1/handshake');
   if(h?.product!=='KTeam'||h.clientId!=='kteam-main'||h.access!=='read_write'||h.apiVersion!==API_VERSION||
     h.schemaVersion!==SCHEMA_VERSION||!h.instanceId||!Number.isSafeInteger(h.ownerEpoch)||
     !Array.isArray(h.capabilities)||!h.capabilities.includes(botHeaderCapability))throw new KTeamError('client_upgrade_required',409);
   if(team&&!h.capabilities.includes(teamPluginCapability))throw new KTeamError('client_upgrade_required',409);
+  if(wasm&&!h.capabilities.includes(teamWasmCapability))throw new KTeamError('client_upgrade_required',409);
   return {instanceId:h.instanceId as string,ownerEpoch:h.ownerEpoch as number};
  };
  function proof(target:TeamPageTarget){
@@ -49,7 +50,7 @@ export function botPluginAPI(call:Call,pick?:(kind:'team'|'rows')=>Promise<unkno
   return result;
  }
  return {
-  ...teamPluginAPI(call,windowId,()=>handshake(true),proof,pick),
+  ...teamPluginAPI(call,windowId,wasm=>handshake(true,wasm),proof,pick),
   closeTeamPage:dismiss,
   getBotPlugins:(input:BotPluginTarget)=>request<BotPluginsView>('view',input),
   previewBotPluginChange:(input:BotPluginChange)=>request<BotPluginPreview>('preview',input),

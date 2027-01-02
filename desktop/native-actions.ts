@@ -87,7 +87,7 @@ export function nativeActions(root:string,getWindow:()=>BrowserWindow|undefined)
    try{
     const [name,buttonLabel]=kind==='shortcut'?['快捷指令','预览指令']:kind==='team'?['团队插件','预览插件']:['插件数据','读取数据'];
     const choice=await dialog.showOpenDialog(win,{title:'选择'+name+'文件',properties:['openFile'],
-     filters:[{name:'KTeam '+name,extensions:['json']}],buttonLabel});
+     filters:[{name:'KTeam '+name,extensions:kind==='team'?['kteam','json']:['json']}],buttonLabel});
     if(choice.canceled||choice.filePaths.length!==1||win.isDestroyed()||getWindow()!==win)return null;
     const manifest=await readSelectedPlugin(choice.filePaths[0]!,kind);
     return win.isDestroyed()||getWindow()!==win?null:manifest;

@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record,text} from '../errors.js';
 import {officialPlugins} from '../plugins/official/catalog.js';
 import {describeTeamPlugin,digest,parseTeamPlugin,teamPage} from '../plugins/team/manifest.js';
+import {TeamWasmRunner} from '../plugins/team/wasm-runner.js';
 import type {BotPluginDescription,BotPluginStamp,HostView} from '../protocol/bot-plugins.js';
 import type {TeamChange,TeamInstalled,TeamManifest,TeamPage,TeamPreview,TeamRegistry,TeamReview} from '../protocol/team-plugins.js';
 import type {TeamStore} from './team-store.js';
@@ -20,9 +21,27 @@ function newer(next:string,old:string){
  return false;
 }
 
-function checked(edition:Edition){
+// A prior desktop validates every stored V2 page on startup. Give it an inert page
+// with the same route; it must never render stale data as a computation result.
+type StoredEdition=Edition&{bundle?:Edition};
+function storedEdition(edition:Edition):StoredEdition{
+ const {manifest:m}=edition;
+ if(m.provider.kind!=='wasm')return edition;
+ const {id,name,version,contributes:{menus,views}}=m;
+ const fallback=parseTeamPlugin({manifestVersion:2,hostApi:1,id,name,version,provider:{kind:'local'},
+  contributes:{menus,views:views.map(({id,title})=>({id,title,sections:[
+   {kind:'note',text:'这个插件需要本机计算功能。请更新 KTeam 后再打开。'},
+  ]}))}});
+ if(!fallback.ok)throw new KTeamError('team_plugin_corrupt',409);
+ return {manifest:fallback.manifest,digest:digest(fallback.manifest),bundle:edition};
+}
+
+function checked(stored:StoredEdition){
+ const edition=stored.bundle??stored;
  const parsed=parseTeamPlugin(edition.manifest);
  if(!parsed.ok||edition.digest!==digest(parsed.manifest))throw new KTeamError('team_plugin_corrupt',409);
+ if(stored.bundle&&(parsed.manifest.provider.kind!=='wasm'||stored.digest!==digest(stored.manifest)||
+   stored.digest!==storedEdition(edition).digest))throw new KTeamError('team_plugin_corrupt',409);
  return {manifest:parsed.manifest,digest:edition.digest};
 }
 
@@ -43,6 +62,7 @@ function nextItem(active:Edition,enabled:boolean,prior?:Item,previous?:Edition):
 
 /** Storage is local to this user and installation. Only the owner host holds package bodies and pending previews. */
 export class TeamPlugins{
+ readonly wasm=new TeamWasmRunner();
  private readonly key:string;
  private readonly pending=new Map<string,Preview>();
  private cached?:Catalog;
@@ -85,7 +105,7 @@ export class TeamPlugins{
  }
  list(value:unknown){this.input(value,[]);return this.view();}
 
- plan(value:unknown):TeamPreview{
+ async plan(value:unknown,signal?:AbortSignal):Promise<TeamPreview>{
   const action=record(value).action as TeamChange;
   const {input,windowId}=this.input(value,action==='install'?['action','manifest']:['action','id','expectedRevision']);
   const {revision,items}=this.catalog();
@@ -115,6 +135,10 @@ export class TeamPlugins{
    }else throw new KTeamError('invalid_plugin_action');
   }
   const candidate=describeTeamPlugin(active.manifest);
+  if(active.manifest.provider.kind==='wasm'&&['install','rollback','enable'].includes(action)){
+   await this.wasm.run(active.manifest.provider,undefined,signal);
+   if(this.index().revision!==revision)stale();
+  }
   const retired=prior?.enabled?prior.active.manifest.contributes.menus.filter(m=>prior!.links[m.id]!==next?.links[m.id]).map(m=>m.title):[];
   const proposal={...this.stamp,action,id:candidate.id,digest:candidate.digest,previewId:randomUUID(),expectedRevision:revision};
   const review:TeamReview={ok:true,valid:true,proposal,candidate,current:prior&&describe(prior),retired};
@@ -137,7 +161,9 @@ export class TeamPlugins{
    const {id}=proposal;
    const ids=index.ids.filter(key=>key!==id);
    if(plan.next)ids.unshift(id);
-   this.store.setState(this.key+id,plan.next);
+   const next=plan.next;
+   this.store.setState(this.key+id,next&&{...next,active:storedEdition(next.active),
+    previous:next.previous&&storedEdition(next.previous)});
    this.store.setState(this.key+'index',{revision:index.revision+1,ids});
    this.store.setState(this.key+'last',{fingerprint});
    return true;

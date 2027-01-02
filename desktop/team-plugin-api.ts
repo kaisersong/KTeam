@@ -1,6 +1,6 @@
 import {fields,KTeamError,record} from '../src/errors.js';
 import type {BotPluginOpen,BotPluginStamp} from '../src/protocol/bot-plugins.js';
-import type {TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamSources} from '../src/protocol/team-plugins.js';
+import type {TeamComputeResult,TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamRow,TeamSources} from '../src/protocol/team-plugins.js';
 import {parseTeamSource} from './plugin-file.js';
 
 type Call=(route:string,value?:unknown)=>Promise<any>;
@@ -8,15 +8,16 @@ type Proof=Omit<BotPluginOpen,'reference'>&{handle:string;windowId:string};
 type Picker=(kind:'team'|'rows')=>Promise<unknown>;
 function changed():never{throw new KTeamError('team_plugin_changed',409);}
 
-export function teamPluginAPI(call:Call,windowId:string,handshake:()=>Promise<BotPluginStamp>,active:(target:TeamPageTarget)=>Proof,pick?:Picker){
+export function teamPluginAPI(call:Call,windowId:string,handshake:(wasm?:boolean)=>Promise<BotPluginStamp>,active:(target:TeamPageTarget)=>Proof,pick?:Picker){
  const route='/v1/app/team-plugins/';
  async function plan(value:unknown):Promise<TeamPreview>{
-  const stamp=await handshake();
+  const manifest=record(value).manifest as {provider?:{kind?:string}}|undefined;
+  const stamp=await handshake(manifest?.provider?.kind==='wasm');
   return call(route+'plan',{...record(value),...stamp,windowId});
  }
- async function read<T>(target:TeamPageTarget,action:'data'|'sources'|'query'|'verify',params:Record<string,unknown>={}):Promise<T>{
+ async function read<T>(target:TeamPageTarget,action:'data'|'sources'|'query'|'verify'|'compute',params:Record<string,unknown>={}):Promise<T>{
   fields(record(target),['scope','revision','botId','roomId','key','handle']);
-  const proof=active(target),stamp=await handshake();
+  const proof=active(target),stamp=await handshake(action==='compute');
   if(proof.instanceId!==stamp.instanceId||proof.ownerEpoch!==stamp.ownerEpoch||proof.handle!==active(target).handle)changed();
   const result=await call(route+action,{proof,...params});
   if(proof.handle!==active(target).handle)changed();
@@ -53,6 +54,10 @@ export function teamPluginAPI(call:Call,windowId:string,handshake:()=>Promise<Bo
    return read<TeamResult>(target,'data',{rows});
   },
   verifyTeamPage:(target:TeamPageTarget)=>read<{ok:true}>(target,'verify'),
+  computeTeamPage:(input:{target:TeamPageTarget;values:TeamRow})=>{
+   fields(record(input),['target','values']);
+   return read<TeamComputeResult>(input.target,'compute',{values:input.values});
+  },
   teamPageSources:(target:TeamPageTarget)=>read<TeamSources>(target,'sources'),
   queryTeamPage:async(input:TeamQuery)=>{
    fields(record(input),['target','sourceId','expectedRevision','requestId','values']);

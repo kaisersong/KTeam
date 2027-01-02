@@ -1,14 +1,35 @@
 import type {BotMenuIcon,BotPluginStamp} from './bot-plugins.js';
 
 export const teamPluginCapability='team_pages_v1';
+export const teamWasmCapability='team_wasm_v1';
 export type TeamCell=string|number;
 export type TeamRow=Record<string,TeamCell>;
 export type TeamColumn={id:string;label:string;kind:'text'|'number'|'tag'};
 export type TeamInput={id:string;label:string;required?:boolean}&(
- |{kind:'text'|'textarea'|'date'|'number'}
+ |{kind:'text'|'date'|'textarea'}
+ |{kind:'number';min?:number;max?:number;integer?:boolean}
  |{kind:'select';options:string[]}
 );
+export function validTeamNumber(field:Extract<TeamInput,{kind:'number'}>,value:unknown):value is number{
+ return typeof value==='number'&&Number.isFinite(value)&&value>=(field.min??-1e12)&&value<=(field.max??1e12)&&
+  (!field.integer||Number.isInteger(value));
+}
 export type TeamAction={id:string;operation:string;effect:'read';inputs:TeamInput[]};
+export interface TeamCompute {
+ label:string;
+ inputs:TeamInput[];
+ defaults?:TeamRow;
+ onOpen?:boolean;
+}
+/** Only the owner stores code and datasets. The displayed page only receives TeamCompute. */
+export interface TeamWasm {
+ kind:'wasm';
+ abi:1;
+ sha256:string;
+ module:string;
+ notices?:string;
+ data?:Record<string,TeamRow[]>;
+}
 export type TeamSection=
  |{kind:'note';text:string}
  |{kind:'metric';label:string;op:'count'|'sum'|'average'|'max'|'min';field?:string;unit?:string}
@@ -21,6 +42,7 @@ export interface TeamView {
  id:string;
  title:string;
  read?:string;
+ compute?:TeamCompute;
  columns?:TeamColumn[];
  rows?:TeamRow[];
  allowImport?:boolean;
@@ -31,7 +53,7 @@ export interface TeamMenu {
 }
 export interface TeamManifest {
  manifestVersion:2;hostApi:1;id:string;name:string;version:string;description?:string;
- provider:{kind:'local'}|{kind:'mcp';contract:string};
+ provider:{kind:'local'}|{kind:'mcp';contract:string}|TeamWasm;
  actions?:TeamAction[];
  contributes:{menus:TeamMenu[];views:TeamView[]};
 }
@@ -45,6 +67,7 @@ export interface TeamPackage {
  id:string;name:string;version:string;description?:string;digest:string;
  menus:{title:string;icon:BotMenuIcon;presentation:TeamMenu['presentation'];page:string}[];
  contract?:string;reads:{operation:string;inputs:string[]}[];imports:boolean;
+ wasm?:{sha256:string;bytes:number;onOpen:string[];notices?:string};
 }
 export interface TeamInstalled extends TeamPackage {enabled:boolean;previousVersion?:string}
 export interface TeamRegistry extends BotPluginStamp {ok:true;revision:number;plugins:TeamInstalled[]}
@@ -64,3 +87,4 @@ export interface TeamSource {id:string;label:string;origin:string}
 export interface TeamSources {ok:true;sources:TeamSource[];revision:string;requestId:string}
 export interface TeamQuery {target:TeamPageTarget;sourceId:string;expectedRevision:string;values:TeamRow;requestId:string}
 export interface TeamResult {ok:true;rows:TeamRow[]}
+export interface TeamComputeResult extends TeamResult {message?:string}

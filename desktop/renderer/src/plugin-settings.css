@@ -79,6 +79,9 @@
 .pc-texts p {margin:6px 0 0;font-size:13px;line-height:1.7;white-space:pre-wrap;user-select:text}
 .pc-warning {margin:9px 0;padding:8px 10px;border-left:3px solid var(--green);background:var(--hover-surface)}
 .pc-tabs {display:flex;gap:3px;background:var(--hover-surface);border-radius:10px;padding:4px}
+.pc-compute {background:var(--hover-surface);border-radius:10px;padding:12px 15px;font-size:13px;line-height:1.6}
+.pc-compute strong {display:flex;align-items:center;gap:6px;color:var(--green)}
+.pc-compute p {margin:4px 0 0}
 .pc-tabs button {flex:1;padding:7px 4px;border-radius:8px;color:var(--text-secondary);font-size:13px}
 .pc-tabs button[aria-pressed=true] {color:var(--green);font-weight:600;box-shadow:0 1px 3px #122d2412;background:var(--paper)}
 .pc-handoff {padding:13px 15px;border-radius:10px;background:var(--hover-surface);margin:0 0 16px;font-size:13px;line-height:1.75}

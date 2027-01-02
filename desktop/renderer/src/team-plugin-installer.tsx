@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {ArrowLeft,ChevronRight,ClipboardPaste,FileUp,History,Package,Plus,Puzzle,Trash2} from 'lucide-react';
+import {ArrowLeft,ChevronRight,ClipboardPaste,Cpu,FileUp,History,Package,Plus,Puzzle,Trash2} from 'lucide-react';
 import type {TeamChange,TeamInstalled,TeamPreview,TeamRegistry,TeamReview} from '../../../src/protocol/team-plugins';
 import {api,explain} from './api';
 import {Modal} from './components';
@@ -27,7 +27,11 @@ function Review({review}:{review:TeamReview}){
   {action==='disable'||action==='remove'?<p className="pc-warning">
    将从所有 Bot 撤下这个插件的入口。{action==='remove'?'本机插件包和回退版本也会移除。':'再次启用后需要重新关联。'}
   </p>:<>
-   {candidate.contract?<div className="pc-warning">
+   {candidate.wasm?<div className="pc-compute">
+    <strong><Cpu size={16}/>本机计算 · Wasm · {Math.ceil(candidate.wasm.bytes/1024)} KB</strong>
+    <p>模块只接收当前页面的计算参数和随包数据，不能联网或访问本机文件。</p>
+    <p>{candidate.wasm.onOpen.length?'打开「'+candidate.wasm.onOpen.join('」「')+'」时自动计算一次。':'点击页面内的计算按钮后运行。'}</p>
+   </div>:candidate.contract?<div className="pc-warning">
     <strong>{!current?.contract?'申请联网查询':'联网查询'} · {candidate.contract}</strong>
     {candidate.reads.map(read=><p key={read.operation}>{read.operation} · {read.inputs.join('、')||'无参数'}</p>)}
     <p>仅在你选择已有 MCP 连接并确认时，使用该连接的身份提交填写的参数。</p>
@@ -42,7 +46,11 @@ function Review({review}:{review:TeamReview}){
   </>}
   <details className="pc-checksum"><summary>查看规范化内容摘要</summary>
    {replacing&&<code>当前 · {current.digest}</code>}<code>SHA-256 · {candidate.digest}</code>
+   {candidate.wasm&&<code>Wasm SHA-256 · {candidate.wasm.sha256}</code>}
   </details>
+  {candidate.wasm?.notices&&<details className="pc-checksum"><summary>插件许可和声明</summary>
+   <code style={{whiteSpace:'pre-wrap'}}>{candidate.wasm.notices}</code>
+  </details>}
  </div>;
 }
 
@@ -103,15 +111,15 @@ function Installer({start,close,update}:Props){
    {registry&&!registry.plugins.length&&<p className="pc-caption">尚未安装团队插件。可以在开发指南中复制规范，交给你的 Agent 制作。</p>}
    {registry?.plugins.map(item=><article className="pc-installed" key={item.id}>
     <div className="pc-manifest"><Puzzle size={15}/><strong>{item.name}</strong><small>{item.version} · {item.enabled?'可关联':'已停用'}</small></div>
-    <p className="pc-note">{item.id} · {item.contract?'只读查询 · '+item.contract:'本地运行'}</p>
+    <p className="pc-note">{item.id} · {item.wasm?'本机计算 · Wasm':item.contract?'只读查询 · '+item.contract:'本地运行'}</p>
     <p className="pc-note">{item.menus.map(menu=>menu.title).join('、')}</p>{actions(item)}
    </article>)}
   </div>:step==='paste'?<label className="pc-paste">插件 JSON
    <textarea rows={9} autoFocus value={source} placeholder="粘贴 Agent 返回的完整插件对象" spellCheck={false} onChange={e=>{edit(e.target.value);setError('');}}/>
   </label>:<div className="pc-options">
-   <p className="pc-note">用团队或 Agent 提供的 .json 文件，为 Bot 添加可交互的页面。先预览，确认后才安装。</p>
+   <p className="pc-note">安装团队或 Agent 提供的插件包，为 Bot 添加交互页面。可以先预览，再确认安装。</p>
    <button type="button" disabled={busy} onClick={()=>void inspect(()=>api.previewTeamPluginFile())}>
-    <FileUp/><span><strong>选择插件文件</strong><small>新版文件也从这里安装</small></span><ChevronRight/>
+    <FileUp/><span><strong>选择插件文件</strong><small>支持 .kteam 和 .json，更新也从这里安装</small></span><ChevronRight/>
    </button>
    <button type="button" disabled={busy} onClick={()=>next('paste')}>
     <ClipboardPaste/><span><strong>粘贴插件 JSON</strong><small>适合 Agent 直接返回的配置</small></span><ChevronRight/>

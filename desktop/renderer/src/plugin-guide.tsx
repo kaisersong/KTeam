@@ -1,3 +1,4 @@
+import {bloodStarter} from '../../wasm-plugin-guide';
 import {useEffect,useRef,useState} from 'react';
 import {BookOpen,Check,ChevronDown,CodeXml,Copy} from 'lucide-react';
 import {authoringGuides,instructionsForAgent,type GuideTopic} from '../../plugin-authoring';
@@ -27,20 +28,22 @@ function CopyInstructions({text,primary=false}:{text:string;primary?:boolean}){
  </>;
 }
 
+
 function GuideDialog({close,tryExample}:{close:()=>void;tryExample:()=>void}){
  const [topic,select]=useState<GuideTopic>('header');
  const [request,write]=useState('');
  const guide=authoringGuides[topic];
  return <Modal title="KTeam 插件开发指南" className="pc-dialog pc-guide" onClose={close}>
   <div className="pc-tabs" role="group" aria-label="插件类型">
-   {(['header','shortcut'] as const).map(value=><button type="button" key={value} aria-pressed={value===topic}
+   {(['header','wasm','shortcut'] as const).map(value=><button type="button" key={value} aria-pressed={value===topic}
     onClick={()=>select(value)}>{authoringGuides[value].title}</button>)}
   </div>
   <div className="pc-scroll" key={topic}>
    <p className="pc-note">{guide.intro}</p>
    <label className="pc-request">你的需求（选填）
     <input value={request} maxLength={1200} onChange={e=>write(e.target.value)}
-     placeholder={topic==='shortcut'?'例如，帮我把会议记录整理成待办清单':'例如，在项目助理顶栏打开项目进度看板'}/>
+     placeholder={topic==='shortcut'?'例如，帮我把会议记录整理成待办清单':
+      topic==='wasm'?'例如，按用量和阶梯单价计算每月费用':'例如，在项目助理顶栏打开项目进度看板'}/>
    </label>
    <p className="pc-handoff">点「复制给 Agent」，将需求、开发规范和示例一起粘贴给你的 Agent。
     {topic==='shortcut'?'拿到文件后，回到插件页点「添加指令」。':'拿到文件后，回到插件页点「安装插件」。'}</p>
@@ -51,8 +54,8 @@ function GuideDialog({close,tryExample}:{close:()=>void;tryExample:()=>void}){
     </li>)}</ol>
    </details>
    <details className="pc-example">
-    <summary>查看清单示例<ChevronDown size={15} aria-hidden="true"/></summary>
-    <pre>{JSON.stringify(guide.example,null,2)}</pre>
+    <summary>{topic==='wasm'?'查看源码和打包脚本':'查看清单示例'}<ChevronDown size={15} aria-hidden="true"/></summary>
+    <pre>{topic==='wasm'?bloodStarter:JSON.stringify(guide.example,null,2)}</pre>
    </details>
   </div>
   <footer className="pc-dialog-footer">
@@ -67,7 +70,7 @@ export function PluginGuide({example}:{example:()=>void}){
  return <>
   <section className="pc-callout" aria-label="让 Agent 开发插件">
    <CodeXml size={24} aria-hidden="true"/>
-   <div><h3>让 Agent 开发插件</h3><p>把顶栏插件规范交给 Agent，拿到文件后直接安装。</p></div>
+   <div><h3>让 Agent 开发插件</h3><p>交互页面、Blood 本机计算和聊天指令，均可交给 Agent 开发。</p></div>
    <div className="pc-actions">
     <button type="button" className="text-button" onClick={()=>setOpen(true)}><BookOpen size={15}/>开发指南</button>
     <CopyInstructions text={instructionsForAgent('header')}/>

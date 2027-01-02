@@ -43,16 +43,23 @@ export function metricText(section:Part<'metric'>|Part<'calculation'>,rows:TeamR
  }else if(section.op==='count')value=rows.length;
  else{
   const nums=rows.map(row=>Number(row[section.field!]));
-  if(!nums.length)return '—';
+  if(!nums.length&&section.op!=='sum')return '—';
   value=section.op==='min'?Math.min(...nums):section.op==='max'?Math.max(...nums):
    nums.reduce((sum,n)=>sum+n,0)/(section.op==='average'?nums.length:1);
  }
  return Number.isFinite(value)?format(value)+(section.unit??''):'—';
 }
 
-export function pageSummary(view:TeamView,rows:TeamRow[],selection:Selection,values:EditValues,checked:Set<string>,selected?:TeamRow){
+export function pageSummary(view:TeamView,rows:TeamRow[],selection:Selection,values:EditValues,checked:Set<string>,selected?:TeamRow,
+ computed?:{params:TeamRow;message?:string}){
  const {group,text}=selection;
  const lines=['【'+view.title+'】'];
+ if(view.compute&&computed){
+  for(const field of view.compute.inputs){
+   if(Object.hasOwn(computed.params,field.id))lines.push(field.label+'　'+computed.params[field.id]);
+  }
+  if(computed.message&&!group&&!text.trim())lines.push('计算结果　'+computed.message);
+ }
  if(group)lines.push('筛选 · '+view.columns?.find(c=>c.id===group.key)?.label+' = '+(group.value||'空值'));
  if(text.trim())lines.push('搜索 · '+text.trim());
  for(const [i,s] of view.sections.entries()){

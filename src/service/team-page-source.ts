@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {fields,KTeamError,record,text} from '../errors.js';
 import {parseDataJson} from '../protocol/json.js';
-import {digest,packageBytes,parseTeamRows,queryValues} from '../plugins/team/manifest.js';
+import {digest,packageBytes,parseComputedPage,parseTeamRows,queryValues} from '../plugins/team/manifest.js';
 import type {TeamPage,TeamResult,TeamRow,TeamSources} from '../protocol/team-plugins.js';
 import type {BotPlugins} from './bot-plugins.js';
 import {integrationRevision,pageConnections} from './integration-settings.js';
@@ -92,7 +92,7 @@ export class TeamPageSource{
  private pending=new Map<string,Ticket>();
  private inFlight=new Map<AbortController,string>();
  constructor(private plugins:BotPlugins){}
- close(){this.pending.clear();for(const controller of this.inFlight.keys())controller.abort();}
+ close(){this.plugins.team.wasm.close();this.pending.clear();for(const controller of this.inFlight.keys())controller.abort();}
 
  private page(value:unknown){return this.plugins.page(value);}
  dismiss(value:unknown){
@@ -109,6 +109,28 @@ export class TeamPageSource{
   fields(input,['proof']);
   await this.page(input.proof);
   return {ok:true as const};
+ }
+ async compute(value:unknown,signal?:AbortSignal){
+  const input=record(value);
+  fields(input,['proof','values']);
+  const page=await this.page(input.proof);
+  const {view}=page,registry=this.plugins.team.catalog();
+  const route=registry.routes.get(page.key);
+  const provider=registry.items.get(page.id)?.active.manifest.provider;
+  if(route?.operation!=='team_page'||route.page!==page||!view.compute||provider?.kind!=='wasm')
+   throw new KTeamError('bot_plugin_forbidden',403);
+  const values=queryValues(view.compute.inputs,input.values);
+  const binding=ticketBinding(input.proof);
+  if([...this.inFlight.values()].includes(binding))throw new KTeamError('team_wasm_busy',409);
+  const controller=new AbortController();
+  const abort=signal?AbortSignal.any([controller.signal,signal]):controller.signal;
+  this.inFlight.set(controller,binding);
+  try{
+   const args={abi:1,view:view.id,values,rows:provider.data?.[view.id]??[]};
+   const output=await this.plugins.team.wasm.run(provider,JSON.stringify(args),abort);
+   if(abort.aborted||page!==await this.page(input.proof))throw new KTeamError('team_plugin_changed',409);
+   return parseComputedPage(view,output);
+  }finally{this.inFlight.delete(controller);}
  }
  async import(value:unknown):Promise<TeamResult>{
   const input=record(value);

@@ -12,7 +12,7 @@ import {imessageErrors, type IMessageView} from '../../../src/service/imessage/c
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
-import type {TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamSources} from '../../../src/protocol/team-plugins';
+import type {TeamComputeResult,TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamRow,TeamSources} from '../../../src/protocol/team-plugins';
 import type {BotPluginTarget,BotPluginsView,BotPluginChange,BotPluginPreview,BotPluginApply,BotPluginOpen,BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
@@ -149,6 +149,7 @@ export interface KTeamAPI {
  importTeamData(input:TeamPageTarget):Promise<TeamResult|null>;
  closeTeamPage(input:TeamPageTarget):Promise<void>;
  verifyTeamPage(input:TeamPageTarget):Promise<{ok:true}>;
+ computeTeamPage(input:{target:TeamPageTarget;values:TeamRow}):Promise<TeamComputeResult>;
  teamPageSources(input:TeamPageTarget):Promise<TeamSources>;
  queryTeamPage(input:TeamQuery):Promise<TeamResult>;
  previewPlugin(input:{manifest:unknown}):Promise<PluginPreview>;
@@ -242,11 +243,17 @@ const reasons:Record<string,string>={
  team_plugin_corrupt:'无法验证本机的插件包，请检查安装记录。',
  team_plugin_rows:'数据需为 JSON 数组，每行的列名和类型须与页面一致，最多 1000 行。',
  team_plugin_fields:'请核对必填项、日期、选项和数字范围。',
+ team_wasm_invalid:'计算模块未通过校验。请让开发者核对 Wasm 格式、导出函数、外部依赖和资源上限。',
+ team_wasm_failed:'本机计算未完成。请检查输入，或联系插件开发者。',
+ team_wasm_timeout:'计算用时过长，已停止。请缩小数据范围后重试。',
+ team_wasm_busy:'正在处理其他计算，请稍后再试。',
+ team_wasm_unavailable:'无法启动本机计算，请检查 KTeam 安装是否完整。',
+ team_wasm_result:'插件返回了无法显示的数据。请让开发者核对结果格式和列定义。',
  team_source_changed:'连接、会话或授权已改变。请重新选择连接并核对参数。',
  team_source_contract:'连接不支持该只读查询。请让服务提供方核对契约与返回格式。',
  team_source_failed:'没有取得可验证的查询结果。没有自动重试，请先核对服务状态。',
  plugin_picker_unavailable:'当前环境不能选取文件，请粘贴 JSON。',
- invalid_plugin_file:'请选择可读取的 UTF-8 编码 .json 文件。',
+ invalid_plugin_file:'请选择可读取的 UTF-8 文件。团队插件支持 .kteam 和 .json，其他数据请选择 .json。',
  invalid_plugin_json:'请提供一个完整的 JSON 对象，去掉前后的解释文字。',
  plugin_source_too_large:'文件不能超过 512 KB。请把较长的内容拆开。',
  invalid_plugin_name:'请填写插件名称，最多 80 个字符。',
