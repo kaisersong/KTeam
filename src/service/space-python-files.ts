@@ -35,31 +35,51 @@ import ast,json,sys
 tree=ast.parse(sys.stdin.read())
 allowed={'email','re','html','json','csv','io','math','collections','statistics','base64','datetime','itertools','string','textwrap','unicodedata'}
 files={}
-archives=False
+read_only=False
+metadata_import=False
+metadata_calls=[]
 bindings={}
 for stmt in tree.body:
-    if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,ast.Constant):
+    if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,(ast.Constant,ast.List,ast.Tuple)):
         bindings[stmt.targets[0].id]=stmt
 stores=[n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)]
 def literal(node):
     assert isinstance(node,ast.Constant) and isinstance(node.value,str)
     return node.value
+# Bind only direct loops over finite literal lists; runtime access still checks
+# each name against the original snapshot, regardless of later list mutations.
+def resolve_operand(node):
+    if not isinstance(node,ast.Name): return node
+    stmt=bindings[node.id]
+    assert stores.count(node.id)==1 and stmt.lineno<node.lineno
+    return stmt.value
+loops={}
+for stmt in tree.body:
+    if isinstance(stmt,ast.For) and isinstance(stmt.target,ast.Name):
+        loops[stmt.target.id]=stmt
 for n in ast.walk(tree):
     assert not isinstance(n,(ast.While,ast.ClassDef,ast.AsyncFunctionDef,ast.Lambda,ast.Global,ast.Nonlocal,ast.Delete,ast.Try))
     if isinstance(n,ast.FunctionDef):
         assert not n.decorator_list and not n.name.startswith('_') and not n.returns and not n.args.defaults
     if isinstance(n,ast.Import):
-        assert all((a.name in allowed or a.name=='zipfile') and a.asname is None or
+        assert all((a.name in allowed or a.name in ('zipfile','os')) and a.asname is None or
                    a.name=='xml.etree.ElementTree' and a.asname=='ET' for a in n.names)
-        if any(a.name in ('zipfile','xml.etree.ElementTree') for a in n.names): archives=True
+        if any(a.name=='os' for a in n.names): metadata_import=True
+        if any(a.name in ('os','zipfile','xml.etree.ElementTree') for a in n.names): read_only=True
     if isinstance(n,ast.ImportFrom):
         assert n.level==0 and n.module=='email' and all(a.name=='policy' and not a.asname for a in n.names)
     if isinstance(n,ast.Name):
         assert not n.id.startswith('_') and n.id not in {'exec','eval','compile','globals','locals','vars','input','getattr','setattr','delattr','breakpoint','exit','quit','help','memoryview'}
     if isinstance(n,ast.Attribute):
+        if isinstance(n.value,ast.Name) and n.value.id=='os':
+            assert n.attr in ('stat','path')
         assert not n.attr.startswith('_') and n.attr not in {'open','system','popen','load_module','read_file','FileIO'}
     if not isinstance(n,ast.Call): continue
     assert isinstance(n.func,(ast.Name,ast.Attribute))
+    if isinstance(n.func,ast.Attribute) and n.func.attr=='stat':
+        assert isinstance(n.func.value,ast.Name) and n.func.value.id=='os'
+        assert len(n.args)==1 and not n.keywords
+        metadata_calls.append(n.args[0])
     if isinstance(n.func,ast.Attribute) and n.func.attr=='ZipFile':
         assert isinstance(n.func.value,ast.Name) and n.func.value.id=='zipfile'
         assert len(n.args) in (1,2) and not n.keywords
@@ -72,20 +92,33 @@ for n in ast.walk(tree):
     if not isinstance(n.func,ast.Name) or n.func.id!='open': continue
     assert 1<=len(n.args)<=2
     operand=n.args[0]
-    if isinstance(operand,ast.Name):
-        stmt=bindings[operand.id]
-        assert stores.count(operand.id)==1 and stmt.lineno<n.lineno
-        operand=stmt.value
-    name=literal(operand)
     mode=literal(n.args[1]) if len(n.args)>1 else 'r'
-    if isinstance(n.args[0],ast.Name) or name.startswith('/'):
+    if isinstance(operand,ast.Name) and operand.id in loops:
+        loop=loops[operand.id]
+        assert stores.count(operand.id)==1 and loop.lineno<n.lineno<=loop.end_lineno
+        values=resolve_operand(loop.iter)
+        assert isinstance(values,(ast.List,ast.Tuple)) and 1<=len(values.elts)<=8
+        names=[literal(item) for item in values.elts]
+        read_only=True
+    else:
+        names=[literal(resolve_operand(operand))]
+    if isinstance(operand,ast.Name) or any(name.startswith('/') for name in names):
         assert mode.startswith('r')
     assert mode in ('r','rb','rt','w','wt','wb')
     assert all((kw.arg=='encoding' and literal(kw.value).lower() in ('utf8','utf-8')) or
                (kw.arg=='errors' and literal(kw.value) in ('ignore','strict','replace')) for kw in n.keywords)
-    assert name not in files or files[name]==mode
-    files[name]=mode
-if archives:
+    for name in names:
+        assert name not in files or files[name]==mode
+        files[name]=mode
+if metadata_import:
+    assert metadata_calls
+    for arg in metadata_calls:
+        if isinstance(arg,ast.Name) and arg.id in loops:
+            values=resolve_operand(loops[arg.id].iter)
+            assert isinstance(values,(ast.List,ast.Tuple)) and all(literal(item) in files for item in values.elts)
+        else:
+            assert literal(resolve_operand(arg)) in files
+if read_only:
     assert all(mode.startswith('r') for mode in files.values())
     assert not any(isinstance(n,ast.Attribute) and n.attr in ('extract','extractall','write','writestr','mkdir') for n in ast.walk(tree))
 if files:
@@ -142,6 +175,16 @@ def access(name,mode='r',encoding=None,errors=None):
         raise PermissionError('input changed')
     return os.fdopen(fd,mode,encoding=encoding,errors=errors)
 safe={name:getattr(builtins,name) for name in ('__import__','print','len','enumerate','range','zip','map','filter','sorted','min','max','sum','all','any','round','abs','ord','chr','repr','str','int','float','bool','bytes','list','dict','tuple','set','isinstance','reversed')}
+# Never expose the os module to submitted code. Metadata uses the same
+# verified descriptor and mode as open, never a second raw filesystem path.
+import types
+def metadata(name):
+    with access(name,files[name]['mode']) as f: return os.fstat(f.fileno())
+metadata_only=types.SimpleNamespace(stat=metadata,path=types.SimpleNamespace(basename=os.path.basename))
+def scoped_import(name,*args,**kwargs):
+    if name=='os': return metadata_only
+    return builtins.__import__(name,*args,**kwargs)
+safe['__import__']=scoped_import
 safe['open']=access
 captured=io.StringIO()
 with contextlib.redirect_stdout(captured):

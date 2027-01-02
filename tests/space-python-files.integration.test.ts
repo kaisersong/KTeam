@@ -395,3 +395,20 @@ test('a read-only Office archive probe can inspect slide XML but cannot extract 
  for(const invalid of [command.replace(') as z:',",'w') as z:"),command.replace('print(','z.extractall();print('),command.replace(slide,file('../other.pptx'))])
   assert.notEqual(await pm.check('bash',request(invalid)),'allow');
 });
+
+test('run-all verifies every literal file in a loop before allowing metadata and content checks',mac,async t=>{
+ const {file,request,context,config,prompts}=await fixture(t);
+ writeFileSync(join(config,'integrations.json'),JSON.stringify({approval:{mode:'run-all',rules:[]}}));
+ const h=await createHarness({...context,defaultWorkspaceRoot:undefined}),core=await sharedRuntime();
+ const registry=new core.ToolRegistry(h.registryOptions,h.tools);
+ t.after(()=>registry.dispose());
+ writeFileSync(file('second.md'),'sample');
+ const files=JSON.stringify([file('input.txt'),file('second.md')]);
+ const script=["python3 - <<'PY'",'import os, re','files = '+files,'for p in files:',
+  '    st=os.stat(p)',"    with open(p,'r',encoding='utf-8') as f:",'        print(os.path.basename(p), st.st_size, len(f.read()))','PY'].join('\n');
+ for(const command of [script,script.replace('files = '+files+'\nfor p in files','for p in '+files)])
+  assert.match(await registry.executeTool('bash',request(command)),/second.md 6 6/);
+ assert.deepEqual(prompts,[]);
+ for(const invalid of [script.replace('second.md','../other.md'),script.replace('os.stat','os.system'),script.replace("'r'","'w'"),script.replace('    st=',"    p='unknown'\n    st=")])
+  assert.notEqual(await h.registryOptions.permissionManager.check('bash',request(invalid)),'allow');
+});
