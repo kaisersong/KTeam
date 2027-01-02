@@ -375,7 +375,7 @@ test('failed classification never reactivates an edited, already decided or supe
  }finally{await f.close();}
 });
 
-async function stalledGroupInput(){
+async function stalledGroupInput(confirmedTimeout=false){
  const f=await fixture(async()=>{throw Error('unexpected classification');});
  try{
   const roomId=(await f.coordinator.createGroup({title:'Synthetic routing timeout',memberAgentIds:[f.a.botId,f.b.bot.id],requestId:'timeout-group'},{requestSource:'user'})).room.roomId;
@@ -391,6 +391,11 @@ async function stalledGroupInput(){
   f.store.enqueueFollowup({...base,id:'reply',trigger:'group-response',groupResponse:{botId:f.a.botId,sourceJobId:'route',routingTimeoutFollowup:true}});
   f.store.save({...f.store.job('reply'),state:'blocked',reason:'team_paused',calls:0});
   const message=await f.send('7','继续核对。',roomId);
+  if(confirmedTimeout){
+   f.store.save({...root,stopCause:'timeout'});
+   await f.automatic.accept(roomId,message.id,message.messageId);
+   return {...f,root,message,input:{roomId,id:'message-handling:'+message.id,expectedRevision:0}};
+  }
   f.store.setState('all-work-paused',true);
   await f.automatic.accept(roomId,message.id,message.messageId);
   const id='message-handling:'+message.id,op=f.store.operation(id);
@@ -441,5 +446,19 @@ test('group membership changes invalidate a pending release',async()=>{
   assert.equal(f.broker.room.updateRoomMembers({roomId,addUserIds:['observer']},owner).ok,true);
   await assert.rejects(f.automatic.release(f.input),/work_input_target_changed/);
   assert.equal(f.store.job('job-'+f.message.messageId),null);
+ }finally{await f.close();}
+});
+
+test('a new group request after a settled routing timeout starts once without reviving the timed out work',async()=>{
+ const f=await stalledGroupInput(true);
+ try{
+  const {roomId}=f.input;
+  await f.automatic.accept(roomId,f.message.id,f.message.messageId);
+  const jobs=f.store.jobsByOrigin(roomId,f.message.messageId);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].groupPlanPending,true);
+  assert.equal(jobs[0].afterJobId,undefined);
+  assert.equal(f.store.job(f.root.id).state,'blocked');
+  assert.equal(f.store.job('reply').calls,0);
  }finally{await f.close();}
 });
