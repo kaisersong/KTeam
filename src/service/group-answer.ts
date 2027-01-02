@@ -59,6 +59,8 @@ type Recovery=Awaited<ReturnType<typeof readRecoveryContext>>;
 // A legacy owner could be silenced after a parallel discussion answered first.
 // Only the exact, completed discussion claims can be set aside for a user-selected review.
 export function priorDiscussion(store:TeamStore,job:any){
+ if(job?.trigger==='recovery'&&job.state==='noop'&&job.reason==='duplicate_answer'&&job.delivery==='suppressed'&&!job.results?.length)
+  return timeoutReplies(store,job);
  if(job?.state!=='noop'||job.reason!=='duplicate_answer'||job.delivery!=='suppressed'||job.results?.length||
     job.trigger||job.groupResponse||job.groupInput||job.groupPlan?.mode!=='work'||job.groupPlan.ownerId!==job.activeBotId)return;
  const record:ClaimRecord=store.operation(answerKey(job.roomId,job.originId));
@@ -80,6 +82,42 @@ export function priorDiscussion(store:TeamStore,job:any){
  if(!store.groupAnswerAlreadySent(job.roomId,job.originId,undefined,false,references.map(r=>r.jobId)))return references;
 }
 
+// A routing acknowledgement and an optional progress supplement belong to the
+// same origin. Neither is the work owner's final delivery.
+function timeoutReplies(store:TeamStore,job:any){
+ if(job.trigger!=='recovery'||job.groupPlan?.mode!=='work'||job.activeBotId!==job.groupPlan.ownerId||
+    job.groupResponse||job.groupInput||!job.recoveryOf)return;
+ const record:ClaimRecord=store.operation(answerKey(job.roomId,job.originId));
+ if(!record?.primary||record.discussion)return;
+ let root=job;
+ const visited=new Set<string>();
+ while(root.trigger==='recovery'){
+  if(!root.recoveryOf||visited.has(root.id)||store.operation('work-recovery:'+root.recoveryOf)?.jobId!==root.id)return;
+  visited.add(root.id);
+  root=store.job(root.recoveryOf);
+  if(!root||root.roomId!==job.roomId||root.originId!==job.originId||root.state!=='blocked'||
+     !['execution_timeout','model_request_timeout'].includes(root.reason)||root.failure?.phase!=='routing'||
+     root.results?.length||root.task||root.stopResultUnknown)return;
+ }
+ if(root.trigger)return;
+ const refs=[];
+ for(const claim of [record.primary,...(record.supplement?[record.supplement]:[])]){
+  const {jobId,botId,taskRef,messageId}=claim;
+  const reply=store.job(jobId),r=reply?.groupResponse,result=reply?.results?.[0];
+  if(!messageId||!taskRef||!botId||reply?.state!=='delivered'||reply.trigger!=='group-response'||
+     reply.roomId!==job.roomId||reply.originId!==job.originId||reply.activeBotId!==botId||r?.botId!==botId||
+     reply.results?.length!==1||result.botId!==botId||result.taskRef!==taskRef||result.messageId!==messageId)return;
+  const source=store.job(r.sourceJobId);
+  if(claim===record.primary){
+   if(!r.routingTimeoutFollowup||r.mode!=='discussion'||source?.trigger!=='group-discussion'||
+      source.roomId!==job.roomId||source.originId!==job.originId||source.groupInput?.reason!=='routing_timeout'||
+      ![root.id,...visited].includes(source.groupInput.sourceJobId))return;
+  }else if(r.sourceJobId!==job.id||r.mode!=='work')return;
+  refs.push({jobId,botId,taskRef,messageId});
+ }
+ if(!store.groupAnswerAlreadySent(job.roomId,job.originId,undefined,false,refs.map(r=>r.jobId)))return refs;
+}
+
 function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,closure:boolean,recovery?:Recovery){
  const content=fingerprints(text);
  return store.transaction(():{denied:Denial}|{answer:Answer;record:ClaimRecord;previous:ClaimRecord}=>{
@@ -98,10 +136,17 @@ function reserve(store:TeamStore,id:string,job:any,botId:string,text:string,clos
    if(reply||parent.trigger!=='recovery'||parent.recoveryAutomatic!==false||prior?.roomId!==job.roomId||
       prior.originId!==job.originId||prior.activeBotId!==botId||parent.groupPlan?.ownerId!==botId||
       store.operation('work-recovery:'+prior.id)?.jobId!==parent.id||!refs||!verified||refs.length!==verified.length||
-      !recovery?.memberApprovalExpired||recovery.limited||recovery.sourceJobId!==prior.id||content.empty||
+      (!recovery?.memberApprovalExpired&&!recovery?.reviewTimeoutDelivery)||recovery?.limited||recovery.sourceJobId!==prior.id||content.empty||
       refs.some((ref,i)=>verified[i]?.messageId!==ref.messageId||verified[i]?.taskRef!==ref.taskRef||verified[i]?.botId!==ref.botId))
     return {denied:'duplicate_answer'};
    const discussion=[record.primary!,...(record.supplement?[record.supplement]:[])];
+   if(discussion.some(claim=>claim.content.body===content.body))return {denied:'duplicate_answer'};
+   const primary={jobId:job.id,botId,taskRef:job.task.taskRef,content};
+   return {answer:{role:'primary',primaryBotId:botId},previous:record,
+    record:store.saveOperation({id,discussion,primary},record.revision)};
+  }
+  if(!reply&&record.primary&&!content.empty&&timeoutReplies(store,parent)){
+   const discussion=[record.primary,...(record.supplement?[record.supplement]:[])];
    if(discussion.some(claim=>claim.content.body===content.body))return {denied:'duplicate_answer'};
    const primary={jobId:job.id,botId,taskRef:job.task.taskRef,content};
    return {answer:{role:'primary',primaryBotId:botId},previous:record,

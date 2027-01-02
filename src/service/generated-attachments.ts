@@ -6,6 +6,7 @@ import {fileLinkTargets} from '../protocol/artifact-continuation.js';
 import {generatedFileBytes} from '../runtime/generated-files.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {ConversationService} from './conversation.js';
+import {handoffChildJob,handoffChildReceipt} from './work-handoffs.js';
 import {findOwnerMessage} from './room-reads.js';
 import type {TeamStore} from './team-store.js';
 
@@ -62,6 +63,40 @@ export function deliveryFiles(store:TeamStore,roomId:string,jobId:string,botId:s
  return ids;
 }
 
+// Only the owner's returned delegation may contribute a peer file. Require
+// both the authenticated member's final link and a matching generation receipt.
+export function returnedReports(store:TeamStore,roomId:string,jobId:string,botId:string,reply:string){
+ const job=store.job(jobId),files:{roomId:string;id:string}[]=[];
+ if(job?.roomId!==roomId||job.activeBotId!==botId||job.groupPlan?.ownerId!==botId||job.groupPlan.mode!=='work')return files;
+ const review=job.trigger==='recovery'&&job.recoveryContext?.reviewTimeoutDelivery===true;
+ const source=review?store.job(job.recoveryOf):job;
+ if(review&&(store.operation('work-recovery:'+job.recoveryOf)?.jobId!==job.id||source?.roomId!==roomId||
+    source.originId!==job.originId||source.activeBotId!==botId||source.state!=='noop'||source.reason!=='duplicate_answer'))return files;
+ const stage=source.currentHandoffId&&store.operation(source.currentHandoffId);
+ if(stage?.status!=='returned'||stage.roomId!==roomId||stage.jobId!==source.id||stage.botId!==botId||
+    source.handoffResume?.operationId!==stage.id)return files;
+ for(const child of stage.children??[]){
+  const peer=handoffChildJob(store,source,child),receipt=handoffChildReceipt(peer,child.botId);
+  if(!receipt||!source.groupPlan?.members?.includes(child.botId))continue;
+  const result=stage.results?.find((r:any)=>r.state==='delivered'&&r.roomId===child.roomId&&r.botId===child.botId&&
+   r.messageId===receipt.messageId&&r.taskRef===receipt.taskRef);
+  if(!result?.text||hash(result.text)!==result.sha256)continue;
+  const seen=new Set<string>();
+  for(const row of store.generatedFilesForJob(child.roomId,child.jobId)){
+   if(row.botId!==child.botId)continue;
+   const entries=store.generatedFilesForTool(child.roomId,String(row.id)),entry=entries[0],file=entry?.facts.file;
+   if(entries.length!==1||entry.botId!==child.botId||entry.facts.jobId!==child.jobId||file?.roomId!==child.roomId||
+      typeof file.path!=='string'||extname(file.path).toLowerCase()!=='.html'||file.bytes>4*1024*1024)continue;
+   const path=file.path.replaceAll('\\','/');
+   if(seen.has(path))continue;
+   seen.add(path);
+   if(fileLinkTargets(result.text,file.name).has(path)&&(review||reply.includes(file.name)))
+    files.push({roomId:child.roomId,id:String(row.id)});
+  }
+ }
+ return files;
+}
+
 /** Disk files require a verified receipt from this work, including a proven recovery chain. */
 export async function publishGeneratedAttachments(input:{
  upstream:Upstreams;store:TeamStore;conversations:ConversationService;jobId:string;roomId:string;botId:string;
@@ -70,7 +105,8 @@ export async function publishGeneratedAttachments(input:{
  const {upstream,store,conversations,jobId,roomId,botId,replyMessageId,replyText,admission,guard}=input;
  const delivered:{ref:string;version:number;sha256:string;media_type:string}[]=[];
  const normalizedReply=(input.document?.data.toString('utf8')??replyText).replaceAll('\\','/');
- const candidates=deliveryFiles(store,roomId,jobId,botId,normalizedReply);
+ const candidates=[...deliveryFiles(store,roomId,jobId,botId,normalizedReply).map(id=>({id,roomId})),
+  ...returnedReports(store,roomId,jobId,botId,normalizedReply)];
  const document=input.document;
  if(!candidates.length&&!document)return delivered;
  const capabilities=await upstream.aimp(roomId,'status').then(result=>result.capabilities as string[]|undefined).catch(()=>undefined);
@@ -86,7 +122,7 @@ export async function publishGeneratedAttachments(input:{
    const importRevision=await guard();
    if(importRevision===undefined)break;
    await upstream.aimp(roomId,'execution-check',admission);
-   const {name,data}=toolCallId===null?document!:generatedFileBytes(store,roomId,toolCallId);
+   const {name,data}=toolCallId===null?document!:generatedFileBytes(store,toolCallId.roomId,toolCallId.id);
    const imported=await conversations.importFile(roomId,{name,data:data.toString('base64')},importRevision);
    const file=imported.file as MessageAttachment;
    if(file?.name!==name||file?.sha256!==hash(data)||file.bytes!==data.length||sentFileIds.has(file.fileId))continue;
