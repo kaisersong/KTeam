@@ -160,8 +160,58 @@ export class TeamStore {
  proposals(roomId?:string):any[]{return this.db.prepare('SELECT value_json,reply_id FROM team_proposals '+(roomId?'WHERE room_id=? ':'')+'ORDER BY rowid DESC LIMIT 100').all(...(roomId?[roomId]:[])).map(row=>({...JSON.parse(String(row.value_json)),replyId:row.reply_id??null}));}
  attachProposals(runId:string,messageId:string){this.db.prepare('UPDATE team_proposals SET reply_id=? WHERE run_id=? AND reply_id IS NULL').run(messageId,runId);}
  proposalsForMessage(messageId:string):any[]{return this.db.prepare('SELECT value_json FROM team_proposals WHERE reply_id=?').all(messageId).map(row=>JSON.parse(String(row.value_json)));}
+ // A hosted model change must not revoke the binding held by a running turn,
+ // including the gap between a durable approval and its queued continuation.
+ private modelInUse(botId:string){
+  return !!this.db.prepare(`SELECT 1 FROM team_jobs WHERE
+   (state IN ('routing','running','waiting','stopping') OR
+    (state IN ('queued','held') AND json_type(value_json,'$.handoffResume')='object'))
+   AND (json_extract(value_json,'$.activeBotId')=? OR json_extract(value_json,'$.execution.botId')=?
+    OR json_extract(value_json,'$.handoffResume.botId')=? OR json_extract(value_json,'$.peer.toBotId')=?
+    OR json_extract(value_json,'$.routine.botId')=? OR EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.members') WHERE value=?)
+    OR EXISTS (SELECT 1 FROM json_each(team_jobs.value_json,'$.handoffWait.children') WHERE json_extract(value,'$.botId')=?))
+   LIMIT 1`).get(botId,botId,botId,botId,botId,botId,botId);
+ }
+ pendingModel(botId:string){return this.state<Binding>('pending-model:'+botId);}
+ selectHostedModel(next:Binding){
+  return this.transaction(()=>{
+   const prior=this.binding(next.botId);
+   if(prior?.kind==='xiaok-hosted'&&next.kind==='xiaok-hosted'){
+    if(prior.modelId===next.modelId&&prior.fingerprint===next.fingerprint){
+     this.db.prepare('DELETE FROM product_state WHERE key=?').run('pending-model:'+next.botId);
+     return false;
+    }
+    if(this.modelInUse(next.botId)){
+     this.setState('pending-model:'+next.botId,next);
+     return true;
+    }
+   }
+   this.setState('source-revision:'+next.botId,next.revision);
+   this.switchSource(next.botId,next);
+   this.setState('external-bot:'+next.botId,null);
+   return false;
+  });
+ }
+ applyPendingModels(){
+  const rows=this.db.prepare("SELECT key FROM product_state WHERE key GLOB 'pending-model:*'").all();
+  for(const row of rows){
+   const botId=String(row.key).slice('pending-model:'.length);
+   if(this.modelInUse(botId)||this.state('source-changing:'+botId))continue;
+   this.transaction(()=>{
+    const prior=this.binding(botId),next=this.pendingModel(botId);
+    if(!next)return;
+    if(prior?.kind!=='xiaok-hosted'||next.kind!=='xiaok-hosted'||next.botId!==botId||
+       next.revision!==Number(this.state('source-revision:'+botId)??prior.revision)+1){
+     this.db.prepare('DELETE FROM product_state WHERE key=?').run(String(row.key));
+     return;
+    }
+    this.selectHostedModel(next);
+   });
+  }
+ }
  switchSource(botId:string,binding:Binding|null,driver?:string){
   return this.transaction(()=>{
+   this.db.prepare('DELETE FROM product_state WHERE key=?').run('pending-model:'+botId);
    const prior=this.binding(botId);if(!binding&&prior)this.setState('system-binding:'+botId,prior);
    const modelSwitch=prior?.kind==='xiaok-hosted'&&binding?.kind==='xiaok-hosted';
    if(binding)this.bind(binding);else this.db.prepare('DELETE FROM bot_bindings WHERE bot_id=?').run(botId);
