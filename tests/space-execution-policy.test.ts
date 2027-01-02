@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {createHarness,type HarnessContext} from '../src/runtime/harness.js';
+import {defaultToolScope} from '../src/runtime/tool-scope.js';
 import {sharedRuntime} from '../src/runtime/native.js';
 import {IntegrationSettings} from '../src/service/integration-settings.js';
 import {fixtureLink} from './helpers/fixture-link.js';
@@ -183,4 +184,28 @@ test('legacy private output references stay in the session and never run fallbac
   assert.deepEqual(prompts,[]);
   assert.equal(existsSync(join(f.workspace,'ran')),false);
  }finally{registry?.dispose();f.close();}
+});
+
+test('run-all admits bounded anonymous link extraction in a custom workspace with network and tool restrictions intact',posix,async()=>{
+ const f=fixture();
+ try{
+  const settings=new IntegrationSettings();
+  const command=String.raw`curl -sL --max-time 15 "https://example.org/cn" | grep -oE 'href="[^"]*(cloud|suite|news|2026|example\.org/products)[^"]*"' | sort -u | head -n 40`;
+  const custom={workspace:f.other,defaultWorkspaceRoot:undefined};
+  const check=async(options:Partial<HarnessContext>={},cmd=command,workdir=f.other)=>
+   (await f.create({...custom,...options})).registryOptions.permissionManager.check('bash',{command:cmd,workdir});
+  assert.notEqual(await check(),'allow');
+  const state=await settings.save({expectedRevision:(await settings.view()).revision,section:'approval',value:{mode:'run-all',rules:[]}});
+  assert.equal(await check(),'allow');
+  assert.equal(await check({toolScope:{...defaultToolScope(),network:'off'}}),'deny');
+  assert.equal(await check({toolScope:{...defaultToolScope(),terminal:'off'}}),'deny');
+  for(const options of [{discussionOnly:true},{unattended:true},{recoveryReview:true}])
+   assert.notEqual(await check(options),'allow');
+  assert.notEqual(await check({},command,f.workspace),'allow');
+  for(const cmd of [command.replace('-sL','-sL -d body'),command.replace('example.org','127.0.0.1'),
+    command.replace('sort -u','sort -o out'),command+' > result',command.replace('grep -oE','grep -f file')])
+   assert.notEqual(await check({},cmd),'allow',cmd);
+  await settings.save({expectedRevision:state.revision,section:'tools',value:{disabled:['web_fetch'],descriptions:{}}});
+  assert.equal(await check(),'deny');
+ }finally{f.close();}
 });

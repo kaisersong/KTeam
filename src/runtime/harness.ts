@@ -152,8 +152,14 @@ export async function createHarness(input:HarnessContext){
   return result;
  }
  const diagnosticKey=(command:string,base:string)=>JSON.stringify([command,base]);
+ // The anonymous GET worker has no file operands. In run-all it can also
+ // serve an interactive turn in its own custom working directory.
+ const publicReadActive=(base:string)=>spaceActive(base)||(
+  !workspaceAccess&&base===cwd&&canonicalFile(base)===base&&integrations.approval.mode==='run-all'&&
+  !input.discussionOnly&&!input.transientReadOnly&&!input.unattended&&!input.recoveryReview);
  const diagnosticsFor=async(query:NonNullable<TerminalAnalysis['diagnostic']>,base:string)=>{
-  if((query.processInfo||query.spaceInspection||query.publicApi?.options.spaceRead)&&!spaceActive(base))return;
+  if((query.processInfo||query.spaceInspection)&&!spaceActive(base))return;
+  if(query.publicApi?.options.spaceRead&&!publicReadActive(base))return;
   if(query?.openApiUrl&&base!==cwd)return;
   if(query?.device&&(!input.deviceDiagnostics||input.discussionOnly||input.unattended))return;
   if(query?.enterprise&&(!input.enterpriseAccountReads||input.discussionOnly))return;
@@ -379,7 +385,9 @@ export async function createHarness(input:HarnessContext){
         !suggested.has(requestKey(name,args,this.base)))return defer(name,normalized,this.base,'inspection');
      return 'prompt';
     }
-    const spaceRead=inSpace&&!terminal.diagnostic?spacePublicRead(command):undefined;
+    const spaceRead=!terminal.diagnostic&&normalized.workdir===effective&&
+     (inSpace||!workspaceAccess&&publicReadActive(effective)&&inspectableTerminalRisk(core,command))
+     ?spacePublicRead(command):undefined;
     if(spaceRead?.publicApi){
      const fetch={url:spaceRead.publicApi.options.url};
      if(integrations.tools.disabled.includes('web_fetch')||!toolPolicy.permits('web_fetch',fetch,effective)||
