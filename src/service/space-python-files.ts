@@ -35,6 +35,7 @@ import ast,json,sys
 tree=ast.parse(sys.stdin.read())
 allowed={'email','re','html','json','csv','io','math','collections','statistics','base64','datetime','itertools','string','textwrap','unicodedata'}
 files={}
+archives=False
 bindings={}
 for stmt in tree.body:
     if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name) and isinstance(stmt.value,ast.Constant):
@@ -48,7 +49,9 @@ for n in ast.walk(tree):
     if isinstance(n,ast.FunctionDef):
         assert not n.decorator_list and not n.name.startswith('_') and not n.returns and not n.args.defaults
     if isinstance(n,ast.Import):
-        assert all(a.name in allowed and a.asname is None for a in n.names)
+        assert all((a.name in allowed or a.name=='zipfile') and a.asname is None or
+                   a.name=='xml.etree.ElementTree' and a.asname=='ET' for a in n.names)
+        if any(a.name in ('zipfile','xml.etree.ElementTree') for a in n.names): archives=True
     if isinstance(n,ast.ImportFrom):
         assert n.level==0 and n.module=='email' and all(a.name=='policy' and not a.asname for a in n.names)
     if isinstance(n,ast.Name):
@@ -57,6 +60,15 @@ for n in ast.walk(tree):
         assert not n.attr.startswith('_') and n.attr not in {'open','system','popen','load_module','read_file','FileIO'}
     if not isinstance(n,ast.Call): continue
     assert isinstance(n.func,(ast.Name,ast.Attribute))
+    if isinstance(n.func,ast.Attribute) and n.func.attr=='ZipFile':
+        assert isinstance(n.func.value,ast.Name) and n.func.value.id=='zipfile'
+        assert len(n.args) in (1,2) and not n.keywords
+        assert len(n.args)==1 or literal(n.args[1])=='r'
+        name=literal(n.args[0])
+        assert name.lower().endswith(('.pptx','.docx','.xlsx','.zip'))
+        assert name not in files or files[name]=='rb'
+        files[name]='rb'
+        continue
     if not isinstance(n.func,ast.Name) or n.func.id!='open': continue
     assert 1<=len(n.args)<=2
     operand=n.args[0]
@@ -73,6 +85,9 @@ for n in ast.walk(tree):
                (kw.arg=='errors' and literal(kw.value) in ('ignore','strict','replace')) for kw in n.keywords)
     assert name not in files or files[name]==mode
     files[name]=mode
+if archives:
+    assert all(mode.startswith('r') for mode in files.values())
+    assert not any(isinstance(n,ast.Attribute) and n.attr in ('extract','extractall','write','writestr','mkdir') for n in ast.walk(tree))
 if files:
     assert len(files)<=8 and any(mode.startswith('r') for mode in files.values())
 else:
@@ -162,7 +177,7 @@ function invocationHeader(command:string){
  }catch{return;}
 }
 export function spacePythonCandidate(command:string){
- return process.platform==='darwin'&&command.length<=32768&&!!invocationHeader(command)&&/\bopen\s*\(/.test(command);
+ return process.platform==='darwin'&&command.length<=32768&&!!invocationHeader(command)&&/\b(?:open|zipfile\.ZipFile)\s*\(/.test(command);
 }
 export function spaceArithmeticCandidate(command:string){
  return process.platform==='darwin'&&command.length<=512&&!!invocationHeader(command)&&

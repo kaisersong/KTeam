@@ -270,3 +270,13 @@ test('software queries bind literal directory names and isolate installed help e
  const disabled=await createHarness({...f.input,recoveryReview:true});
  assert.equal(await disabled.registryOptions.permissionManager.check('bash',f.request(help)),'deny');
 });
+
+test('run-all accepts ordinary local project commands in managed workspaces',mac,async t=>{
+ const f=await fixture(t);
+ writeFileSync(join(f.config,'integrations.json'),JSON.stringify({approval:{mode:'run-all',rules:[]}}));
+ const h=await createHarness(f.input),pm=h.registryOptions.permissionManager;
+ for(const command of ['npm test','npm run build','node --version && git --version'])
+  assert.equal(await pm.check('bash',f.request(command)),'allow',command);
+ for(const command of ['npm test --prefix ../other','node --version && rm file','npm run build; cat ../outside.txt','npm run build && git push origin main'])
+  assert.notEqual(await pm.check('bash',f.request(command)),'allow',command);
+});

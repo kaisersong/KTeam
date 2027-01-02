@@ -75,3 +75,37 @@ export function readOnlyWindowsShell(command:string,literalAllowed:(word:string)
   return ['findstr','dir','type','where','ver','vol'].includes(program)&&!args.some(word=>/^\/(?:off|p)$/i.test(word));
  });
 }
+
+/** A literal runtime capability probe. No module paths, callbacks, arbitrary
+ * expressions or additional statements are accepted. */
+function nodeCapability(args:string[]){
+ if(args.length!==2||!['-e','--eval'].includes(args[0]!))return false;
+ const source=args[1]!.trim();
+ if(source.length>512)return false;
+ const load=String.raw`require\(\s*'node:[a-z][a-z0-9_/]*'\s*\)`;
+ const log=String.raw`console\.log\(\s*'[^'\\\r\n]*'\s*\)`;
+ if(new RegExp('^'+load+';?$').test(source))return true;
+ return new RegExp(String.raw`^try\s*\{\s*${load}\s*;\s*${log}\s*;?\s*\}\s*catch\s*\(\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\)\s*\{\s*console\.log\(\s*'[^'\\\r\n]*'\s*(?:,\s*\1\.message\s*)?\)\s*;?\s*\}\s*;?$`).test(source);
+}
+
+/** Keep cmd quoting and chaining rules for the whole request, including each
+ * segment around a version or built-in module check. */
+export function windowsRuntimeQuery(command:string,literalAllowed:(word:string)=>boolean){
+ const segments=windowsShellSegments(command);
+ if(!segments||/[\x00-\x1f^<>|]/.test(command)||command.includes('\\"'))return false;
+ let runtime=false;
+ for(const [program,...args] of segments){
+  const name=program!.toLowerCase().replace(/\.exe$/,'');
+  if(!args.every(literalAllowed))return false;
+  if(name==='dir'){
+   if(args.some(arg=>arg.startsWith('/')&&!/^\/(?:b|a|ad|a-d)$/i.test(arg)||arg.startsWith('\\\\')))return false;
+  }else if(name==='where'){
+   if(!args.length||!args.every(arg=>/^[\w.-]+$/.test(arg)))return false;
+  }else if(name==='node'&&nodeCapability(args))runtime=true;
+  else if(['node','npm','pnpm','yarn','python','python3','py','git','go','java','dotnet','ruby','rustc','cargo'].includes(name)&&
+    args.length===1&&['-v','-V','--version','version'].includes(args[0]!)&&
+    (args[0]!=='version'||['go','git'].includes(name)))runtime=true;
+  else return false;
+ }
+ return runtime;
+}

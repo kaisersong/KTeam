@@ -4,9 +4,9 @@ import {pythonJsonQuery} from '../protocol/python-json-query.js';
 import {scanShell} from './shell-words.js';
 import {localTerminalObservation} from './local-terminal-observation.js';
 import {analyzeTerminalCommand,type TerminalAnalysis,terminalDevicePairing,terminalEnterpriseApproval} from './terminal-diagnostics.js';
-export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-42';
+export const HARNESS_PERMISSION_POLICY_VERSION='tool-actions-43';
 import {readOnlyShell,routineShell} from './read-only-shell.js';
-import {readOnlyWindowsShell} from './windows-shell.js';
+import {readOnlyWindowsShell,windowsRuntimeQuery} from './windows-shell.js';
 import {gitCommandRisk} from './git-command-risk.js';
 const genericInterpreterWarnings=new Set(['interpreter eval may execute system commands','pipe to interpreter','eval executes dynamically constructed commands','pipe to shell interpreter']);
 export function inspectableTerminalRisk(core:any,command:string){
@@ -138,4 +138,13 @@ export function readOnlyTerminalCommands(core:any,command:string,analysis:Termin
 /** These commands still require an initial human grant; they are never read-only auto approval. */
 export function routineTerminalCommands(core:any,command:string):string[]|undefined{
  const commands:string[]=[];if(process.platform==='win32')return;if(core.classifyBashCommand(command).level!=='safe'||!routineShell(command,word=>!core.isSensitiveToolInvocation('read',{file_path:word}),value=>commands.push(value)))return;return commands;
+}
+
+/** Interactive run-all still honours command and file policy. No reusable permission is issued. */
+export function runAllRuntimeQuery(core:any,command:string,platform:NodeJS.Platform=process.platform){
+ if(terminalCarriesCredential(command)||!inspectableTerminalRisk(core,command)||rawTerminalRequiresConfirmation(core,command))return false;
+ const literal=(arg:string)=>!core.isSensitiveToolInvocation('read',{file_path:arg});
+ if(platform==='win32')return windowsRuntimeQuery(command,literal);
+ return command.trim().split(/&&|;/).every(segment=>
+  /^(?:(?:node|npm|pnpm|yarn|python3?|git|dotnet|ruby|rustc|cargo) +(?:-v|-V|--version)|go +version)$/.test(segment.trim()));
 }
