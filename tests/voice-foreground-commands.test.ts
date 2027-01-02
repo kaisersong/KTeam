@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {VoiceBar} from '../desktop/voice-bar.js';
 import {VoiceComputer} from '../desktop/voice-computer.js';
 import {spokenApplication} from '../src/service/spoken-application.js';
 import {voiceSurface} from '../desktop/voice-controls.js';
@@ -247,4 +248,38 @@ test('口述生成一行只在原生编辑区复核后显示成功，底部位�
    assert.equal(writes,Number(mode==='bottom'||mode==='uncertain'));
   }finally{computer.close();}
  }
+});
+
+test('小K通话问屏只上传本轮窗口图一次，不能领取导航、会话或应用动作',async()=>{
+ const app='示例',raw='公开测试画面',png=Buffer.from(raw);
+ const {surface}=voiceSurface(app,'窗口',{x:0,y:0,width:300,height:200},[],png);
+ const forbidden=():never=>assert.fail('电话问屏不能变成本地操作');
+ const computer=new VoiceComputer({
+  async frontControl(){return {id:randomUUID(),app,label:app,identity:surface.identity,windowKey:'a'};},
+  startControl(){},watchInput(){return {async check(){},close(){}};},
+  async observe(){return {app,surface,frame:{png,width:300,height:200}};},
+  applicationSource:forbidden,close(){},controlList:forbidden,perform:forbidden
+ },{check:forbidden,perform:forbidden});
+ const host=new VoiceControlSession(),question='我现在打开的是什么界面？在干嘛？';
+ let reads=0;
+ const bar=new VoiceBar(async(_route,body)=>{
+  const input=body as any;
+  switch(input.action){
+   case 'inspectVoice':return {ok:true,stamp:'pinned',provider:'https://model.example',model:'test',asr:'https://voice.example',streaming:true};
+   case 'beginVoice':return {ok:true,localNavigation:true,streamChoices:true};
+   case 'phoneTranscript':return {ok:true,kind:'screen',question,controlId:host.phone(question,'screen')};
+   case 'controlStep':{
+    reads++;
+    assert.equal(input.navigationOnly,undefined);
+    assert.equal(input.png,Buffer.from(raw).toString('base64'));
+    const turn=host.claim(input,0);
+    assert.equal(turn.readOnly,true);
+    return {ok:true,plan:turn.finish(JSON.stringify({action:'answer',text:'这是测试窗口。'}))};
+   }
+   case 'end':case 'stop':case 'heartbeat':return {ok:true};
+   default:throw Error('意外动作 '+input.action);
+  }
+ },undefined,()=>computer);
+ assert.equal(await bar.phoneTurn({roomId:'assistant',botId:'bot'},randomUUID(),1,new AbortController().signal),'这是测试窗口。');
+ assert.equal(reads,1);
 });

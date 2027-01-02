@@ -556,7 +556,11 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    hint='continuation';
   else if(control&&streaming&&!held&&current&&!current.ended&&!confirming()&&
           !navigationHint(hint)&&!accelerated(hint)&&hint!=='halt'&&
-          (current.thinking||!current.text&&detector.shortOnset))hint='thought';
+          (current.thinking||!current.text&&detector.shortOnset)){
+   // Quiet speech coming through speakers can fall below the detector
+   // before the last syllable and rise above it only after the next one.
+   hint=playback?'continuation':'thought';
+  }
   const priorQuiet=detector.silentMs;
   const started=detector.started;
   const activity=playback?.measure(pcm,started);

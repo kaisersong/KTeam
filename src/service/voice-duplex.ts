@@ -66,15 +66,16 @@ class Call {
   let due=performance.now();
   const tick=()=>{
    this.beat=undefined;
-   const audio=this.input.shift();
-   if(!audio||this.failure)return;
-   this.send('input_audio_buffer.append',{audio});
-   if(this.failure)return;
-   // Keep the microphone clock across stalls. Re-anchoring each late
-   // tick permanently loses its delay and eventually overflows 75 frames.
-   // Catch up at most twice as fast, one packet per callback, in order.
-   due+=20;
-   this.beat=setTimeout(tick,Math.max(10,due-performance.now()));
+   if(this.failure||this.muted||!this.input.length)return;
+   // Keep the original 20 ms clock. A late callback can make up at most
+   // two extra frames, and only if they were already due when it began.
+   const now=performance.now();
+   for(let sent=0;sent<3&&due<=now&&this.input.length;sent++){
+    this.send('input_audio_buffer.append',{audio:this.input.shift()!});
+    if(this.failure)return;
+    due+=20;
+   }
+   this.beat=setTimeout(tick,Math.max(10,Math.ceil(due-performance.now())));
   };
   tick();
  }
@@ -158,6 +159,7 @@ class Call {
   if(bytes.length%640||bytes.length>6400||bytes.toString('base64')!==pcm||(muted?bytes.length!==0:!bytes.length))throw new KTeamError('voice_audio_invalid');
   this.arm();this.seq++;
   if(muted!==this.muted){
+   clearTimeout(this.beat);this.beat=undefined;
    this.input=[];this.muted=muted;
    this.eligible=false;this.completedAt=undefined;
    this.send(muted?'input_audio_mute.commit':'input_audio_unmute.commit');
@@ -168,7 +170,7 @@ class Call {
   if(this.failure)throw this.failure;
   const audio=Buffer.concat(this.output).toString('base64');
   this.output=[];this.size=0;
-  return {ok:true,audio,user:this.transcript.text,reply:this.reply,interrupt:this.interrupt,
+  return {ok:true,audio,user:this.transcript.text,reply:this.reply,interrupt:this.interrupt,bufferedFrames:this.input.length,
    ...(this.transcript.final?{final:true}:{})};
  }
  close(error?:KTeamError){

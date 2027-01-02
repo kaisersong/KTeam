@@ -509,6 +509,9 @@ export class VoiceBar{
    guard();
    if(front.identity!==s.front?.identity)throw fail('assist_changed');
   }
+  // Plan and capture must agree about who owns the frame. A phone
+  // read submits one image directly and cannot ask for a local action.
+  const localNavigation=phone==='screen'?false:s.localNavigation;
   const result=s.computer?await s.computer.run({
    applicationOnly:phone==='application',directEntry:!phone&&s.followFront===true&&s.localNavigation===true,
    noWindow:s.followFront?async()=>{
@@ -552,7 +555,7 @@ export class VoiceBar{
     guard();
     return result.name;
    }:undefined,
-   localNavigation:phone==='screen'?false:s.localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
+   localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
    onTakeover:()=>{
     if(this.current===s&&s.turn===turn)
      void this.remote(s,'interrupt',{kind:'controlStep',sequence}).catch(()=>{});
@@ -571,7 +574,7 @@ export class VoiceBar{
    request:async(payload,signalLocal,claimImage)=>{
     guard();
     let reply,localFocus=false;
-    if(s.localNavigation&&(payload.step===1||navigating)){
+    if(localNavigation&&(payload.step===1||navigating)){
      const {png,...scene}=payload;
      const offer=s.streamChoices&&payload.step===1?
       spokenChoiceSequence(question,z.array(voiceControl).max(100).parse(scene.controls)):undefined;

@@ -81,7 +81,8 @@ test('双工通话使用隔离服务核对连接、转写与消费边界',{timeo
   assert.equal(take(6),undefined);clock.mock.restore();
   await emit(begin('g'),finish('g',text));await end();assert.equal(take(7),undefined);
  });
- await t.test('宿主周期性阻塞后按原时钟追赶，真实连接连续十二秒逐帧有序且无重复',async t=>{
+ for(const [seconds,period,blocked] of [[12,1000,200],[24,100,70]] as const)
+ await t.test('宿主每 '+period+' 毫秒阻塞 '+blocked+' 毫秒，真实连接按原时钟有序发送 '+seconds+' 秒音频',async t=>{
   const {id,ws,end}=await start();
   const wire:number[]=[];
   ws.on('message',data=>{
@@ -89,25 +90,72 @@ test('双工通话使用隔离服务核对连接、转写与消费边界',{timeo
    if(packet.type==='input_audio_buffer.append')wire.push(Buffer.from(packet.audio,'base64').readUInt16LE());
   });
   // Simulate a busy host without sleeping in CI. The microphone keeps
-  // advancing even while a callback is delayed by 200 ms every second.
-  let at=0,previous=0,sequence=0,frame=0;
+  // advancing even when a single callback can no longer keep up.
+  let at=0,previous=0,sequence=0,frame=0,peak=0;
   t.mock.timers.enable({apis:['setTimeout']});
   const clock=t.mock.method(performance,'now',()=>at);
   try{
-   for(;at<=12400;at+=10){
-    if(at%1000>=10&&at%1000<210)continue;
+   for(;at<=seconds*1000+400;at+=10){
+    if(at%period>=10&&at%period<10+blocked)continue;
     t.mock.timers.tick(at-previous);previous=at;
-    while(sequence<200&&sequence*60<=at){
+    while(sequence*60<seconds*1000&&sequence*60<=at){
      const data=Buffer.alloc(3*640);
      for(let i=0;i<3;i++)data.writeUInt16LE(frame++,640*i);
-     await duplex.handle({action:'audio',id,sequence:sequence++,muted:false,pcm:data.toString('base64')});
+     const reply=await duplex.handle({action:'audio',id,sequence:sequence++,muted:false,pcm:data.toString('base64')});
+     assert.ok('bufferedFrames' in reply&&Number.isSafeInteger(reply.bufferedFrames));
+     peak=Math.max(peak,reply.bufferedFrames);
     }
    }
   }finally{
    clock.mock.restore();t.mock.timers.reset();
    const closed=once(ws,'close');await end();await closed;
   }
-  assert.deepEqual(wire,Array.from({length:600},(_,i)=>i));
+  assert.deepEqual(wire,Array.from({length:seconds*50},(_,i)=>i));
+  assert.ok(peak>0&&peak<25);
+  t.diagnostic('队列峰值 '+peak+' 帧');
+ });
+ await t.test('未到期不提前发送，每次至多补两帧，静音和挂断撤掉排队音频',async t=>{
+  const {id,ws,emit,end}=await start();
+  const wire:number[]=[];
+  ws.on('message',data=>{
+   const packet=JSON.parse(data.toString());
+   if(packet.type==='input_audio_buffer.append')wire.push(Buffer.from(packet.audio,'base64').readUInt16LE());
+  });
+  let at=0,sequence=0,frame=0;
+  t.mock.timers.enable({apis:['setTimeout']});
+  const clock=t.mock.method(performance,'now',()=>at);
+  const tick=async(ms:number)=>{at+=ms;t.mock.timers.tick(ms);await emit();};
+  const enqueue=async(count:number)=>{
+   const data=Buffer.alloc(count*640);
+   for(let i=0;i<count;i++)data.writeUInt16LE(frame++,640*i);
+   const reply=await duplex.handle({action:'audio',id,sequence:sequence++,muted:!count,pcm:data.toString('base64')});
+   assert.ok('bufferedFrames' in reply);await emit();return reply.bufferedFrames;
+  };
+  try{
+   assert.equal(await enqueue(10),9);assert.deepEqual(wire,[0]);
+   await tick(19);assert.deepEqual(wire,[0]);
+   await tick(1);assert.deepEqual(wire,[0,1]);
+   await tick(99);assert.deepEqual(wire,[0,1,2,3,4]);
+   await tick(10);assert.deepEqual(wire,[0,1,2,3,4,5,6]);
+   assert.equal(await enqueue(0),0);assert.equal(await enqueue(3),2);
+   await tick(10);assert.deepEqual(wire,[0,1,2,3,4,5,6,10]);
+   const closed=once(ws,'close');await end();await closed;
+   at+=500;t.mock.timers.tick(500);
+   assert.deepEqual(wire,[0,1,2,3,4,5,6,10]);
+  }finally{clock.mock.restore();t.mock.timers.reset();await end();}
+ });
+ await t.test('积压到 75 帧仍接受，下一帧触发保护，不接收重复序号',async t=>{
+  const {id,end}=await start();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const enqueue=(sequence:number,count:number)=>duplex.handle({action:'audio',id,sequence,muted:false,
+   pcm:Buffer.alloc(count*640).toString('base64')});
+  try{
+   for(let n=0;n<7;n++)await enqueue(n,10);
+   await assert.rejects(enqueue(6,1),/voice_stream_closed/);
+   const full=await enqueue(7,6);
+   assert.ok('bufferedFrames' in full);assert.equal(full.bufferedFrames,75);
+   await assert.rejects(enqueue(8,1),/voice_call_failed/);
+  }finally{t.mock.timers.reset();await end();}
  });
  await t.test('断线保留同会话错误，不泄露服务端内容，结束、跨连接与异常恢复隔离',async()=>{
   for(const [code,message,expected] of [
