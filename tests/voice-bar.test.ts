@@ -356,7 +356,8 @@ test('取消、迟到、服务失败或画面能力未生效都不记住选项�
  assert.equal(readFileSync(file,'utf8'),prior);
 });
 
-function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boolean)=>object){
+function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boolean)=>object,
+ audioDucking?:import('../desktop/voice-audio-ducking.js').AudioDuckingController){
  const requests:any[]=[],actions:any[]=[];
  let now=0,identity='window-A',block=false,waiting:Promise<void>|undefined;
  const computer={
@@ -385,7 +386,7 @@ function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boole
   if(body.action==='controlStep'&&plan)return {ok:true,...plan(body.step,!!body.navigationOnly)};
   if(body.action==='changeVoiceWindow'&&block)throw Error('assist_busy');
   return {ok:true};
- },()=>now,()=>computer as unknown as import('../desktop/voice-computer.js').VoiceComputer);
+ },()=>now,()=>computer as unknown as import('../desktop/voice-computer.js').VoiceComputer,{notify:()=>{},audioDucking});
  const send=(raw:unknown):Promise<any>=>bar.invoke(target,raw);
  async function begin(){
   const {stamp,followFront,control}=await send({action:'inspect',control:true,followFront:true});
@@ -482,4 +483,30 @@ test('正在绑定前台时关闭语音，迟到的窗口不能发起识别或�
  hold.resume();
  await assert.rejects(pending,/assist_cancelled/);
  assert.deepEqual(requests.map(r=>r.action),['inspectVoice','beginVoice','stop']);
+});
+
+test('本次保留外放音量不会传给服务，停止后下一次开口仍自动降音',async t=>{
+ const {AudioDuckingController}=await import('../desktop/voice-audio-ducking.js');
+ const dir=privateTempDir(join(tmpdir(),'kteam-one-shot-audio-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let volume=80;
+ const device=new AudioDuckingController({available:true,getVolume:async()=>volume,isMuted:async()=>false,
+  isHeadphonesActive:async()=>false,setVolume:async v=>{volume=v;}},join(dir,'duck.json'));
+ const {bar,send,requests}=followFixture(true,undefined,device);
+ t.after(()=>bar.close());
+ for(const preserve of [true,false]){
+  const {stamp}=await send({action:'inspect',control:true,followFront:true});
+  const begin={action:'begin',control:true,stamp,confirmed:true};
+  await assert.rejects(send({...begin,keepVolume:'true'}),/assist_invalid/);
+  const {id}=await send({...begin,...(preserve?{keepVolume:true}:{})});
+  assert.equal(requests.some(r=>'keepVolume' in r),false);
+  await assert.rejects(send({action:'speechStart',id,keepVolume:true}),/assist_invalid/);
+  await send({action:'speechStart',id});
+  await send({action:'speechStart',id});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(volume,preserve?80:20);
+  await send({action:'stop',id});
+  await device.restore();
+  assert.equal(volume,80);
+ }
 });

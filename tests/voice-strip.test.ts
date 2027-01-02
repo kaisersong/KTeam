@@ -115,7 +115,7 @@ const target={roomId:'r',name:'同事',botId:'b'};
 const destination={stamp:'stamp',model:'vision',provider:'https://image.test',asr:'https://speech.test',streaming:false,
  control:{windows:[{id:'window-1',label:'清单'}],windowId:'window-1',preview:{png:'abcd',width:400,height:320}}};
 
-test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停止和取消后均须重新开启',async t=>{
+test('听取电脑声音仅影响本次收音和外放音量，换窗、启动失败、停止和取消后均须重新开启',async t=>{
  const VoiceStrip=await loadStrip(t);
  const sessions:{mode:string;hearComputer:boolean;signal:AbortSignal}[]=[];
  const begins:unknown[]=[];
@@ -164,7 +164,8 @@ test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停�
    ['conversation',true,true],['conversation',false,true],
   ]);
   const begin={action:'begin',confirmed:true,stamp:'stamp'};
-  assert.deepEqual(begins,[{...begin,control:true,quickNavigation:true},{...begin,control:true,quickNavigation:true},begin,begin,begin,begin]);
+  assert.deepEqual(begins,[{...begin,keepVolume:true,control:true,quickNavigation:true},
+   {...begin,control:true,quickNavigation:true},begin,begin,{...begin,keepVolume:true},begin]);
  });
 });
 
@@ -587,7 +588,7 @@ test('当前窗口选项重新打开时还原，切回操作和重建沿用，�
   await change(quick,false);await change(realtime,true);await change(brief,true);
   await dom.click('听取电脑声音');
   await dom.click('应用并继续聆听');
-  assert.deepEqual(starts.at(-1),expected);
+  assert.deepEqual(starts.at(-1),{...expected,keepVolume:true});
   assert.deepEqual(heard,[false,true]);
   restored=true;
   await dom.click('语音选项');

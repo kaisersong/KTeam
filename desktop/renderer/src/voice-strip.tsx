@@ -271,7 +271,8 @@ export function VoiceStrip({target,choices,choose,choosing,settings,screen,phone
   setStage('opening');setNotice(undefined);setHalt('');
   const fail=(error:unknown)=>{if(!signal.aborted)stop(problem(error,control,job.sequence!==undefined));};
   try{
-   const {id}=await panel.voiceBar({action:'begin',confirmed:true,stamp:destination.stamp,...(control?{control:true,...options}:{})});
+   const {id}=await panel.voiceBar({action:'begin',confirmed:true,stamp:destination.stamp,
+    ...(hearComputer?{keepVolume:true}:{}),...(control?{control:true,...options}:{})});
    if(signal.aborted){await panel.voiceBar({action:'stop',id});return;}
    job.id=id;
    if(destination.control)setDestination({...destination,control:{...destination.control,preview:undefined}});

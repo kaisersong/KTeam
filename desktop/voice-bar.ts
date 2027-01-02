@@ -32,7 +32,7 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('speechEnd'),id,quiet:z.number().int().min(0).max(3000),kind:z.enum(['navigation','sequence','sentence','open','default']).optional()}),
  z.strictObject({action:z.literal('decide'),id,sequence,approvalId:id,allow:z.boolean()}),
  z.strictObject({action:z.literal('begin'),stamp:id,confirmed:z.literal(true),control:z.literal(true).optional(),
-  quickNavigation:z.literal(true).optional(),remember:z.boolean().optional(),brief:z.literal(true).optional(),realtime:z.literal(true).optional()}),
+  keepVolume:z.literal(true).optional(),quickNavigation:z.literal(true).optional(),remember:z.boolean().optional(),brief:z.literal(true).optional(),realtime:z.literal(true).optional()}),
  z.strictObject({action:z.literal('cancelBegin'),stamp:id}),
  z.strictObject({action:z.enum(['stop','heartbeat']),id}),
  z.strictObject({action:z.literal('audio'),id,packet:voicePacket,tentative:z.literal(true).optional()}),
@@ -40,12 +40,12 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.enum(['accept','interrupt','hold']),id,sequence})
 ]);
 type Target={roomId:string;botId:string};
-type Options={quickNavigation?:true;remember?:boolean;brief?:true;realtime?:true};
+type Options={keepVolume?:true;quickNavigation?:true;remember?:boolean;brief?:true;realtime?:true};
 type Candidate=Target&{scope?:string;hint?:string;sampled?:true;realtime?:string;computer?:VoiceComputer;followFront?:true;stamp:string;hostStamp:string;streaming:boolean;expires:number};
 type Context=AssistText&{question:string};
 type Hold={release:()=>void;started:boolean};
 type Session=Target&{
- streamChoices?:boolean;
+ keepVolume?:true;streamChoices?:boolean;
  quickNavigation?:boolean;sampled?:true;video?:{busy:boolean;opened?:()=>void;partial?:(text:string)=>void;stop?:()=>void};
  asrVocabulary?:boolean;localNavigation?:boolean;media?:VoiceMedia;timing?:VoiceTiming;prewarm?:PartialTranscriptPrewarm;endTurn?:(failed:boolean,interrupted:boolean)=>void;
  followFront?:true;front?:{identity:string;label:string};
@@ -145,7 +145,7 @@ export class VoiceBar{
      options.remember&&!c.hint||options.realtime&&!c.realtime)throw fail('assist_invalid');
   this.candidate=undefined;
   const s:Session={roomId,botId,assistId:randomUUID(),key:randomUUID(),stamp,ready:false,computer:c.computer,sampled:c.sampled,quickNavigation:options.quickNavigation,streaming:c.streaming,segments:new Set(),
-   followFront:c.followFront,sequence:0,interrupting:false,beat:now+15000};
+   keepVolume:options.keepVolume,followFront:c.followFront,sequence:0,interrupting:false,beat:now+15000};
   this.current=s;
   this.timer=setInterval(()=>{if(this.current===s&&this.expired(s))this.close();},250).unref();
   try{
@@ -421,7 +421,7 @@ export class VoiceBar{
   if(!s.streaming)throw fail('assist_invalid');
   if(packet.action==='start'){
    if(s.stream)throw fail('voice_stream_busy');
-   if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
+   if(!s.computer&&!s.keepVolume)void this.events?.audioDucking?.duck().catch(()=>{});
    const capture:NonNullable<Session['stream']>={next:0,pending:false,sequence:s.sequence+1,hold,speech:s.speech};
    s.stream=capture;
    try{
@@ -713,7 +713,8 @@ export class VoiceBar{
     if(!s.computer)throw fail('assist_invalid');
     if(input.action==='speechStart'){
      s.prewarm?.invalidate('stopped');
-     void this.events?.audioDucking?.duck().catch(()=>{});
+     // The loudspeaker can be the chosen speech source for this session.
+     if(!s.keepVolume)void this.events?.audioDucking?.duck().catch(()=>{});
      s.speech={ended:false};
      s.computer.clearGuide();
      s.timing?.start(s.media);
