@@ -83,7 +83,7 @@ test('双工通话使用隔离服务核对连接、转写与消费边界',{timeo
  });
  for(const [seconds,period,blocked] of [[12,1000,200],[24,100,70]] as const)
  await t.test('宿主每 '+period+' 毫秒阻塞 '+blocked+' 毫秒，真实连接按原时钟有序发送 '+seconds+' 秒音频',async t=>{
-  const {id,ws,end}=await start();
+  const {id,ws,emit,end}=await start();
   const wire:number[]=[];
   ws.on('message',data=>{
    const packet=JSON.parse(data.toString());
@@ -104,8 +104,12 @@ test('双工通话使用隔离服务核对连接、转写与消费边界',{timeo
      const reply=await duplex.handle({action:'audio',id,sequence:sequence++,muted:false,pcm:data.toString('base64')});
      assert.ok('bufferedFrames' in reply&&Number.isSafeInteger(reply.bufferedFrames));
      peak=Math.max(peak,reply.bufferedFrames);
+     // The socket uses real I/O even while the clock advances virtually.
+     // Drain it regularly so this measures the host queue, not TCP limits.
+     if(sequence%10===0)await emit();
     }
    }
+   await emit();
   }finally{
    clock.mock.restore();t.mock.timers.reset();
    const closed=once(ws,'close');await end();await closed;
