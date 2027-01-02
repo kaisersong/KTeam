@@ -64,3 +64,27 @@ test('同一作者同一位置的网页回执跨工作关联，路径不出宿�
   assert.throws(()=>generatedFilePath(f.store,f.roomId,'v1'),/generated_file_changed/);
  }finally{await f.close();}
 });
+
+test('recovery attaches a linked output only across the recorded interrupted chain of the same member and request',async()=>{
+ const {deliveryFiles}=await import('../src/service/generated-attachments.js');
+ const f=await fixture();
+ try{
+  const {roomId,botId,store,path}=f;
+  store.enqueue('original',roomId,'request');
+  const source=store.job('original');
+  source.state='blocked';source.activeBotId=botId;store.save(source);
+  recordGeneratedFile(store,source,{id:'output',name:'write',state:'completed',botId,file:captureGeneratedFile(path,f.root,roomId)});
+  store.enqueueFollowup({id:'resume',roomId,originId:'request',trigger:'recovery',recoveryOf:source.id,recoveryBindings:{[botId]:store.binding(botId)}});
+  const link='[报告](<'+encodeURI(path)+'>)';
+  const files=(text=link)=>deliveryFiles(store,roomId,'resume',botId,text);
+  assert.deepEqual(files(),[]);
+  store.saveOperation({id:'work-recovery:original',sourceJobId:'original',jobId:'resume',status:'queued'},0);
+  assert.deepEqual(files(),['output']);
+  assert.deepEqual(files('[报告](/other/fictional-report.md)'),[]);
+  assert.deepEqual(files('交付完成'),[]);
+  assert.deepEqual(deliveryFiles(store,f.other,'resume',botId,link),[]);
+  assert.deepEqual(deliveryFiles(store,roomId,'resume','another',link),[]);
+  source.stopResultUnknown=true;store.save(source);assert.deepEqual(files(),[]);
+  delete source.stopResultUnknown;source.state='delivered';store.save(source);assert.deepEqual(files(),[]);
+ }finally{await f.close();}
+});
