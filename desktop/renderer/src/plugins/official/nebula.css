@@ -5,6 +5,8 @@ dialog.nebula-dialog {
 }
 .nebula-dialog::backdrop,.nebula-proof::backdrop {background:#02091596;backdrop-filter:blur(7px)}
 .nebula-dialog.has-chart {width:96vw;height:94vh}
+.nebula-dialog .on-presets {flex-wrap:wrap;max-width:100%}
+.nebula-dialog .on-presets button {white-space:nowrap}
 .nebula-start {
  padding:38px 30px 28px;background:radial-gradient(ellipse at 20% 2%,#1f696470,transparent 63%),#071627;
  display:grid;gap:12px;position:relative;

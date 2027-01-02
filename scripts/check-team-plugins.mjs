@@ -64,6 +64,7 @@ export async function checkTeamPlugins({page,api,choose,screenshot,assistant,age
  await page.locator('.bp-open').filter({hasText:'核对明细'}).click();
  const panel=dialog('核对明细');
  await panel.waitFor();
+ assert.match(await panel.locator('.tp-origin span[title]').textContent(),/^团队插件 · /);
  await panel.getByText('6',{exact:true}).waitFor();
  choose('[{"name":"wrong data"}]');
  await button('导入数据').click();

@@ -46,8 +46,8 @@ export function PluginSettings({bots}:{bots:Bot[]}){
   finally{setBusy(false);}
  };
  return <div className="pc-settings">
-  <PluginGuide example={()=>void example()}/>
   <PluginHeaderSettings bots={bots}/>
+  <PluginGuide example={()=>void example()}/>
   <section className="pc-shortcuts" aria-label="快捷指令">
    <div className="pc-heading">
     <h2>快捷指令</h2>

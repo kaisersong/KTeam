@@ -6,10 +6,11 @@ import brief from './brief/manifest.json' with {type:'json'};
 import nebula from './nebula/manifest.json' with {type:'json'};
 
 // Only the product build can register a native provider. The draft importer never reaches this catalog.
-const registrations:{manifest:unknown;id:string;contract:string;operation:HostView}[]=[
+type Registration={manifest:unknown;id:string;contract:string;operation:HostView};
+export const registrations=[
  {manifest:brief,id:'kteam.brief',contract:'assistant.brief.v1',operation:'brief_today'},
  {manifest:nebula,id:'kteam.nebula',contract:'knowledge.nebula.v1',operation:'knowledge_nebula'},
-];
+] satisfies Registration[];
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const id=z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/);
 const reserved=new Set(['语音','通话','语音通话','语音输入','会话详情','详情','信息','模型','切换模型','选择模型','模型选择','设置','插件','插件设置','更多','更多插件','管理插件','系统','审批','确认发送','确认','发送','more','settings','model','voice','call','info','details']);
@@ -33,7 +34,7 @@ const layoutSchema=z.strictObject({
 });
 function invalid():never{throw new KTeamError('invalid_official_plugin');}
 
-export function compileOfficialPlugins(packages:typeof registrations){
+export function compileOfficialPlugins(packages:Registration[]){
  const catalog:BotPluginDescription[]=[];
  const routes=new Map<string,{operation:HostView;digest:string}>();
  const names=new Map<string,string>();

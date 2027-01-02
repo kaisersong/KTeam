@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Copy,FileUp,Puzzle,RotateCcw} from 'lucide-react';
+import {ArrowLeft,ArrowRight,BadgeCheck,Copy,FileUp,Puzzle,RotateCcw} from 'lucide-react';
 import type {BotPluginSurface} from '../../../../../src/protocol/bot-plugins';
 import type {TeamRow} from '../../../../../src/protocol/team-plugins';
 import {api,explain} from '../../api';
@@ -13,6 +13,7 @@ import './page.css';
 type Page=Extract<BotPluginSurface,{operation:'team_page'}>;
 export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>void;draft:(text:string)=>void}){
  const {botId,roomId,revision,scope,page,handle}=surface;
+ const official=page.official==='verified';
  const {key,view}=page,target={botId,roomId,revision,scope,key,handle};
  const columns=view.columns??[],table=view.sections.find(item=>item.kind==='table');
  const initial:Selection={text:'',sort:table?.sortBy?{key:table.sortBy,descending:!!table.descending}:undefined};
@@ -58,7 +59,8 @@ export function TeamPageDialog({surface,close,draft}:{surface:Page;close:()=>voi
  const full=view.compute&&table&&view.sections.length>=4;
  return <Modal title={review?'预览汇总':view.title} className={'tp-page tp-'+page.presentation+(full?' tp-sheet':'')} onClose={()=>review?changeStep(false):close()}>
   <div className="tp-origin">
-   <Puzzle size={14}/><span title={page.id}>团队插件 · {page.name} {page.version}</span>
+   {official?<BadgeCheck size={14} aria-hidden="true"/>:<Puzzle size={14} aria-hidden="true"/>}
+   <span title={page.id}>{official?'官方插件':'团队插件'} · {page.name} {page.version}</span>
    {view.compute&&<LocalMark/>}
    {!!origin&&<span>{origin} · {rows.length} 条</span>}
    {computed&&!stale&&!!columns.length&&<span>{filtered?visible.length+' / ':''}{rows.length} 条</span>}

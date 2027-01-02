@@ -8,10 +8,11 @@ import {
 } from './ontology-nebula-model.js';
 import {controls} from './ontology-nebula-controls.js';
 import {collaborationCaption,rankedPeers,matchesPeer,type GraphView,type PeerFilter} from './ontology-network.js';
+import type {GraphScene} from '../../../src/protocol/official-plugins';
 import './ontology-nebula.css';
 
 export type {NebulaGraph} from './ontology-nebula-model.js';
-type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;onKnowledge?:(term:string)=>void;initialTag?:string;initialNode?:string;expand?:(id:string)=>void;actions?:React.ReactNode;initialView?:GraphView;mode?:GraphView;peerFilter?:PeerFilter};
+type Props={graph:NebulaGraph;onClose?:()=>void;onTopic?:(label:string)=>void;onKnowledge?:(term:string)=>void;initialTag?:string;initialNode?:string;expand?:(id:string)=>void;actions?:React.ReactNode;initialView?:GraphView;mode?:GraphView;peerFilter?:PeerFilter;presets?:GraphScene[]};
 type Pick=(star?:Star)=>void;
 const count=(n:number)=>n.toLocaleString('zh-CN');
 const when=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',
@@ -139,15 +140,20 @@ function Details({selection,select,back,onTopic,onKnowledge}:{
   </aside>;
 }
 
-export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',initialNode,expand,actions,initialView,mode,peerFilter='all'}:Props) {
+export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',initialNode,expand,actions,initialView,mode,peerFilter='all',presets}:Props) {
   const [tab,setTab]=useState<GraphView>(initialView??(initialTag||initialNode&&!/^(ME|P\d+)$/.test(initialNode)?'topics':'people'));
   const network=useMemo(()=>graph.nodes.some(n=>n.person?.owner),[graph]);
-  const people=network&&(mode??tab)==='people';
+  const [presetTitle,choosePreset]=useState('');
+  const available=presets?.filter(item=>network||item.mode!=='people');
+  const preset=available?.find(item=>item.title===presetTitle)??available?.[0];
+  const people=network&&(mode??preset?.mode??tab)==='people';
+  const filter=preset?.mode==='people'?preset.filter:peerFilter;
   const [tag,setTag]=useState(initialTag);
   const tags=useMemo(()=>tagCounts(graph.nodes.map(node=>node.tags??[])),[graph]);
   const activeTag=!people&&tags.some(t=>t.label===tag)?tag:'';
   const index=useMemo(()=>indexGraph(taggedGraph(graph,activeTag)),[graph,activeTag]);
-  const [enabled,setEnabled]=useState<ReadonlySet<Kind>>(()=>new Set(kinds));
+  const [custom,setEnabled]=useState<ReadonlySet<Kind>>();
+  const enabled=useMemo(()=>custom??new Set<Kind>(preset?.mode==='topics'?preset.kinds:kinds),[custom,preset]);
   const [history,setHistory]=useState<Star[]>([]);
   const [playing,setPlaying]=useState(false),[percent,setPercent]=useState(100);
   const canvas=useRef<HTMLCanvasElement>(null);
@@ -157,9 +163,9 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
   const scene=useMemo(()=>{
     if(selection)return focusScene(selection);
     const owner=people&&index.stars.find(s=>s.person?.owner);
-    if(owner)return collaborationScene(owner,rankedPeers(index.stars).filter(s=>matchesPeer(s,peerFilter)));
+    if(owner)return collaborationScene(owner,rankedPeers(index.stars).filter(s=>matchesPeer(s,filter)));
     return overview(index.stars,enabled);
-  },[index,selection,enabled,people,peerFilter]);
+  },[index,selection,enabled,people,filter]);
   const select=useCallback<Pick>(star=>{
     if(expand&&star){expand(star.id);return;}
     canvas.current?.focus({preventScroll:true});
@@ -211,7 +217,10 @@ export function OntologyNebula({graph,onClose,onTopic,onKnowledge,initialTag='',
       <Find key={activeTag} stars={index.stars} select={select}/>
     </div>}
     {!expand&&<div className="on-filters" aria-label="筛选节点">
-      {network&&<div className="on-views" role="group" aria-label="星云视图">
+      {available?<div className="on-views on-presets" role="group" aria-label="星云视图">
+        {available.map(item=><button type="button" key={item.title} aria-pressed={item===preset}
+          onClick={()=>{choosePreset(item.title);setEnabled(undefined);setTag('');select();}}>{item.title}</button>)}
+      </div>:network&&<div className="on-views" role="group" aria-label="星云视图">
         <button type="button" aria-pressed={people} onClick={()=>{setTab('people');select();}}>我的协作</button>
         <button type="button" aria-pressed={!people} onClick={()=>{setTab('topics');select();}}>知识主题</button>
       </div>}

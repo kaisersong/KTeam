@@ -848,7 +848,7 @@ function App(){
   if(activeRoom.current!==target)return;
   setDrafts(previous=>({...previous,[target]:previous[target]?.trim()?previous[target]+'\n\n'+text:text}));
   setModal(undefined);
- }}/>: (activePlugin||modal==='assistant-today')&&<PluginDialog operation={activePlugin?.operation??'brief_today'}
+ }}/>: (activePlugin||modal==='assistant-today')&&<PluginDialog workspace={activePlugin?.workspace} operation={activePlugin?.operation??'brief_today'}
   rooms={rooms} onClose={()=>setModal(undefined)} onPlan={customizeDailyPlan}
   onKnowledge={term=>{setOntologyTerm(term);setSettingsTab('ontology');setModal('settings');}}
   onTask={(target,text)=>{

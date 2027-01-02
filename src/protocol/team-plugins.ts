@@ -61,10 +61,12 @@ export interface TeamManifest {
 /** The host sends just the page for the activated menu. The catalog contains no rows or parameter values. */
 export interface TeamPage {
  id:string;name:string;version:string;key:string;presentation:TeamMenu['presentation'];view:TeamView;
+ official?:'verified';
  query?:{contract:string;action:TeamAction};
 }
 export interface TeamPackage {
  id:string;name:string;version:string;description?:string;digest:string;
+ official?:'bundled'|'verified';
  menus:{title:string;icon:BotMenuIcon;presentation:TeamMenu['presentation'];page:string}[];
  contract?:string;reads:{operation:string;inputs:string[]}[];imports:boolean;
  wasm?:{sha256:string;bytes:number;onOpen:string[];notices?:string};

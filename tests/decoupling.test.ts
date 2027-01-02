@@ -140,12 +140,20 @@ test('app identity is KTeam and the only release/update feed is kaisersong/KTeam
  assert.doesNotMatch(builder,/xiaok/i);
  for(const m of builder.matchAll(/^\s*(owner|repo):\s*(\S+)/gm))assert.equal(m[2],m[1]==='owner'?'kaisersong':'KTeam');
  const pkg=JSON.parse(read('package.json'));assert.equal(pkg.build?.publish,undefined);
- const feeds:string[]=[];
+ const feeds:string[]=[],pluginSources:string[]=[];
  for(const file of tracked('runtime-core','src','desktop','scripts','electron-builder.yml','package.json').filter(code)){
   const text=read(file);
-  for(const m of text.matchAll(/github\.com\/(?:repos\/)?([\w.-]+)\/([\w.-]+)\/releases\b/g))feeds.push(file+': '+m[1]+'/'+m[2]);
-  if(/autoUpdater|electron-updater|setFeedURL|latest(?:-mac)?\.yml/.test(text)&&!/kaisersong\/KTeam|owner:\s*['"]?kaisersong['"]?[\s\S]{0,80}repo:\s*['"]?KTeam/.test(text))feeds.push(file+': updater without KTeam feed');
+  const updater=/autoUpdater|electron-updater|setFeedURL|latest(?:-mac)?\.yml/.test(text);
+  for(const m of text.matchAll(/github\.com\/(?:repos\/)?([\w.-]+)\/([\w.-]+)\/releases\b/g)){
+   const source=m[1]+'/'+m[2];
+   if(source==='kaisersong/KTeam-Plugins'&&!updater)pluginSources.push(file);
+   else feeds.push(file+': '+source);
+  }
+  if(updater&&(!/kaisersong\/KTeam(?:\.git)?(?![\w.-])|owner:\s*['"]?kaisersong['"]?[\s\S]{0,80}repo:\s*['"]?KTeam(?![\w.-])/.test(text)||
+     /KTeam-Plugins|plugins\/official\/download/.test(text)))feeds.push(file+': updater without exclusive KTeam feed');
  }
+ // The separate signed plugin repository is confined to the package downloader.
+ assert.deepEqual(pluginSources,['src/plugins/official/download.ts']);
  // Third-party tool downloads are not update feeds; anything else must be KTeam's own Releases.
  assert.deepEqual(feeds.filter(f=>!/: (?:kaisersong\/KTeam|trycua\/cua)$/.test(f)),[]);
 });

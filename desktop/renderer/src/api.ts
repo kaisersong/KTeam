@@ -12,7 +12,8 @@ import {imessageErrors, type IMessageView} from '../../../src/service/imessage/c
 import type {SpaceSettings} from '../../../src/service/kteam-space';
 import type {MacPersonalView} from './mac-personal-settings';
 import type {DailyPresetSelection} from '../../../src/protocol/assistant-daily-types';
-import type {TeamComputeResult,TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamRow,TeamSources} from '../../../src/protocol/team-plugins';
+import type {OfficialRegistry,OfficialRequest} from '../../../src/protocol/official-plugins';
+import type {TeamReview,TeamComputeResult,TeamInstallSource,TeamPageTarget,TeamPreview,TeamProposal,TeamQuery,TeamRegistry,TeamResult,TeamRow,TeamSources} from '../../../src/protocol/team-plugins';
 import type {BotPluginTarget,BotPluginsView,BotPluginChange,BotPluginPreview,BotPluginApply,BotPluginOpen,BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import type {PluginCommandChoice,PluginManifest,PluginPreview,PluginRegistryView} from '../../../src/protocol/plugins';
 import type {SplashOpenInput,SplashOpenResult} from '../../splash-input';
@@ -142,6 +143,8 @@ export interface KTeamAPI {
  listBotHeader(input:Required<BotPluginTarget>|null):Promise<BotPluginsView|null>;
  openBotHeader(input:BotPluginOpen):Promise<BotPluginSurface>;
  plugins():Promise<PluginRegistryView>;
+ officialPlugins(mode:'local'|'refresh'):Promise<OfficialRegistry>;
+ previewOfficialPlugin(input:OfficialRequest):Promise<TeamReview>;
  teamPlugins():Promise<TeamRegistry>;
  previewTeamPlugin(input:TeamInstallSource):Promise<TeamPreview>;
  previewTeamPluginFile():Promise<TeamPreview|null>;
@@ -236,6 +239,13 @@ const reasons:Record<string,string>={
  ...imessageErrors,
  plugin_manifest_version:'这里只能添加版本 1 的快捷指令。团队插件请点「安装插件」。',
  team_plugin_changed:'插件或预览已变化，请重新打开后再确认。',
+ official_download_failed:'暂时无法连接官方插件仓库。请检查网络后重试，已安装的插件仍可用。',
+ official_catalog_invalid:'官方目录未通过签名或版本检查，已保留上次可信的目录。',
+ official_package_invalid:'安装包未通过完整性检查，已取消本次操作。',
+ official_plugin_managed:'请从「官方插件」管理此插件。移除官方版本后才可改用本地包。',
+ official_plugin_conflict:'本地插件与官方包版本号相同，内容不同。请在「团队插件」中核对本地包，或等更高版本发布。',
+ invalid_official_plugin:'此插件与当前客户端支持的能力不符，无法安装。',
+ client_upgrade_required:'请先更新 KTeam，再使用这项功能。',
  team_plugin_version:'版本号没有提高。更新同一插件时，请让 Agent 保留 ID 并提高版本号。',
  team_plugin_installed:'这个版本已安装，可直接在下方关联 Bot。',
  team_plugin_limit:'本机最多安装 16 个团队插件。请先移除不再使用的插件。',

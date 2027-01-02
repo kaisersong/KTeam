@@ -69,7 +69,11 @@ export class BotPlugins {
  private current(ctx:Context):LinkState{
   if(ctx.registry!==this.team.catalog())stale();
   const state=this.store.state<LinkState>(ctx.key);
-  if(!state)return {revision:0,layout:initialBotLayout(ctx.assistant),digests:{}};
+  if(!state){
+   const defaults=initialBotLayout(ctx.assistant);
+   const entries=defaults.entries.filter(item=>ctx.registry.routes.get(item.key)?.digest===officialPlugins.routes.get(item.key)?.digest);
+   return {revision:0,layout:{entries,pinned:entries.map(entry=>entry.key)},digests:{}};
+  }
   // A changed menu, view or provider no longer matches the previous association.
   const entries=state.layout.entries.filter(entry=>state.digests[entry.key]&&state.digests[entry.key]===ctx.registry.routes.get(entry.key)?.digest);
   const pinned=state.layout.pinned.filter(key=>entries.some(entry=>entry.key===key));
@@ -167,7 +171,7 @@ export class BotPlugins {
   if(ref.expires<=this.now())throw new KTeamError('bot_plugin_expired',409);
   const result={ok:true as const,roomId:ctx.roomId,botId:ctx.botId,revision,scope:ctx.scope};
   this.displayed.delete(windowId);
-  if(route.operation!=='team_page')return {...result,operation:route.operation};
+  if(route.operation!=='team_page')return {...result,operation:route.operation,workspace:route.workspace};
   const handle=randomUUID();
   this.displayed.set(windowId,{handle,botId:ctx.botId,roomId:ctx.roomId,ref});
   return {...result,operation:route.operation,page:route.page,handle};

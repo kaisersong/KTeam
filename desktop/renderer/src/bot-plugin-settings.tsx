@@ -5,6 +5,7 @@ import {api,explain,type Bot} from './api';
 import {BotMenuMark,PinControls,menuIcons} from './bot-plugin-controls';
 import {saveBotPlugins} from './bot-plugin-changes';
 import {TeamPluginActions} from './team-plugin-installer';
+import {OfficialPluginList} from './official-plugin-list';
 
 const botName=(bot:Bot)=>bot.name.replace(/ · KTeam .+$/,'');
 
@@ -13,18 +14,26 @@ export function PluginHeaderSettings({bots}:{bots:Bot[]}){
  const [id,select]=useState('');
  const [status,notice]=useState(''),[version,refresh]=useState(0),[pending,setPending]=useState(false);
  const bot=options.find(item=>item.id===id)??options[0];
- return <section className="pc-official" aria-label="Bot 顶栏">
+ return <>
+ <OfficialPluginList disabled={pending} version={version} updated={()=>{notice('');refresh(n=>n+1);}}/>
+ <section className="pc-official" aria-label="Bot 顶栏">
   <div className="pc-heading"><h2>Bot 顶栏</h2>
-   <TeamPluginActions disabled={pending} update={message=>{notice(message);refresh(n=>n+1);}}/>
-  </div>
-  {status&&<div className="pc-team-status" role="status"><Check size={15}/>{status}</div>}
-  {bot&&<label className="bp-target">关联到 Bot
+   {bot&&<label className="bp-target">关联到 Bot
    <select value={bot.id} disabled={pending} onChange={event=>select(event.target.value)}>
     {options.map(item=><option key={item.id} value={item.id}>{botName(item)}</option>)}
    </select>
-  </label>}
+   </label>}
+  </div>
+  {status&&<div className="pc-team-status" role="status"><Check size={15}/>{status}</div>}
   {bot?<BotPluginSettings key={bot.id+':'+version} bot={bot} compact onPending={setPending} onSaved={()=>notice('')}/>:<p className="settings-description">创建 Bot 后就能为它添加单聊入口。</p>}
- </section>;
+ </section>
+ <section className="op-local" aria-label="团队插件">
+  <div className="pc-heading">
+   <h2>团队插件</h2>
+   <TeamPluginActions disabled={pending} update={message=>{notice(message);refresh(n=>n+1);}}/>
+  </div>
+  <p className="pc-note">选择本地插件包，或粘贴团队提供的插件清单。</p>
+ </section></>;
 }
 
 export function BotPluginSettings({bot,roomId,compact=false,onPending,onSaved}:{bot:Bot;roomId?:string;compact?:boolean;
@@ -72,6 +81,7 @@ export function BotPluginSettings({bot,roomId,compact=false,onPending,onSaved}:{
    {layout.entries.length?<span title="更多插件"><Ellipsis size={18}/></span>:<small>未关联插件</small>}
   </div>
   <div className="bp-list">
+   {!view.catalog.length&&<p className="settings-description">暂无可关联的插件。请先安装或启用上方的官方插件，也可以安装团队插件。</p>}
    {view.catalog.map(plugin=>plugin.menus.map(item=>{
     const entry=layout.entries.find(menu=>menu.key===item.key);
     const fixed=layout.pinned.includes(item.key),shown=visible.some(menu=>menu.key===item.key);

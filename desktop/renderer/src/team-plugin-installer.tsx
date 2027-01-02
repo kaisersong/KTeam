@@ -63,7 +63,7 @@ function Installer({start,close,update}:Props){
   if(step!=='manage')return;
   let live=true;
   setError('');setRegistry(undefined);
-  void api.teamPlugins().then(value=>{if(live)setRegistry(value);}).catch(e=>{if(live)setError(explain(e));});
+  void api.teamPlugins().then(value=>{if(live)setRegistry({...value,plugins:value.plugins.filter(item=>!item.official)});}).catch(e=>{if(live)setError(explain(e));});
   return ()=>{live=false;};
  },[step,reload]);
  const next=(value:Step)=>{setError('');setStep(value);setReview(undefined);};
