@@ -1,4 +1,5 @@
 import {ProductLogo,ProductSelect} from './product-logo';
+import {ConversationIntro} from './conversation-intro';
 import type {BotPluginSurface} from '../../../src/protocol/bot-plugins';
 import {PluginDialog} from './plugins/official';
 import {TeamPageDialog} from './plugins/team';
@@ -99,9 +100,10 @@ function App(){
  const [onboarding,setOnboarding]=useState<any>(),[editingBot,setEditingBot]=useState<Bot>(),[inviteId,setInviteId]=useState<string>();
  const[answerReceipts,setAnswerReceipts]=useState<{answerMessageId:string;sourceRoomId:string;jobId:string;status:string}[]>([]);
  const[botQuestions,setBotQuestions]=useState<any[]>([]);
- type RoomCache=ConversationWindow<Message>&{settings?:any;members:string[];projection?:RoomProjection};
+ type RoomCache=ConversationWindow<Message>&{settings?:any;members:string[];projection?:RoomProjection;loaded?:boolean};
  const roomCache=useRef(new Map<string,RoomCache>());
  const [hasNewer,setHasNewer]=useState(false),[newerCount,setNewerCount]=useState(0),[viewErrors,setViewErrors]=useState<any[]>([]);const latestAfterSend=useRef(false);
+ const [readStatus,setReadStatus]=useState<{roomId:string;failure?:string}>();
  const [peerExchanges,setPeerExchanges]=useState<PeerExchange[]>([]),[peerView,setPeerView]=useState<{exchange:PeerExchange;botId:string;roomId:string;title:string;focusMessageId?:string}>(),[workingBotIds,setWorkingBotIds]=useState<string[]>([]);
  const {frame:activityFrame,epoch:activityEpoch,update:updateActivity,fail:failActivity,peers:observeActivityPeers,suspend:suspendActivity}=useGroupActivity();
  const peerCache=useRef(new Map<string,Map<string,PeerExchange>>());
@@ -247,11 +249,13 @@ function App(){
    if(!current()||cache.generation!==windowGeneration)return;
    if(!acceptsConversationUpdate(cache,result)){
     cache.feedCursor=undefined;cache.projection=undefined;
+    if(!cache.loaded)setReadStatus({roomId,failure:'读取结果不完整'});
     options?.onResult?.('error');return;
    }
    const merged=mergeConversationWindow(cache,result.messages,latest?'latest':'updates',follow.current);
    const projected=applyDailyCardUpdates(merged.messages,result);
-   Object.assign(cache,merged,{messages:projected,feedCursor:result.cursor});
+   Object.assign(cache,merged,{messages:projected,feedCursor:result.cursor,loaded:true});
+   setReadStatus(previous=>previous?.roomId===roomId&&!previous.failure?previous:{roomId});
    cursor.current=cache.cursor;setHasOlder(cache.hasOlder);setHasNewer(cache.hasNewer);setNewerCount(cache.newerCount);setViewErrors(result.errors??[]);
    if(result.messages.messages.length||projected!==merged.messages||!cache.messages.length)setMessages(cache.messages);
    if(result.settings){cache.settings=result.settings.settings;cache.members=(result.settings.members??[]).filter((member:any)=>member.status==='active'&&member.subject.kind==='agent').map((member:any)=>member.subject.logicalAgentId);setSettings(cache.settings);setMemberIds(cache.members);}
@@ -279,6 +283,7 @@ function App(){
   }catch(error){
    if(!current())return;const code=error instanceof Error?error.message:String(error);
    cache.projection=undefined;
+   if(!cache.loaded)setReadStatus({roomId,failure:explain(error)});
    const revoked=['team_scope_changed','conversation_not_managed','room_not_found','room_actor_forbidden','conversation_identity_changed','conversation_cursor_scope'].includes(code);
    failActivity(roomId,generation,revoked);
    if(revoked){navigation.current++;peerCache.current.delete(roomId);setPeerView(undefined);setPeerExchanges([]);roomCache.current.delete(roomId);setMessages([]);applyWork(roomId);setProposals([]);setMemberIds([]);setSettings(undefined);setGroupRoleSnapshot(undefined);setConversationData(undefined);setPanel(undefined);setModal(current=>current==='team-coordinator'?undefined:current);setRaw(undefined);setMemberProfile(undefined);}
@@ -756,7 +761,7 @@ function App(){
  {room.kind==='group'&&topicRoot&&<GroupTopicTabs key={'group-topics:'+topicRoot.roomId} topics={groupTopics} currentRoomId={room.roomId} rootRoomId={topicRoot.roomId} groupTitle={topicRoot.title} busy={busy||reconnecting||topicCreating} onSelect={select} onCreate={()=>void createTopic()} onDelete={requestDeleteTopic}/>}
  <ConversationWorkControls key={room.roomId} roomId={room.roomId} jobs={jobs} attention={workAttention} routingStatus={routingJob?{jobId:routingJob.id,label:routingLabel+(routingWait?' · 尚未派发':'')}:undefined} bots={bots} disabled={busy||reconnecting} recoveryJob={recoveryJob} onContinue={workRecovery?.canContinue?continueWork:undefined} onFiles={workRecovery?.hasGeneratedFiles?()=>setPanel('library'):undefined} onOpen={openWorkDetails} onAttention={openConfirmation} onAppend={(jobId,independent)=>{setAppendText('');appendIdentity.current=undefined;setAppendJob({roomId:room.roomId,jobId,independent});}} onStop={jobId=>void act(()=>api.stopWork({roomId:room.roomId,jobId}))}/> <div className="conversation-work-statuses">{status?.workPaused===true&&<span className="conversation-work-status" role="status">全部工作已暂停</span>}{waitingJob&&<WorkWaitingNotice key={waitingJob.id} job={waitingJob} resultIds={waitingResultIds} onResult={(id,botId,messageId)=>{const exchange=waitingExchanges.find(exchange=>exchange.id===id);if(exchange)openPeerExchange(exchange,botId,messageId);}} bots={bots} busy={busy} onOpenConfirmation={openConfirmation} onSource={()=>showWorkOrigin(waitingJob.originId)} onMember={botId=>setMemberProfile({botId,roomId:room.roomId})} onDetails={()=>openWorkDetails(waitingJob.id)} onPause={()=>void act(()=>api.pause(room.roomId))}/>}
  </div>
- <div className="conversation-center"><ConversationScroll key={room.roomId} scrollRef={scroll} hasOlder={hasOlder} hasNewer={hasNewer} newerCount={newerCount} loadingOlder={loadingOlder} historyKey={roomId&&roomId+'\0'+roomCache.current.get(roomId)?.olderBefore} onOlder={older} onPosition={atBottom=>{if(!peerReturn.current&&!readingRecords.current.size)follow.current=atBottom;}} onLatest={async()=>{follow.current=true;readingRecords.current.clear();if(hasNewer)await refresh({latest:true});requestAnimationFrame(()=>scroll.current?.scrollTo({top:scroll.current.scrollHeight}));}}> {!messages.length&&!hasOlder&&room.kind!=='assistant'&&<div className="conversation-intro"><p>{room.kind==='group'?'发一条消息，说说这个群想推进什么。':'发一条消息，开始和成员交流。'}</p></div>}
+ <div className="conversation-center"><ConversationScroll key={room.roomId} scrollRef={scroll} hasOlder={hasOlder} hasNewer={hasNewer} newerCount={newerCount} loadingOlder={loadingOlder} historyKey={roomId&&roomId+'\0'+roomCache.current.get(roomId)?.olderBefore} onOlder={older} onPosition={atBottom=>{if(!peerReturn.current&&!readingRecords.current.size)follow.current=atBottom;}} onLatest={async()=>{follow.current=true;readingRecords.current.clear();if(hasNewer)await refresh({latest:true});requestAnimationFrame(()=>scroll.current?.scrollTo({top:scroll.current.scrollHeight}));}}> {!messages.length&&!hasOlder&&<ConversationIntro kind={room.kind} state={roomCache.current.get(room.roomId)?.loaded?'ready':readStatus?.roomId===room.roomId&&readStatus.failure?'failed':'loading'} reason={readStatus?.failure} onRetry={()=>{setReadStatus({roomId:room.roomId});void refresh({force:true});}}/>}
  {messageItems.map(({message,controlLabel,job,anchors,cards,staged,relay},index)=><React.Fragment key={message.messageId}>{letters[index]}{message.sender.kind==='user'&&anchors.map((anchor,index)=><button key={index} className="text-button reference-source" onClick={()=>openReference(anchor)}>打开引用原消息</button>)}<ConversationMessage
    relayStatus={room.kind==='group'&&relay&&<div role="status" className="external-reply-status group-relay-status">
     {relay.memberId&&<span className="group-relay-member">{bots.find(bot=>bot.id===relay.memberId)?.name.replace(/ · KTeam .+$/,'')??'群成员'}</span>}
