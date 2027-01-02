@@ -1,6 +1,6 @@
 {
   "name": "@kteam/app",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "private": true,
   "main": "build/main.cjs",
   "type": "module",
