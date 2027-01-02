@@ -1,0 +1,57 @@
+namespace kernel
+
+// No handles or strings cross the boundary. 0 is always a rejected call.
+// Limits are encoded as n+1 to distinguish an absent limit from a zero limit.
+priv fn lower(a: u64, b: u64) -> u64 {
+    if a == 0 || (b > 0 && b < a) { return b }
+    a
+}
+
+@export("host_policy")
+pub fn host_policy(x: [u64]) -> u64 {
+    if x.len() < 1 { return 0 }
+    let op = x[0]
+    // Version handshake and read-only compatibility.
+    if op == 1 && x.len() == 4 {
+        if x[1] == 1 && x[2] == 1 { return 1 }
+        if x[3] == 1 { return 2 }
+        return 3
+    }
+    // Sender, attachment and manual submission conflicts, in that order.
+    if op == 2 && x.len() == 4 {
+        if x[1] != 1 { return 2 }
+        if x[2] == 1 { return 3 }
+        if x[3] == 1 { return 4 }
+        return 1
+    }
+    // Root accounting category; delegation is charged separately.
+    if op == 3 && x.len() == 6 {
+        if x[1] == 1 { return 2 }
+        if x[2] == 1 { return 3 }
+        if x[3] == 0 && x[4] == 0 && x[5] == 0 { return 2 }
+        return 1
+    }
+    if op == 4 && x.len() == 3 { return 1 + lower(x[1],x[2]) }
+    // Only the original staged contract reserves final review calls.
+    if op == 5 && x.len() == 4 {
+        if x[1] == 0 || x[1] != x[2] || x[3] == 0 { return 1 }
+        let held = (x[1]-1)/5
+        if held >= 4 { return 5 }
+        return held + 1
+    }
+    if op == 6 && x.len() == 6 {
+        if x[2] == 0 { return 1 }
+        let held = if x[3] == 0 && x[4] > x[5] { x[4]-x[5] } else { 0 }
+        if x[1]+held >= x[2]-1 { return 2 }
+        return 1
+    }
+    // Receipt transitions: reserved, unknown, responded, other.
+    if op == 7 && x.len() == 4 {
+        if x[3] == 1 || x[1] == 3 || x[2] == 1 { return 1 }
+        if x[1] == 1 { return if x[2] == 2 { 3 } else { 2 } }
+        if x[2] == 2 { return 4 }
+        if x[1] == 2 && x[2] == 3 { return 5 }
+        return 6
+    }
+    0
+}

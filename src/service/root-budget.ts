@@ -1,3 +1,4 @@
+import {allowance,full,settlement,sourceScope} from './host-decisions.js';
 import {KTeamError} from '../errors.js';
 import type {BudgetScope,CallBudgetPolicy} from '../protocol/call-budgets.js';
 import {budgetExceeded,callBudgetPolicy} from './call-budgets.js';
@@ -34,7 +35,6 @@ function continuationDeadline(store:TeamStore,owner:any){
  const key='recovery-deadline:'+owner.id,previous=store.state<number>(key);
  return {key,previous,at:Math.min(previous??Infinity,deadline)};
 }
-const remaining=(v:Ledger)=>Math.max(0,v.final-v.inReview);
 function assistantLineage(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSettings){
  const {root,chain}=work;
  if(team.kind!=='assistant'||root.roomId!==team.roomId||root.id!=='job-'+root.originId||root.trigger||
@@ -64,20 +64,14 @@ function budgetFor(store:TeamStore,work:ReturnType<typeof ancestry>,team:TeamSet
  const delegated=chain.some(j=>j.peer||j.masterRelay||j.codexDispatch||j.trigger==='peer'||j.trigger==='assistant-relay')||team.kind==='peer';
  const assistant=team.kind==='assistant'&&assistantLineage(store,work,team)&&store.hasAssistantMessage(team,root.originId);
  const interactive=assistant&&team.maxRuns===undefined&&team.dailyCalls===undefined;
- let source:BudgetScope|undefined;
- if(root.routine||['routine','followup','assistant-notice'].includes(root.trigger))source='background';
- else if(team.kind==='group'||root.groupPlan)source='group';
- else if(!delegated&&!assistant&&team.kind!=='direct')source='background';
+ const source=sourceScope(!!root.routine||['routine','followup','assistant-notice'].includes(root.trigger),
+  team.kind==='group'||!!root.groupPlan,delegated,assistant,team.kind==='direct');
  const scopes:BudgetScope[]=source?[source]:[];
  if(delegated)scopes.push('delegation');
  // An explicitly restricted room keeps its contract when another category
  // changes. The retired factory pair has already been removed by the store.
  const legacy=team.maxRuns,configured=source?policy.limits[source].perTask:null;
- const limit=configured===null?legacy:legacy===undefined?configured:Math.min(legacy,configured);
- // Only legacy contracts reserved part of their quota for final review. A
- // user-entered model count must allow exactly that many ordinary requests.
- const final=legacy!==undefined&&limit===legacy&&root.groupPlan?.mode==='work'&&root.groupPlan.stages?.length?
-  Math.min(4,Math.floor(legacy/5)):0;
+ const {limit,final}=allowance(legacy,configured,root.groupPlan?.mode==='work'&&!!root.groupPlan.stages?.length);
  return {scopes,source,delegated,interactive,limit,legacy,final};
 }
 export function rootBudgetView(store:TeamStore,job:any){
@@ -122,7 +116,7 @@ export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'
     return op?.jobId===root.id&&op.status==='returned'&&op.results?.length>0&&op.results.every((r:any)=>r.state==='delivered');
    }))||persisted.groupResponse?.researchClosure===true;
  if(kind==='call'){
-  if(entry.limit!==undefined&&entry.calls+(reviewing?0:remaining(entry))>=entry.limit){
+  if(full(entry.calls,entry.limit,!!reviewing,entry.final,entry.inReview)){
    if(budget.source&&policy.limits[budget.source].perTask===entry.limit&&entry.calls>=entry.limit)budgetExceeded(budget.source,'task');
    throw new KTeamError('team_budget_exhausted',409,{causeCode:'work_call_limit'});
   }
@@ -148,10 +142,10 @@ export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'
  entry.revision++;store.setState(key(root.id),entry);return {rootId:root.id,interactive:budget.interactive,scopes:budget.scopes};
 }
 export function settleWork(store:TeamStore,id:string,prior:string,phase:string){
- const entry=store.state<Ledger>(key(id));if(!entry||prior===phase||prior==='responded'||phase==='reserved')return;
- if(prior==='reserved')entry.pending=Math.max(0,entry.pending-1);
- if(phase==='unknown')entry.unknown++;
- if(prior==='unknown'&&phase==='responded')entry.unknown=Math.max(0,entry.unknown-1);
+ const entry=store.state<Ledger>(key(id));const change=settlement(prior,phase);
+ if(!entry||!change)return;
+ entry.pending=Math.max(0,entry.pending-change.pending);
+ entry.unknown=Math.max(0,entry.unknown+change.unknown);
  entry.revision++;store.setState(key(id),entry);
 }
 export function noteUsage(store:TeamStore,job:any,usage:any){
