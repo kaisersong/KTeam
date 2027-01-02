@@ -171,8 +171,45 @@ test('the existing official DeepSeek preview binding enables vision without teac
  assert.equal(official.wireModel,modelId);
  assert.ok(official.capabilities.includes('image_in'));
  assert.equal(core.createAdapter(config).getCapabilities().supportsImageInput,true);
+ const restricted={...config,models:{[modelId]:{...config.models[modelId],capabilities:[]}}};
+ assert.equal(core.createAdapter(restricted).getCapabilities().supportsImageInput,false);
  for(const baseUrl of ['https://api.deepseek.com.example.invalid/v1','https://api.deepseek.com/custom']){
   const custom={...config,providers:{deepseek:{...config.providers.deepseek,baseUrl}}};
   assert.equal(core.createAdapter(custom).getCapabilities().supportsImageInput,false);
  }
+});
+
+test('官方 Flash 兼容旧工具配置的图片输入，保留原请求名并隔离其他网关和显式限制',async()=>{
+ const core=await sharedRuntime();
+ const legacy='deepseek-v4-flash';
+ const source='https://api.deepseek.com/v1';
+ const model=(wire=legacy,baseUrl=source,capabilities=['tools','thinking'],protocol='openai_legacy')=>({
+  schemaVersion:2,defaultModelId:'bound',defaultProvider:'saved',
+  models:{bound:{provider:'saved',model:wire,capabilities}},
+  providers:{saved:{type:'custom',protocol,baseUrl,apiKey:'fictional-key'}},
+ });
+ const vision=(config:ReturnType<typeof model>)=>core.createAdapter(config).getCapabilities().supportsImageInput===true;
+ for(const wire of ['deepseek-flash',legacy,'deepseek-v4-flash-vision-exp']){
+  const config=model(wire),adapter=core.createAdapter(config);
+  assert.equal(adapter.getCapabilities().supportsImageInput,true);
+  const image={type:'image',source:{type:'base64',media_type:'image/png',data:'AA=='}};
+  const preview=adapter.getObservationRequestPreview([{role:'user',content:[{type:'text',text:'识图'},image]}],[],'');
+  const body=JSON.parse(preview.serializedBody);
+  assert.equal(body.model,wire);
+  assert.equal(body.messages.at(-1).content.at(-1).image_url.url,'data:image/png;base64,AA==');
+  assert.equal(vision(model(wire,source,['tools'],'openai_responses')),true);
+  assert.deepEqual(config.models.bound.capabilities,['tools','thinking']);
+ }
+ for(const url of ['https://api.deepseek.com','https://api.deepseek.com/v1/']){
+  assert.equal(vision(model(legacy,url,['tools'])),true);
+ }
+ for(const url of ['https://api.deepseek.com.example.invalid/v1','https://api.deepseek.com/proxy','http://api.deepseek.com/v1']){
+  assert.equal(vision(model(legacy,url)),false);
+ }
+ for(const wire of ['deepseek-v4-pro','deepseek-v4-flash-local','deepseek-v4.1-flash','glm-x-preview-1224']){
+  assert.equal(vision(model(wire)),false);
+ }
+ assert.equal(vision(model(legacy,source,[])),false);
+ assert.equal(vision(model(legacy,source,['tools','text_only'])),false);
+ assert.equal(vision(model(legacy,'https://gateway.invalid/v1',['tools','vision'])),true);
 });

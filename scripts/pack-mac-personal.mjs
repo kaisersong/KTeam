@@ -3,6 +3,7 @@ import {existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {Arch} from 'builder-util';
+import {buildVoiceTiles} from './build-voice-tiles.mjs';
 
 export function buildVoiceDisclosure(point, output) {
   // Node distributions include the stable C API. No Electron headers or ABI-specific rebuild.
@@ -62,4 +63,5 @@ export default function packMacPersonal({electronPlatformName, arch, appOutDir, 
     join(point, 'PermissionCard.swift'), join(point, 'PermissionGuide.swift'), join(point, 'VoiceOption.swift'), join(point, 'main.swift'),
     '-o', join(appContents, 'Helpers', 'KTeamPoint')], {stdio: 'inherit'});
   buildVoiceDisclosure(point, join(appContents, 'Resources', 'voice-disclosure.node'));
+  buildVoiceTiles(join(packager.projectDir, 'blood', 'tiles'), join(appContents, 'Resources', 'voice-tiles.node'));
 }

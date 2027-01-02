@@ -1,0 +1,6 @@
+Package {
+    name: "voice"
+    version: "1.0.0"
+    caps: []
+    ffi: Ffi { symbols: ["pitch_period", "frame_energy", "end_silence", "voice_abi"] }
+}

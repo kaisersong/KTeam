@@ -1,0 +1,53 @@
+namespace voice
+
+@export("voice_abi")
+pub fn voice_abi() -> u32 { 1 }
+
+// One mono PCM16 packet. 320 squared samples fit exactly in f64.
+@export("frame_energy")
+pub fn frame_energy(frame: [i16]) -> f64 {
+    if frame.len() != 320 { return -1.0 }
+    let energy: f64 = 0.0
+    for i in 0..320 {
+        let x = frame[i].to_f64()
+        energy = energy + x * x
+    }
+    energy
+}
+
+// Silence in ms, never a command. Only completed, recently growing clauses
+// without a revision or a restart may take the shorter paths (8..10).
+@export("end_silence")
+pub fn end_silence(base: u32, control: bool, samples: u32, kind: u32) -> u32 {
+    if base > 10000 || kind > 10 { return 0 }
+    if kind == 7 { return if base > 2200 { base } else { 2200 } }
+    if !control { return base }
+    if kind == 6 { return 320 }
+    if samples < 25 && kind != 1 { return base }
+    if kind == 3 { return 240 }
+    if kind == 4 { return 380 }
+    if kind == 5 { return 260 }
+    if kind == 8 { return 320 }
+    if kind == 9 { return 460 }
+    if kind == 10 { return 840 }
+    let minimum: u32 = if kind == 2 { 800 } else { 1300 }
+    if base > minimum { base } else { minimum }
+}
+
+test "only complete control phrases may shorten a pause" {
+    assert end_silence(650, true, 60, 8) == 320
+    assert end_silence(650, true, 60, 9) == 460
+    assert end_silence(650, true, 60, 10) == 840
+    assert end_silence(650, true, 24, 8) == 650
+    assert end_silence(650, false, 60, 8) == 650
+    assert end_silence(650, true, 60, 1) == 1300
+    assert end_silence(650, true, 60, 7) == 2200
+    assert end_silence(650, true, 60, 11) == 0
+}
+test "a short or extended packet cannot imitate silence" {
+    let frame: Vec<i16> = []
+    for i in 0..320 { frame.push(-100) }
+    assert frame_energy(frame) == 3200000.0
+    frame.push(0)
+    assert frame_energy(frame) == -1.0
+}

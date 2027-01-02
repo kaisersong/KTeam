@@ -3,6 +3,7 @@ import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {api,type Message} from './api';
 import {base64,microphone,utterance} from './voice-capture';
 import {PauseDetector} from './voice-audio';
+import {SpokenInterruption} from './voice-interruption';
 import {speechSupported} from './platform';
 
 type Target={roomId:string;botId:string};
@@ -36,21 +37,48 @@ function playback(events:Events){
  const context=new AudioContext({sampleRate:24000});
  const sources=new Set<AudioBufferSourceNode>();
  let next=0;
- const stop=()=>{for(const node of sources){node.onended=null;node.stop();}sources.clear();next=0;};
+ let detector:SpokenInterruption|undefined;
+ let paused:Promise<void>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+ const release=()=>{
+  detector=undefined;
+  if(!paused)return;
+  clearTimeout(timer);
+  const pending=paused;paused=undefined;
+  void pending.then(()=>{
+   if(!events.signal.aborted&&!paused)return context.resume();
+  }).catch(error=>{if(!events.signal.aborted)events.fail(error);});
+ };
+ const stop=()=>{
+  for(const node of sources){node.onended=null;node.stop();}
+  sources.clear();next=0;release();
+ };
  events.signal.addEventListener('abort',()=>{
   stop();events.closing.push(context.close().then(()=>true,()=>false));
  },{once:true});
- return {stop,get playing(){return sources.size>0;},play(audio:string){
+ const play=(audio:string)=>{
   const bytes=Uint8Array.from(atob(audio),c=>c.charCodeAt(0)),samples=new Int16Array(bytes.buffer);
   const buffer=context.createBuffer(1,samples.length,24000),channel=buffer.getChannelData(0);
   for(let i=0;i<samples.length;i++)channel[i]=samples[i]!/32768;
   const node=context.createBufferSource();node.buffer=buffer;node.connect(context.destination);
   sources.add(node);node.onended=()=>{
-   if(sources.delete(node)&&!sources.size)events.update({phase:'listening',realtime:true,level:0});
+   if(sources.delete(node)&&!sources.size){
+    release();events.update({phase:'listening',realtime:true,level:0});
+   }
   };
   next=Math.max(context.currentTime+.015,next);node.start(next);next+=buffer.duration;
   events.update({phase:'speaking',level:volume(samples)});
- }};
+ };
+ return {stop,play,get playing(){return sources.size>0;},
+  microphone(frame:Int16Array){
+   if(!sources.size||paused||context.state!=='running')return;
+   if(!(detector??=new SpokenInterruption(80)).push(frame))return;
+   // Pause the output clock only. The input keeps flowing until the server
+   // confirms a new turn. A false alarm resumes at the same audio sample.
+   paused=context.suspend().catch(()=>{});
+   timer=setTimeout(release,640);
+  },
+  muted(){detector=undefined;},
+ };
 }
 
 async function duplex(config:any,events:Events,{roomId,botId}:Target){
@@ -59,7 +87,7 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
  let sequence=0,interrupt=0,waiting=false,user='',reply='',quiet:ReturnType<typeof setTimeout>|undefined;
  const queue:Int16Array[]=[];
  const opening=api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
- const clear=()=>{for(const frame of queue)frame.fill(0);queue.length=0;};
+ const clear=()=>{for(const frame of queue)frame.fill(0);queue.length=0;player.muted();};
  signal.addEventListener('abort',()=>{
   clear();clearTimeout(quiet);
   // A stop during the handshake must also close a late successful start.
@@ -77,7 +105,7 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
   if(!muted)frames.forEach((frame,i)=>pcm.set(frame,i*320));
   try{
    const packet=await api.voiceDuplex({id,action:'audio',sequence:sequence++,pcm:base64(new Uint8Array(pcm.buffer)),muted});
-   if(signal.aborted)return;
+   if(signal.aborted||packet.interrupt<interrupt)return;
    const started=packet.interrupt!==interrupt;
    if(started){player.stop();interrupt=packet.interrupt;}
    // Both sides are snapshots. A changed interrupt is a new caption pair,
@@ -92,11 +120,16 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
     },650);
    }
    if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
-  }catch(e){fail(e);}finally{waiting=false;}
+  }catch(e){fail(e);}finally{
+   waiting=false;
+   // The next complete batch may already be waiting after a slow exchange.
+   if(!signal.aborted&&!events.muted()&&queue.length>=3)void exchange();
+  }
  };
  events.onMute?.(()=>{clear();void exchange();});
  await listen(events,frame=>{
   if(events.muted()){clear();return;}
+  player.microphone(frame);
   queue.push(frame);
   if(queue.length>75)fail(Error('voice_request_timeout'));
   else void exchange();

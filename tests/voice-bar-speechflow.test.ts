@@ -725,3 +725,47 @@ test('反向口令等待第二个控件完整出现，半个名称不提前封�
   assert.deepEqual(s.errors,[]);
  }
 });
+
+test('完整中文指令增长且在停声后保持稳定才提前收尾，终稿是唯一可派发文本',async()=>{
+ for(const [prefix,text,ms] of [
+  ['打开','打开计算器',320],['现在','现在几点了？',460],
+  ['请在当前输入框里输入','请在当前输入框里输入明天上午开会',840],
+  ['请在当前输入框里输入明天上午','请在当前输入框里输入，明天上午开会',840],
+  ['请在当前输入框里输入明天上午','请在当前输入框里输入，明天，上午开会',1300],
+  ['打开','打开计算器然后输入金额',1300],['打开','打开计算器吗',1300],
+  ['在输入框里输入','在输入框里输入账号和密码',1300],
+  ['请在当前输入框里输入','请在当前输入框里输入明天上午',1300],
+ ] as const){
+  let partial:string=prefix,finish!:(reply:{text:string})=>void;
+  const pending=new Promise<{text:string}>(resolve=>{finish=resolve;});
+  const s=session(input=>{
+   if(input.action!=='audio')return;
+   if(input.packet.action==='audio')return Promise.resolve({text:partial});
+   if(input.packet.action==='finish')return pending;
+  });
+  await s.feed(40,940);partial=text;await s.feed(10,920);
+  await s.feed(ms/20-1,0);
+  assert.deepEqual(s.ends,[],text);
+  await s.feed(1,0);
+  assert.deepEqual(s.ends,[ms],text);
+  assert.deepEqual(s.model(),[]);
+  finish({text:'不要操作'});await flush();
+  assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:'不要操作'}]);
+  assert.equal(s.packets().filter(p=>p.action==='finish').length,1);
+  assert.deepEqual(s.errors,[]);
+  s.controller.abort();
+ }
+});
+
+test('短句断点不跨改口、撤回或新一轮发声，取消后不重放',async()=>{
+ for(const mode of ['revised','empty','resume']){
+  let text='打开';
+  const s=session(a=>a.action==='audio'&&a.packet.action==='audio'?Promise.resolve({text}):undefined);
+  await s.feed(40,940);text='打开计算器';await s.feed(10,920);await s.feed(6,0);
+  if(mode==='resume')await s.feed(10,900);
+  else{text=mode==='empty'?'':'打开日历';await s.feed(5,0);text='打开计算器';}
+  await s.feed(21,0);assert.deepEqual(s.ends,[],mode);s.controller.abort();
+  await s.feed(65,0);assert.deepEqual(s.model(),[]);
+  assert.equal(s.packets().filter(p=>p.action==='finish').length,0);
+ }
+});

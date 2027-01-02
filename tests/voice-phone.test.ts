@@ -78,15 +78,19 @@ async function media(t:TestContext,api:object={}){
   AudioWorkletNode:class {port=port={close(){}};disconnect(){}connect(){return this;}},
   AudioContext:class {
    audioWorklet={async addModule(){}};currentTime=0;
+   state='running';
+   constructor(readonly options:{sampleRate:number}){}
    createMediaStreamSource(){return {connect:(node:any)=>node};}
    createBuffer(){return {duration:.1,getChannelData:()=>new Float32Array(320)};}
    createBufferSource(){return {connect(){},start(){requests.push('play');},stop(){requests.push('silence');}};}
-   async resume(){}async close(){}
+   async suspend(){requests.push('pause-'+this.options.sampleRate);this.state='suspended';}
+   async resume(){if(this.state==='suspended')requests.push('resume-'+this.options.sampleRate);this.state='running';}
+   async close(){this.state='closed';}
   }
  });
  t.after(connectAssistantPhone());
- const feed=(count:number,value:number)=>{
-  for(let n=0;n<count;n++)port.onmessage?.({data:new Int16Array(320).fill(value)});
+ const feed=(count:number,value:number|((n:number)=>Int16Array))=>{
+  for(let n=0;n<count;n++)port.onmessage?.({data:typeof value==='number'?new Int16Array(320).fill(value):value(n)});
  };
  const start=async(id='one',member=target)=>{command({id,action:'start',...member});await setImmediate();};
  const say=()=>{feed(15,2400);feed(60,0);};
@@ -174,6 +178,71 @@ test('双工通话拒绝重复启动和过期控制，静音不传输入，按�
  assert.equal(a.tracks,0);assert.deepEqual(a.reservations,['one','token']);assert.notEqual(a.frames.at(-1)?.stage,'ended');
  release();await setImmediate();
  assert.equal(a.frames.at(-1)?.stage,'ended');assert.equal(calls.filter(i=>i.action==='end').length,1);
+});
+
+function syllable(frame:number,sweep=280){
+ return Int16Array.from({length:320},(_,i)=>{
+  const t=(320*frame+i)/16000,phase=2*Math.PI*(165*t+sweep*t*t);
+  return 1500*(Math.sin(phase)+.3*Math.sin(2*phase));
+ });
+}
+const playing={interrupt:1,user:'你好',reply:'我在',audio:'AAAAAA=='};
+
+test('双工插话在第 4 帧只暂停输出，回包后立即发送积压输入，新轮取消旧声音且丢弃迟到旧包',async t=>{
+ let release!:(value:typeof playing)=>void;
+ const delayed=new Promise<typeof playing>(resolve=>{release=resolve;});
+ const packets:number[]=[];
+ const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
+  if(input.action==='start')return {id:'duplex'};
+  if(input.action!=='audio')return;
+  packets.push(input.sequence);
+  if(input.sequence===1)return delayed;
+  if(input.sequence===2)return {interrupt:2,user:'等一下',reply:'',audio:''};
+  return playing;
+ }});
+ await a.start();a.feed(3,0);await setImmediate();
+ a.feed(3,syllable);assert.deepEqual(a.requests,['play']);
+ a.feed(1,()=>syllable(3));
+ assert.deepEqual(a.requests,['play','pause-24000']);
+ a.feed(2,0);assert.equal(a.tracks,1);assert.deepEqual(packets,[0,1]);
+ release(playing);await setImmediate();
+ assert.deepEqual(packets,[0,1,2]);
+ assert.deepEqual(a.requests,['play','pause-24000','play','silence','silence','resume-24000']);
+ assert.equal(a.frames.at(-1)?.user,'等一下');
+ a.feed(3,0);await setImmediate();
+ assert.equal(a.frames.at(-1)?.turn,2);assert.equal(a.requests.at(-1),'resume-24000');
+ a.command({id:'one',action:'stop'});await setImmediate();
+ assert.equal(a.tracks,0);
+});
+
+test('双工持续提示音不误停，未确认的插话自动续播，长时间静音不送音频，暂停中挂断不复播',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const packets:{muted:boolean;pcm:string}[]=[];
+ const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
+  if(input.action==='start')return {id:'duplex'};
+  if(input.action!=='audio')return;
+  packets.push(input);
+  return packets.length===1?playing:{...playing,audio:''};
+ }});
+ await a.start();a.feed(3,0);await setImmediate();
+ a.feed(36,i=>syllable(i,0));a.feed(28,0);await setImmediate();
+ assert.deepEqual(a.requests,['play']);
+ a.feed(6,syllable);await setImmediate();
+ assert.equal(a.requests.at(-1),'pause-24000');
+ t.mock.timers.tick(640);await setImmediate();
+ assert.deepEqual(a.requests,['play','pause-24000','resume-24000']);
+ const count=packets.length;
+ a.command({id:'one',action:'mute'});await setImmediate();
+ for(let i=0;i<50;i++){a.feed(8,syllable);t.mock.timers.tick(160);await setImmediate();}
+ assert.ok(packets.length>count);
+ assert.ok(packets.slice(count).every(p=>p.muted&&!p.pcm));
+ assert.equal(a.frames.at(-1)?.phase,'muted');
+ assert.equal(a.requests.length,3);
+ a.command({id:'one',action:'unmute'});a.feed(6,syllable);
+ assert.equal(a.requests.at(-1),'pause-24000');
+ a.command({id:'one',action:'stop'});t.mock.timers.tick(5000);await setImmediate();
+ assert.deepEqual(a.requests.slice(3),['pause-24000','silence']);
+ assert.equal(a.frames.at(-1)?.stage,'ended');assert.equal(a.tracks,0);
 });
 
 test('握手未完成时挂断仍回收迟到的音频流，权限拒绝后可重拨，无历史字幕泄漏',async t=>{

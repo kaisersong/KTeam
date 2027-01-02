@@ -1,3 +1,4 @@
+import {measuredEnergy,pauseLimit,type Boundary} from './voice-blood.js';
 import {pitchPeriod,SpokenInterruption} from './voice-interruption.js';
 
 /** PCM16 WAV is accepted by both Chinese ASR services regardless of MediaRecorder's container. */
@@ -23,8 +24,8 @@ export async function prepareVoiceAudio(blob:Blob,provider:string){
  return {audioBase64,mimeType:audio.type};
 }
 
-export type SpeechBoundary='open'|'sentence'|'navigation'|'disclosure'|'sequence'|'halt'|'continuation';
-export type SpeechEndpoint=Exclude<SpeechBoundary,'halt'|'disclosure'|'continuation'>|'default';
+export type SpeechBoundary=Exclude<Boundary,'default'>;
+export type SpeechEndpoint='open'|'sentence'|'navigation'|'sequence'|'default';
 
 // Speaker playback uses fixed microphone gain with echo suppression off.
 // Measure pauses separately so amplified room noise cannot hold a turn
@@ -135,9 +136,7 @@ export class PauseDetector {
     this.following=new SpokenInterruption(Math.min(350,this.floor));
    this.interruption=undefined;
   }
-  let energy=0;
-  for(const sample of frame)energy+=sample*sample;
-  const rms=Math.sqrt(energy/frame.length);
+  const rms=Math.sqrt(measuredEnergy(frame)/frame.length);
   if(this.following){
    if(this.started||this.floor<=80)this.following=undefined;
    else if(this.following.push(frame)){
@@ -174,22 +173,14 @@ export class PauseDetector {
  endpoint(allowClausePause:boolean,boundary?:SpeechBoundary):SpeechEndpoint|undefined{
   // Keep the long pause for uncertain boundaries and unfinished clauses.
   // A stable sentence hint may shorten a pause, never replace PCM silence.
-  let endpoint=this.pauseMs;
-  let kind:SpeechEndpoint='default';
-  if(boundary==='continuation'){
-   endpoint=Math.max(endpoint,2200);
-   kind='open';
-  }else if(allowClausePause&&(this.samples>=25||boundary==='open'||boundary==='halt')){
-   kind=boundary==='halt'?'sentence':boundary==='disclosure'?'navigation':boundary??'default';
-   if(boundary==='navigation')endpoint=240;
-   // A complete toggle can also be the first half of a reversible pair.
-   // Leave a short gap for its continuation, including on a delayed ACK.
-   else if(boundary==='disclosure')endpoint=380;
-   else if(boundary==='sequence')endpoint=260;
-   else if(boundary==='halt')endpoint=320;
-   else endpoint=Math.max(endpoint,boundary==='sentence'?800:1300);
-  }
-  if(this.started&&this.quiet>=endpoint)return kind;
+  if(!this.started||!this.quiet)return;
+  const requested=boundary??'default';
+  if(this.quiet<pauseLimit(this.pauseMs,allowClausePause,this.samples,requested))return;
+  if(requested==='continuation')return 'open';
+  if(!allowClausePause||this.samples<25&&requested!=='open'&&requested!=='halt')return 'default';
+  if(requested==='disclosure'||requested==='utility')return 'navigation';
+  if(requested==='halt'||requested==='question'||requested==='dictation')return 'sentence';
+  return requested;
  }
 }
 

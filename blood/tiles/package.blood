@@ -1,0 +1,6 @@
+Package {
+    name: "tiles"
+    version: "1.0.0"
+    caps: []
+    ffi: Ffi { symbols: ["ssim","diff_rgb"] }
+}

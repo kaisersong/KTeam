@@ -1,3 +1,6 @@
+import {createRequire} from 'node:module';
+import {release} from 'node:os';
+import {isAbsolute,join} from 'node:path';
 import {intersect,maxVoicePatchBytes,maxVoiceRegions,stripLayout,type Region} from '../src/protocol/voice-regions.js';
 import type {VideoSink} from './assist-capture.js';
 
@@ -13,6 +16,23 @@ type Result={event:'key'|'tile'|'near'|'same'|'skipped';bytes:number;retained?:t
 const block=32;
 const limit=1152;
 const maxDepth=4;
+
+export type TileKernel={
+ (before:Buffer,pixels:Buffer,width:number,height:number,rows:Uint8Array,counts:Uint16Array):number;
+ (before:Buffer,pixels:Buffer,stride:number,left:number,top:number,width:number,height:number):number;
+};
+
+// The optional static library targets macOS 15. Only the packaged main
+// process resolves its signed addon. No pixels or handles cross IPC here.
+function loadKernel():TileKernel|undefined{
+ const host=process as NodeJS.Process&{resourcesPath?:string;type?:string};
+ const root=host.resourcesPath;
+ if(host.platform!=='darwin'||host.arch!=='arm64'||host.type!=='browser'||parseInt(release(),10)<24||
+    !root||!isAbsolute(root)||host.execPath!==join(root,'..','MacOS','KTeam'))return;
+ const path=join(root,'voice-tiles.node');
+ const kernel=createRequire(path)(path);
+ if(typeof kernel==='function')return kernel;
+}
 
 // SSIM over the original RGB channels. A high score can also mean a small
 // important change, so it protects context instead of discarding pixels.
@@ -67,14 +87,15 @@ function crop(cells:Region[],size:Size,halo:number):Patch|undefined{
  if(area*3<=width*height)return bounds;
 }
 
-function changes(before:Reference,pixels:Buffer,ax:string):'near'|{advice:VoiceChange;region?:Patch}{
+function changes(before:Reference,pixels:Buffer,ax:string,kernel?:TileKernel):'near'|{advice:VoiceChange;region?:Patch}{
  const {width,height}=before.size;
  const columns=Math.ceil(width/block),counts=new Uint16Array(columns*Math.ceil(height/block));
  let changed=0,neutral=before.ax===ax;
- const row=width*3;
+ const row=width*3,rows=kernel?new Uint8Array(height):undefined;
  for(let y=0;y<height;y++){
   const start=y*row,end=start+row;
   if(pixels.compare(before.pixels,start,end,start,end)===0)continue;
+  if(rows){rows[y]=1;continue;}
   const first=Math.floor(y/block)*columns;
   for(let i=start;i<end;i+=3){
    const r=pixels[i]!-before.pixels[i]!,g=pixels[i+1]!-before.pixels[i+1]!,b=pixels[i+2]!-before.pixels[i+2]!;
@@ -83,6 +104,14 @@ function changes(before:Reference,pixels:Buffer,ax:string):'near'|{advice:VoiceC
    counts[first+Math.floor((i-start)/(3*block))]!++;
    if(Math.abs(r)>1||g!==r||b!==r)neutral=false;
   }
+ }
+ if(kernel&&rows){
+  // Negative means at least one non-neutral pixel. The addon returns
+  // only counts and similarity, never an upload or admission decision.
+  const count=kernel(before.pixels,pixels,width,height,rows,counts);
+  changed=Math.abs(count);
+  if(!Number.isInteger(count)||changed>width*height)throw Error('voice_tiles_invalid');
+  if(count<0)neutral=false;
  }
  if(neutral&&(!changed||changed*4>=width*height))return 'near';
  const changedRatio=changed/(width*height),axChanged=before.ax!==ax;
@@ -94,7 +123,11 @@ function changes(before:Reference,pixels:Buffer,ax:string):'near'|{advice:VoiceC
    const left=i%columns*block,top=Math.floor(i/columns)*block;
    const r={left,top,width:Math.min(width-left,block),height:Math.min(height-top,block)};
    cells.push(r);
-   subtle ||= counts[i]!<=8||similarity(before.pixels,pixels,width,r)>=0.95;
+   if(subtle)continue;
+   if(counts[i]!<=8){subtle=true;continue;}
+   const score=kernel?kernel(before.pixels,pixels,width,left,top,r.width,r.height):similarity(before.pixels,pixels,width,r);
+   if(!Number.isFinite(score)||Math.abs(score)>1.000001)throw Error('voice_tiles_invalid');
+   subtle=score>=0.95;
   }
   // For pronounced changes the half-block halo can keep a wide edit
   // within budget. Sparse or low-contrast edits retain all context.
@@ -120,6 +153,9 @@ function stripPixels(pixels:Buffer,stride:number,regions:Region[]){
 // A reference exists only for this speech segment and the last acknowledged
 // upload. It is not a source for OCR, authorization, planning or click proof.
 export class VoiceTiles{
+ #kernel?:TileKernel;
+ #loaded=false;
+ constructor(private readonly load:()=>TileKernel|undefined=loadKernel){}
  #base?:Reference;
  #pending=false;
  #cancelUpload?:()=>void;
@@ -155,7 +191,19 @@ export class VoiceTiles{
    }
    let region:Patch|undefined,reason:FrameReason=!prior?'initial':prior.identity!==identity?'window':'geometry';
    if(matches){
-    const diff=changes(prior,pixels,ax);
+    // A voice-only session, initial image, or unchanged window never
+    // needs to load native code. An unavailable addon is tried once per segment.
+    if(!this.#loaded){
+     this.#loaded=true;
+     try{this.#kernel=this.load();}catch{/* Keep the original path for this segment. */}
+    }
+    let diff:ReturnType<typeof changes>;
+    try{diff=changes(prior,pixels,ax,this.#kernel);}
+    catch(error){
+     if(!this.#kernel)throw error;
+     this.#kernel=undefined;
+     diff=changes(prior,pixels,ax);
+    }
     if(diff==='near')return {event:'near',bytes:0};
     region=diff.region;reason=diff.advice.reason;
     if(admit&&!admit(diff.advice))return {event:'skipped',bytes:0,retained:true};
