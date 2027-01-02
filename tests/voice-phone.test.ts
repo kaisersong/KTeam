@@ -412,3 +412,34 @@ test('窗口结果仅由本机中文语音播报一次，被打断即停，缺�
  assert.deepEqual(spoken,['已打开','停']);assert.equal(a.frames.at(-1)?.reply,'已打开');
  a.command({id:'one',action:'stop'});await setImmediate();
 });
+
+for(const end of ['onend','onerror','timeout'] as const){
+ test('窗口朗读期间保持音频时钟，不回传扬声器内容，随后自动恢复收音 '+end,async t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});
+  const audio:Buffer[]=[],lines:SpeechSynthesisUtterance[]=[];
+  let cancelled=0;
+  const a=await media(t,{integrationSettings:async()=>config(true),voiceDuplex:async(input:any)=>{
+   if(input.action!=='audio')return {id:'duplex'};
+   audio.push(Buffer.from(input.pcm,'base64'));
+   return {user:audio.length===1?'看屏':'看屏。',reply:'这是文档',windowAnswer:true,interrupt:1,audio:''};
+  }});
+  Object.assign(a.w,{SpeechSynthesisUtterance:class{},speechSynthesis:{
+   getVoices:()=>[{lang:'zh-CN',localService:true}],
+   speak:(line:any)=>{lines.push(line);line.onstart();},
+   cancel:()=>cancelled++
+  }});
+  const feed=async()=>{a.feed(3,syllable);await setImmediate();};
+  await a.start();await feed();await feed();
+  assert.equal(lines.length,1);
+  assert.ok(audio[0]!.some(Boolean));
+  assert.deepEqual(audio[1],Buffer.alloc(1920));
+  if(end==='timeout')t.mock.timers.tick(10600);
+  else lines[0]![end]!(new Event(end) as SpeechSynthesisErrorEvent);
+  t.mock.timers.tick(200);await feed();
+  assert.deepEqual(audio[2],Buffer.alloc(1920));
+  t.mock.timers.tick(130);await feed();t.mock.timers.tick(80);
+  assert.ok(audio[3]!.some(Boolean));assert.equal(a.frames.at(-1)?.phase,'listening');
+  assert.equal(cancelled,Number(end==='timeout'));assert.equal(a.tracks,1);
+  a.command({id:'one',action:'stop'});await setImmediate();
+ });
+}

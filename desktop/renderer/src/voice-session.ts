@@ -95,9 +95,21 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
  // Never pass a screen answer to a network speech synthesizer. The caption
  // remains available when this machine has no local Mandarin voice.
  let line:SpeechSynthesisUtterance|undefined;
+ let watchdog:ReturnType<typeof setTimeout>|undefined,tail:ReturnType<typeof setTimeout>|undefined;
  const stopAnswer=()=>{
+  clearTimeout(tail);tail=undefined;
   if(!line)return;
-  line=undefined;window.speechSynthesis.cancel();
+  line=undefined;clearTimeout(watchdog);window.speechSynthesis.cancel();
+ };
+ const finishAnswer=()=>{
+  if(!line)return;
+  line=undefined;clearTimeout(watchdog);
+  // System speech isn't part of the Web Audio echo reference. Include the
+  // speaker tail and queued input before showing that we're listening again.
+  tail=setTimeout(()=>{
+   tail=undefined;
+   if(!signal.aborted)update({phase:'listening',level:0});
+  },240);
  };
  signal.addEventListener('abort',stopAnswer,{once:true});
  const readAnswer=(text:string)=>{
@@ -109,12 +121,13 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
    const speech=line=new window.SpeechSynthesisUtterance(text);
    speech.voice=voice;speech.lang=voice.lang;
    speech.onstart=()=>{if(line===speech)update({phase:'speaking'});};
-   speech.onend=speech.onerror=()=>{
+   speech.onend=speech.onerror=()=>{if(line===speech)finishAnswer();};
+   watchdog=setTimeout(()=>{
     if(line!==speech)return;
-    line=undefined;update({phase:'listening',level:0});
-   };
+    finishAnswer();synth.cancel();
+   },Math.min(120_000,8000+text.length*650));
    synth.speak(speech);
-  }catch{line=undefined;}
+  }catch{finishAnswer();}
  };
  // macOS populates the list asynchronously on the first request.
  window.speechSynthesis?.getVoices?.();
@@ -189,10 +202,11 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
    // including when the same words are spoken twice.
    if(started||user!==packet.user||reply!==packet.reply){
     clearTimeout(quiet);
+    const read=packet.windowAnswer&&packet.reply&&(started||reply!==packet.reply);
     fresh=false;user=packet.user;reply=packet.reply;
-    const phase=player.playing?'speaking':reply?'listening':'hearing';
+    const phase=player.playing||line||tail?'speaking':reply?'listening':'hearing';
     update({turn,user,reply,phase,realtime:true});
-    if(packet.windowAnswer&&reply)readAnswer(reply);
+    if(read)readAnswer(reply);
     if(phase==='hearing'&&events.phoneId)quiet=setTimeout(()=>{
      if(!signal.aborted&&!player.playing)update({phase:user?'thinking':'listening'});
     },650);
@@ -206,11 +220,17 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
    if(!signal.aborted&&!events.muted()&&queue.length>=3)void exchange();
   }
  };
- events.onMute?.(()=>{stopAnswer();clear();void exchange();});
+ events.onMute?.(()=>{
+  if(line||tail){stopAnswer();update({phase:'listening',level:0});}
+  clear();void exchange();
+ });
  await listen(events,frame=>{
   // Keep the microphone reservation but never replay audio from an outage.
   if(!id)return;
   if(events.muted()){clear();return;}
+  // Keep the duplex clock alive without turning local readback into a
+  // new command. Remote playback still allows spoken interruptions.
+  if(line||tail)frame.fill(0);
   player.microphone(frame);
   queue.push(frame);
   if(queue.length>75)fail(Error('voice_request_timeout'));
