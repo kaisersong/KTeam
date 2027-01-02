@@ -199,7 +199,10 @@ test('run-all admits bounded anonymous link extraction in a custom workspace wit
   assert.equal(await check(),'allow');
   assert.equal(await check({toolScope:{...defaultToolScope(),network:'off'}}),'deny');
   assert.equal(await check({toolScope:{...defaultToolScope(),terminal:'off'}}),'deny');
-  for(const options of [{discussionOnly:true},{unattended:true},{recoveryReview:true}])
+  assert.equal(await check({recoveryReview:true},command.replace('-sL','-sL --compressed')),'allow');
+  assert.equal(await check({recoveryReview:true,toolScope:{...defaultToolScope(),network:'off'}}),'deny');
+  assert.notEqual(await check({recoveryReview:true},command+' > result'),'allow');
+  for(const options of [{discussionOnly:true},{unattended:true}])
    assert.notEqual(await check(options),'allow');
   assert.notEqual(await check({},command,f.workspace),'allow');
   for(const cmd of [command.replace('-sL','-sL -d body'),command.replace('example.org','127.0.0.1'),

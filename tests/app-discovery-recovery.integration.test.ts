@@ -68,6 +68,7 @@ test('upgrading a parked Space app discovery returns it for replanning without e
   };
 
   const original=await park('a',discovery);
+  const feed=await park('7','curl -sL --compressed --max-time 15 "https://example.org/feed" | head -n 15');
   const script="python3 - <<'PY'\nprint(open('keep.txt').read())\nPY";
   const reader=spacePythonFiles(script,cwd)?await park('e',script):undefined;
   const changed=reader?await park('f',script):undefined;
@@ -79,6 +80,8 @@ test('upgrading a parked Space app discovery returns it for replanning without e
   await approvals.reconcileRuntimeVersion();
   const {approvalId,job,scope,input,facts}=original;
   const reviewed=store.operation(approvalId);
+  assert.equal(store.operation(feed.approvalId).decision,'policy_allow');
+  assert.equal(store.operation(feed.approvalId).policyReviewRevision,await runtimeArtifactRevision());
   assert.equal(reviewed.status,'denied');
   assert.equal(reviewed.decision,'policy_replan');
   assert.equal(reviewed.policyReviewRevision,await runtimeArtifactRevision());
@@ -102,7 +105,7 @@ test('upgrading a parked Space app discovery returns it for replanning without e
   assert.equal(await approvals.prepareDurable(scope,'bash',input,{...facts,runtimeRevision:await runtimeArtifactRevision()},
    decision,'command',async()=>assert.fail('recovery must not create another approval'),guard),false);
   assert.equal(store.operation(approvalId).revision,reviewed.revision);
-  assert.equal(store.operationsWithPrefix('tool-approval:').length,reader?6:4);
+  assert.equal(store.operationsWithPrefix('tool-approval:').length,reader?7:5);
   if(reader&&changed){
    for(const entry of [reader,changed]){
     const row=store.operation(entry.approvalId);

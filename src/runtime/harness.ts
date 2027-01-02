@@ -156,7 +156,7 @@ export async function createHarness(input:HarnessContext){
  // serve an interactive turn in its own custom working directory.
  const publicReadActive=(base:string)=>spaceActive(base)||(
   !workspaceAccess&&base===cwd&&canonicalFile(base)===base&&integrations.approval.mode==='run-all'&&
-  !input.discussionOnly&&!input.transientReadOnly&&!input.unattended&&!input.recoveryReview);
+  !input.discussionOnly&&!input.transientReadOnly&&!input.unattended);
  const diagnosticsFor=async(query:NonNullable<TerminalAnalysis['diagnostic']>,base:string)=>{
   if((query.processInfo||query.spaceInspection)&&!spaceActive(base))return;
   if(query.publicApi?.options.spaceRead&&!publicReadActive(base))return;
