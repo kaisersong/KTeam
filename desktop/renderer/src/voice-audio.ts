@@ -111,6 +111,7 @@ export class PauseDetector {
  get silentMs(){return this.started?this.quiet:0;}
  private foreground=0;
  private samples=0;
+ get shortOnset(){return this.samples<25;}
  constructor(private pauseMs=1600,private floor=80,private reference=0,private rejected=0){}
  next(){return new PauseDetector(this.pauseMs,this.floor,this.foreground);}
  afterSilence(candidate:PauseDetector){
@@ -176,7 +177,7 @@ export class PauseDetector {
   if(!this.started||!this.quiet)return;
   const requested=boundary??'default';
   if(this.quiet<pauseLimit(this.pauseMs,allowClausePause,this.samples,requested))return;
-  if(requested==='continuation')return 'open';
+  if(requested==='continuation'||requested==='thought')return 'open';
   if(!allowClausePause||this.samples<25&&requested!=='open'&&requested!=='halt')return 'default';
   if(requested==='disclosure'||requested==='utility')return 'navigation';
   if(requested==='halt'||requested==='question'||requested==='dictation')return 'sentence';

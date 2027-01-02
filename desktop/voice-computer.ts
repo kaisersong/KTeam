@@ -32,7 +32,10 @@ type Observation=Awaited<ReturnType<Capture['observe']>>;
 type Selection={windowId:string;windowKey?:string;identity:string;app:string;switchOnly?:Awaited<ReturnType<typeof voiceApplication.source>>};
 type Warm={selected:Selection;reading:boolean;capturedAt?:number;readMs?:number;extended?:boolean;controller:AbortController;read:Promise<Observation|undefined>;expires?:NodeJS.Timeout;
  video?:symbol;queued?:symbol;afterRefresh?:()=>void;recheck?:NodeJS.Timeout;probing?:boolean;probeFailed?:boolean;invalid?:boolean;probe?:Promise<{error:unknown}|undefined>};
-export type StepEvent='sourceCheck'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'nativeProbe'|'nativeDeclined'|'webInverse'|PanelStage|PanelReadStage;
+export type StepEvent='sourceCheck'|'appLookup'|'target'|'accepted'|'plan'|'dispatch'|'verified'|'approval'|'observe'|'thumbnail'|'prefetched'|'native'|'localReceipt'|'localPlan'|'driverAck'|'repaintWait'|'axRead'|'receiptCheck'|'nativePinned'|'nativeProven'|'earlyReceipt'|'nativeDispatch'|'nativeProbe'|'nativeDeclined'|'webInverse'|PanelStage|PanelReadStage;
+// Numeric-only diagnostics. Neither a transcript nor a resolved name is logged.
+const appLookup={unparsed:1,pinned:2,noNavigation:3,noClaim:4,noWatch:5,noSource:6,
+ control:7,notFound:8,ambiguous:9,blocked:10,suggestion:11,installed:12,running:13,already:14};
 export type Progress={sequence:number;step:number;message:string;pulse?:true;approval?:{id:string;label:string}};
 type Turn={generation:number;held?:Promise<void>;controller:AbortController;progress:Progress;decide?:(allow:boolean)=>void};
 type Input={
@@ -40,6 +43,7 @@ type Input={
  metric?:(name:StepEvent,ms?:number)=>void;
  sequence:number;controlId:string;question?:string;previous?:AssistText&{question:string};
  localNavigation?:boolean;
+ applicationOnly?:boolean;
  quickNavigation?:boolean;
  directEntry?:boolean;
  claimApplication?:(clarify?:boolean)=>Promise<string>;
@@ -601,7 +605,7 @@ export class VoiceComputer{
    signal.addEventListener('abort',()=>watch?.close(),{once:true});
    const route=input.question?messageRoute(input.question):undefined;
    const reply=this.dialogue.take(input.question??'',selected.windowKey,sequence);
-   const local=this.front&&input.localNavigation;
+   const local=!input.applicationOnly&&this.front&&input.localNavigation;
    const speech=input.question??'';
    const prior=this.followup.take(selected.windowKey,sequence);
    const send=explicitSend(speech);
@@ -816,6 +820,8 @@ export class VoiceComputer{
    if(!sender&&this.front&&watch&&input.question&&input.localNavigation&&input.claimApplication&&(selected.switchOnly||this.capture.applicationSource)){
     const spelling=isApplicationSpelling(input.question);
     const target=spelling?repairApplication(input.question,input.spellingPrior):spokenApplication(input.question);
+    if(input.applicationOnly&&(!target||spelling))throw failure('assist_invalid');
+    if(!target&&!spelling)input.metric?.('appLookup',appLookup.unparsed);
     if(spelling&&!target){
      this.discardWarm();
      while(turn.held)await turn.held;
@@ -832,7 +838,10 @@ export class VoiceComputer{
      guard();
      const match=await this.applications.check(target.name,signal);
      guard();
-     if(target.explicit||selected.switchOnly||match.status!=='notFound'){
+     const application=input.applicationOnly||target.explicit||selected.switchOnly||match.status!=='notFound'||
+      this.words?.apps.includes(target.name);
+     input.metric?.('appLookup',application?appLookup[match.status]:appLookup.control);
+     if(application){
       this.discardWarm();
       while(turn.held)await turn.held;
       guard();
@@ -854,6 +863,8 @@ export class VoiceComputer{
       input.notify?.({...turn.progress});
       const source=selected.switchOnly??await this.capture.applicationSource!(windowId,signal,
        code=>input.metric?.('sourceCheck',code));
+      guard();
+      await input.revalidate();
       await watch.check();
       guard();
       if(turn.held||turn.generation)throw failure('assist_taken_over');
@@ -870,7 +881,15 @@ export class VoiceComputer{
       return answer(outcome==='activated'?'已切换到'+label+'。':outcome==='launched'?'已启动并打开'+label+'。':label+'已在前台。');
      }
     }
+   }else if(!sender){
+    const target=spokenApplication(speech);
+    if(input.applicationOnly||target){
+     input.metric?.('appLookup',!this.front?appLookup.pinned:!input.localNavigation?appLookup.noNavigation:
+      !input.claimApplication?appLookup.noClaim:!watch?appLookup.noWatch:appLookup.noSource);
+     if(target?.explicit||input.applicationOnly)throw failure('assist_control_unavailable');
+    }
    }
+   if(input.applicationOnly)throw failure('assist_control_unavailable');
    if(selected.switchOnly){
     guard();
     await input.noWindow?.();

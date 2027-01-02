@@ -28,6 +28,8 @@ import {voiceControl,controlStepLimit,dangerousVoiceControl} from '../protocol/v
 import {literalVoiceChoice,maxCornerNames} from './voice-focus.js';
 import {compactVoiceReadPrompt,controlFailureCode,voiceProviderError,VoiceControlSession,voiceControlSystem,voiceReadSystem,silentControlTranscript} from './voice-control.js';
 import {isIncompleteUtterance,isVoiceConfirmation,isVoiceStop,prepareVoiceUtterance,stitchUtterances,voiceStitchGapMs} from '../protocol/voice-utterance.js';
+import {stripLeadingFillers} from '../protocol/voice-utterance.js';
+import {phoneWindowIntent} from './voice-phone-intent.js';
 import {AssistVoiceAudio,voiceRoute} from './assist-voice.js';
 
 const id=z.string().min(1).max(256),target={roomId:id,botId:id};
@@ -51,6 +53,7 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('inspectVoice'),...target,control:z.literal(true).optional()}),
  z.strictObject({action:z.literal('beginVoice'),...target,...authorize,stamp:id,confirmed:z.literal(true),control:z.literal(true).optional(),
   followFront:z.literal(true).optional(),realtime:z.literal(true).optional(),brief:z.literal(true).optional(),remember:appDigest.nullable().optional()}),
+ z.strictObject({action:z.literal('phoneTranscript'),...authorize,callId:z.string().uuid(),interrupt:seq}),
  z.strictObject({action:z.literal('voiceApplication'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceApplicationHint'),...authorize,sequence:seq,controlId:z.string().uuid()}),
  z.strictObject({action:z.literal('voiceSpelling'),...authorize,sequence:seq,controlId:z.string().uuid()}),
@@ -119,7 +122,8 @@ export class ScreenAssistHost{
  private current?:Lease;
  private timer?:NodeJS.Timeout;
  constructor(private upstream:Upstreams,private store:TeamStore,private coordinator:TeamCoordinator,
-  private onStop:(assistId:string)=>void,private now=()=>performance.now()){}
+  private onStop:(assistId:string)=>void,private now=()=>performance.now(),
+  private consumePhone?:(id:string,turn:number,target:Target,revision:string)=>string|undefined){}
  private models=new ModelSettings();
  private visionCooldown?:{key:string;until:number};
  private lastProbe=-Infinity;
@@ -361,6 +365,16 @@ export class ScreenAssistHost{
    this.verify(l);
    return {ok:true,...(l.realtime?{liveState:l.realtime.ready?'ready':l.realtime.failed?'fallback':'opening'}:l.sampled?{liveState:l.observer?.unavailable?'fallback':'ready'}:{})};
   }
+  if(input.action==='phoneTranscript'){
+   if(!this.consumePhone||!l.voice||!l.control||!l.followFront||l.sequence||l.busy||l.audioPending||l.voice.occupied||l.liveClip)throw invalid();
+   const scope=await this.revalidate(l);
+   this.verify(l);
+   if(scope.settings.kind!=='assistant'||l.sequence||l.busy||l.audioPending||l.voice.occupied||l.liveClip)throw invalid();
+   const question=stripLeadingFillers(this.consumePhone(input.callId,input.interrupt,l,scope.revision)??'');
+   const kind=question&&phoneWindowIntent(question);
+   if(!question||!kind)throw invalid();
+   return {ok:true,question,kind,controlId:l.control.phone(question,kind)};
+  }
   if(input.action==='voiceApplication'||input.action==='voiceApplicationHint'||input.action==='voiceSpelling'||
      input.action==='voiceConversation'||input.action==='voiceReply'||input.action==='voiceMessage'){
    const {voice,control}=l;
@@ -578,6 +592,9 @@ export class ScreenAssistHost{
      l.realtime?.endSpeech(false);
      l.observer?.close();
     }
+    if(!recording?.tentative&&!l.controller.signal.aborted&&error instanceof KTeamError&&
+       (error.code==='voice_request_timeout'||error.code==='voice_transcription_failed')&&
+       (start||finishing||!l.liveClip))l.fragment=undefined;
     recording?.abandon(!l.voice.occupied);
     // An interrupt during start can retire the tentative recording before
     // finish publishes its stream ID. Only the host can cancel that stream.

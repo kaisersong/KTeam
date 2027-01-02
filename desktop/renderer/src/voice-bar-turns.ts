@@ -18,6 +18,7 @@ type Options={
  awaitingConfirmation?:boolean|(()=>boolean);
  onSpeechStart?():void;onSpeechQuiet?():void;onSpeechEnd?(silentMs:number,kind?:SpeechEndpoint):void;
  onTranscript?:(segment:number,text:string,final:boolean)=>void;
+ onAudioFailure?:(cause:'timeout'|'transcription',tail?:PauseDetector)=>boolean;
  request:(input:Input)=>Promise<Transcript&{id?:string;answer?:AssistText;awaitingReply?:true;localReply?:true;partial?:PartialControlResult;ok?:boolean}>;
  update:(state:VoiceBarState)=>void;fail:(error:unknown)=>void;
 };
@@ -26,7 +27,7 @@ type Turn={
  filter?:PlaybackSpeechFilter;
  segment:number;frames:Int16Array[];count:number;ended:boolean;id?:string;next:number;sending:boolean;
  boundary?:SpeechBoundary;boundaryFrame?:number;quietStableFrom?:number;grewAt?:number;resumedAt?:number;tailRevised?:boolean;quietTail?:boolean;
- text:string;continuing?:boolean;haltRevised?:boolean;haltPrefix?:string;haltExtended?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
+ text:string;continuing?:boolean;thinking?:boolean;haltRevised?:boolean;haltPrefix?:string;haltExtended?:boolean;stable:number;previewClosed:boolean;final:boolean;draft?:Draft;
 };
 
 // ASR commonly adds a sentence stop in its final packet. Question marks,
@@ -130,16 +131,29 @@ const dictationPrefix=/^((?:请|麻烦)?(?:帮我)?(?:在|往)?(?:当前|这个)
 // late. Ignore just this divider for timing, preserving the host transcript.
 const dictationDivider=new RegExp(dictationPrefix.source+'[，,](?=\\p{Script=Han})','u');
 const timingText=(text:string)=>text.replace(dictationDivider,'$1');
+// A short unpunctuated noun phrase can be the subject of the next
+// clause. Keep collecting PCM even if acknowledgements stall mid-pause.
+// The lead-in of a dictation does not count towards the spoken content.
+function midThought(raw:string){
+ const text=timingText(raw).trim().replace(/[。！!]+$/u,'');
+ const body=text.replace(dictationPrefix,'');
+ if(/[。.!！]$/u.test(raw)||!/\p{Script=Han}/u.test(body)||isVoiceStop(text)||isVoiceConfirmation(text)||
+    /(?:[?？]|什么|干嘛|干吗|哪里|哪个|几点|吗|呢|了|吧|谢谢|完毕)$/u.test(body))return false;
+ if(body===text&&/^(?:请|麻烦|劳驾|先|再|把|帮我|替我|给我|打开|启动|切|调出|回到|点击|点按|单击|选|展开|折叠|收起|显示|隐藏|恢复|依次|输入|键入|写入|填入|滚动|返回|不要|取消|停止|翻到|[上下]一(?:项|页|个))/u.test(text))return false;
+ return body.length<10||/(?:的|和|与|把|从|给|往|在|到|通过|对于|为了|可以|需要|正在|打算|包括|或者|可能|一个|这个|那个)$/u.test(body)||
+  /(?:用来|以便|用于|来|去|要|需要|应该|准备|打算|帮我|正在)\p{Script=Han}{1,4}$/u.test(body);
+}
 function completeClause(text:string):SpeechBoundary|undefined{
  const body=stripLeadingFillers(text).trim().replace(/[。.!！?？]+$/u,'');
+ if(/^(?:请问)?我(?:现在|当前)?打开的是(?:什么|哪个)(?:界面|窗口|应用|页面)(?:[，,？?。]?(?:我?在)?(?:干嘛|干吗|做什么|干什么))?$/u.test(body))return 'question';
  if(!body||body.length>64||dangerousVoiceControl.test(body)||
     /[，,、；;：:…“”「」"（()）。.！？!?]|不要|不是|别|先|再|然后|接着|取消|或者|不对|改口|等一下|等等|改成|换成|说错|顺便|同时|如果|但是|以及|并且/u.test(body))return;
- if(/^(?:请|麻烦)?(?:帮我)?(?:打开|切换到|切到)(?:计算器|日历|时钟|备忘录|文本编辑|系统设置|访达|地图|提醒事项)$/u.test(body)||
+ if(/^(?:请|麻烦)?(?:帮我)?(?:打开|切换到|切到)(?:云之家|计算器|日历|时钟|备忘录|文本编辑|系统设置|访达|地图|提醒事项)$/u.test(body)||
     /^(?:请|麻烦)?(?:帮我)?(?:返回上一页|前往下一页|向[上下]滚动一页|回到顶部|滚动到底部|切到[上下]一个标签页)$/u.test(body)){
   return /[?？]/u.test(text)?undefined:'utility';
  }
  if(/^(?:请问)?(?:现在几点(?:了|钟)?|今天(?:是)?几月几号|今天(?:是)?星期几|(?:当前|这个|现在的)(?:页面|窗口|界面|屏幕)(?:上|里)?(?:有|显示了?|写了?)什么|我现在在哪(?:一页|个窗口|个页面))$/u.test(body))return 'question';
- if(dictationPrefix.test(body)&&/^\p{Script=Han}{5,36}$/u.test(body.replace(dictationPrefix,''))&&
+ if(dictationPrefix.test(body)&&/(?:开会|见面|收到|出发|完成|谢谢|完毕|好了|结束|安排妥当|了)$/u.test(body)&&/^\p{Script=Han}{5,36}$/u.test(body.replace(dictationPrefix,''))&&
     !/[?？]/u.test(text)&&!/(?:和|或|把|的|到|在|为|是|不|改|跟|去|将|于|与|第|点|吗|呢|了再|还有|下午|上午|明天|今天|晚上|一起|需要|准备|计划|请|帮我|输入|写入|填入)$/u.test(body))return 'dictation';
 }
 
@@ -181,7 +195,7 @@ function encode(frames:Int16Array[],wave:boolean,filter?:PlaybackSpeechFilter){
 
 /** Audio keeps flowing while a provisional draft is in flight. Each lane has
  * its own handoff so a slow model can never hold up the next microphone frame. */
-export function voiceBarTurns({signal,streaming,control=false,hearComputer=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript}:Options){
+export function voiceBarTurns({signal,streaming,control=false,hearComputer=false,awaitingConfirmation=false,request,update,fail,onSpeechStart,onSpeechQuiet,onSpeechEnd,onTranscript,onAudioFailure}:Options){
  const fast=control&&startVoiceKernel();
  const confirming=()=>typeof awaitingConfirmation==='function'?awaitingConfirmation():awaitingConfirmation;
  // Preserve the 100 ms preview cadence while speaking. Use shorter packets
@@ -313,6 +327,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
   // can authorize this segment's control request.
   if(raw&&(final||turn.text!==text)){
    onTranscript?.(turn.segment,raw,final);
+   turn.thinking=!final&&midThought(text);
    turn.continuing=!final&&(isIncompleteUtterance(text)||control&&missingTarget.test(text.replace(/ +/gu,''))||
     /(?:[，,、：:…]|(?:然后|接着|以及|并且|还有|但是|因为|我想|帮我看一下|先把|改成|改为|比如|我说的是|\b(?:and|then|because))[。.!！]?)$/iu.test(text));
   }
@@ -380,9 +395,10 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    turn.boundary=held&&stableStop&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
    if(fast&&!held&&!confirming()&&turn.resumedAt===undefined&&!turn.tailRevised&&!turn.continuing&&
-      recent&&grew&&stable&&!navigationHint(hint)){
+      recent&&grew&&unchanged>=7&&!navigationHint(hint)){
     const candidate=timingText(text);
-    if(hint!=='open'||candidate!==text)turn.boundary=completeClause(candidate)??turn.boundary;
+    const closed=completeClause(candidate);
+    if(closed==='question'||closed==='utility'||stable&&closed==='dictation'&&(hint!=='open'||candidate!==text))turn.boundary=closed;
    }
    turn.boundaryFrame=sentThrough;
   }
@@ -435,11 +451,23 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
  }
  function audioError(turn:Turn,error:unknown){
   if(current!==turn)return;
-  if(!held&&error instanceof Error&&error.message==='voice_no_speech'){
+  const code=error instanceof Error?error.message:'';
+  if(!held&&code==='voice_no_speech'){
    if(!turn.ended)detector=new PauseDetector(650);
    transcript(turn,{},true);
+   return;
   }
-  else failed(error);
+  // A recognition failure is never a final transcript. Discard this
+  // utterance (including an unfinished prefix) and wait for fresh speech.
+  if(!held&&!turn.draft&&!turn.previewClosed&&!turn.final&&!confirming()&&
+     (code==='voice_request_timeout'||code==='voice_transcription_failed')&&
+     onAudioFailure?.(code==='voice_request_timeout'?'timeout':'transcription',turn.ended?undefined:detector)){
+   pending=undefined;
+   clear(lead);discard();detector=new PauseDetector(650);
+   update({phase:'listening',text:''});
+   return;
+  }
+  failed(error);
  }
  function endSpeech(turn:Turn,kind:SpeechEndpoint){
   const quiet=detector.silentMs;
@@ -494,7 +522,7 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    if(!id)throw Error('voice_stream_closed');
    turn.id=id;
    if(current===turn)void drain(turn);
-  }).catch(error=>{if(current===turn)failed(error);});
+  }).catch(error=>audioError(turn,error));
  }
  async function submitWave(turn:Turn){
   await audioGate;
@@ -523,6 +551,9 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
   // not delay a stop, a correction, or a complete navigation command.
   if(!held&&current?.continuing&&!current.ended&&!navigationHint(hint)&&hint!=='halt')
    hint='continuation';
+  else if(control&&streaming&&!held&&current&&!current.ended&&!confirming()&&
+          !navigationHint(hint)&&!accelerated(hint)&&hint!=='halt'&&
+          (current.thinking||!current.text&&detector.shortOnset))hint='thought';
   const priorQuiet=detector.silentMs;
   const started=detector.started;
   const activity=playback?.measure(pcm,started);

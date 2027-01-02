@@ -12,6 +12,78 @@ test('应用意图只接受独立的肯定口述，带参数、否定、引用�
  for(const text of ['请不要打开日历','请打开日历吗？','打开 https://example.org','打开/Applications/Test.app','打开日历然后启动时钟','打开侧边栏','打开这个窗口','页面上写着打开日历','打开终端','打开终 端','打开 s，e，n，d','打开 蓝天，星图','打开侧 边 栏','打开日历然 后点按时钟','启动 -c','打开日历\n打开便笺'])
   assert.equal(spokenApplication(text),undefined,text);
 });
+test('口语中的独立应用请求保留全名和版本，不用句子片段拼成目标',()=>{
+ for(const [phrase,name] of [
+  ['打开星河青禾。','星河青禾'],['打开，星河青禾。','星河青禾'],['麻烦你帮我把星河青禾打开一下吧。','星河青禾'],
+  ['请 你 先 切换至 星河青禾。','星河青禾'],['切回到星河青禾啊','星河青禾'],['点开星河青禾这个 App。','星河青禾'],
+  ['打开星河青禾APP。','星河青禾'],['打开星河青禾 V12。','星河青禾 V12'],['打开星河青禾V13','星河青禾V13'],
+  ['打开应用宝','应用宝'],['打开 ExampleApp。','ExampleApp'],['打开 App Store','App Store']
+ ] as const)assert.equal(spokenApplication(phrase)?.name,name,phrase);
+ for(const speech of ['先别打开星河青禾','打开，星河青禾，然后再打开别的','打开星河青禾吗','打开星河青禾再切回日历',
+  '把星河青禾和终端打开一下','帮我打开，终端。','切换到星河青禾然后发送','打开，星河青禾，便笺','打开星河青禾\nApp'])
+  assert.equal(spokenApplication(speech),undefined,speech);
+});
+test('应用专属指令只认本轮终稿和本机匹配，缺少权限、未安装、重名、撤销都不改走看屏',async()=>{
+ for(const mode of ['normal','phone','missing','explicit','conflict','noGrant','noWatch','noSource','revoked','notAnApp'] as const){
+  const phone=mode!=='normal'&&mode!=='explicit',name='星河青禾',host=new VoiceControlSession();
+  const question=mode==='notAnApp'?'查看窗口内容':mode==='explicit'?'帮我打开星河青禾 App。':'打开星河青禾。';
+  const controlId=host.audio({action:'transcribe',id:randomUUID(),audioBase64:''},0,1).finish({text:question})!;
+  const source={pid:2,window:3,stamp:'source'},binding='c'.repeat(64);
+  const forbidden=():never=>assert.fail('no screen, model, or unrelated actions');
+  let issued=0,lookup=0;
+  const computer=new VoiceComputer({
+   async frontControl(){return {id:randomUUID(),app:'示例',label:'示例',identity:'a',windowKey:'a'};},
+   startControl(){},watchInput(){if(mode!=='noWatch')return {async check(){},close(){}};},
+   ...(mode==='noSource'?{}:{async applicationSource(){return source;}}),
+   close(){},controlList:forbidden,observe:forbidden,perform:forbidden
+  },{
+   async check(label){
+    assert.equal(label,name);
+    if(mode==='missing'||mode==='explicit')return {status:'notFound'};
+    if(mode==='conflict')return {status:'ambiguous'};
+    return {status:'running',binding};
+   },
+   async perform(label,actual,key){
+    assert.equal(key,binding);assert.equal(actual,source);assert.equal(label,name);issued++;
+    return 'activated';
+   }
+  });
+  try{
+   await computer.followFront();
+   const result=computer.run({question,sequence:1,controlId,applicationOnly:phone,localNavigation:mode!=='noGrant',
+    guard(){},async revalidate(){if(mode==='revoked')throw Error('assist_changed');},
+    async claimApplication(clarify){return host.claimApplication(controlId,1,0,clarify);},
+    metric(event,value){if(event==='appLookup')lookup=value!;},request:forbidden});
+   if(mode==='revoked')await assert.rejects(result,/assist_changed/);
+   else if(mode==='notAnApp')await assert.rejects(result,/assist_invalid/);
+   else if(mode==='noGrant'||mode==='noWatch'||mode==='noSource')await assert.rejects(result,/assist_control_unavailable/);
+   else assert.match(JSON.stringify(await result),mode==='missing'||mode==='explicit'?/没有找到这个应用/:mode==='conflict'?/同名/:/已切换到/);
+   assert.equal(issued,Number(mode==='normal'||mode==='phone'),mode);
+   assert.equal(lookup,{normal:13,phone:13,missing:8,explicit:8,conflict:9,noGrant:3,noWatch:5,noSource:6,revoked:13,notAnApp:0}[mode]);
+   if(issued)assert.throws(()=>host.claimApplication(controlId,1,0),/assist_stale/);
+  }finally{computer.close();}
+ }
+});
+test('未命中且含义不明的普通控件保留当前窗口规划，不领取应用授权',async()=>{
+ const app='示例',png=Buffer.from('frame');
+ const {surface}=voiceSurface(app,'窗口',{x:0,y:0,width:300,height:200},[],png);
+ const forbidden=():never=>assert.fail('not an application dispatch');
+ let lookup=0,reads=0;
+ const computer=new VoiceComputer({
+  async frontControl(){return {id:randomUUID(),app,label:app,identity:surface.identity,windowKey:'a'};},
+  startControl(){},watchInput(){return {async check(){},close(){}};},
+  async observe(){reads++;return {app,surface,frame:{png,width:300,height:200}};},
+  applicationSource:forbidden,close(){},controlList:forbidden,perform:forbidden
+ },{async check(name){assert.equal(name,'收藏夹');return {status:'notFound'};},perform:forbidden});
+ try{
+  await computer.followFront();
+  await computer.run({question:'打开收藏夹。',sequence:1,controlId:randomUUID(),localNavigation:true,
+   guard(){},revalidate:forbidden,claimApplication:forbidden,
+   metric(event,value){if(event==='appLookup')lookup=value!;},
+   async request(_payload,_signal,image){assert.ok(image);return {action:'answer',text:'已检查当前窗口'};}});
+  assert.equal(lookup,7);assert.equal(reads,1);
+ }finally{computer.close();}
+});
 test('打开应用只核验一次前台和绑定，再次使用、意图不符、被接管、结果未知均不重试',async()=>{
  for(const mode of ['already','activated','launched','ambiguous','blocked','mismatch','changed','unknown','takeover','lost','staleSource'] as const){
   const source={pid:42,window:37,stamp:'origin'},binding='a'.repeat(64),id=randomUUID(),app='来源',question='请打开日历';

@@ -60,7 +60,7 @@ test('原生应用识别与切换分流覆盖运行、冷启动、重名、接�
    'if(args[1]==="Malformed")console.log(JSON.stringify({status:"already",binding:"f".repeat(64),extra:true}));\n'+
    'else if(args[1]==="Slow")setTimeout(()=>{},30000);\n'+
    'else console.log(JSON.stringify({status:"activated"}));\n',{mode:0o700});
-  for(const invalid of ['--help','https://example.org','/Applications/Example.app','app;cmd','app\0name']){
+  for(const invalid of ['--help','https://example.org','/Applications/Example.app','app;cmd','app\0name','Example\n','\u202eExample']){
    assert.deepEqual(await voiceApplication.check(invalid,signal),{status:'blocked'});
    assert.equal(await voiceApplication.perform(invalid,source,binding,signal),'blocked');
   }
@@ -93,11 +93,14 @@ if(args[0]==='--assist-application-index'){
  const rl=require('node:readline').createInterface({input:process.stdin});
  rl.on('line',line=>{
   const {name}=JSON.parse(line);
+  if(name==='Repaired')return console.log(JSON.stringify({status:'notFound'}));
+  if(name==='Blocked')return console.log(JSON.stringify({status:'blocked'}));
+  if(name==='Conflict')return console.log(JSON.stringify({status:'ambiguous'}));
   if(name==='Hang')return;
   if(name==='Invalid')return console.log(JSON.stringify({status:'suggestion',fullName:'Other',binding:'b'.repeat(64)}));
   console.log(JSON.stringify({status:'suggestion',fullName:'Example '+process.pid}));
  });
-}else if(args[0]==='--assist-application-check')console.log(JSON.stringify({status:'notFound'}));
+}else if(args[0]==='--assist-application-check')console.log(JSON.stringify(args[1]==='Invalid'?{status:'notFound'}:{status:'running',binding:'b'.repeat(64)}));
 else process.exit(1);
 `);
   const session=applicationSession();
@@ -105,6 +108,9 @@ else process.exit(1);
    const lookup=await session.check('One',signal);
    assert.equal(lookup.status,'suggestion');
    assert.deepEqual(await session.check('Two',signal),lookup);
+   assert.deepEqual(await session.check('Repaired',signal),{status:'running',binding:'b'.repeat(64)});
+   assert.deepEqual(await session.check('Blocked',signal),{status:'blocked'});
+   assert.deepEqual(await session.check('Conflict',signal),{status:'ambiguous'});
    assert.deepEqual(await session.check('Invalid',signal),{status:'notFound'});
    assert.notDeepEqual(await session.check('Three',signal),lookup);
    assert.deepEqual(await session.check('Hang',AbortSignal.timeout(100)),{status:'blocked'});

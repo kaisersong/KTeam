@@ -8,6 +8,7 @@ import {VoiceObservationPolicy} from './voice-observation-policy.js';
 import {AdaptiveVideoCadence,VideoEncodingCache} from './assist-stream.js';
 import type {VoiceMedia} from '../src/service/voice-media.js';
 import {VoiceTiming} from './voice-timing.js';
+import {voiceFailureKind} from './voice-failure.js';
 import {PartialTranscriptPrewarm} from './voice-partial-prewarm.js';
 import {VoiceTiles} from './voice-tiles.js';
 import type {VoicePerformance} from './voice-performance.js';
@@ -480,7 +481,7 @@ export class VoiceBar{
   }
   return this.remote(s,'controlStep',payload);
  }
- private async draft(s:Session,sequence:number,question:string){
+ private async draft(s:Session,sequence:number,question:string,phone?:'application'|'screen'){
   if(s.interrupting||s.turn||sequence!==s.sequence+1)throw fail('assist_stale');
   const instruction=s.instruction;
   if(s.computer&&(instruction?.question!==question||instruction.sequence!==sequence))throw fail('assist_stale');
@@ -509,7 +510,7 @@ export class VoiceBar{
    if(front.identity!==s.front?.identity)throw fail('assist_changed');
   }
   const result=s.computer?await s.computer.run({
-   directEntry:s.followFront===true&&s.localNavigation===true,
+   applicationOnly:phone==='application',directEntry:!phone&&s.followFront===true&&s.localNavigation===true,
    noWindow:s.followFront?async()=>{
     guard();
     await this.remote(s,'interrupt',{kind:'controlStep',sequence});
@@ -551,7 +552,7 @@ export class VoiceBar{
     guard();
     return result.name;
    }:undefined,
-   localNavigation:s.localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
+   localNavigation:phone==='screen'?false:s.localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
    onTakeover:()=>{
     if(this.current===s&&s.turn===turn)
      void this.remote(s,'interrupt',{kind:'controlStep',sequence}).catch(()=>{});
@@ -680,6 +681,43 @@ export class VoiceBar{
    throw error;
   }finally{s.interrupting=false;}
  }
+ // Main-process only. A call does not supply a question, target name,
+ // screenshot, or approval through the panel's request schema.
+ async phoneTurn(target:Target,callId:string,interrupt:number,signal:AbortSignal){
+  signal.throwIfAborted();
+  const cancel=()=>this.close();
+  signal.addEventListener('abort',cancel,{once:true});
+  let timer:ReturnType<typeof setInterval>|undefined;
+  try{
+   const {stamp}=await this.inspect(target,true,undefined,true);
+   signal.throwIfAborted();
+   const {id}=await this.begin(target,stamp,true,{keepVolume:true,brief:true});
+   signal.throwIfAborted();
+   const s=this.current;
+   if(!s||!s.followFront||!s.computer)throw fail('assist_changed');
+   let beating=false;
+   timer=setInterval(()=>{
+    if(beating)return;
+    beating=true;
+    void this.invoke(target,{action:'heartbeat',id}).catch(cancel).finally(()=>{beating=false;});
+   },850).unref();
+   const result=await this.remote(s,'phoneTranscript',{callId,interrupt});
+   this.check(s);signal.throwIfAborted();
+   if(!result.controlId||!result.question||!['application','screen'].includes(result.kind))throw fail('assist_invalid');
+   const speech=s.speech={ended:true};
+   await this.bindFront(s,speech);
+   this.check(s);signal.throwIfAborted();
+   s.instruction={question:result.question,controlId:result.controlId,clip:callId,sequence:1};
+   const reply=await this.draft(s,1,result.question,result.kind);
+   signal.throwIfAborted();
+   if(!('answer' in reply)||!reply.answer?.suggestion)throw fail('assist_model');
+   return reply.answer.suggestion;
+  }finally{
+   clearInterval(timer);
+   signal.removeEventListener('abort',cancel);
+   await this.stop().catch(()=>{});
+  }
+ }
  async invoke(target:Target,raw:unknown){
   const parsed=request.safeParse(raw);
   if(!parsed.success)throw fail('assist_invalid');
@@ -760,7 +798,19 @@ export class VoiceBar{
     if(!s.computer||!s.turn||s.sequence!==input.sequence||s.turn.hold||s.stream||s.interrupting)throw fail('assist_stale');
     s.turn.hold={release:s.computer.hold(input.sequence),started:false};
     return ok;
-   case 'audio':return this.audio(s,input.packet,input.tentative);
+   case 'audio':{
+    const speech=s.speech;
+    try{return await this.audio(s,input.packet,input.tentative);}
+    catch(error){
+     // Pre-draft failures have no planner sequence. Keeping this row
+     // unnumbered leaves the next real operation's metrics intact.
+     if(this.current===s&&speech===s.speech&&!s.turn&&!input.tentative&&!s.interrupting&&
+        !(error instanceof Error&&error.message==='assist_cancelled')){
+      this.events?.performance?.record({failed:1,failureKind:voiceFailureKind(input.packet.action,error)});
+     }
+     throw error;
+    }
+   }
    case 'draft':return this.draft(s,input.sequence,input.question);
    case 'interrupt':return this.interrupt(s,input.sequence);
    case 'accept':

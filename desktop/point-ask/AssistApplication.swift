@@ -35,7 +35,7 @@ enum AssistApplication {
         // Only activate the verified running process in that case.
         var activateOnly:Bool {
             guard let process else { return false }
-            return process.visible || !app.matches(process.stamp)
+            return process.visible || !app.matches(process.stamp) || !launchLocation(app.url)
         }
         func verifies(_ pid:pid_t,_ stamp:String) -> Bool {
             if let process { return pid == process.pid && stamp == process.stamp }
@@ -297,6 +297,23 @@ enum AssistApplication {
                                 "/System/Volumes/Preboot/Cryptexes/App/System/Applications",
                                 FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,services]
 
+    // Running apps in vendor folders may be activated in place. Do not
+    // search arbitrary folders or widen the set of cold launch locations.
+    static func launchLocation(_ url:URL) -> Bool {
+        roots.contains(url.deletingLastPathComponent().path)
+    }
+    static func runningLocation(_ url:URL) -> Bool {
+        guard url.isFileURL, url.pathExtension == "app" else { return false }
+        if launchLocation(url) { return true }
+        let parent = url.deletingLastPathComponent().path
+        return roots.contains { root in
+            guard root != services, parent.hasPrefix(root + "/") else { return false }
+            return parent.dropFirst(root.count + 1).split(separator:"/").allSatisfy {
+                !$0.hasPrefix(".") && !$0.lowercased().hasSuffix(".app")
+            }
+        }
+    }
+
     struct Modification:Equatable {
         let inode:ino_t
         let seconds:Int
@@ -317,7 +334,7 @@ enum AssistApplication {
         let running:[String:Set<pid_t>] = {
             var result:[String:Set<pid_t>] = [:]
             for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated {
-                guard let url = app.bundleURL, roots.contains(url.deletingLastPathComponent().path) else { continue }
+                guard let url = app.bundleURL, runningLocation(url) else { continue }
                 result[url.path,default:[]].insert(app.processIdentifier)
             }
             return result
@@ -375,6 +392,12 @@ enum AssistApplication {
             }
             urls += entries.filter { $0.pathExtension == "app" }.sorted { $0.path < $1.path }
         }
+        // Directory listing and the application switcher are independent
+        // sources. Include a live process even when listing missed its bundle.
+        let listed = Set(urls.map(\.path))
+        urls += version.running.keys.filter { !listed.contains($0) }.sorted().map {
+            URL(fileURLWithPath:$0,isDirectory:true)
+        }
         let fields = ["CFBundleDisplayName","CFBundleName","CFBundleSpokenName"]
         let preferred = Locale.preferredLanguages
         var entries = orderedMetadata(urls) { url -> Entry? in
@@ -400,7 +423,8 @@ enum AssistApplication {
                     }
                 }
             }
-            let names = Names(file:url.deletingPathExtension().lastPathComponent,declared:Array(Set(aliases)).sorted())
+            let names = Names(file:url.deletingPathExtension().lastPathComponent,
+                              declared:launchLocation(url) ? Array(Set(aliases)).sorted() : [])
             return Entry(url:url,identifier:identifier,names:names,
                          modified:Modification(url.appendingPathComponent("Contents/Info.plist").path))
         }
@@ -494,7 +518,9 @@ enum AssistApplication {
         let live = try NSRunningApplication.runningApplications(withBundleIdentifier:first.bundle).map {
             try running($0,identifier:first.bundle)
         }
-        if live.isEmpty && first.url.deletingLastPathComponent().path == services { throw Status.changed }
+        if live.isEmpty && (first.url.deletingLastPathComponent().path == services || !launchLocation(first.url)) {
+            throw Status.changed
+        }
         let bound = selected.fullName.map { name + "\0" + $0 } ?? name
         let plan = try choose(bound,matches,live,front:NSWorkspace.shared.frontmostApplication?.processIdentifier)
         return (plan,selected)

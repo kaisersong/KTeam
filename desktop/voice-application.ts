@@ -3,7 +3,7 @@ import {basename,isAbsolute,join} from 'node:path';
 import {promisify} from 'node:util';
 import {z} from 'zod';
 
-const nameSchema=z.string().max(128).normalize('NFKC').trim().min(1).max(64)
+const nameSchema=z.string().max(128).regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u).normalize('NFKC').trim().min(1).max(64)
  .regex(/^(?!-)(?=.*[\p{L}\p{N}])[\p{L}\p{N}\p{M} +&()_-]+$/u);
 const switchStamp=z.string().length(72).regex(/^switch1-[a-f0-9]{64}$/);
 const captureSource=z.strictObject({
@@ -134,7 +134,11 @@ export function applicationSession(){
    if(closed||signal.aborted||!label.success)return {status:'blocked'};
    const match=await prepare()?.query(label.data,signal);
    if(closed||signal.aborted)return {status:'blocked'};
-   // Only a read may fall back to the independent one-shot resolver.
-   return match??voiceApplication.check(label.data,signal);
+   // A cached miss can outlive a repaired bundle or a localized name
+   // change without its parent directory changing. Recheck only a miss
+   // or broken pipe. Never downgrade an ambiguous or blocked result.
+   if(match&&match.status!=='notFound')return match;
+   const fresh=await voiceApplication.check(label.data,signal);
+   return closed||signal.aborted?{status:'blocked'}:fresh;
   }};
 }

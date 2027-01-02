@@ -384,6 +384,7 @@ function followFixture(streaming:boolean,plan?:(step:number,navigationOnly:boole
    {ok:true,text:'本轮',controlId:randomUUID()};
   if(body.action==='beginVoice')return {ok:true,localNavigation:true,asrVocabulary:!plan};
   if(body.action==='controlStep'&&plan)return {ok:true,...plan(body.step,!!body.navigationOnly)};
+  if(body.action==='phoneTranscript')return {ok:true,kind:'screen',question:'看看当前窗口的聊天',controlId:randomUUID()};
   if(body.action==='changeVoiceWindow'&&block)throw Error('assist_busy');
   return {ok:true};
  },()=>now,()=>computer as unknown as import('../desktop/voice-computer.js').VoiceComputer,{notify:()=>{},audioDucking});
@@ -509,4 +510,16 @@ test('本次保留外放音量不会传给服务，停止后下一次开口仍�
   await device.restore();
   assert.equal(volume,80);
  }
+});
+
+test('通话只从宿主领取终稿，看屏提到聊天也不能尝试会话操作或直接写入',async()=>{
+ const {bar,requests,actions,send}=followFixture(true);
+ const callId=randomUUID();
+ await assert.rejects(send({action:'phoneTranscript',callId,interrupt:1}),/assist_invalid/);
+ assert.equal(await bar.phoneTurn(target,callId,1,new AbortController().signal),answer.suggestion);
+ assert.equal(actions.length,1);assert.equal(actions[0].question,'看看当前窗口的聊天');
+ assert.equal(actions[0].directEntry,false);assert.equal(actions[0].localNavigation,false);
+ const claim=requests.find(r=>r.action==='phoneTranscript');
+ assert.equal(claim.callId,callId);assert.equal(claim.interrupt,1);assert.equal(claim.question,undefined);
+ assert.equal(requests.some(r=>r.action==='voiceAudio'),false);assert.equal(bar.occupied,false);
 });

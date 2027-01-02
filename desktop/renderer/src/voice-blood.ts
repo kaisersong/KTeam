@@ -1,7 +1,7 @@
 import {voiceBinary} from './voice-blood.generated.js';
 import {pitchPeriod as originalPitch} from '../../../src/protocol/voice-pitch.js';
 
-export const boundaries=['default','open','sentence','navigation','disclosure','sequence','halt','continuation','utility','question','dictation'] as const;
+export const boundaries=['default','open','sentence','navigation','disclosure','sequence','halt','continuation','utility','question','dictation','thought'] as const;
 export type Boundary=typeof boundaries[number];
 type Engine={
  energy:(pcm:Int16Array)=>number;
@@ -83,6 +83,7 @@ export function pauseLimit(base:number,control:boolean,samples:number,kind:Bound
  }
  // Conservative legacy timing when WebAssembly is unavailable.
  if(kind==='continuation')return Math.max(base,2200);
+ if(control&&kind==='thought')return Math.max(base,1800);
  if(!control||samples<25&&kind!=='open'&&kind!=='halt')return base;
  if(kind==='navigation')return 240;
  if(kind==='disclosure')return 380;

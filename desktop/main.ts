@@ -243,7 +243,7 @@ if(locked){
     resolveEnabled:async()=>{try{return resolveAudioDuckingEnabled(await api.integrationSettings());}catch{return true;}}
    });
    void voiceAudioDucking.recoverOnStartup().catch(()=>{});
-   return floating=installPointAssistPanel({root,controller,callOnly:!packagedMac,main:()=>window,audioDucking:voiceAudioDucking,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
+   return floating=installPointAssistPanel({root,controller,callOnly:!packagedMac,main:()=>window,prepareOwner:voiceMenu.prepareOwner,audioDucking:voiceAudioDucking,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
@@ -300,7 +300,14 @@ if(locked){
   ipcMain.handle('kteam:semantic',async(event,method,args)=>{
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
    if(floating?.active&&method==='voiceDuplex'&&args?.[0]?.action==='start'&&!floating.acceptsDuplex(args[0]))return {ok:false,code:'voice_panel_busy'};
-   try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}
+   try{
+    if(method==='voiceDuplex'&&args[0]?.action==='end')floating?.revokeDuplex(args[0].id);
+    const result=await dispatchDesktop(api,method,args);
+    return method==='voiceDuplex'&&floating?floating.duplex(args[0],result):result;
+   }catch(error){
+    if(method==='voiceDuplex')floating?.revokeDuplex(args?.[0]?.id);
+    return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};
+   }
   });
   setMenu(packagedMac?[
    {id:'point-open',label:'随处问…',click:async()=>{

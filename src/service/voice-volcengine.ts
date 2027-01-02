@@ -22,7 +22,7 @@ export function transcribeVolcengineSocket(audio:Buffer,settings:any,headers:Rec
  return stream.result.finally(()=>signal?.removeEventListener('abort',stream.close));
 }
 
-export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary){
+export function openVolcengine(settings:{baseUrl:string;model:string;provider?:string;shareVocabulary?:boolean},headers:Record<string,string>,vocabulary?:VoiceVocabulary,control=false){
  const hotwords=vocabularyHints(settings,vocabulary).map(word=>({word}));
  const corpus=hotwords.length?{context:JSON.stringify({hotwords})}:undefined;
  let hadWords=false,explicitSilence=false;
@@ -48,7 +48,10 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
   socket.on('open',()=>{
    if(settled)return;
    opened=true;
-   socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full',corpus}})),true));
+   // Keep a short leading subject through a breath. The provider may
+   // otherwise drop it before the local pause detector closes the turn.
+   const endpoint=control?{end_window_size:1800}:undefined;
+   socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full',...endpoint,corpus}})),true));
    for(const packet of pending)socket.send(packet);
    pending.length=0;
   });

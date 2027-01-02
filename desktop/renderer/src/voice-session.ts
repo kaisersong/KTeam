@@ -81,22 +81,96 @@ function playback(events:Events){
  };
 }
 
+function retryDelay(signal:AbortSignal,ms:number){
+ return new Promise<void>(resolve=>{
+  const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
+  const timer=setTimeout(done,ms);
+  signal.addEventListener('abort',done,{once:true});
+ });
+}
+
 async function duplex(config:any,events:Events,{roomId,botId}:Target){
  const {signal,fail,update}=events;
  const player=playback(events);
+ // Never pass a screen answer to a network speech synthesizer. The caption
+ // remains available when this machine has no local Mandarin voice.
+ let line:SpeechSynthesisUtterance|undefined;
+ const stopAnswer=()=>{
+  if(!line)return;
+  line=undefined;window.speechSynthesis.cancel();
+ };
+ signal.addEventListener('abort',stopAnswer,{once:true});
+ const readAnswer=(text:string)=>{
+  stopAnswer();
+  try{
+   const synth=window.speechSynthesis;
+   const voice=synth?.getVoices().find(v=>v.localService&&/^zh[-_](?:CN|Hans)/iu.test(v.lang));
+   if(!voice||signal.aborted||events.muted())return;
+   const speech=line=new window.SpeechSynthesisUtterance(text);
+   speech.voice=voice;speech.lang=voice.lang;
+   speech.onstart=()=>{if(line===speech)update({phase:'speaking'});};
+   speech.onend=speech.onerror=()=>{
+    if(line!==speech)return;
+    line=undefined;update({phase:'listening',level:0});
+   };
+   synth.speak(speech);
+  }catch{line=undefined;}
+ };
+ // macOS populates the list asynchronously on the first request.
+ window.speechSynthesis?.getVoices?.();
  let sequence=0,interrupt=0,waiting=false,user='',reply='',quiet:ReturnType<typeof setTimeout>|undefined;
+ let id='',turn=0,fresh=false,attempt=0,connectedAt=0;
+ let opening:Promise<{id:string}>|undefined,closing=Promise.resolve(true);
  const queue:Int16Array[]=[];
- const opening=api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
  const clear=()=>{for(const frame of queue)frame.fill(0);queue.length=0;player.muted();};
+ const close=()=>{
+  id='';
+  // One close per connection, including a late successful handshake. A
+  // hangup during recovery also waits for the previous close to finish.
+  if(opening){
+   closing=opening.then(({id})=>api.voiceDuplex({action:'end',id}).then(()=>true),()=>true).catch(()=>false);
+   opening=undefined;
+  }
+  return closing;
+ };
  signal.addEventListener('abort',()=>{
   clear();clearTimeout(quiet);
-  // A stop during the handshake must also close a late successful start.
-  events.closing.push(opening.then(({id})=>api.voiceDuplex({action:'end',id}).then(()=>true,()=>false),()=>true));
+  events.closing.push(close());
  },{once:true});
- const {id}=await opening;
+ const connect=async(reason?:unknown)=>{
+  const recovering=!!id;
+  if(recovering){
+   clear();player.stop();stopAnswer();clearTimeout(quiet);
+   if(!await close())throw Error('voice_call_failed');
+  }
+  while(!signal.aborted){
+   if(reason){
+    const code=(reason as Error).message;
+    if(code==='voice_call_rejected')throw Error('voice_call_failed');
+    if(code!=='voice_call_failed'&&code!=='voice_request_timeout')throw reason;
+    const delay=[250,900][attempt++];
+    if(delay===undefined)throw Error('voice_call_failed');
+    update({phase:'connecting',level:0});
+    await retryDelay(signal,delay);
+    if(signal.aborted)return;
+   }
+   try{
+    opening=api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
+    const session=await opening;
+    if(signal.aborted)return;
+    id=session.id;sequence=interrupt=0;connectedAt=performance.now();
+    if(recovering){
+     fresh=true;user=reply='';
+     update({phase:'listening',turn:++turn,user,reply,level:0});
+    }
+    return;
+   }catch(e){reason=e;}
+  }
+ };
+ await connect();
  if(signal.aborted)return;
  const exchange=async()=>{
-  if(waiting||signal.aborted)return;
+  if(!id||waiting||signal.aborted)return;
   const muted=events.muted();
   if(!muted&&queue.length<3)return;
   waiting=true;
@@ -106,28 +180,36 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
   try{
    const packet=await api.voiceDuplex({id,action:'audio',sequence:sequence++,pcm:base64(new Uint8Array(pcm.buffer)),muted});
    if(signal.aborted||packet.interrupt<interrupt)return;
+   // A handshake alone doesn't count as recovery on a flapping link.
+   if(attempt&&performance.now()-connectedAt>=15_000)attempt=0;
    const started=packet.interrupt!==interrupt;
-   if(started){player.stop();interrupt=packet.interrupt;}
+   if(packet.windowAnswer)player.stop();
+   if(started){stopAnswer();player.stop();interrupt=packet.interrupt;if(!fresh)turn++;}
    // Both sides are snapshots. A changed interrupt is a new caption pair,
    // including when the same words are spoken twice.
    if(started||user!==packet.user||reply!==packet.reply){
     clearTimeout(quiet);
-    user=packet.user;reply=packet.reply;
+    fresh=false;user=packet.user;reply=packet.reply;
     const phase=player.playing?'speaking':reply?'listening':'hearing';
-    update({turn:interrupt,user,reply,phase,realtime:true});
+    update({turn,user,reply,phase,realtime:true});
+    if(packet.windowAnswer&&reply)readAnswer(reply);
     if(phase==='hearing'&&events.phoneId)quiet=setTimeout(()=>{
      if(!signal.aborted&&!player.playing)update({phase:user?'thinking':'listening'});
     },650);
    }
    if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
-  }catch(e){fail(e);}finally{
+  }catch(e){
+   if(!signal.aborted)await connect(e).catch(fail);
+  }finally{
    waiting=false;
    // The next complete batch may already be waiting after a slow exchange.
    if(!signal.aborted&&!events.muted()&&queue.length>=3)void exchange();
   }
  };
- events.onMute?.(()=>{clear();void exchange();});
+ events.onMute?.(()=>{stopAnswer();clear();void exchange();});
  await listen(events,frame=>{
+  // Keep the microphone reservation but never replay audio from an outage.
+  if(!id)return;
   if(events.muted()){clear();return;}
   player.microphone(frame);
   queue.push(frame);

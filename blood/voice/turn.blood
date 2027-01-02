@@ -19,9 +19,10 @@ pub fn frame_energy(frame: [i16]) -> f64 {
 // without a revision or a restart may take the shorter paths (8..10).
 @export("end_silence")
 pub fn end_silence(base: u32, control: bool, samples: u32, kind: u32) -> u32 {
-    if base > 10000 || kind > 10 { return 0 }
+    if base > 10000 || kind > 11 { return 0 }
     if kind == 7 { return if base > 2200 { base } else { 2200 } }
     if !control { return base }
+    if kind == 11 { return if base > 1800 { base } else { 1800 } }
     if kind == 6 { return 320 }
     if samples < 25 && kind != 1 { return base }
     if kind == 3 { return 240 }
@@ -42,7 +43,9 @@ test "only complete control phrases may shorten a pause" {
     assert end_silence(650, false, 60, 8) == 650
     assert end_silence(650, true, 60, 1) == 1300
     assert end_silence(650, true, 60, 7) == 2200
-    assert end_silence(650, true, 60, 11) == 0
+    assert end_silence(650, true, 60, 11) == 1800
+    assert end_silence(650, true, 8, 11) == 1800
+    assert end_silence(650, true, 60, 12) == 0
 }
 test "a short or extended packet cannot imitate silence" {
     let frame: Vec<i16> = []

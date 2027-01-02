@@ -163,7 +163,7 @@ export function parseControlPlan(raw:string,controls:VoiceControl[],readOnly:boo
 
 type Step={controlId:string;sequence:number;step:number;app:string;controls:VoiceControl[];cornerIds?:number[];results:string[];previous?:unknown;streamChoices?:true};
 type PendingName={name:string;sequence:number;expires:number};
-type Instruction={id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;messageHint?:string;corrected?:boolean;
+type Instruction={phone?:'screen'|'application';id:string;clip:string;question:string;sequence:number;next:number;results:string[];navigation?:Navigation;entry?:EntryRequest;messageHint?:string;corrected?:boolean;
  spelling?:{prior?:PendingName};flow?:ReturnType<typeof choiceSequence>;
  compose?:{id:number};focus?:VoiceFocus;awaitingFrame?:string;budget:{id:string;calls:number}};
 export function safeComposedLine(value:string){
@@ -263,6 +263,14 @@ export class VoiceControlSession{
    return id;
   }};
  }
+ // Only the host can obtain a completed, one-shot transcript from the
+ // matching live call. Phone requests cannot enter a general action plan.
+ phone(question:string,kind:'screen'|'application'){
+  if(this.capture||this.latest||this.answered||!question||question.length>128)throw stale();
+  const id=randomUUID();
+  this.latest={id,phone:kind,clip:randomUUID(),sequence:1,question,next:1,results:[],budget:{id:'assist:'+randomUUID(),calls:0}};
+  return id;
+ }
  spellingPrior(controlId:string){
   const item=this.latest;
   if(item?.id===controlId&&item.spelling?.prior&&item.spelling.prior.expires>this.now())return item.spelling.prior.name;
@@ -281,9 +289,9 @@ export class VoiceControlSession{
  }
  // The route chooses a parser, never a target or body. A successful claim
  // consumes the same final ASR receipt across every local and visual route.
- private claimFinal<T>(controlId:string,sequence:number,committed:number,parse:(speech:string)=>T|undefined){
+ private claimFinal<T>(controlId:string,sequence:number,committed:number,parse:(speech:string)=>T|undefined,application=false){
   const item=this.latest;
-  if(this.capture||!item||item.id!==controlId||item.next!==1||item.awaitingFrame||
+  if(this.capture||!item||item.phone&&(!application||item.phone!=='application')||item.id!==controlId||item.next!==1||item.awaitingFrame||
      item.sequence!==sequence||sequence!==committed+1)throw stale();
   const value=parse(item.question);
   if(value===undefined)throw stale();
@@ -306,7 +314,7 @@ export class VoiceControlSession{
  }
  claimApplication(controlId:string,sequence:number,committed:number,clarify=false){
   const name=this.claimFinal(controlId,sequence,committed,speech=>
-   this.latest?.spelling||spokenMessage(speech)||spokenConversation(speech)?undefined:spokenApplication(speech)?.name);
+   this.latest?.spelling||spokenMessage(speech)||spokenConversation(speech)?undefined:spokenApplication(speech)?.name,true);
   // Never remember an executable grant. Only a lookup that issued no
   // launch may supply a name to the very next utterance in this window.
   if(clarify)this.pendingName={name,sequence,expires:this.now()+30000};
@@ -346,6 +354,10 @@ export class VoiceControlSession{
      (this.app!==undefined&&this.app!==input.app)||
      item.sequence!==input.sequence||input.sequence!==(input.step===1?sequence+1:sequence)||
      item.results.some((v,i)=>input.results[i]!==v))throw stale();
+  if(item.phone){
+   if(item.phone!=='screen'||input.step!==1)throw stale();
+   return item;
+  }
   if(item.spelling)return item;
   if(input.step===1){
    if(!item.awaitingFrame){
@@ -401,7 +413,7 @@ export class VoiceControlSession{
  private reserve(input:Step,item:Instruction,bound=false){
   item.next=0;
   this.app=input.app;
-  const readOnly=input.step===controlStepLimit||typeof item.entry==='string'||(!item.navigation&&!item.entry&&!visualOperationRequested(item.question));
+  const readOnly=item.phone==='screen'||input.step===controlStepLimit||typeof item.entry==='string'||(!item.navigation&&!item.entry&&!visualOperationRequested(item.question));
   const local:ControlPlan|undefined=item.spelling?{action:'answer',text:'听到了字词说明。要打开应用，请说「打开」加应用全名。'}:
    item.entry?entryStep(item.entry,input.step):
    item.messageHint?{action:'answer',text:item.messageHint}:item.navigation&&navigationStep(item.navigation,input.step,input.controls);

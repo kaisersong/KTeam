@@ -36,12 +36,20 @@ test('浮窗待机不录音，双向字幕原行修订、可折叠，换通话�
   assert.match(dom.markup(),/麦克风已关闭/);
   assert.deepEqual(actions,[]);
   await dom.click('通话');
+  assert.match(dom.markup(),/正在接通/);assert.doesNotMatch(dom.markup(),/正在重连/);
   const initial=id;
   const next=async(v:Partial<PhoneFrame>)=>act(async()=>{
    receive({id,stage:'live',turn:1,phase:'hearing',muted:false,level:.4,user:'现在',reply:'',...v});
   });
-  await next({user:'临时识别'});
+  await next({user:'临时识别',realtime:true});
+  assert.match(dom.markup(),/按需查看当前窗口.*打开日历/);
+  assert.doesNotMatch(dom.markup(),/选择协作窗口|固定窗口|<select/);
+  await next({phase:'connecting',user:'临时识别',realtime:true});
+  assert.match(dom.markup(),/正在重连.*暂不接收语音/);
+  assert.doesNotMatch(dom.markup(),/正在接通|打开日历/);
   await next({user:'现在几点了',reply:'上午'});
+  assert.match(dom.markup(),/停顿后发送到小K会话/);
+  assert.doesNotMatch(dom.markup(),/正在重连|打开日历/);
   await next({user:'现在几点了',reply:'上午十点',phase:'speaking'});
   assert.doesNotMatch(dom.markup(),/临时识别/);
   assert.equal(dom.markup().split('现在几点了').length,2);

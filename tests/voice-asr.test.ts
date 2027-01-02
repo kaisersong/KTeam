@@ -275,16 +275,17 @@ test('静音尾部可预取识别结果，但只能用最终收音确认，续�
  const {WebSocketServer}=createRequire(import.meta.url)('ws');
  const f=await fixture(),server=new WebSocketServer({server:f.server});
  const controller=new AbortController();
- const connections:{pcm:Buffer[];final:boolean}[]=[];
+ const connections:{pcm:Buffer[];final:boolean;pause?:number}[]=[];
  const wait=async(predicate:()=>boolean)=>{
   for(let i=0;i<150&&!predicate();i++)await new Promise(r=>setTimeout(r,10));
   assert.ok(predicate());
  };
  server.on('connection',(socket:any,req:any)=>{
   assert.equal(req.headers['x-api-key'],'TEST_SPEECH');
-  const stream={pcm:[] as Buffer[],final:false};
+  const stream:typeof connections[number]={pcm:[],final:false};
   connections.push(stream);
   socket.on('message',(data:Buffer)=>{
+   if(data[1]!>>4===1)stream.pause=JSON.parse(gunzipSync(data.subarray(8)).toString()).request.end_window_size;
    if(data[1]!>>4!==2)return;
    assert.equal(stream.final,false);
    stream.pcm.push(gunzipSync(data.subarray(8)));
@@ -319,6 +320,7 @@ test('静音尾部可预取识别结果，但只能用最终收音确认，续�
    await send(0);
    await wait(()=>!!connections[n]?.pcm[1]&&(!enabled||connections[n]!.final));
    assert.equal(connections[n]!.final,enabled);
+   assert.equal(connections[n]!.pause,enabled?1800:undefined);
    if(mode==='error'){
     await wait(()=>server.clients.size===0);
     await assert.rejects(send(19,false),/voice_transcription_failed/);

@@ -128,7 +128,7 @@ export class VoiceStream {
    if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
    if(this.stopped||this.active)throw new KTeamError('voice_stream_busy',409);
    const id=randomUUID();
-   const open=()=>openVolcengine(profile,volcHeaders(profile),vocabulary);
+   const open=()=>openVolcengine(profile,volcHeaders(profile),vocabulary,prepareFinal);
    const personalWords=Array.isArray(voice.personalWords)?voice.personalWords:[];
    this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,open}:undefined};
    this.resetTimeout(this.active);
