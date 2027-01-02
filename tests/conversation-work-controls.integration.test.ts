@@ -79,7 +79,7 @@ test('the header renders a current timeout only until the conversation work resu
   assert.match(active,/class="run-progress"/);
   assert.match(active,/成员甲 正在回复…/);
   assert.match(active,/工作了 [456]s/);
-  assert.match(active,/class="run-reasoning"/);
+  assert.match(active,/<details class="run-reasoning">/);
   assert.match(active,/<summary>推理<\/summary>/);
   assert.match(active,/<strong>过程<\/strong>/);
   assert.match(active,/class="run-answer"/);
