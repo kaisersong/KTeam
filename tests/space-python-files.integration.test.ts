@@ -1,3 +1,4 @@
+import {execFileSync} from "node:child_process";
 import assert from 'node:assert/strict';
 import {existsSync,linkSync,mkdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -381,4 +382,16 @@ test('run-all reads a local HTML document in a custom workspace only through the
  assert.notEqual(await check({...custom,discussionOnly:true}),'allow');
  writeFileSync(join(config,'settings.json'),JSON.stringify({permissions:{deny:['read:'+path]}}));
  assert.notEqual(await check(custom),'allow');
+});
+
+test('a read-only Office archive probe can inspect slide XML but cannot extract or modify files',mac,async t=>{
+ const {file,request,registry,prompts,pm}=await fixture(t);
+ const slide=file('sample.pptx');
+ execFileSync('/usr/bin/python3',['-I','-B','-c',"import zipfile,sys;zipfile.ZipFile(sys.argv[1],'w').writestr('slide.xml','<text>sample</text>')",slide]);
+ const command=["python3 - <<'PY'",'import zipfile, xml.etree.ElementTree as ET',
+  'with zipfile.ZipFile('+JSON.stringify(slide)+') as z:',"    print(ET.fromstring(z.read('slide.xml')).text)",'PY'].join('\n');
+ assert.equal((await registry.executeTool('bash',request(command))).trim(),'sample');
+ assert.deepEqual(prompts,[]);
+ for(const invalid of [command.replace(') as z:',",'w') as z:"),command.replace('print(','z.extractall();print('),command.replace(slide,file('../other.pptx'))])
+  assert.notEqual(await pm.check('bash',request(invalid)),'allow');
 });

@@ -26,7 +26,7 @@ import {imessageSendNeedsCard} from '../protocol/imessage-approval.js';
 import {datedFindExecution,datedFindQuery,prepareReadOnlyShellExecution,fixedReadOnlyShellExecutors,readOnlyDirectoryListingsAllowed,readOnlyNetworkAllowed,readOnlyShell} from '../service/read-only-shell.js';
 import {discussionToolAllowed,observationToolAllowed} from './discussion-tools.js';
 import {createGitInspectionTool,gitInspection,gitInspectionName} from './git-inspection.js';
-import {terminalCarriesCredential,inspectableTerminalRisk,lowRiskTerminalQuery,rawTerminalRequiresConfirmation,routineTerminalCommands,readOnlyTerminalCommands} from '../service/terminal-permissions.js';
+import {runAllRuntimeQuery,terminalCarriesCredential,inspectableTerminalRisk,lowRiskTerminalQuery,rawTerminalRequiresConfirmation,routineTerminalCommands,readOnlyTerminalCommands} from '../service/terminal-permissions.js';
 import {textPrefix} from '../protocol/text.js';
 import {harnessLocation} from './harness-storage.js';
 import {captureGeneratedFile,generatedFileExtension} from './generated-files.js';
@@ -34,7 +34,7 @@ import {observeTerminalFileOutputs,changedTerminalFileOutputs} from './terminal-
 import {parseToolScope,toolScopePolicy} from './tool-scope.js';
 import {scopedCatalog,skillBindingRoot,withSkillMutation,assertSkillPins,parseSkillPins,type SkillPin} from './skill-library.js';
 import {canonicalFile,directoryAccessCurrent,directoryGrantAccess,insideDirectory,sensitiveFileInvocation} from '../service/directory-access.js';
-import {literalRemovalBatch,managedWorkspaceTerminalPaths,removalBatchVersions} from '../service/terminal-access.js';
+import {terminalPaths,literalRemovalBatch,managedWorkspaceTerminalPaths,removalBatchVersions} from '../service/terminal-access.js';
 import {configureConnectorClis} from './connector-clis.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {homedir,hostname} from 'node:os';
@@ -491,6 +491,24 @@ export async function createHarness(input:HarnessContext){
     }
     if(!listingsAllowed(command,effective))return 'deny';
     if(!readOnlyNetworkAllowed(command,input.approvedProbeUrls??[]))return input.unattended?defer(name,normalized,this.base):'prompt';
+    if(review.mode==='run-all'&&!input.unattended&&!input.discussionOnly&&!input.transientReadOnly&&
+       !query&&!observationQuery&&terminal.kind==='other'&&normalized.workdir===effective){
+     if(runAllRuntimeQuery(core,command))return 'allow';
+     // A managed directory alone is not a reason to prompt for routine local work.
+     // Check every literal operand before admitting a chain or a build.
+     if(inSpace&&workspaceAccess&&!input.recoveryReview&&directoryAccessCurrent(workspaceAccess)&&
+        [...checks].every(segment=>/^(?:npm|pnpm|yarn|git|node|python3?)\s/.test(segment.trim()))&&
+        !rawTerminalRequiresConfirmation(core,command,terminal)&&!remoteShell(command)&&
+        !core.isSensitiveToolInvocation('bash',normalized)){
+      const paths=terminalPaths(core,command,effective);
+      if(paths?.length&&paths.every(path=>canonicalFile(path)===path&&
+         boundToSpace(path,cwd,input.scope?.root)&&toolPolicy.sandbox.checkPath(path).allowed&&
+         !sensitiveFileInvocation(core,'read',{file_path:path},effective))){
+       const targets=paths.map(path=>({path}));
+       return authorize({segments:[...checks],reads:targets,writes:targets});
+      }
+     }
+    }
     if(terminal.kind==='retry'){
      if(!asks(name,normalized,this.base)&&(!terminal.urls.length||!integrations.tools.disabled.includes('web_fetch')))
       return defer(name,normalized,this.base,terminal.urls);

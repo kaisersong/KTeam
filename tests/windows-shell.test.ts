@@ -25,3 +25,15 @@ test('Windows GitHub status and API query chains preserve method and credential 
  for(const command of ['where gh && gh auth status 2>&1','gh.exe api "repos/example/repo/actions/runs?per_page=10" --jq ".workflow_runs[]"','gh api repos/example/repo --method GET > nul'])assert.equal(readOnlyWindowsShell(command,()=>true),true,command);
  for(const command of ['gh auth status --show-token','gh api repos/example/repo -X DELETE','gh api repos/example/repo -f content=@secret','gh api repos/example/repo & del file','gh api %ENDPOINT%'])assert.equal(readOnlyWindowsShell(command,()=>true),false,command);
 });
+
+test('run-all accepts literal Windows runtime checks and validates the entire chain',async()=>{
+ const {runAllRuntimeQuery}=await import('../src/service/terminal-permissions.js');
+ const {sharedRuntime}=await import('../src/runtime/native.js');
+ const core=await sharedRuntime();
+ const command=String.raw`node -v & node -e "try{require('node:sqlite');console.log('sqlite ok')}catch(e){console.log('no sqlite',e.message)}" & dir /b C:\Users\tester\.kteam\services`;
+ const check=(cmd:string)=>runAllRuntimeQuery(core,cmd,'win32');
+ assert.equal(check(command),true);
+ assert.equal(check('where node && node --version & git --version'),true);
+ for(const invalid of [command+' & del file',command+' > out',command.replace('node:sqlite','./script'),command.replace('try{','try{process.exit();'),command+' & type secret',command+' & dir %TEMP%',command+' & powershell -c test'])
+  assert.equal(check(invalid),false,invalid);
+});
