@@ -811,3 +811,40 @@ test('stopping a routine cancels a queued cross-room post without stopping unrel
   assert.equal(dispatched,0);
  }finally{release();await runner?.close();await f.end();}
 });
+
+test('hosted model choices leave active work and its approval continuation intact until the bot is idle',async()=>{
+ const f=await setup(),{store,member}=f,botId=member.bot.id;
+ const links=new AgentLinks(f.upstream,store,f.coordinator,Date.now,async model=>({model,fingerprint:model}));
+ const choose=(modelId:string)=>links.useSystem({botId,modelId,expectedFingerprint:modelId});
+ try{
+  const prior=store.binding(botId)!,room=store.settings(member.roomId);
+  store.enqueue('active',member.roomId,'origin');
+  const job={...store.job('active'),state:'running',activeBotId:botId,members:[botId]};
+  store.save(job);
+  assert.equal((await choose('next')).deferred,true);
+  assert.deepEqual(store.binding(botId),prior);
+  assert.equal(store.pendingModel(botId)?.modelId,'next');
+  await choose(prior.modelId);
+  assert.equal(store.pendingModel(botId),null);
+  await choose('second');
+  await choose('last');
+  await assert.rejects(links.useSystem({botId,modelId:'bad',expectedFingerprint:'wrong'}),/model_binding_changed/);
+  assert.equal(store.job(job.id).state,'running');
+  store.save({...job,state:'waiting'});
+  const reopened=new TeamStore(join(f.root,'host-data'));
+  try{
+   reopened.applyPendingModels();
+   assert.equal(reopened.pendingModel(botId)?.modelId,'last');
+   reopened.save({...job,state:'queued',handoffResume:{botId}});
+   reopened.applyPendingModels();
+   assert.deepEqual(reopened.binding(botId),prior);
+   reopened.save({...job,state:'delivered'});
+   reopened.applyPendingModels();
+   reopened.applyPendingModels();
+   assert.equal(reopened.binding(botId)?.modelId,'last');
+   assert.equal(reopened.binding(botId)?.revision,prior.revision+1);
+   assert.equal(reopened.pendingModel(botId),null);
+   assert.deepEqual(reopened.settings(member.roomId),room);
+  }finally{reopened.close();}
+ }finally{links.close();await f.end();}
+});

@@ -243,3 +243,24 @@ test('per-task and local-day caps cover automatic work, rooms and delegations wi
   assert.match(message!,period==='task'?/单次/:/每日/);
  }
 });
+
+test('a routing timeout permits a scoped discussion call but no tools, replay or override of a pause',t=>{
+ const {store,room,job}=fixture(t),group=room('group');
+ const root=job(group);
+ Object.assign(root,{state:'blocked',groupPlanPending:true,stopCause:'timeout',failure:{phase:'routing',code:'execution_timeout',evidence:'captured'}});
+ store.save(root);
+ const originId=root.originId;
+ const route=job(group,{originId,trigger:'group-discussion',groupInput:{sourceJobId:root.id,reason:'routing_timeout'}});
+ store.save({...route,state:'noop'});
+ const reply=job(group,{originId,trigger:'group-response',groupResponse:{mode:'discussion',sourceJobId:route.id,routingTimeoutFollowup:true}});
+ const charge=(kind:'call'|'tool')=>store.transaction(()=>chargeWork(store,reply,group,kind));
+ charge('call');
+ assert.equal(rootBudgetView(store,root)?.calls,1);
+ assert.throws(()=>charge('tool'),/team_paused/);
+ assert.throws(()=>store.reserveCall(root,group),/team_paused/);
+ store.setState('all-work-paused',true);
+ assert.throws(()=>charge('call'),/team_paused/);
+ store.setState('all-work-paused',false);
+ store.save({...root,stopCause:'manual'});
+ assert.throws(()=>charge('call'),/team_paused/);
+});

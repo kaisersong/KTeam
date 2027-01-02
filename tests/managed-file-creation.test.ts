@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {createHarness} from '../src/runtime/harness.js';
 import {modelIdentity,runtimeArtifactRevision,sharedRuntime} from '../src/runtime/native.js';
-import {runtimeIntegrationRevision} from '../src/service/integration-settings.js';
+import {IntegrationSettings,runtimeIntegrationRevision} from '../src/service/integration-settings.js';
 import {assignedManagedWorkspace,effectiveWorkspace} from '../src/service/kteam-space.js';
 import {TeamStore} from '../src/service/team-store.js';
 import {ToolApprovals} from '../src/service/tool-approvals.js';
@@ -38,6 +38,12 @@ test('a member creates files in its assigned workspace without prompting or over
   const facts={index:0,batchId:'legacy-write',permissionFingerprint:createHash('sha256').update(JSON.stringify(core.mergeRules(await core.loadSettings(cwd)))).digest('hex'),
    settingsRevision:await runtimeIntegrationRevision(),runtimeRevision:await runtimeArtifactRevision()};
   approvals.setDurableGuard(guard);
+  const large={ir_content:'合成报告'.repeat(7000)};
+  const prepare=(decision:string,permission:string)=>approvals.prepareDurable(scope,'mcp__report-renderer__validate_ir',
+   large,{...facts,batchId:'large-report'},decision,permission,async()=>{assert.fail('unexpected approval card');},guard);
+  assert.equal(await prepare('allow','write'),undefined);
+  assert.equal(await prepare('prompt','safe'),undefined);
+  await assert.rejects(prepare('prompt','write'),/tool_approval_input_too_large/);
   const previous={file_path:join(cwd,'old-card.txt'),content:'restored'};
   let parked:any;
   await assert.rejects(approvals.prepareDurable(scope,'write',previous,facts,'prompt','write',async row=>{
@@ -45,6 +51,13 @@ test('a member creates files in its assigned workspace without prompting or over
   },guard),core.isToolApprovalPause);
   assert.equal(parked.resource.version,'missing');
   store.save({...job,state:'waiting'});
+  const settings=new IntegrationSettings();
+  for(const mode of ['run-all','run-all','auto-review']){
+   await settings.save({expectedRevision:(await settings.view()).revision,section:'approval',value:{mode,rules:[]}});
+   await approvals.invalidateApprovalSettings();
+   assert.equal(store.operation(parked.id).status,'pending');
+   assert.equal(store.operation(parked.id).hash,parked.hash);
+  }
   approvals.setPolicyScope(async()=>({managedCreateWorkspace:cwd}));
   await approvals.reconcilePendingPolicy();
   assert.equal(store.operation(parked.id).decision,'policy_managed_create');

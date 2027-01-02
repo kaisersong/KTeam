@@ -694,10 +694,12 @@ function spaceReadFilter(stage:Stage):PublicFilter|undefined{
  if(name==='sed'&&values.length===2&&values[0]==='-e'&&values[1]==='s/<[^>]*>//g'||
     name==='tr'&&values.length===3&&values[0]==='-s'&&values[1]==='\\n '&&values[2]===' \\n')
   return {tool:commands[name]!,args:values,mergeError:false};
+ if(name==='sort'&&values.length===1&&values[0]==='-u')
+  return {tool:commands.sort!,args:values,mergeError:false};
  if(name==='grep'){
   const pattern=values.pop();
   if(!pattern||pattern.startsWith('-')||pattern.length>256||values.length>6||
-     !values.every(flag=>/^-[EinvcF]{1,6}$/.test(flag)))return;
+     !values.every(flag=>/^-[EinvcFo]{1,6}$/.test(flag)))return;
   return {tool:commands.grep!,args:[...values,'-e',pattern],mergeError:false};
  }
  if(!['head','tail','wc','cut'].includes(name))return;

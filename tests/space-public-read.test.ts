@@ -52,7 +52,7 @@ test('Space refuses ambiguous URLs, side effects and unverified shell syntax',un
 
 // Exercise the worker and installed filters in a child. Supply deterministic DNS
 // and HTTPS responses so redirects never need a public endpoint in the test suite.
-function runWorker(location:string,rebind=false,command=request){
+function runWorker(location:string,rebind=false,command=request,body='<p>hello</p> world'){
  const options=spacePublicRead(command)!.publicApi!.options;
  const fixture=String.raw`
  const {strict:check}=require('node:assert');
@@ -72,14 +72,14 @@ function runWorker(location:string,rebind=false,command=request){
   return {on(){return this;},end(){
    const first=requests===1;
    if(!first)check.equal(target.pathname,'/article');
-   const response=Readable.from([Buffer.from('<p>hello</p> world')]);
+   const response=Readable.from([Buffer.from(fixture.body)]);
    response.statusCode=first?302:200;
    response.headers=first?{location:fixture.location}:{};
    done(response);
   }};
  };
  `;
- return spawnSync(process.execPath,['-e',fixture+publicApiReadWorker,JSON.stringify(options),JSON.stringify({location,rebind})],
+ return spawnSync(process.execPath,['-e',fixture+publicApiReadWorker,JSON.stringify(options),JSON.stringify({location,rebind,body})],
   {encoding:'utf8',env:{},timeout:5000});
 }
 
@@ -139,4 +139,13 @@ test('compound public reads and inline JSON scripts request a safe tool retry wi
  assert.deepEqual(analyzeTerminalCommand('curl '+status+' | python3 -c "import json,sys;print(json.load(sys.stdin))" 2>&1 | head -60'),{kind:'retry',urls:[status]});
  for(const other of [batch+'; touch file',batch+' | sh',batch.replace('echo ===','echo $(pwd)'),batch.replace('x.com','internal.local'),batch+'?token=x',batch.replace('curl','curl -d data')])
   assert.notEqual(analyzeTerminalCommand(other).kind,'retry',other);
+});
+
+test('anonymous link extraction matches and deduplicates only stdin',unix,()=>{
+ const command=String.raw`curl -sL --max-time 15 "https://example.org/cn" | grep -oE 'href="[^"]*(suite|news|example\.org/products)[^"]*"' | sort -u | head -n 40`;
+ const result=runWorker('/article',false,command,'<a href="/suite">a</a><a href="/news">b</a><a href="/suite">c</a><a href="/other">d</a>');
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stdout.trim(),'href="/news"\nhref="/suite"');
+ for(const extra of ['-u file','-u -o out','-u --files0-from=-','-u --compress-program=sh','-u > out'])
+  assert.equal(spacePublicRead(command.replace('sort -u','sort '+extra)),undefined);
 });

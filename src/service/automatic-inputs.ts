@@ -227,6 +227,15 @@ export class AutomaticInputs {
   }
   const jobs=this.roots(roomId,messageId),active=jobs.filter(job=>['routing','running','waiting','stopping','queued'].includes(job.state));
   const targets=(active.length?active:jobs.slice(0,1).filter(job=>{
+   // A settled routing timeout has no execution to append to. Keep the old
+   // history and plan only the new human message under its own budget.
+   if(settings.kind==='group'&&settings.mode==='auto'&&!settings.paused&&!settings.quiet&&
+      job.state==='blocked'&&job.stopCause==='timeout'&&job.groupPlanPending&&
+      job.failure?.phase==='routing'&&job.failure.code==='execution_timeout'&&job.failure.evidence==='captured'&&
+      !job.task&&!job.harness&&!job.executionScope&&!job.toolTrace?.length&&!job.stopResultUnknown&&
+      !this.store.operation('work-recovery:'+job.id)&&
+      this.store.jobsByOrigin(roomId,job.originId).every(row=>settledInputTarget(this.store,row)&&
+       (row.id===job.id||row.groupInput?.reason==='routing_timeout'||row.groupResponse?.routingTimeoutFollowup)))return false;
    // A confirmed legacy budget stop cannot finish a dependent queue. Admit only
    // the newly authenticated message; do not release old inputs or retry a tool.
    if(settings.kind==='assistant'&&!settings.paused&&job.state==='blocked'&&job.stopCause==='budget'&&

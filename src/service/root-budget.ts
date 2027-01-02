@@ -85,6 +85,21 @@ export function rootBudgetView(store:TeamStore,job:any){
  return {...view,...(renewed?{deadline:renewed.at}:{}),held,final,metered:!!current?.interactive,limit,
   available:limit===undefined?undefined:Math.max(0,limit-entry.calls-held)};
 }
+// A timed-out routing request may have one discussion reply. It shares the
+// original ledger, but cannot use this exception to run tools or resume work.
+function timeoutReply(chain:any[],team:TeamSettings){
+ const [reply,route,source]=chain;
+ return chain.length===3&&team.kind==='group'&&team.mode==='auto'&&!team.quiet&&
+  chain.every(row=>row.roomId===team.roomId&&row.originId===source.originId)&&
+  reply.trigger==='group-response'&&reply.groupResponse?.routingTimeoutFollowup===true&&
+  reply.groupResponse.mode==='discussion'&&reply.groupResponse.sourceJobId===route.id&&
+  route.trigger==='group-discussion'&&route.state==='noop'&&!route.stopCause&&
+  route.groupInput?.reason==='routing_timeout'&&route.groupInput.sourceJobId===source.id&&
+  !source.trigger&&source.groupPlanPending&&source.state==='blocked'&&source.stopCause==='timeout'&&
+  source.failure?.phase==='routing'&&source.failure.code==='execution_timeout'&&source.failure.evidence==='captured'&&
+  !source.stopResultUnknown&&!source.task&&!source.harness&&!source.executionScope&&!source.toolTrace?.length;
+}
+
 // Caller holds the same immediate transaction as the durable request witness.
 export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'|'tool',pending=false,policy=callBudgetPolicy(store)){
  const persisted=store.job(job.id);
@@ -101,7 +116,8 @@ export function chargeWork(store:TeamStore,job:any,team:TeamSettings,kind:'call'
  const renewed=continuationDeadline(store,owner);
  if(renewed)limitAt=renewed.at;
  if(Date.now()>=earliest([limitAt,deadline(owner),deadline(persisted),deadline(job)]))throw new KTeamError('execution_deadline_expired',409);
- if(store.workPaused()||settings.paused||[job,persisted,owner].some(w=>w.stopCause||['stopped','cancelled','stopping'].includes(w.state)))
+ const replyOnly=kind==='call'&&owner===root&&timeoutReply(work.chain,settings);
+ if(store.workPaused()||settings.paused||[job,persisted,...(replyOnly?[]:[owner])].some(w=>w.stopCause||['stopped','cancelled','stopping'].includes(w.state)))
   throw new KTeamError('team_paused',409);
  const budget=budgetFor(store,work,settings,policy);
  // Limits are live settings, not a low-water mark retained by an old receipt.

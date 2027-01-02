@@ -215,6 +215,7 @@ export class TeamAutomation {
  private async tickBody():Promise<Promise<void>[]>{
   if(!this.accepting||this.starting||this.polling||this.store.workPaused())return [];this.polling=true;const completions:Promise<void>[]=[];
   try{
+   this.store.applyPendingModels();
    const revision=this.store.viewRevision();
    // Recent jobs only need another sweep after a change, an explicit wake, or
    // the fallback deadline for changes in other processes and services.
@@ -362,18 +363,12 @@ export class TeamAutomation {
   if(waiting.some(job=>job.stopResultUnknown)||active.some(item=>item.job.stopResultUnknown))throw new KTeamError('stop_protocol_result_unknown',503);
   return {ok:true};
  }
- async quiesceBot(botId:string,preserveRoomSettings=false){
+ async quiesceBot(botId:string){
   await this.dispatching;
   const rooms=new Set([...this.active.values()].map(active=>active.job.roomId));
-  if(preserveRoomSettings){
-   for(const job of this.store.waitingJobs()){
-    if((job.activeBotId??job.routine?.botId)===botId)rooms.add(job.roomId);
-   }
-  }
   for(const roomId of rooms){
    const membership=await this.upstream.membership(roomId);
    if(!(membership.members as any[]).some(m=>m.status==='active'&&m.subject?.logicalAgentId===botId))continue;
-   if(preserveRoomSettings){await this.stopRoomWork(roomId);continue;}
    const paused=this.store.settings(roomId)?.paused;
    await this.pause(roomId);
    if(!paused)this.store.resume(roomId);
