@@ -5,7 +5,7 @@ import {originalMessage} from './room-reads.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {TeamStore} from './team-store.js';
 import type {TeamRolesState} from './team-roles.js';
-const observations=new Set(['read','glob','grep','web_fetch','web_search']);
+const observations=new Set(['read_material','read','glob','grep','web_fetch','web_search']);
 const safeActivities=new Set([...observations,'tool_search']);
 function eligible(store:any,prior:any){
  if(typeof prior?.groupResponse?.botId!=='string')return false;

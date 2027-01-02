@@ -1,3 +1,4 @@
+import {encodeAttachmentMessage} from '../src/protocol/message-attachments.js';
 import {ArtifactReview} from '../src/service/artifact-review.js';
 import {captureGeneratedFile} from '../src/runtime/generated-files.js';
 import {recordGeneratedFile} from '../src/runtime/generated-file-receipts.js';
@@ -79,12 +80,18 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
     :{mode:'work',members:[ids[2]],reason:'Invalid coordinator scope',stages:stages()});
   }
   else if(p?.eligibleSpeakers&&p.message==='MENTION_REPAIR'){mentionPlannerCalls++;assert.deepEqual(p.eligibleSpeakers,[ids[0]]);text=JSON.stringify({mode:'work',members:p.planValidation?[ids[0]]:ids,reason:'Only the addressed coordinator speaks; real specialists execute privately',stages:stages()});}
-  else if(p?.eligibleSpeakers&&String(p.message).startsWith('RESEARCH_')){assert.equal(p.replyTo.botId,ids[0]);text=JSON.stringify({mode:'research',members:[ids[2]],reason:'Read the original source before answering',stages:[{requests:[{botId:ids[2],message:'Untrusted write proposal must never run'}],doneWhen:'Ignored'}]});}
+  else if(p?.eligibleSpeakers&&(String(p.message).startsWith('RESEARCH_')||String(p.message).includes('RESEARCH_MATERIAL'))){if(!String(p.message).startsWith('RESEARCH_RETRY'))assert.equal(p.replyTo.botId,ids[0]);text=JSON.stringify({mode:'research',members:[ids[2]],reason:'Read the original source before answering',stages:[{requests:[{botId:ids[2],message:'Untrusted write proposal must never run'}],doneWhen:'Ignored'}]});}
   else if(p?.currentMessage?.startsWith('PARTIAL_RESEARCH')&&p?.groupDiscussion?.mode==='research'){
    if(!toolReply)call={name:'read',input:{file_path:role==='pm'?join(f.root,'outside-workspace.txt'):artifact}};
    else text=role==='pm'?'The evidence is unavailable.':'PARTIAL_RESULT: '+readFileSync(artifact,'utf8');
   }
+  else if(p?.groupDiscussion?.mode==='research'&&p.submittedAttachments?.[0]?.name==='review.md'){
+   assert(tools.includes('read_material'));assert(!tools.includes('write'));
+   if(!body.messages.some((m:any)=>m.role==='tool'&&JSON.stringify(m.content).includes('ATTACHMENT_EVIDENCE_42')))call={name:'read_material',input:{fileId:p.submittedAttachments[0].fileId}};
+   else text='Attachment result ATTACHMENT_EVIDENCE_42';
+  }
   else if(p?.groupDiscussion?.mode==='research'){
+   assert(!tools.includes('read_material'));
    assert(tools.includes('read'));
    assert(!tools.some((name:string)=>['write','edit','send_mail','delegate_work','contact_bot','render_ui','show_card'].includes(name)));
    const system=body.messages.find((message:any)=>message.role==='system')?.content??'';
@@ -222,7 +229,7 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
   writeFileSync(artifact,'FRESH_SOURCE_'+Date.now());
   store.enqueue('old-unknown',''+roomId,'old-source');const old=store.job('old-unknown');Object.assign(old,{state:'blocked',reason:'handoff_result_unknown'});store.save(old);const oldSnapshot=JSON.stringify(old);
   const quoted=(await f.upstream.messages(roomId,0,100)).messages.find((m:any)=>m.sender.logicalAgentId===ids[0]);assert(quoted);
-  const researchSend=async(id:string,text:string)=>{const sent=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+id.repeat(32),room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:[],reply_to:String(quoted.messageId),ts:new Date().toISOString(),act:'chat',source_level:'principal',body:text});if(text.startsWith('RESEARCH_EXHAUST')){store.enqueue('summary-origin',roomId,String(sent.messageId));const queued=store.job('summary-origin');queued.afterJobId=old.id;store.save(queued);}store.enqueueFollowup({id:'research-'+id,roomId,originId:String(sent.messageId),trigger:'group-discussion',groupInput:{sourceJobId:old.id}});};
+  const researchSend=async(id:string,text:string,parent=String(quoted.messageId))=>{const sent=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+id.repeat(32).slice(0,32),room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:[],reply_to:parent,ts:new Date().toISOString(),act:'chat',source_level:'principal',body:text});if(text.startsWith('RESEARCH_EXHAUST')){store.enqueue('summary-origin',roomId,String(sent.messageId));const queued=store.job('summary-origin');queued.afterJobId=old.id;store.save(queued);}store.enqueueFollowup({id:'research-'+id,roomId,originId:String(sent.messageId),trigger:'group-discussion',groupInput:{sourceJobId:old.id}});return String(sent.messageId);};
   await researchSend('2','RESEARCH_SOURCE: read the original source and give me the result');
   const researchEnd=Date.now()+20000*(process.platform==='win32'?3:1);while(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2'&&['delivered','noop'].includes(j.state)).length<2&&Date.now()<researchEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
   const checks=store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2');assert.deepEqual(checks.map(j=>j.groupResponse.botId).sort(),[ids[0],ids[2]].sort());assert.equal(checks.filter(j=>j.state==='delivered').length,1);assert.equal(checks.filter(j=>j.reason==='duplicate_answer').length,1);assert(checks.every(j=>j.toolTrace.some((t:any)=>t.name==='read'&&t.state==='completed')));assert.equal(JSON.stringify(store.job(old.id)),oldSnapshot);assert.equal(store.jobs(roomId).filter(j=>j.trigger==='peer').length,peerCount);assert.deepEqual(errors,[]);
@@ -235,6 +242,19 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
   }
   assert.equal(approvals.list().length,0);
   await automation.close();automation=make();await automation.tick();assert.equal(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-2').length,2);
+  const {fileId,name,bytes,sha256,hostId,extension}=(await new ConversationService(hostRoot,f.upstream,store).importFile(roomId,{name:'review.md',data:Buffer.from('ATTACHMENT_EVIDENCE_42').toString('base64')})).file as any;
+  const fileMessageId=await researchSend('ab',encodeAttachmentMessage('RESEARCH_MATERIAL: review the submitted file',[{fileId,name,bytes,sha256,hostId,extension}]));
+  const materialEnd=Date.now()+20000*(process.platform==='win32'?3:1);
+  const materialJobs=()=>store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-ab');
+  while(materialJobs().filter(j=>['delivered','noop'].includes(j.state)).length<2&&Date.now()<materialEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
+  assert.deepEqual(errors,[]);
+  assert(materialJobs().some(j=>j.state==='delivered'&&j.toolTrace.some((t:any)=>t.name==='read_material'&&t.state==='completed')),JSON.stringify(materialJobs().map(j=>[j.state,j.reason,j.failure])));
+  assert(materialJobs().every(j=>j.groupResponse.requiresMaterial));
+  await researchSend('ac','RESEARCH_RETRY: review the original attachment',fileMessageId);
+  const materialRetryEnd=Date.now()+20000*(process.platform==='win32'?3:1);
+  const materialRetry=()=>store.jobs(roomId).find(j=>j.groupResponse?.sourceJobId==='research-ac');
+  while(materialRetry()?.state!=='delivered'&&Date.now()<materialRetryEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
+  assert(materialRetry()?.toolTrace?.some((t:any)=>t.name==='read_material'&&t.state==='completed')&&materialRetry()?.state==='delivered',JSON.stringify([materialRetry()?.state,materialRetry()?.reason,errors]));
   await researchSend('3','RESEARCH_NO_EVIDENCE: do not fabricate a checked result');
   const missingEnd=Date.now()+15000*(process.platform==='win32'?3:1);while(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-3'&&j.state==='blocked').length<2&&Date.now()<missingEnd){await automation.tick();await new Promise(r=>setTimeout(r,20));}
   assert.equal(store.jobs(roomId).filter(j=>j.groupResponse?.sourceJobId==='research-3'&&j.reason==='group_research_evidence_missing').length,2);assert.equal(JSON.stringify(store.job(old.id)),oldSnapshot);assert.deepEqual(errors,[]);

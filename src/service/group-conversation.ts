@@ -108,7 +108,7 @@ export function groupWorkFacts(store:any,roomId:string){
   return {jobId:job.id,originId:job.originId,state:job.state,reason:executionFailure(job)?.code??job.reason,botId:job.activeBotId,blockedBy:blockedBy!==job?{jobId:blockedBy.id,state:blockedBy.state,reason:executionFailure(blockedBy)?.code??blockedBy.reason}:undefined,handoff:handoff?.roomId===roomId&&handoff.jobId===job.id?{state:handoff.status,reason:handoff.reason,children:[...members,...(handoff.dispatchFailures??[]).map((failure:any)=>({botId:failure.botId,state:'blocked',reason:failure.reason}))]}:undefined,completedToolCount:(job.toolTrace??[]).filter((tool:any)=>tool.state==='completed').length};
  });
 }
-export const researchHasEvidence=(job:any)=>(job.toolTrace??[]).some((tool:any)=>['read','glob','grep','git_inspect','web_fetch','web_search'].includes(tool.name)&&tool.state==='completed'&&!tool.code&&typeof tool.result==='string'&&tool.result.trim().length>0&&!/^\s*(?:Error(?:\s*\(|:)|Exit code:\s*[1-9])/i.test(tool.result));
+export const researchHasEvidence=(job:any)=>(job.toolTrace??[]).some((tool:any)=>(!job.groupResponse?.requiresMaterial||tool.name==='read_material')&&['read_material','read','glob','grep','git_inspect','web_fetch','web_search'].includes(tool.name)&&tool.state==='completed'&&!tool.code&&typeof tool.result==='string'&&tool.result.trim().length>0&&!/^\s*(?:Error(?:\s*\(|:)|Exit code:\s*[1-9])/i.test(tool.result));
 
 /** Recheck the latest unacknowledged human turn once, including records from
  * the previous policy. Discussion-only jobs cannot replay its execution. */
