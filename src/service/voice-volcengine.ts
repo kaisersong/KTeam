@@ -50,7 +50,7 @@ export function openVolcengine(settings:{baseUrl:string;model:string;provider?:s
    opened=true;
    // Keep a short leading subject through a breath. The provider may
    // otherwise drop it before the local pause detector closes the turn.
-   const endpoint=control?{end_window_size:1800}:undefined;
+   const endpoint=control?{force_to_speech_time:2000}:undefined;
    socket.send(frame(1,0,Buffer.from(JSON.stringify({user:{uid:'kteam-desktop'},audio:{format:'pcm',codec:'raw',rate:16000,bits:16,channel:1},request:{model_name:settings.model,enable_itn:true,enable_punc:true,result_type:'full',...endpoint,corpus}})),true));
    for(const packet of pending)socket.send(packet);
    pending.length=0;

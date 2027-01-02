@@ -143,9 +143,10 @@ function midThought(raw:string){
  return body.length<10||/(?:的|和|与|把|从|给|往|在|到|通过|对于|为了|可以|需要|正在|打算|包括|或者|可能|一个|这个|那个)$/u.test(body)||
   /(?:用来|以便|用于|来|去|要|需要|应该|准备|打算|帮我|正在)\p{Script=Han}{1,4}$/u.test(body);
 }
-function completeClause(text:string):SpeechBoundary|undefined{
+function completeClause(text:string,resumed:boolean):SpeechBoundary|undefined{
  const body=stripLeadingFillers(text).trim().replace(/[。.!！?？]+$/u,'');
- if(/^(?:请问)?我(?:现在|当前)?打开的是(?:什么|哪个)(?:界面|窗口|应用|页面)(?:[，,？?。]?(?:我?在)?(?:干嘛|干吗|做什么|干什么))?$/u.test(body))return 'question';
+ if(/^(?:请问)?我(?:现在|当前)?打开的是(?:什么|哪个)(?:界面|窗口|应用|页面)(?:[，,？?。]?(?:我?在)?(?:干嘛|干吗|做什么|干什么))$/u.test(body))return 'question';
+ if(resumed)return;
  if(!body||body.length>64||dangerousVoiceControl.test(body)||
     /[，,、；;：:…“”「」"（()）。.！？!?]|不要|不是|别|先|再|然后|接着|取消|或者|不对|改口|等一下|等等|改成|换成|说错|顺便|同时|如果|但是|以及|并且/u.test(body))return;
  if(/^(?:请|麻烦)?(?:帮我)?(?:打开|切换到|切到)(?:云之家|计算器|日历|时钟|备忘录|文本编辑|系统设置|访达|地图|提醒事项)$/u.test(body)||
@@ -394,10 +395,12 @@ export function voiceBarTurns({signal,streaming,control=false,hearComputer=false
    const stableStop=turn.haltExtended?unchanged>=20:stable;
    turn.boundary=held&&stableStop&&(!turn.resumedAt||continuedStop)&&!turn.tailRevised&&!turn.haltRevised&&!turn.continuing&&closedStop(text)?
     'halt':hint==='sentence'&&!stable?undefined:hint;
-   if(fast&&!held&&!confirming()&&turn.resumedAt===undefined&&!turn.tailRevised&&!turn.continuing&&
+   if(fast&&!held&&!confirming()&&!turn.tailRevised&&!turn.continuing&&
       recent&&grew&&unchanged>=7&&!navigationHint(hint)){
     const candidate=timingText(text);
-    const closed=completeClause(candidate);
+    // A second, complete question may follow a breath. Growth must
+    // have occurred after the microphone actually resumed.
+    const closed=completeClause(candidate,turn.resumedAt!==undefined);
     if(closed==='question'||closed==='utility'||stable&&closed==='dictation'&&(hint!=='open'||candidate!==text))turn.boundary=closed;
    }
    turn.boundaryFrame=sentThrough;

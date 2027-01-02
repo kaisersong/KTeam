@@ -784,3 +784,15 @@ test('短起音尚无转写、短语或听写对象在一秒半后续说，保�
   s.controller.abort();
  }
 });
+
+test('问屏时在两个问题中间换气，只在第二个完整问题稳定后提前断句',async()=>{
+ let text='我现在打开的是什么界面';
+ const s=session(a=>a.action==='audio'&&['audio','finish'].includes(a.packet.action)?Promise.resolve({text}):undefined);
+ await s.feed(55,1250);await s.feed(26,0);
+ assert.deepEqual(s.ends,[]);
+ await s.feed(10,1200);text+='？在干嘛？';await s.feed(10,1200);
+ await s.feed(22,0);assert.deepEqual(s.ends,[]);
+ await s.feed(1,0);assert.deepEqual(s.ends,[460]);
+ assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:text}]);
+ s.controller.abort();
+});
