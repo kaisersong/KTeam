@@ -358,3 +358,15 @@ test('unchanged routine completions stay L0 on the production path while a chang
   assert.equal(claim.claimed,true);
  }finally{await f.end();}
 });
+
+test('a resumed routing timeout no longer asks the user to intervene',async()=>{
+ const f=await setup('blocked');
+ try{
+  await f.automation.tick();f.enable();
+  const job=f.store.job('notification-root');
+  f.store.save({...job,reason:'execution_timeout',failure:{...job.failure,phase:'routing',code:'execution_timeout'}});
+  assert.equal((await readyL2(f)).items.length,1);
+  f.store.saveOperation({id:'work-recovery:'+job.id,jobId:'retry',sourceJobId:job.id,status:'queued'},0);
+  assert.equal((await f.notifications.pending()).items.length,0);
+ }finally{await f.end();}
+});

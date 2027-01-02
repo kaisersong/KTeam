@@ -462,3 +462,24 @@ test('a new group request after a settled routing timeout starts once without re
   assert.equal(f.store.job('reply').calls,0);
  }finally{await f.close();}
 });
+
+test('untouched group routing timeout retries planning once and only before a dispatch',async()=>{
+ const f=await fixture(async()=>null);
+ try{
+  const {store,coordinator}=f,recovery=new WorkRecovery(f.upstream,store,coordinator);
+  const roomId=(await coordinator.createGroup({title:'Routing retry',memberAgentIds:[f.a.botId,f.b.bot.id],requestId:'routing-retry'},{requestSource:'user'})).room.roomId;
+  store.stateOnce('team-role-policy:'+roomId,{status:'ready',coordinatorBotId:f.a.botId,revision:1});
+  const original=await f.send('6','Review the sample.',roomId);
+  store.completeSubmission(original.id,original.messageId,true);
+  const root={...store.job('job-'+original.messageId),state:'blocked',groupPlanPending:true,reason:'execution_timeout',stopCause:'timeout',failure:{phase:'routing',code:'execution_timeout',evidence:'captured'}};
+  const attempts=()=>store.jobsByOrigin(roomId,original.messageId).filter(j=>j.trigger==='recovery');
+  for(const change of [{stopCause:'manual'},{partialText:'draft'},{toolTrace:[{type:'tool_started'}]},{stopResultUnknown:true},{stagedDelivery:true},{failure:{...root.failure,phase:'model'}}]){
+   store.save({...root,...change});await recovery.wakeSafe();assert.equal(attempts().length,0);
+  }
+  store.save(root);await recovery.wakeSafe();await recovery.wakeSafe();
+  assert.equal(attempts().length,1);
+  const retry=attempts()[0];assert.equal(retry.recoveryAutomatic,true);assert.equal(retry.groupPlanPending,true);assert.equal(retry.recoveryOf,root.id);
+  store.save({...retry,state:'blocked',reason:root.reason,stopCause:root.stopCause,failure:root.failure});
+  await recovery.wakeSafe();assert.equal(attempts().length,1);
+ }finally{await f.close();}
+});
