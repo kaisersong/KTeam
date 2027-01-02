@@ -6,6 +6,8 @@ export type NebulaGraph = {
 export type Kind = NebulaGraph['nodes'][number]['kind'];
 export type Star = NebulaGraph['nodes'][number] & {
   key:string;
+  sourceId?:string;
+  sourceKey?:string;
   links:Map<Star,Set<string>>;
 };
 export type Place = {star:Star; x:number; y:number; z:number; size:number; level:number};
@@ -31,7 +33,7 @@ export function indexGraph(graph:NebulaGraph) {
   const counts={topic:0,message:0,meeting:0,tag:0,document:0,person:0};
   for (const node of graph.nodes) {
     if (!node.id || byId.has(node.id) || !kinds.includes(node.kind)) continue;
-    byId.set(node.id,{...node, key:normalize(node.label),links:new Map()});
+    byId.set(node.id,{...node, key:normalize(node.label),sourceId:undefined,sourceKey:undefined,links:new Map()});
     counts[node.kind]++;
   }
   let total=0;
@@ -54,16 +56,40 @@ export function indexGraph(graph:NebulaGraph) {
   return {stars,counts,total};
 }
 
+// Keep candidates in graph order. A previous exact hit can become a partial
+// hit when the query grows, so the ranked results cannot be reused directly.
+export function createGraphSearch(stars:Star[]) {
+  let previous='', candidates=stars;
+  return (query:string)=>{
+    const key=normalize(query);
+    if(!key) return stars;
+    const ordered:Star[]=[];
+    const result=matchGraph(previous && key.startsWith(previous) ? candidates : stars,key,ordered);
+    previous=key;
+    candidates=ordered;
+    return result;
+  };
+}
+
 export function searchGraph(stars:Star[], query:string) {
-  const key=normalize(query);
+  return matchGraph(stars,normalize(query));
+}
+
+function matchGraph(stars:Star[], key:string, ordered?:Star[]) {
   if (!key) return stars;
   const exact:Star[]=[], partial:Star[]=[];
   for (const node of stars) {
-    if (node.key===key||node.origin&&normalize(node.id)===key) exact.push(node);
-    else if (node.key.includes(key)||node.origin&&normalize(node.origin+' · '+names[node.kind]+node.id).includes(key)) partial.push(node);
+    if(node.origin){
+      node.sourceId??=normalize(node.id);
+      node.sourceKey??=normalize(node.origin+' · '+names[node.kind]+node.id);
+    }
+    if (node.key===key||node.origin&&node.sourceId===key) exact.push(node);
+    else if (node.key.includes(key)||node.origin&&node.sourceKey?.includes(key)) partial.push(node);
+    else continue;
+    ordered?.push(node);
   }
   if(exact.length>1){
-    const rank=(s:Star)=>s.origin&&normalize(s.id)===key?4:s.person?.owner?3:s.kind==='person'?2:s.kind==='topic'?1:0;
+    const rank=(s:Star)=>s.origin&&s.sourceId===key?4:s.person?.owner?3:s.kind==='person'?2:s.kind==='topic'?1:0;
     exact.sort((a,b)=>rank(b)-rank(a)||(b.time??0)-(a.time??0));
   }
   return exact.concat(partial);

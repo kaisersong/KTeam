@@ -3,7 +3,7 @@ import {ArrowLeft,ArrowUpRight,ChevronRight,Focus,Minus,Orbit,Pause,Play,Plus,Se
 import {tagCounts} from '../../../src/ontology/domain-tags';
 import {taggedGraph} from './ontology-map';
 import {
-  collaborationScene,describe,focusScene,indexGraph,kinds,names,neighbors,overview,searchGraph,
+  collaborationScene,describe,focusScene,indexGraph,kinds,names,neighbors,overview,createGraphSearch,
   type Kind,type NebulaGraph,type Star,
 } from './ontology-nebula-model.js';
 import {controls} from './ontology-nebula-controls.js';
@@ -48,7 +48,8 @@ function Results({items,select,caption}:{
 function Find({stars,select}:{stars:Star[];select:Pick}) {
   const [query,setQuery]=useState(''),[open,setOpen]=useState(false);
   const input=useRef<HTMLInputElement>(null);
-  const results=useMemo(()=>open ? searchGraph(stars,query) : [],[stars,query,open]);
+  const search=useMemo(()=>createGraphSearch(stars),[stars]);
+  const results=useMemo(()=>open ? search(query) : [],[search,query,open]);
   function choose(node?:Star) {
     if (!node) return;
     setQuery('');
