@@ -354,3 +354,31 @@ test('Space binds absolute log inputs and simple read aliases without granting d
  const denied=await createHarness(context);
  assert.equal(await denied.registryOptions.permissionManager.check('bash',request(script(log))),'deny');
 });
+
+test('run-all reads a local HTML document in a custom workspace only through the isolated worker',mac,async t=>{
+ const {file,request,prompts,context,config,root}=await fixture(t);
+ const path=file('合成样例.html');
+ writeFileSync(path,'<article>sample &amp; fixture</article>');
+ writeFileSync(file('html.py'),'raise Exception("workspace module imported")');
+ const command=["python3 - <<'PY'",'import re, html',"with open("+JSON.stringify(path)+", 'r', encoding='utf-8') as f:",'    raw=f.read()',"print(html.unescape(re.sub(r'<[^>]+>', '', raw)))",'PY'].join('\n');
+ const custom={...context,defaultWorkspaceRoot:undefined};
+ const check=async(opts:any)=>{
+  const harness=await createHarness(opts);
+  return harness.registryOptions.permissionManager.check('bash',request(command));
+ };
+ assert.notEqual(await check(custom),'allow');
+ writeFileSync(join(config,'integrations.json'),JSON.stringify({approval:{mode:'run-all',rules:[]}}));
+ const core=await sharedRuntime(),harness=await createHarness(custom);
+ const registry=new core.ToolRegistry(harness.registryOptions,harness.tools);
+ t.after(()=>registry.dispose());
+ assert.equal((await registry.executeTool('bash',{...request(command),max_chars:25000})).trim(),'sample & fixture');
+ assert.deepEqual(prompts,[]);
+ const pm=harness.registryOptions.permissionManager;
+ for(const invalid of [command.replace(path,join(root,'outside.html')),command.replace('import re','import os, re'),command.replace('\nPY',"\nopen('out.txt','w').write(raw)\nPY"),command+'\nrm -f input.txt']){
+  assert.notEqual(await pm.check('bash',request(invalid)),'allow');
+ }
+ assert.notEqual(await check({...custom,unattended:true}),'allow');
+ assert.notEqual(await check({...custom,discussionOnly:true}),'allow');
+ writeFileSync(join(config,'settings.json'),JSON.stringify({permissions:{deny:['read:'+path]}}));
+ assert.notEqual(await check(custom),'allow');
+});

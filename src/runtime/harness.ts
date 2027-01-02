@@ -110,7 +110,17 @@ export async function createHarness(input:HarnessContext){
  };
  const creationAdmissions=new Map<string,{target:ManagedFileCreation;content:string}>();
  const diagnosticAdmissions=new Map<string,{plan:NonNullable<TerminalAnalysis['diagnostic']>;command:string;ask:boolean}>();
+ // Custom workspaces have no reusable directory grant. Only a fully resolved
+ // read-only plan may run there, and only via the isolated Python worker.
+ const customReadDirectory=!workspaceAccess&&integrations.approval.mode==='run-all'&&
+  !input.discussionOnly&&!input.transientReadOnly&&!input.unattended?directoryGrantAccess(core,cwd):undefined;
+ const customPythonRead=(command:string,base:string)=>!!customReadDirectory&&base===cwd&&
+  spacePythonCandidate(command)&&canonicalFile(base)===base&&directoryAccessCurrent(customReadDirectory);
  const spacePlanFor=(command:string,base:string)=>{
+  if(customPythonRead(command,base)){
+   const plan=spacePythonFiles(command,base,cwd,cwd);
+   return plan?.reads.length&&!plan.writes.length?plan:undefined;
+  }
   if(!spaceActive(base)||input.unattended||input.transientReadOnly)return;
   const probe=remoteInspection(command);
   if(probe&&!input.recoveryReview)return {...probe,profile:probe.scope,transport:'ssh' as const,segments:['ssh '+probe.target],reads:[],writes:[]};
@@ -425,7 +435,8 @@ export async function createHarness(input:HarnessContext){
     }
     const key=diagnosticKey(command,effective);
     spaceAdmissions.delete(key);
-    const plan=inSpace&&terminal.kind==='other'&&(!query||input.scope&&!query.download&&!query.modelProbeBase&&!query.publicApi)?spacePlanFor(command,effective):undefined;
+    const isolatedRead=!query&&normalized.workdir===effective&&customPythonRead(command,effective)&&inspectableTerminalRisk(core,command);
+    const plan=(inSpace||isolatedRead)&&terminal.kind==='other'&&(!query||input.scope&&!query.download&&!query.modelProbeBase&&!query.publicApi)?spacePlanFor(command,effective):undefined;
     if(plan&&(!query||'boxed' in plan)){
      const verdict=await authorize(plan,(path,intent)=>intent==='read'&&
       ('declaration' in plan&&path===plan.declaration||'software' in plan&&plan.reads.some(file=>file.path===path)));
