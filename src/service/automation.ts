@@ -41,7 +41,7 @@ import {findOwnerMessage,originalMessage,ownerMessages,recentContext} from './ro
 import {memoryReviewRooms} from '../runtime/harness-storage.js';
 import {recordGeneratedFile,backfillGeneratedFiles} from '../runtime/generated-file-receipts.js';
 import {generatedFilePreview} from '../runtime/generated-files.js';
-import {publishGeneratedAttachments} from './generated-attachments.js';
+import {publishGeneratedAttachments,roomReply} from './generated-attachments.js';
 import {MAX_REVIEW_BYTES} from '../protocol/artifact-review.js';
 import {WorkInputs} from './work-inputs.js';
 import {parseToolScope,restrictedToolScope} from '../runtime/tool-scope.js';
@@ -1022,8 +1022,12 @@ export class TeamAutomation {
      this.current(team,signal);this.assertBinding(botId,binding);
      attemptNotice(this.store,job,botId,task.taskRef,response.text);
     }
+    let document:ReturnType<typeof roomReply>['document'];
     const publish=async(text:string)=>{
-     if(text!==response.text){response.text=text;job.answerDraft=text;this.store.save(job);}
+     if(this.conversations&&this.coordinator&&job.trigger!=='assistant-notice'){
+      const reply=roomReply(text);document=reply.document;text=reply.text;
+     }
+     if(text!==response.text){response.text=text;if(!document)job.answerDraft=text;this.store.save(job);}
      try{return await this.upstream.aimp(job.roomId,'chat',{...admission,expectedRoomRevision,text,model:response.model,usage:response.usage});}
      catch(error){
       if(noticeSource&&error instanceof KTeamError&&error.status<500&&error.code!=='upstream_operation_unknown')noticeRejected=true;
@@ -1075,7 +1079,7 @@ export class TeamAutomation {
     }
     const attachments=this.conversations&&this.coordinator?await publishGeneratedAttachments({
      upstream:this.upstream,store:this.store,conversations:this.conversations,jobId:job.id,roomId:job.roomId,botId,
-     replyMessageId:message.messageId,replyText:String(message.text),admission,
+     replyMessageId:message.messageId,replyText:String(message.text),document,admission,
      guard:async()=>{const revision=await this.coordinator!.guardConversation(job.roomId);await assertBotCurrent();this.current(team,signal);return revision;},
     }):[];
     if(pendingBrief&&briefSource&&this.privateChats){
