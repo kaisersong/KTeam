@@ -70,8 +70,11 @@ class Call {
    if(!audio||this.failure)return;
    this.send('input_audio_buffer.append',{audio});
    if(this.failure)return;
-   due=Math.max(due+20,performance.now()+10);
-   this.beat=setTimeout(tick,due-performance.now());
+   // Keep the microphone clock across stalls. Re-anchoring each late
+   // tick permanently loses its delay and eventually overflows 75 frames.
+   // Catch up at most twice as fast, one packet per callback, in order.
+   due+=20;
+   this.beat=setTimeout(tick,Math.max(10,due-performance.now()));
   };
   tick();
  }

@@ -81,6 +81,34 @@ test('双工通话使用隔离服务核对连接、转写与消费边界',{timeo
   assert.equal(take(6),undefined);clock.mock.restore();
   await emit(begin('g'),finish('g',text));await end();assert.equal(take(7),undefined);
  });
+ await t.test('宿主周期性阻塞后按原时钟追赶，真实连接连续十二秒逐帧有序且无重复',async t=>{
+  const {id,ws,end}=await start();
+  const wire:number[]=[];
+  ws.on('message',data=>{
+   const packet=JSON.parse(data.toString());
+   if(packet.type==='input_audio_buffer.append')wire.push(Buffer.from(packet.audio,'base64').readUInt16LE());
+  });
+  // Simulate a busy host without sleeping in CI. The microphone keeps
+  // advancing even while a callback is delayed by 200 ms every second.
+  let at=0,previous=0,sequence=0,frame=0;
+  t.mock.timers.enable({apis:['setTimeout']});
+  const clock=t.mock.method(performance,'now',()=>at);
+  try{
+   for(;at<=12400;at+=10){
+    if(at%1000>=10&&at%1000<210)continue;
+    t.mock.timers.tick(at-previous);previous=at;
+    while(sequence<200&&sequence*60<=at){
+     const data=Buffer.alloc(3*640);
+     for(let i=0;i<3;i++)data.writeUInt16LE(frame++,640*i);
+     await duplex.handle({action:'audio',id,sequence:sequence++,muted:false,pcm:data.toString('base64')});
+    }
+   }
+  }finally{
+   clock.mock.restore();t.mock.timers.reset();
+   const closed=once(ws,'close');await end();await closed;
+  }
+  assert.deepEqual(wire,Array.from({length:600},(_,i)=>i));
+ });
  await t.test('断线保留同会话错误，不泄露服务端内容，结束、跨连接与异常恢复隔离',async()=>{
   for(const [code,message,expected] of [
    [401,'authentication failed','voice_call_auth_failed'],
