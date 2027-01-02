@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {extname} from 'node:path';
 import {KTeamError} from '../errors.js';
 import {ATTACHMENT_EXTENSIONS,artifactReplyAttachment,type MessageAttachment} from '../protocol/message-attachments.js';
+import {fileLinkTargets} from '../protocol/artifact-continuation.js';
 import {generatedFileBytes} from '../runtime/generated-files.js';
 import type {Upstreams} from '../adapters/upstream.js';
 import type {ConversationService} from './conversation.js';
@@ -31,7 +32,37 @@ export function roomReply(text:string){
  return {text:'本次答复超过单条消息上限，全文见附件「'+name+'」。',document:{name,data}};
 }
 
-/** Files on disk still require a same-run receipt. */
+// A recovery can finish a file written before interruption. Follow only
+// authenticated recovery edges, never a room-wide filename search.
+export function deliveryFiles(store:TeamStore,roomId:string,jobId:string,botId:string,reply:string){
+ const paths=new Set<string>(),ids:string[]=[];
+ let job=store.job(jobId);
+ const visited=new Set<string>();
+ while(job&&job.roomId===roomId&&!visited.has(job.id)){
+  visited.add(job.id);
+  for(const record of store.generatedFilesForJob(roomId,job.id)){
+   if(record.botId!==botId)continue;
+   const receipts=store.generatedFilesForTool(roomId,String(record.id));
+   const receipt=receipts[0],file=receipt?.facts.file;
+   if(receipts.length!==1||receipt.facts.jobId!==job.id||receipt.botId!==botId||typeof file?.path!=='string')continue;
+   const path=file.path.replaceAll('\\','/');
+   if(paths.has(path))continue;
+   paths.add(path);
+   if(file.bytes>4*1024*1024||!ATTACHMENT_EXTENSIONS.has(extname(file.path).slice(1).toLowerCase()))continue;
+   if(job.id===jobId?referencesFile(reply,path)||renderers.has(receipt.facts.toolName)
+      :fileLinkTargets(reply,file.name).has(path))ids.push(String(record.id));
+  }
+  if(job.trigger!=='recovery'||!job.recoveryOf||!job.recoveryBindings?.[botId]||!job.originId)break;
+  const edge=store.operation('work-recovery:'+job.recoveryOf),source=store.job(job.recoveryOf);
+  if(!source||edge?.sourceJobId!==source.id||edge.jobId!==job.id||source.originId!==job.originId||
+     !['blocked','stopped'].includes(source.state)||source.stopResultUnknown||source.reason==='upstream_operation_unknown'||source.delivery==='room'||
+     source.results?.some((r:any)=>r.botId===botId))break;
+  job=source;
+ }
+ return ids;
+}
+
+/** Disk files require a verified receipt from this work, including a proven recovery chain. */
 export async function publishGeneratedAttachments(input:{
  upstream:Upstreams;store:TeamStore;conversations:ConversationService;jobId:string;roomId:string;botId:string;
  replyMessageId:string;replyText:string;document?:{name:string;data:Buffer};admission:Record<string,unknown>;guard:()=>Promise<number|undefined>;
@@ -39,15 +70,7 @@ export async function publishGeneratedAttachments(input:{
  const {upstream,store,conversations,jobId,roomId,botId,replyMessageId,replyText,admission,guard}=input;
  const delivered:{ref:string;version:number;sha256:string;media_type:string}[]=[];
  const normalizedReply=(input.document?.data.toString('utf8')??replyText).replaceAll('\\','/');
- const candidates=store.generatedFilesForJob(roomId,jobId).filter(record=>record.botId===botId)
-  .flatMap(record=>{
-   const receipt=store.generatedFilesForTool(roomId,String(record.id))[0];
-   const file=receipt?.facts.file;
-   if(receipt?.facts.jobId!==jobId||receipt.botId!==botId||typeof file?.path!=='string'
-    ||file.bytes>4*1024*1024||!ATTACHMENT_EXTENSIONS.has(extname(file.path).slice(1).toLowerCase()))return [];
-   const path=file.path.replaceAll('\\','/');
-   return referencesFile(normalizedReply,path)||renderers.has(receipt.facts.toolName)?[String(record.id)]:[];
-  });
+ const candidates=deliveryFiles(store,roomId,jobId,botId,normalizedReply);
  const document=input.document;
  if(!candidates.length&&!document)return delivered;
  const capabilities=await upstream.aimp(roomId,'status').then(result=>result.capabilities as string[]|undefined).catch(()=>undefined);
