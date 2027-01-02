@@ -38,6 +38,12 @@ test('a member creates files in its assigned workspace without prompting or over
   const facts={index:0,batchId:'legacy-write',permissionFingerprint:createHash('sha256').update(JSON.stringify(core.mergeRules(await core.loadSettings(cwd)))).digest('hex'),
    settingsRevision:await runtimeIntegrationRevision(),runtimeRevision:await runtimeArtifactRevision()};
   approvals.setDurableGuard(guard);
+  const large={ir_content:'合成报告'.repeat(7000)};
+  const prepare=(decision:string,permission:string)=>approvals.prepareDurable(scope,'mcp__report-renderer__validate_ir',
+   large,{...facts,batchId:'large-report'},decision,permission,async()=>{assert.fail('unexpected approval card');},guard);
+  assert.equal(await prepare('allow','write'),undefined);
+  assert.equal(await prepare('prompt','safe'),undefined);
+  await assert.rejects(prepare('prompt','write'),/tool_approval_input_too_large/);
   const previous={file_path:join(cwd,'old-card.txt'),content:'restored'};
   let parked:any;
   await assert.rejects(approvals.prepareDurable(scope,'write',previous,facts,'prompt','write',async row=>{

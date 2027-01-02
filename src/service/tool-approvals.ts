@@ -579,8 +579,7 @@ export class ToolApprovals{
  }
  async prepareDurable(scope:any,toolName:string,input:Record<string,unknown>,facts:any,decision:string,permission:unknown,onWait:(approval:any)=>Promise<void>,assertCurrent:()=>Promise<void>){
   if(this.closed)throw new KTeamError('tool_approval_expired',409);
-  await assertCurrent();const core=await sharedRuntime(),serialized=JSON.stringify(input,null,2);
-  if(Buffer.byteLength(serialized)>64*1024)throw new KTeamError('tool_approval_input_too_large',413);
+  await assertCurrent();const core=await sharedRuntime();
   // The receipt binds the reviewed execution plan without changing the original tool intent.
   const receipt=facts.spaceReceipt;
   if(receipt!==undefined){facts={...facts};delete facts.spaceReceipt;}
@@ -650,6 +649,10 @@ export class ToolApprovals{
    }
   }
   if(!facts.customAsk&&managedFileCreation(core,toolName,input,scope.cwd,scope.managedCreateWorkspace))return undefined;
+  // Limit only new cards. Non-interactive calls and existing batch receipts
+  // above still go through their own permission, intent and replay checks.
+  const serialized=JSON.stringify(input,null,2);
+  if(Buffer.byteLength(serialized)>64*1024)throw new KTeamError('tool_approval_input_too_large',413);
   const access=this.applyCustomAsk(this.access(core,scope,toolName,input,facts.requireFreshApproval===true),facts.customAsk);
   const directoryGroupScope=await this.groupScope(scope,access),mail=await this.mailChange(toolName,input);await assertCurrent();
   const target=!facts.customAsk&&toolName===computerUseTool&&!access.riskTags.includes('sensitive-access')
