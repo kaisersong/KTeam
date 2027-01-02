@@ -81,6 +81,15 @@ test('failure notice starts collapsed and offers independent dismissal, settings
    for(const label of ['关闭本次失败提示',action,'查看失败详情'])findButton(element,label).props.onClick();
    assert.deepEqual(calls,['dismiss','settings','details']);
   }
+  {
+   const job={...failed,trigger:'group-response',failure:{code:'group_research_evidence_missing',phase:'model',botId:'pm',model:'hidden-model'}};
+   const calls:string[]=[];
+   const element=ModelFailureNotice({notice:currentModelFailure('group',[job]),bots:[{id:'pm',name:'PM'}],attachmentName:'review.md',onQuote:()=>calls.push('quote'),onDetails:()=>calls.push('details'),onSettings:assert.fail,onDismiss:assert.fail});
+   const html=renderToStaticMarkup(element);
+   assert.match(html,/没能核实附件内容/);assert.match(html,/review.md/);assert.doesNotMatch(html,/回执|hidden-model|模型设置/);
+   for(const label of ['引用附件重试','查看读取记录'])findButton(element,label).props.onClick();
+   assert.deepEqual(calls,['quote','details']);
+  }
   const developer={id:'developer',name:'开发',binding:{kind:'local-native',modelId:'local-agent:codex'}};
   for(const job of [rejectedCodex,uncertainCodex]){
    let target:unknown;

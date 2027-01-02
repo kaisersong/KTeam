@@ -19,7 +19,7 @@ export function ExecutionFailureDetails({job,bots}:{job:any;bots:Bot[]}){
  {events.length>0&&<details><summary>最近的执行记录</summary><ol>{events.map((e:any)=><li key={e.id}><time>{new Date(e.startedAt).toLocaleTimeString()}</time><span>{e.type==='model_request_started'?'请求模型':e.type==='run_aborted'?'运行中断':e.type==='run_failed'?'运行失败':e.name+' · '+(e.type==='tool_started'?'开始':'返回')}</span></li>)}</ol></details>}
  {(failure.message||failure.causeCode||failure.exception)&&<details><summary>技术信息</summary>{failure.message&&<pre>{failure.message}</pre>}<p>{failure.exception}{failure.causeCode?' · '+failure.causeCode:''}</p></details>}
  {diagnostic&&<details><summary>预览脱敏诊断</summary><p>{diagnostic.next}。</p><pre>{payload}</pre><button type="button" onClick={()=>void copyDiagnostic()}>复制预览内容</button>{copyState?.payload===payload&&<span role="status">{copyState.message}</span>}</details>}
- <p>核对工具记录和未交付草稿后，再决定是否重新发起。</p></section>;
+ <p>{failure.code==='group_research_evidence_missing'?modelFailureMessage(failure.code,failure.phase).guidance:'核对工具记录和未交付草稿后，再决定是否重新发起。'}</p></section>;
 }
 
 type FailureNotice=NonNullable<ReturnType<typeof currentModelFailure>>;
@@ -51,8 +51,10 @@ export function useModelFailureNotice(roomId:string|undefined,jobs:any[]){
  return {...notice,id,dismiss};
 }
 
-export function ModelFailureNotice({notice,bots,onSettings,onDetails,onDismiss}:{
+export function ModelFailureNotice({notice,bots,onSettings,onDetails,onDismiss,attachmentName,onQuote}:{
  notice:FailureNotice;
+ attachmentName?:string;
+ onQuote?:()=>void;
  bots:Bot[];
  onSettings:(bot?:Bot)=>void;
  onDetails:()=>void;
@@ -63,9 +65,25 @@ export function ModelFailureNotice({notice,bots,onSettings,onDetails,onDismiss}:
  const codex=unsupportedCodexModel(failure.code,failure.causeCode);
  const member=codex||failure.httpStatus===429||failure.code==='model_tool_approval_unavailable'?affected:undefined;
  const routingProblem=failure.phase==='routing'&&['execution_timeout','model_request_timeout'].includes(failure.code)
-  ||['group_plan_invalid','group_dependency_cycle','routing_invalid','iteration_budget_exhausted','group_research_evidence_missing'].includes(failure.code);
+  ||['group_plan_invalid','group_dependency_cycle','routing_invalid','iteration_budget_exhausted'].includes(failure.code);
  const name=affected?.name.replace(/ · KTeam .+$/,'')??'成员';
  const message=modelFailureMessage(failure.code,failure.phase,failure.causeCode);
+ if(failure.code==='group_research_evidence_missing'){
+  const outside=notice.job.toolTrace?.some((e:any)=>e.code==='research_path_outside_workspace');
+  const reason=attachmentName?'没能核实附件内容':outside?'无法读取工作目录外的文件':message.reason;
+  return <section className="model-failure-notice" aria-label={message.title}>
+   <div className="research-failure"><div role="alert"><CircleAlert size={15} aria-hidden="true"/> {name} {reason}</div>
+    <div className="model-failure-body">
+     <p>{attachmentName?'《'+attachmentName+'》还在群里，无需重新上传。点击「引用附件重试」，确认输入框中的内容后发送。':message.guidance}</p>
+     <div className="model-failure-actions">
+      {onQuote&&<button type="button" onClick={onQuote}>{attachmentName?'引用附件重试':'引用原消息补充资料'}</button>}
+      <button type="button" onClick={onDetails}>查看读取记录</button>
+     </div>
+    </div>
+   </div>
+   <button type="button" className="icon-button" aria-label="关闭本次失败提示" onClick={onDismiss}><X size={15}/></button>
+  </section>;
+ }
  const source=failure.model?name+' · '+failure.model:name;
  return <section className="model-failure-notice" aria-label={message.title}>
   <details>
