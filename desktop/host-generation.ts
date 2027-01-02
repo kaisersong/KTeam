@@ -14,7 +14,8 @@ type Options={root:string;executable:string;buildDirectory:string;revision:strin
 const failure=()=>new KTeamError('desktop_generation_unconfirmed',503);
 const disconnected=(e:any)=>['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE'].includes(e?.code);
 function processes(){
- const text=execFileSync('/bin/ps',['-axo','pid=,ppid=,uid=,stat=,lstart=,command='],{encoding:'utf8',timeout:3000});
+ // lstart follows the locale's date order. Pin only the time format; command paths stay UTF-8.
+ const text=execFileSync('/bin/ps',['-axo','pid=,ppid=,uid=,stat=,lstart=,command='],{encoding:'utf8',timeout:3000,env:{...process.env,LC_ALL:'',LC_CTYPE:'UTF-8',LC_TIME:'C'}});
  return text.split('\n').flatMap(line=>{const m=/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(line);return m&&!m[4]!.startsWith('Z')?[{pid:Number(m[1]),ppid:Number(m[2]),uid:Number(m[3]),birth:m[5]!.replace(/\s+/g,' '),command:m[6]!}]:[];});
 }
 function listener(args:string[]){
