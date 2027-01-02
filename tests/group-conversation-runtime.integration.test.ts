@@ -134,6 +134,11 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
   }
   else if(p?.groupDiscussion){if(p.currentMessage==='DISCUSSION_ONLY_SLOW'){slowPublicStarted=true;await slowPublic;}if(p.currentMessage.startsWith('Please discuss')){parallelStarts++;if(parallelStarts===4)releaseParallel();await Promise.race([parallelBarrier,new Promise((_,reject)=>setTimeout(()=>reject(Error('independent replies were serialized')),5000))]);}publicRoles.push(role);if(role==='dev'){devHistory=p.history;sawEarlierReply=p.history.some((m:any)=>m.text.includes('PUBLIC_pm'));}assert.equal(tools.length,0,'public replies must not expose followup or execution tools');text=(p.currentMessage.includes('DISCUSSION_ONLY')&&role==='qa'||p.currentMessage.includes('SUPPLEMENT')&&role==='cto')?JSON.stringify({respond:false}):'PUBLIC_'+role+': I can contribute my own evidence and perspective.';if(/^(?:RECEIPT_FEEDBACK|SUPPLEMENT)/.test(p.currentMessage)&&role!=='cto')text+=' See src/'+role+'.ts:11';}
   else if(p?.sourceConversation){if(!workerRoles.includes(role))workerRoles.push(role);if(role==='dev'&&!toolReply)call={name:'write',input:{file_path:artifact,content:'VERIFIED_PREVIEW_ARTIFACT'}};else if(role==='qa'&&!toolReply)call={name:'read',input:{file_path:artifact}};else {if(role==='dev')assert(p.sourceConversation.memberWorkReceipts.length>=1,'implementation must receive the actual PM result');if(role==='qa')assert(p.sourceConversation.memberWorkReceipts.length>=2,'quality must receive earlier actual results');text='WORK_'+role+': '+(role==='qa'?'Verified the actual artifact.':'Returned the requested stage evidence.');}}
+  else if(p?.currentMessage==='LANEFREE_READ'&&p.recovery?.sourceJobId==='unstarted-route'){
+   recoveryReadId='timeout-proof';
+   if(!body.messages.some((m:any)=>m.role==='tool'&&m.tool_call_id===recoveryReadId))call={name:'read',input:{file_path:artifact}};
+   else text='Read completed after timeout';
+  }
   else if(['LANEFREE_READ','LANEFREE_SAME'].includes(p?.currentMessage)){if(!toolReply)call={name:'read',input:{file_path:artifact}};else text='INDEPENDENT_SOURCE_READ';}
   else if(p?.currentMessage==='BUSY_ORIGINAL'){busyStarted=true;await busy;text='Original work finished';}
   else if(p?.groupPlan?.mode==='work'){assert(!tools.includes('write'),'the coordinator cannot bypass members and implement everything');assert.equal(p.memberWorkReceipts.length,3);if(!toolReply)call={name:'read',input:{file_path:artifact}};else text='FINAL_COORDINATOR: checked all actual member results and artifact.';}
@@ -327,6 +332,16 @@ for(const legacyRecovery of [false,true])test(legacyRecovery?'legacy single-coor
    assert.equal(store.jobs(roomId).filter(job=>job.originId===agreement.messageId&&job.groupResponse?.researchAgreement).length,1);
 
    assert.deepEqual(errors,[]);
+  }
+  if(!legacyRecovery){
+   const timed=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+createHash('sha256').update('timeout-retry').digest('hex').slice(0,32),room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:[],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'LANEFREE_READ'});
+   store.enqueue('unstarted-route',roomId,String(timed.messageId));
+   store.save({...store.job('unstarted-route'),state:'blocked',groupPlanPending:true,stopCause:'timeout',reason:'execution_timeout',failure:{phase:'routing',code:'execution_timeout',evidence:'captured'}});
+   const family=()=>store.jobsByOrigin(roomId,String(timed.messageId));
+   const until=Date.now()+30000;
+   while(Date.now()<until&&!family().some(j=>j.state==='delivered')){await automation.tick();await new Promise(r=>setTimeout(r,20));}
+   assert.equal(family().length,2,JSON.stringify(family().map(j=>[j.state,j.reason])));
+   assert(family().some(j=>j.recoveryAutomatic&&j.state==='delivered'&&j.toolTrace.some((t:any)=>t.name==='read'&&t.state==='completed')),JSON.stringify(family().map(j=>[j.state,j.reason,j.recoveryAutomatic,j.groupPlan?.mode,j.toolTrace?.map((t:any)=>[t.name,t.state,t.code]),errors])));
   }
   const mention=await new CollaborationService(f.upstream).send({aimp:'1.0',id:'msg_'+'9'.repeat(32),room_id:roomId,thread_id:'natural',from:LOCAL_HUMAN,to:[],mentions:['agent://kteam.local/'+ids[0]],ts:new Date().toISOString(),act:'chat',source_level:'principal',body:'MENTION_REPAIR'});store.enqueue('mentioned-format-failure',roomId,String(mention.messageId));const mentioned=store.job('mentioned-format-failure');Object.assign(mentioned,{state:'blocked',groupPlanPending:true,reason:'group_plan_invalid',failure:{code:'group_plan_invalid',phase:'routing',evidence:'captured'}});store.save(mentioned);const mentionedSnapshot=JSON.stringify(mentioned);
   const mentionEnd=Date.now()+60000*(process.platform==='win32'?3:1);let recoveredMention:any;while(Date.now()<mentionEnd){await automation.tick();recoveredMention=store.jobs(roomId).find(j=>j.recoveryOf===mentioned.id);if(recoveredMention?.state==='delivered')break;await new Promise(r=>setTimeout(r,20));}

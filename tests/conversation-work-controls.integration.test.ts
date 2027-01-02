@@ -67,6 +67,8 @@ test('the header renders a current timeout only until the conversation work resu
   assert.equal(stagedControlLabel('stop_requested'),'停止结果待确认');
   assert.equal(stagedControlLabel('review'),'需核对执行结果');
   assert.equal(notice(manual),'');
+  const timedOut=notice({id:manual.id,state:'blocked',reason:'execution_timeout',failure:{phase:'routing',code:'execution_timeout'}});
+  assert.match(timedOut,/成员分派超时/);assert.match(timedOut,/重新分派/);assert.doesNotMatch(timedOut,/工作执行超时/);
   const uncertain={...manual,stopNotice:{...manual.stopNotice,confirmed:false}};
   assert.match(header(uncertain),/停止结果待核对/);
   assert.doesNotMatch(header(uncertain),/继续这项工作/);

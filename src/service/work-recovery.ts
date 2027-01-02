@@ -260,14 +260,32 @@ export class WorkRecovery {
    }
   }
  }
- /** A lost transport observation is recoverable only after the old run is proved inert.
-  * Re-enter normal admission with saved receipts, never replay a tool invocation. */
+ /** Retry only a first, untouched planning turn. A discussion receipt or another
+  * admission for this message means that it has already been handled. */
+ private untouchedTimeout(job:any,jobs:any[]){
+  return job.stopCause==='timeout'&&job.reason==='execution_timeout'&&!job.stagedDelivery&&
+   !job.answerDraft&&!job.partialText&&!job.groupPlan&&!job.toolTrace?.length&&
+   this.store.state<any>('team-role-policy:'+job.roomId)?.status==='ready'&&
+   !jobs.some(row=>row.id!==job.id&&row.originId===job.originId);
+ }
  private async wakeRoutingRecovery(readJobs:ReadJobs){
   for(const roomId of new Set(readJobs().map(job=>job.roomId))){
    const jobs=readJobs(roomId),job=latestWork(jobs),failure=job&&executionFailure(job),team=this.store.settings(roomId);
-   if(!job||job.trigger||job.recoveryOf||job.routingRepair?.attempted||!job.groupPlanPending||team?.kind!=='group'||team.mode!=='auto'||team.paused||team.quiet||job.state!=='blocked'||failure?.code!=='group_plan_invalid'||failure.phase!=='routing'||failure.evidence!=='captured'||job.stopResultUnknown||job.task||job.harness||job.executionScope||job.results?.length||(job.toolTrace??[]).some((event:any)=>!event.type||event.type.startsWith('tool_'))||jobs.some(active)||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+   if(!job||job.trigger||job.recoveryOf||job.routingRepair?.attempted||!job.groupPlanPending||team?.kind!=='group'||team.mode!=='auto'||team.paused||team.quiet||job.state!=='blocked'||!failure||failure.phase!=='routing'||failure.evidence!=='captured'||job.stopResultUnknown||job.task||job.harness||job.executionScope||job.results?.length||(job.toolTrace??[]).some((event:any)=>!event.type||event.type.startsWith('tool_'))||jobs.some(active)||this.store.operation('work-recovery:'+job.id)||memoryReviewRooms(this.store.root).includes(roomId))continue;
+   const timeout=failure.code==='execution_timeout'&&this.untouchedTimeout(job,jobs);
+   if(!timeout&&failure.code!=='group_plan_invalid')continue;
    const at=Date.parse(job.createdAt);if(!Number.isFinite(at)||Date.now()-at<0||Date.now()-at>86400000)continue;
-   try{const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];if(!this.view(roomId,tasks)?.canContinue)continue;await this.continue(roomId,{jobId:job.id,requestId:'auto-routing-format:'+job.id},'auto-routing-format:'+job.id);}catch{/* Unverified scope and active work remain stopped; no tools are replayed. */}
+   const autoId=(timeout?'auto-routing-timeout:':'auto-routing-format:')+job.id;
+   try{
+    const tasks=(await this.upstream.aimp(roomId,'tasks')).tasks as any[];
+    if(!this.view(roomId,tasks)?.canContinue)continue;
+    await this.continue(roomId,{jobId:job.id,requestId:autoId},autoId,()=>{
+     if(!timeout)return;
+     const current=this.store.job(job.id),settings=this.store.settings(roomId);
+     if(!current||settings?.mode!=='auto'||settings.quiet||!this.untouchedTimeout(current,this.store.jobs(roomId)))
+      throw new KTeamError('recovery_unavailable',409);
+    });
+   }catch{/* Unverified scope and active work remain stopped; no tools are replayed. */}
   }
  }
  private async wakeModelRecovery(readJobs:ReadJobs){
