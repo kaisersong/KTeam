@@ -12,35 +12,33 @@ Collaboration runs on **AIMP (Agent Intent Messaging Protocol)**. Chat text is n
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Current version 0.20.2** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.20.2](#whats-new-in-0202) or [Earlier versions (brief)](#earlier-versions-brief).
+**Current version 0.21.0** · [Download from GitHub Releases](https://github.com/kaisersong/KTeam/releases/latest) for Apple silicon Macs (arm64), Windows x64 or Windows ARM64. The Mac and Windows installers support automatic updates. Update portable builds manually. See [What's new in 0.21.0](#whats-new-in-0210) or [Earlier versions (brief)](#earlier-versions-brief).
 
 ---
 
-## What's new in 0.20.2
+## What's new in 0.21.0
 
-### Reconnect computer control on Mac
+### Install and update official plugins
 
-If the driver appeared unavailable after an update, open **Settings → 工具管理 → 电脑操作** after upgrading KTeam. When computer control is enabled, KTeam checks the connection automatically and shows “已开启” once the driver is ready.
+Open **Settings → 工具管理 → 插件** to preview and install Briefing, Knowledge Graph and Release Review. Use **Bot 顶栏** to link entries to a bot. Compatible entries survive updates. You can roll back individual plugins.
 
-### Find replies to group reports
+### Build team plugins with Blood
 
-In automatic collaboration groups, KTeam asks another eligible member to assess a forwarded issue, giving the group lead priority. Click **查看回复** (View reply) next to the report to find the answer. If no one can take the review or the assessment is incomplete, **引用追问** (Quote and follow up) lets you edit a draft before sending.
+Choose **Blood + Wasm** in the development guide and give the example to your agent. Install the resulting `.kteam` file to open a page from the bot toolbar and run calculations locally without a separate service. You still review drafts before sending.
 
-### Team plugins and subtask status in 0.20
+### Ask about the screen and interrupt a call
 
-#### Ask your team's agent to build a plugin
+On supported Macs, ask the assistant to inspect the current screen or name an app to switch to. Screen inspection is read-only. Speech pauses when you interrupt and stops once the interruption is confirmed. Voice collaboration uses a local Blood module for pause detection and retains a fallback.
 
-Open **Settings → 工具管理 → 插件** (Tool management → Plugins). Click **复制给 Agent** to copy the development guide and give it to your agent along with your requirements. Choose **安装插件** to preview and install the JSON file it produces. Teams can build and update plugins independently without changing or rebuilding KTeam.
+### Faster search in the knowledge graph
 
-#### Open interactive pages from a bot's chat header
+Search by name, topic, group or source ID. As you type, KTeam narrows the previous set of matches. Deleting text, changing the query or switching graphs updates the search scope. Results keep their original ranking, including duplicate names and exact IDs.
 
-Choose a bot under **Bot 顶栏**, link a menu item and save. Try **安装插件 → 预览示例插件** to install the project estimator, enter a team size and duration, then add the summary to your chat draft. You can also customize the assistant's briefing and knowledge graph shortcuts here.
+### Collaboration receipts and work reviews
 
-#### More accurate subtask status
+Tool approvals and scheduled tasks check saved receipts after a restart to prevent duplicate actions and misdirected results. Work reviews attribute late usage reports to the original request.
 
-Progress updates before a tool call no longer count as a final answer. If a subagent still has no answer after using a tool, KTeam marks the subtask as failed and asks you to check what ran before trying again.
-
-[Full 0.20.2 release notes](release-notes/0.20.2.md)
+[Full 0.21.0 release notes](release-notes/0.21.0.md)
 
 ## Voice control on Mac
 
