@@ -1,4 +1,4 @@
-import {pitchPeriod} from '../../../src/protocol/voice-pitch.js';
+import {pitchPeriod} from './voice-blood.js';
 export {pitchPeriod};
 
 type Evidence={level:number;pitch:number;slope:number};

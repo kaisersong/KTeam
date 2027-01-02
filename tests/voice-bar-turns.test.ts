@@ -41,7 +41,10 @@ function fixture(streaming=true,handle?:(request:Input)=>ReturnType<Request>|und
  function speak(count:number,level?:number){
   for(let i=0;i<count;i++)turns.receive(syllable(i,level));
  }
- return {...turns,control,calls,states,errors,frames,speak,pause:()=>frames(screen?65:33,0),
+ // A synchronous burst can reach the end of the pause before the first
+ // streaming hypothesis. Timing-specific cases feed their exact frame count.
+ const pauseFrames=screen?(streaming?90:65):33;
+ return {...turns,control,calls,states,errors,frames,speak,pause:()=>frames(pauseFrames,0),
   last:()=>states.at(-1),model:()=>calls.filter(row=>row.action!=='audio'),
   audio:()=>calls.flatMap(row=>row.action==='audio'?[row.packet]:[])};
 }
@@ -531,9 +534,35 @@ test('连续空转写不能把背景音学成新的说话音量，真正的改�
  }
 });
 
+test('短起音尚无转写时保留整整 1800 毫秒，同一句中途接话不切段',async()=>{
+ for(const resumed of [true,false]){
+  const f=fixture(true,input=>{
+   if(input.action!=='audio')return;
+   if(input.packet.action==='audio')return Promise.resolve({text:''});
+   if(input.packet.action==='finish')return Promise.resolve({text:'打开日历'});
+  },true);
+  f.speak(10);await flush();
+  f.frames(89,0);await flush();
+  assert.equal(f.last()?.phase,'speaking');assert.deepEqual(f.model(),[]);
+  assert.ok(!f.audio().some(p=>p.action==='finish'));
+  if(resumed){
+   f.speak(10);f.frames(89,0);await flush();
+   assert.deepEqual(f.model(),[]);assert.ok(!f.audio().some(p=>p.action==='finish'));
+  }
+  f.frames(1,0);await flush();
+  assert.equal(f.audio().filter(p=>p.action==='start').length,1);
+  assert.equal(f.audio().filter(p=>p.action==='finish').length,1);
+  assert.deepEqual(f.model(),[{action:'draft',sequence:1,question:'打开日历'},{action:'accept',sequence:1}]);
+  assert.deepEqual(f.errors,[]);f.control.abort();
+ }
+});
+
+const commandTranscript=(input:Input)=>input.action==='audio'&&
+ ['audio','finish','transcribe'].includes(input.packet.action)?Promise.resolve({text:'点击概览'}):undefined;
+
 test('连续口令的句中弱音不能提前结束首段，短打断和普通会话仍及时收尾',async()=>{
  for(const streaming of [false,true]){
-  const f=fixture(streaming,undefined,true);
+  const f=fixture(streaming,commandTranscript,true);
   f.speak(55);f.frames(46,25);await flush();
   assert.deepEqual(f.model(),[]);
   assert.ok(!f.audio().some(p=>p.action==='finish'||p.action==='transcribe'));
@@ -542,7 +571,10 @@ test('连续口令的句中弱音不能提前结束首段，短打断和普通�
   f.frames(1,0);await flush();
   assert.deepEqual(f.model().map(o=>o.action),['draft','accept']);
   assert.equal(f.audio().filter(p=>p.action==='finish'||p.action==='transcribe').length,1);
-  f.speak(10);f.frames(33,0);await flush();
+  f.speak(10);await flush();
+  f.frames(32,0);await flush();
+  assert.equal(f.model().filter(o=>o.action==='draft').length,1);
+  f.frames(1,0);await flush();
   assert.equal(f.model().filter(o=>o.action==='draft').length,2);
   f.control.abort();
   const plain=fixture(streaming);
@@ -615,7 +647,7 @@ test('等待确认时好的、确认、可以等答复必须原样保留，不�
 
 test('长句里弱音不提高下一段的门限，持续弱背景也不能阻止收尾',async()=>{
  for(const streaming of [false,true]){
-  const f=fixture(streaming,undefined,true);
+  const f=fixture(streaming,commandTranscript,true);
   f.frames(26,350);f.frames(40,225);f.frames(10,310);f.frames(40,210);
   await flush();assert.deepEqual(f.model(),[]);
   f.frames(41,210);await flush();

@@ -7,12 +7,14 @@ import type {AudioDuckingController} from './voice-audio-ducking.js';
 import {voicePanelInput} from './voice-takeover.js';
 import {VoiceWindowPreferences} from './voice-window-preferences.js';
 import {ScreenAssist} from './screen-assist.js';
+import {PhoneWindow,type CallAudio} from './phone-window.js';
+import {phoneSpeech} from './phone-speech.js';
 import {trustedFrame,type createDesktopAPI} from './semantic-api.js';
 import {MainMicrophone,panelRequest,panelVoice,sameTarget,voiceAssistChoices,assistSettingsPage,type AssistSettingsPage,type PointAssistTarget} from './point-assist-access.js';
 
-type Phone={id:string;owner:BrowserWindow;quick:boolean;started:boolean;stopping:boolean};
+type Phone={screen?:PhoneWindow;id:string;owner:BrowserWindow;quick:boolean;started:boolean;stopping:boolean};
 type Placement={compact:boolean;anchor?:Point;placed?:Point;grab?:Point};
-type Panel=Placement&{entry:VoiceEntry;seen:Set<string>;assistantRoom?:string;phone?:Phone;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
+type Panel=Placement&{entry:VoiceEntry;seen:Set<string>;openingPhone?:string;assistantRoom?:string;phone?:Phone;window:BrowserWindow;shown:Promise<void>;session:ScreenAssist;voice:VoiceBar;fromChat:boolean;target?:PointAssistTarget;choices?:PointAssistTarget[];result?:string};
 type Dependencies={
  root:string;
  controller?:ScreenAssist;
@@ -21,6 +23,7 @@ type Dependencies={
  callOnly?:boolean;
  call:(route:string,input:unknown)=>Promise<any>;
  main:()=>BrowserWindow|undefined;
+ prepareOwner?:()=>Promise<void>;
  api:()=>Pick<ReturnType<typeof createDesktopAPI>,'openComputerPermissionSettings'|'integrationSettings'|'bots'|'teams'>;
  screenInChat:(roomId:string)=>void;
  settings:(page:AssistSettingsPage)=>void;
@@ -75,6 +78,7 @@ export function installPointAssistPanel(options:Dependencies){
  const endPhone=(active:Panel)=>{
   const phone=active.phone;
   if(!phone)return;
+  phone.screen?.close();
   active.phone=undefined;
   if(phone.quick&&active.compact)active.entry='dock';
   if(!phone.owner.isDestroyed()&&!phone.owner.webContents.isDestroyed())phone.owner.webContents.setBackgroundThrottling(true);
@@ -82,6 +86,7 @@ export function installPointAssistPanel(options:Dependencies){
  const stopPhone=(active:Panel,phone:Phone)=>{
   if(active.phone!==phone||phone.stopping)return;
   phone.stopping=true;
+  phone.screen?.close();
   if(phone.started)sendCommand(phone,{id:phone.id,action:'stop'});
   else{
    endPhone(active);
@@ -160,6 +165,19 @@ export function installPointAssistPanel(options:Dependencies){
    switch(method){
     case 'phone':{
      const {action,id}=input??{};
+     if(active.openingPhone){
+      if(action!=='stop'||id!==active.openingPhone)return deny;
+      active.openingPhone=undefined;active.seen.add(id);
+      return {ok:true};
+     }
+     if((action==='start'||action==='listen')&&!options.main()&&target&&active.assistantRoom===target.roomId&&
+        typeof id==='string'&&id.length===36&&!active.phone&&!active.seen.has(id)){
+      active.openingPhone=id;
+      try{
+       await options.prepareOwner?.();
+       if(active.openingPhone!==id||active!==panel||window.isDestroyed()||!window.isVisible())return deny;
+      }finally{if(active.openingPhone===id)active.openingPhone=undefined;}
+     }
      const owner=options.main();
      if(!owner||owner.isDestroyed()||!target||active.assistantRoom!==target.roomId||
        typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)||session.occupied||voice.occupied)return deny;
@@ -190,7 +208,10 @@ export function installPointAssistPanel(options:Dependencies){
       if(!phone||phone.owner!==owner||phone.id!==id||phone.stopping||!['stop','mute','unmute'].includes(action))return deny;
       if(action==='stop')stopPhone(active,phone);
       else if(!phone.started)return deny;
-      else sendCommand(phone,{id,action});
+      else{
+       if(action==='mute')phone.screen?.cancel();
+       sendCommand(phone,{id,action});
+      }
      }
      return {ok:true};
     }
@@ -458,7 +479,37 @@ export function installPointAssistPanel(options:Dependencies){
   if(!target||!options.main())throw Error('assist_unavailable');
   open(target,false,'dock',target.roomId);
  }
- return {open,shortcut,close,dock,openVoiceAssist,acceptsPhone,
+ // Intercept only the authenticated assistant owner's existing duplex
+ // route. The overlay cannot originate a transcript or request a capture.
+ function revokeDuplex(id:unknown){
+  const screen=panel?.phone?.screen;
+  if(screen&&screen.id===id)screen.close();
+ }
+ function duplex(input:{action:string;id?:string;muted?:boolean;roomId?:string;botId?:string},response:unknown){
+  if(!response||typeof response!=='object'||!('ok' in response)||response.ok!==true){
+   revokeDuplex(input.id);return response;
+  }
+  const output=response as Partial<CallAudio>&{id?:string};
+  const active=panel,phone=active?.phone,target=active?.target;
+  if(options.callOnly||!active||!phone?.started||phone.stopping||!target||target.roomId!==active.assistantRoom||
+     phone.owner!==options.main()||active.window.isDestroyed()||!active.window.isVisible())return output;
+  if(input.action==='start'&&output.id&&input.roomId===target.roomId&&input.botId===target.botId){
+   phone.screen?.close();
+   phone.screen=new PhoneWindow(output.id,(id,turn,signal)=>{
+    if(active!==panel||active.phone!==phone||phone.stopping||state.visible||options.controller?.occupied)
+     return Promise.reject(Error('assist_busy'));
+    const lane=new VoiceBar(options.call,undefined,undefined,{notify:()=>{},performance:new VoicePerformance(options.root),panelBounds:()=>active.window.getBounds()});
+    return lane.phoneTurn(target,id,turn,signal);
+   },phoneSpeech);
+  }
+  if(phone.screen&&input.id===phone.screen.id){
+   if(input.action==='end')phone.screen.close();
+   if(input.action==='audio'&&typeof output.interrupt==='number'&&typeof output.user==='string'&&
+      typeof output.reply==='string'&&typeof output.audio==='string')return phone.screen.audio(output as CallAudio,!!input.muted);
+  }
+  return output;
+ }
+ return {open,shortcut,close,dock,openVoiceAssist,acceptsPhone,duplex,revokeDuplex,
   updateTheme:()=>panel?.window.webContents.send('kteam:voice-theme',state.theme),
   acceptsDuplex:(input:{roomId?:string;botId?:string})=>!!panel?.phone?.started&&!panel.phone.stopping&&
    input.roomId===panel.target?.roomId&&input.botId===panel.target?.botId,

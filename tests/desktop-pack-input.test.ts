@@ -79,16 +79,19 @@ test('staging preserves the macOS packaging hook and its Swift and C sources',()
     mkdirSync(join(dir,'scripts'));
     mkdirSync(join(dir,'desktop','mac-personal'),{recursive:true});
     mkdirSync(join(dir,'desktop','point-ask'),{recursive:true});
-    const files=['scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift','desktop/point-ask/VoiceDisclosure.c',
+    mkdirSync(join(dir,'blood','tiles'),{recursive:true});
+    const files=['scripts/build-voice-tiles.mjs','blood/tiles/main.blood','blood/tiles/package.blood','blood/tiles/bridge.c',
+      'scripts/pack-mac-personal.mjs','desktop/mac-personal/bridge.swift','desktop/point-ask/VoiceDisclosure.c',
       'desktop/point-ask/AssistApplication.swift','desktop/point-ask/AssistCapture.swift','desktop/point-ask/AssistStream.swift','desktop/point-ask/AssistGuide.swift','desktop/point-ask/main.swift','desktop/point-ask/Selection.swift','desktop/point-ask/MessageSelection.swift',
       'desktop/point-ask/CanvasSelection.swift','desktop/point-ask/LocalRecognition.swift','desktop/point-ask/PanelLayout.swift','desktop/point-ask/Chat.swift',
       'desktop/point-ask/PermissionCard.swift','desktop/point-ask/PermissionGuide.swift','desktop/point-ask/VoiceOption.swift'];
-    for(const rel of [...files,'scripts/another-script.mjs'])
+    for(const rel of [...files,'scripts/another-script.mjs','blood/tiles/unchecked.node'])
       writeFileSync(join(dir,rel),rel);
     pack.stagePackTree(dir,stage);
     for(const rel of files)
       assert.equal(readFileSync(join(stage,rel),'utf8'),rel);
     assert.equal(existsSync(join(stage,'scripts','another-script.mjs')),false);
+    assert.equal(existsSync(join(stage,'blood','tiles','unchecked.node')),false);
   }finally{remove(dir);remove(stage);}
 });
 

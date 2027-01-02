@@ -85,6 +85,7 @@ export class VoiceTiming{
    if(done)return;
    switch(event){
     case 'sourceCheck':values.sourceCheck=ms;break;
+    case 'appLookup':values.appLookup=ms;break;
     case 'plan':values.stopToPlanMs??=since();break;
     case 'target':values.stopToTargetMs??=since();break;
     case 'dispatch':

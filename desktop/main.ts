@@ -1,3 +1,4 @@
+import {mainWindowEntry,openVoiceMenu} from './voice-menu.js';
 import {installVoicePanelIpc} from './voice-panel-ipc.js';
 import {MainMicrophone} from './point-assist-access.js';
 import {watchAimpUpdates} from './aimp-updates.js';
@@ -135,36 +136,46 @@ function refreshAimpWindow(){
  window.webContents.send('kteam:aimp-changed');
  if(window.isVisible()&&!window.isMinimized())window.webContents.invalidate();
 }
-async function show(){
- if(window&&!window.isDestroyed()){window.show();window.focus();return;}
+const ensureMainWindow=mainWindowEntry(()=>window,()=>{
  window=new BrowserWindow({width:1440,height:960,minWidth:950,minHeight:650,title:'KTeam',backgroundColor:'#ffffff',titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},show:false,
   webPreferences:{preload:join(app.getAppPath(),'build','preload.cjs'),additionalArguments:app.isPackaged?['--kteam-point-assist']:[],sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
- window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
- window.webContents.on('will-navigate',(event,url)=>{if(url!==window?.webContents.getURL())event.preventDefault();});
- window.webContents.on('will-frame-navigate',event=>{
+ return window;
+},async owner=>{
+ owner.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+ owner.webContents.on('will-navigate',(event,url)=>{if(url!==owner.webContents.getURL())event.preventDefault();});
+ owner.webContents.on('will-frame-navigate',event=>{
   if(!event.isMainFrame&&event.url!=='about:srcdoc'&&event.url!=='about:blank'&&!previews.permits(event.url))event.preventDefault();
  });
- window.once('ready-to-show',()=>window?.show());
- if(!app.isPackaged&&process.env.KTEAM_DEV_URL)await window.loadURL(process.env.KTEAM_DEV_URL);
- else await window.loadFile(join(app.getAppPath(),'build','renderer','index.html'));
- window.webContents.on('context-menu',(event,params)=>{
-  if(!window||window.isDestroyed()||params.frame!==window.webContents.mainFrame||
+ owner.webContents.on('context-menu',(event,params)=>{
+  if(window!==owner||owner.isDestroyed()||params.frame!==owner.webContents.mainFrame||
      params.formControlType==='input-password'||!params.selectionText||!params.editFlags.canCopy)return;
   event.preventDefault();
-  Menu.buildFromTemplate([{label:'复制所选内容',role:'copy'}]).popup({window});
+  Menu.buildFromTemplate([{label:'复制所选内容',role:'copy'}]).popup({window:owner});
  });
- window.webContents.on('before-input-event',(_event,input)=>{
+ owner.webContents.on('before-input-event',(_event,input)=>{
   if(input.type==='keyDown'&&input.key==='Escape'&&!input.isComposing)assist?.close();
  });
- window.on('show',refreshAimpWindow);
- window.on('restore',refreshAimpWindow);
- window.on('focus',refreshAimpWindow);
- window.on('hide',()=>assist?.close());
- window.on('minimize',()=>assist?.close());
- window.webContents.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument){resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();}});
- window.webContents.on('render-process-gone',()=>{resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();});
- window.once('closed',()=>{resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();window=undefined;});
-}
+ owner.on('show',refreshAimpWindow);
+ owner.on('restore',refreshAimpWindow);
+ owner.on('focus',refreshAimpWindow);
+ owner.on('hide',()=>assist?.close());
+ owner.on('minimize',()=>assist?.close());
+ owner.once('closed',()=>{
+  if(window!==owner)return;
+  resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();window=undefined;
+ });
+ try{
+  if(!app.isPackaged&&process.env.KTEAM_DEV_URL)await owner.loadURL(process.env.KTEAM_DEV_URL);
+  else await owner.loadFile(join(app.getAppPath(),'build','renderer','index.html'));
+ }catch(error){
+  if(!owner.isDestroyed())owner.destroy();
+  throw error;
+ }
+ if(window!==owner||owner.isDestroyed())return;
+ owner.webContents.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument){resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();}});
+ owner.webContents.on('render-process-gone',()=>{resetMain();assist?.close();previews.clear();github.close();obsidian.cancel();});
+});
+function show(){return ensureMainWindow(true);}
 if(locked){
  app.once('ready',(_event,launchInfo)=>{if(process.platform==='darwin')void notificationActivations.receive(launchInfo);});
  app.on('second-instance',()=>void show());
@@ -232,7 +243,7 @@ if(locked){
     resolveEnabled:async()=>{try{return resolveAudioDuckingEnabled(await api.integrationSettings());}catch{return true;}}
    });
    void voiceAudioDucking.recoverOnStartup().catch(()=>{});
-   return floating=installPointAssistPanel({root,controller,callOnly:!packagedMac,main:()=>window,audioDucking:voiceAudioDucking,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
+   return floating=installPointAssistPanel({root,controller,callOnly:!packagedMac,main:()=>window,prepareOwner:voiceMenu.prepareOwner,audioDucking:voiceAudioDucking,microphone,state:panelState,call:connectedRequest,api:()=>api,screenInChat:roomId=>{
     pendingNotificationNavigation={roomId,screenAssist:true};
     void show().then(()=>window?.webContents.send('kteam:notification-open'));
    },settings:page=>{
@@ -257,17 +268,20 @@ if(locked){
    setMenu(pointAsk.menu);
    return pointAsk;
   }
-  async function openFloating(shortcut:boolean){
-   try{
-    const panel=await ensureFloating();
-    if(shortcut)panel.shortcut();else panel.open();
-   }
-   catch(error){
-    if(error instanceof Error&&error.message==='assist_cancelled')return;
-    if(error instanceof Error&&error.message==='assist_busy'){void show();return;}
-    pendingNotificationNavigation={voiceAssistError:error instanceof Error&&error.message==='voice_busy'?'voice_busy':'assist_unavailable'};
-    void show().then(()=>window?.webContents.send('kteam:notification-open'));
-   }
+  const voiceMenu={
+   panel:ensureFloating,
+   prepareOwner:async()=>{
+    const ticket=assistGeneration;
+    await ensureMainWindow(false);
+    checkGeneration(ticket);
+   },
+   notify:(body:string)=>{
+    // Do not route menu errors through chat navigation or a parented dialog.
+    if(Notification.isSupported())new Notification({title:'KTeam · 语音协作',body,silent:true}).show();
+   },
+  };
+  function openFloating(shortcut:boolean){
+   return openVoiceMenu(shortcut?'shortcut':'assist',voiceMenu);
   }
   const assistActions={
    ...(packagedMac?{
@@ -286,7 +300,14 @@ if(locked){
   ipcMain.handle('kteam:semantic',async(event,method,args)=>{
    if(!window||!trustedFrame(event.senderFrame,window.webContents.mainFrame))return {ok:false,code:'desktop_sender_forbidden'};
    if(floating?.active&&method==='voiceDuplex'&&args?.[0]?.action==='start'&&!floating.acceptsDuplex(args[0]))return {ok:false,code:'voice_panel_busy'};
-   try{return await dispatchDesktop(api,method,args);}catch(error){return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};}
+   try{
+    if(method==='voiceDuplex'&&args[0]?.action==='end')floating?.revokeDuplex(args[0].id);
+    const result=await dispatchDesktop(api,method,args);
+    return method==='voiceDuplex'&&floating?floating.duplex(args[0],result):result;
+   }catch(error){
+    if(method==='voiceDuplex')floating?.revokeDuplex(args?.[0]?.id);
+    return {ok:false,code:(error as {code?:string}).code??'desktop_request_failed'};
+   }
   });
   setMenu(packagedMac?[
    {id:'point-open',label:'随处问…',click:async()=>{
@@ -300,16 +321,7 @@ if(locked){
    {type:'separator'},
   ]:[]);
   function setMenu(assistMenu:Electron.MenuItemConstructorOptions[]){
-   if(app.isPackaged)assistMenu.unshift({label:'小K语音浮窗',click:async()=>{
-    try{
-     if(!window||window.isDestroyed())await show();
-     await (await ensureFloating()).dock();
-    }catch(error){
-     if(error instanceof Error&&error.message==='assist_cancelled')return;
-     pendingNotificationNavigation={voiceAssistError:error instanceof Error&&error.message==='voice_busy'?'voice_busy':'assist_unavailable'};
-     void show().then(()=>window?.webContents.send('kteam:notification-open'));
-    }
-   }});
+   if(app.isPackaged)assistMenu.unshift({label:'小K语音浮窗',click:()=>openVoiceMenu('dock',voiceMenu)});
    Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'KTeam',submenu:[...assistMenu,{label:'关于 KTeam',role:'about'},{label:'检查更新…',click:()=>void checkForUpdatesFromMenu()},{type:'separator'},{label:'隐藏 KTeam',role:'hide'},{type:'separator'},{label:'退出 KTeam（后台继续工作）',accelerator:'Command+Q',click:()=>app.quit()}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'}]}]));
   }
   await show();

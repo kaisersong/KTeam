@@ -3,6 +3,9 @@ import {messageDisplayText} from '../../../src/protocol/message-attachments';
 import {api,type Message} from './api';
 import {base64,microphone,utterance} from './voice-capture';
 import {PauseDetector} from './voice-audio';
+import {boostQuietSpeech} from './voice-microphone';
+import {ReadbackEcho} from './voice-echo';
+import {SpokenInterruption} from './voice-interruption';
 import {speechSupported} from './platform';
 
 type Target={roomId:string;botId:string};
@@ -36,40 +39,150 @@ function playback(events:Events){
  const context=new AudioContext({sampleRate:24000});
  const sources=new Set<AudioBufferSourceNode>();
  let next=0;
- const stop=()=>{for(const node of sources){node.onended=null;node.stop();}sources.clear();next=0;};
+ let echo:{reference:ReadbackEcho;start:number;until:number}|undefined;
+ let detector:SpokenInterruption|undefined;
+ let afterPause=0,confirmed=0;
+ let paused:Promise<void>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+ const release=()=>{
+  detector=undefined;afterPause=0;confirmed=0;clearTimeout(timer);
+  if(!paused)return;
+  const pending=paused;paused=undefined;
+  void pending.then(()=>{
+   if(!events.signal.aborted&&!paused)return context.resume();
+  }).catch(error=>{if(!events.signal.aborted)events.fail(error);});
+ };
+ const stop=()=>{
+  for(const node of sources){node.onended=null;node.stop();}
+  sources.clear();next=0;echo=undefined;release();
+ };
  events.signal.addEventListener('abort',()=>{
   stop();events.closing.push(context.close().then(()=>true,()=>false));
  },{once:true});
- return {stop,get playing(){return sources.size>0;},play(audio:string){
+ const play=(audio:string,local=false)=>{
   const bytes=Uint8Array.from(atob(audio),c=>c.charCodeAt(0)),samples=new Int16Array(bytes.buffer);
   const buffer=context.createBuffer(1,samples.length,24000),channel=buffer.getChannelData(0);
-  for(let i=0;i<samples.length;i++)channel[i]=samples[i]!/32768;
+  // Keep some acoustic headroom for the near speaker during local speech.
+  const scale=(local ? .68 : 1)/32768;
+  for(let i=0;i<samples.length;i++)channel[i]=samples[i]!*scale;
   const node=context.createBufferSource();node.buffer=buffer;node.connect(context.destination);
   sources.add(node);node.onended=()=>{
-   if(sources.delete(node)&&!sources.size)events.update({phase:'listening',realtime:true,level:0});
+   if(sources.delete(node)&&!sources.size){
+    release();events.update({phase:'listening',realtime:true,level:0});
+   }
   };
-  next=Math.max(context.currentTime+.015,next);node.start(next);next+=buffer.duration;
+  next=Math.max(context.currentTime+.015,next);
+  if(local)echo={reference:new ReadbackEcho(samples),start:next,until:next+buffer.duration+.32};
+  node.start(next);next+=buffer.duration;
   events.update({phase:'speaking',level:volume(samples)});
- }};
+ };
+ return {stop,play,get playing(){return sources.size>0;},
+  microphone(frame:Int16Array){
+   // Feed the same output reference to Chromium's AEC for both voice
+   // paths. Filter any remaining matching local audio, including its tail.
+   if(echo&&context.currentTime>echo.until)echo=undefined;
+   echo?.reference.filter(frame,context.currentTime-echo.start);
+   if(confirmed>0){
+    // An interruption picked up at a distance can be much quieter than
+    // the preceding question. Use bounded gain only after a second voiced
+    // onset with the output silent. Stop at the next turn or after 2 s.
+    confirmed--;
+    boostQuietSpeech(frame);
+    return;
+   }
+   if(!sources.size)return;
+   if(paused){
+    // A delayed ASR start must not let the answer resume over a person
+    // who is still speaking. Ignore the acoustic tail, then require a
+    // fresh syllable independent of the one that triggered the pause.
+    if(echo&&++afterPause>7&&(detector??=new SpokenInterruption(80)).push(frame)){
+     stop();confirmed=100;
+     timer=setTimeout(()=>{
+      if(!events.signal.aborted)events.update({phase:'listening',level:0});
+     },2000);
+    }
+    return;
+   }
+   if(context.state!=='running')return;
+   if(!(detector??=new SpokenInterruption(80)).push(frame))return;
+   // Pause the output clock only. A false alarm resumes at the same sample.
+   detector=undefined;
+   paused=context.suspend().catch(()=>{});
+   events.update({phase:'hearing'});
+   timer=setTimeout(()=>{
+    release();
+    if(sources.size&&!events.signal.aborted)events.update({phase:'speaking'});
+   },640);
+  },
+  muted(){detector=undefined;},
+ };
+}
+
+function retryDelay(signal:AbortSignal,ms:number){
+ return new Promise<void>(resolve=>{
+  const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
+  const timer=setTimeout(done,ms);
+  signal.addEventListener('abort',done,{once:true});
+ });
 }
 
 async function duplex(config:any,events:Events,{roomId,botId}:Target){
  const {signal,fail,update}=events;
  const player=playback(events);
+ let windowAnswer=false,spoken=false,muteRevision=0;
  let sequence=0,interrupt=0,waiting=false,user='',reply='',quiet:ReturnType<typeof setTimeout>|undefined;
+ let id='',turn=0,fresh=false,attempt=0,connectedAt=0;
+ let opening:Promise<{id:string}>|undefined,closing=Promise.resolve(true);
  const queue:Int16Array[]=[];
- const opening=api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
- const clear=()=>{for(const frame of queue)frame.fill(0);queue.length=0;};
+ const clear=()=>{for(const frame of queue)frame.fill(0);queue.length=0;player.muted();};
+ const close=()=>{
+  id='';
+  // One close per connection, including a late successful handshake. A
+  // hangup during recovery also waits for the previous close to finish.
+  if(opening){
+   closing=opening.then(({id})=>api.voiceDuplex({action:'end',id}).then(()=>true),()=>true).catch(()=>false);
+   opening=undefined;
+  }
+  return closing;
+ };
  signal.addEventListener('abort',()=>{
   clear();clearTimeout(quiet);
-  // A stop during the handshake must also close a late successful start.
-  events.closing.push(opening.then(({id})=>api.voiceDuplex({action:'end',id}).then(()=>true,()=>false),()=>true));
+  events.closing.push(close());
  },{once:true});
- const {id}=await opening;
+ const connect=async(reason?:unknown)=>{
+  const recovering=!!id;
+  if(recovering){
+   clear();player.stop();windowAnswer=spoken=false;clearTimeout(quiet);
+   if(!await close())throw Error('voice_call_failed');
+  }
+  while(!signal.aborted){
+   if(reason){
+    const code=(reason as Error).message;
+    if(code==='voice_call_rejected')throw Error('voice_call_failed');
+    if(code!=='voice_call_failed'&&code!=='voice_request_timeout')throw reason;
+    const delay=[250,900][attempt++];
+    if(delay===undefined)throw Error('voice_call_failed');
+    update({phase:'connecting',level:0});
+    await retryDelay(signal,delay);
+    if(signal.aborted)return;
+   }
+   try{
+    opening=api.voiceDuplex({action:'start',roomId,botId,expectedRevision:config.revision});
+    const session=await opening;
+    if(signal.aborted)return;
+    id=session.id;sequence=interrupt=0;connectedAt=performance.now();
+    if(recovering){
+     fresh=true;user=reply='';
+     update({phase:'listening',turn:++turn,user,reply,level:0});
+    }
+    return;
+   }catch(e){reason=e;}
+  }
+ };
+ await connect();
  if(signal.aborted)return;
  const exchange=async()=>{
-  if(waiting||signal.aborted)return;
-  const muted=events.muted();
+  if(!id||waiting||signal.aborted)return;
+  const muted=events.muted(),revision=muteRevision;
   if(!muted&&queue.length<3)return;
   waiting=true;
   const frames=queue.splice(0,10);
@@ -77,26 +190,52 @@ async function duplex(config:any,events:Events,{roomId,botId}:Target){
   if(!muted)frames.forEach((frame,i)=>pcm.set(frame,i*320));
   try{
    const packet=await api.voiceDuplex({id,action:'audio',sequence:sequence++,pcm:base64(new Uint8Array(pcm.buffer)),muted});
-   if(signal.aborted)return;
+   if(signal.aborted||packet.interrupt<interrupt)return;
+   // A handshake alone doesn't count as recovery on a flapping link.
+   if(attempt&&performance.now()-connectedAt>=15_000)attempt=0;
    const started=packet.interrupt!==interrupt;
-   if(started){player.stop();interrupt=packet.interrupt;}
+   if(started||windowAnswer!==!!packet.windowAnswer){
+    player.stop();spoken=false;windowAnswer=!!packet.windowAnswer;
+   }
+   if(started){interrupt=packet.interrupt;if(!fresh)turn++;}
    // Both sides are snapshots. A changed interrupt is a new caption pair,
    // including when the same words are spoken twice.
    if(started||user!==packet.user||reply!==packet.reply){
     clearTimeout(quiet);
-    user=packet.user;reply=packet.reply;
+    fresh=false;user=packet.user;reply=packet.reply;
     const phase=player.playing?'speaking':reply?'listening':'hearing';
-    update({turn:interrupt,user,reply,phase,realtime:true});
+    update({turn,user,reply,phase,realtime:true});
     if(phase==='hearing'&&events.phoneId)quiet=setTimeout(()=>{
      if(!signal.aborted&&!player.playing)update({phase:user?'thinking':'listening'});
     },650);
    }
-   if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
-  }catch(e){fail(e);}finally{waiting=false;}
+   // The one-shot readback can arrive many snapshots after its caption.
+   // Do not replay it on an ASR revision or across a mute/unmute cycle.
+   if(packet.audio&&windowAnswer){
+    if(!spoken&&reply&&!muted&&!events.muted()&&revision===muteRevision){
+     spoken=true;clearTimeout(quiet);
+     try{player.play(packet.audio,true);}
+     catch{player.stop();update({phase:'listening',level:0});}
+    }
+   }else if(packet.audio){clearTimeout(quiet);player.play(packet.audio);}
+  }catch(e){
+   if(!signal.aborted)await connect(e).catch(fail);
+  }finally{
+   waiting=false;
+   // The next complete batch may already be waiting after a slow exchange.
+   if(!signal.aborted&&!events.muted()&&queue.length>=3)void exchange();
+  }
  };
- events.onMute?.(()=>{clear();void exchange();});
+ events.onMute?.(()=>{
+  muteRevision++;
+  if(windowAnswer){spoken=true;player.stop();update({phase:'listening',level:0});}
+  clear();void exchange();
+ });
  await listen(events,frame=>{
+  // Keep the microphone reservation but never replay audio from an outage.
+  if(!id)return;
   if(events.muted()){clear();return;}
+  player.microphone(frame);
   queue.push(frame);
   if(queue.length>75)fail(Error('voice_request_timeout'));
   else void exchange();

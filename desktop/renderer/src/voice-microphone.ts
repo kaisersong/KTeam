@@ -30,12 +30,12 @@ export async function openVoiceMicrophone(devices:Pick<MediaDevices,'getUserMedi
   // Playback reaching the mic may be much quieter than near-field speech.
   // Apply fixed, peak-limited gain only to the opted-in control stream.
   // Unlike device AGC, this never ramps up during a pause or changes macOS.
-  const prepare=playback?boostPlayback:undefined;
+  const prepare=playback?boostQuietSpeech:undefined;
   return {audio,track,release,prepare};
  }catch(error){release();throw error;}
 }
 
-function boostPlayback(frame:Int16Array){
+export function boostQuietSpeech(frame:Int16Array){
  for(let i=0;i<frame.length;i++){
   const x=frame[i]!;
   frame[i]=3*x/(1+2*Math.abs(x)/32768);

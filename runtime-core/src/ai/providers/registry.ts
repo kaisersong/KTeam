@@ -91,27 +91,20 @@ const PROVIDER_REGISTRY: Record<FirstPartyProviderId, ProviderProfile> = {
     protocol: 'openai_legacy',
     baseUrl: 'https://api.deepseek.com/v1',
     envPrefixes: ['DEEPSEEK'],
-    // 官方 wire model `deepseek-flash` 即 DeepSeek-V4.1-Flash-1017（MODEL VERSION，
-    // https://api-docs.deepseek.com/quick_start/pricing/，2026-10-18 查证）；定价页
-    // 将其置于首位，kteam 以其为默认。1M 上下文，工具、思考（默认开，可关闭）、
-    // 图片输入（Vision ✓，此前的 Flash 系列仅 vision-exp 支持图片）。
+    // 使用稳定的 API 型号，避免把滚动更新的服务端版本写入显示名称。
     // 与下方 availableModels 的 deepseek-flash 条目共享 wireModel，元数据必须
     // 逐字一致，否则 resolveProviderModelVariant 会抛 MODEL_VARIANT_AMBIGUOUS。
     defaultModel: {
       releaseYear: 2026,
       modelId: 'deepseek-default',
       model: 'deepseek-flash',
-      label: 'DeepSeek V4.1 Flash (1017)',
+      label: 'DeepSeek V4.1 Flash',
       outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'],
       runtimeOptions: { contextLimit: 1_000_000 },
     },
     availableModels: [
-      { releaseYear: 2026, modelId: 'deepseek-flash', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1017)', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
-      // 官方 pricing 脚注(1)：legacy 名字 deepseek-v4-flash 与
-      // deepseek-v4-flash-vision-exp 的对应模型已退役，请求仍受理，但由
-      // DeepSeek-V4.1-Flash-1017 服务并按 Flash 价格计费。Vision 旧名仅保留
-      // 查询兼容，不再展示为可选型号。expires-on-0910 为 2026-09-10 版本的临时
-      // preview ID（现在同样由 1017 服务）。
+      { releaseYear: 2026, modelId: 'deepseek-flash', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
+      // 历史 Flash 配置保留原请求名。图像能力由运行时按实际服务地址判定。
       { releaseYear: 2026, modelId: 'deepseek-v4.1-flash-expires-on-0910', model: 'deepseek-v4.1-flash-expires-on-0910', label: 'DeepSeek V4.1 Flash Preview (0910)', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
       { releaseYear: 2026, modelId: 'deepseek-v4-pro', model: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
       { releaseYear: 2026, modelId: 'deepseek-v4-flash', model: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },

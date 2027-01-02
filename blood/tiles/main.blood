@@ -1,0 +1,84 @@
+namespace tiles
+
+// Sum the original RGB samples exactly, then use the same f64 operation order as the fallback.
+@export("ssim")
+pub fn ssim(a:[u8], b:[u8], stride:u64, left:u64, top:u64, width:u64, height:u64) -> f64 {
+    if stride < 1 || stride > 1152 || left > 1152 || top > 1152 { return -2.0 }
+    if width < 1 || width > 32 || height < 1 || height > 32 { return -2.0 }
+    if left+width > stride || top+height > 1152 || a.len()!=b.len() || a.len()<stride*3*(top+height) { return -2.0 }
+    let count = (width*height).to_f64()
+    let score: f64 = 0.0
+    for channel in 0..3 {
+        let x:u64=0
+        let y:u64=0
+        let xx:u64=0
+        let yy:u64=0
+        let xy:u64=0
+        for row in 0..height {
+            let start = ((top + row)*stride+left)*3 + channel
+            for col in 0..width {
+                let pos = start + col*3
+                let m = a[pos].to_u64()
+                let n = b[pos].to_u64()
+                x = x + m
+                y = y + n
+                xx = xx + m*m
+                yy = yy + n*n
+                xy = xy + m*n
+            }
+        }
+        let mx = x.to_f64()/count
+        let my = y.to_f64()/count
+        let l = (2.0*mx*my+2.55*2.55)/(mx*mx+my*my+2.55*2.55)
+        score = score + l*(2.0*(xy.to_f64()/count-mx*my)+7.65*7.65)/((xx+yy).to_f64()/count-mx*mx-my*my+7.65*7.65)
+    }
+    score/3.0
+}
+
+// Return the changed pixel count, negated for changes beyond a neutral +/-1 shift.
+// The caller allocates one count per 32x32 tile. Invalid geometry cannot alias a valid count.
+@export("diff_rgb")
+pub fn diff_rgb(a:[u8], b:[u8], width:u64, height:u64, changed_rows:[u8], mut counts:[u16]) -> i32 {
+    if width<1 || height<1 || width>1152 || height>1152 || a.len()!=b.len() || a.len()!=width*height*3 { return 2147483647 }
+    let columns=(width+31)/32
+    if changed_rows.len() != height || counts.len()!=columns*((height+31)/32) { return 2147483647 }
+    for i in 0..counts.len() { counts[i]=0 }
+    let changed:i32=0
+    let neutral=true
+    for y in 0..height {
+        if changed_rows[y] == 0 { continue }
+        let first=(y/32)*columns
+        for x in 0..width {
+            let i=(y*width+x)*3
+            let r=b[i].to_i64()-a[i].to_i64()
+            let g=b[i+1].to_i64()-a[i+1].to_i64()
+            let blue=b[i+2].to_i64()-a[i+2].to_i64()
+            if r!=0 || g!=0 || blue!=0 {
+                changed=changed+1
+                let p=first+x/32
+                counts[p]=counts[p]+1
+                if r>1 || r < -1 || g!=r || blue!=r { neutral=false }
+            }
+        }
+    }
+    if neutral { changed } else { -changed }
+}
+
+test "uniform" {
+    let p:[u8; 3] = [33,1,58]
+    assert ssim(p,p,1,0,0,1,1)==1.0
+    assert ssim(p,p,1,0,0,2,1)== -2.0
+}
+
+test "row mask, direction and repeat calls" {
+    let a:[u8; 6] = [2,2,2,5,5,5]
+    let b:[u8; 6] = [1,1,1,5,9,5]
+    let first:[u8; 2] = [1,0]
+    let both:[u8; 2] = [1,1]
+    let counts:[u16; 1] = [65535]
+    assert diff_rgb(a,b,1,2,both,mut counts)== -2
+    assert counts[0]==2
+    assert diff_rgb(a,b,1,2,first,mut counts)==1
+    assert counts[0]==1
+    assert diff_rgb(a,b,2,1,first,mut counts)==2147483647
+}

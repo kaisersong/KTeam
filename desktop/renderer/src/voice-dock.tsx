@@ -1,5 +1,5 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {AudioLines,ChevronDown,ChevronUp,Mic,MicOff,Monitor,Phone,PhoneOff,Settings2,X} from 'lucide-react';
+import {AudioLines,ChevronDown,ChevronUp,Mic,MicOff,Phone,PhoneOff,Settings2,X} from 'lucide-react';
 import type {PhoneFrame,PhoneAction} from '../../voice-phone-contract';
 import {VoiceAvatar,useIdleFold} from './voice-avatar';
 import {VoicePresence} from './voice-presence';
@@ -7,11 +7,11 @@ import {IconButton} from './voice-strip';
 import './voice-dock.css';
 
 type Props={
- name:string;autoCall:boolean;autoListen?:boolean;folded?:boolean;fold?:(folded:boolean,phoneId?:string)=>void;assist?:()=>void;screen?:()=>void;settings:()=>void;
+ name:string;autoCall:boolean;autoListen?:boolean;folded?:boolean;fold?:(folded:boolean,phoneId?:string)=>void;assist?:()=>void;settings:()=>void;
 };
 type Turn=Pick<PhoneFrame,'turn'|'user'|'reply'>;
 type Job={id:string;quick:boolean;since?:number;destination?:Destination|'timeout';timer?:ReturnType<typeof setTimeout>};
-type Destination='assist'|'screen'|'end';
+type Destination='assist'|'end';
 const labels={connecting:'正在接通',listening:'正在听',hearing:'在听你说',thinking:'正在思考',speaking:'正在回答',muted:'麦克风已静音',error:'通话已停止'};
 
 // Each packet contains replacement text, including revisions. Keep a bounded,
@@ -51,7 +51,7 @@ function Duration({since}:{since:number}){
  return <time className="phone-duration">{pad(Math.floor(seconds/60))}:{pad(seconds%60)}</time>;
 }
 
-export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,settings}:Props){
+export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,settings}:Props){
  const panel=window.pointAssist;
  const [frame,setFrame]=useState<PhoneFrame>();
  const [rows,setRows]=useState<Turn[]>([]);
@@ -61,11 +61,7 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
  const current=useRef<Job|undefined>(undefined);
  const initial=useRef(autoListen?'listen':autoCall?'call':undefined);
  const live=frame?.stage==='live',active=live||frame?.stage==='connecting';
- const leaving=useCallback((destination:Destination)=>{
-  if(destination==='assist')assist?.();
-  if(destination==='screen')screen?.();
- },[assist,screen]);
- const leave=useRef(leaving);leave.current=leaving;
+ const leave=useRef(assist);leave.current=assist;
  const command=useCallback((action:Exclude<PhoneAction,'start'|'listen'>,destination?:Job['destination'])=>{
   const job=current.current;
   if(!job||job.destination)return;
@@ -109,7 +105,7 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
    current.current=undefined;setStopping(false);
    if(next.stage==='failed')setIssue(next.error||'通话中断，请重试。');
    else if(job.destination==='timeout')setIssue('接通超时，语音已关闭。请检查麦克风权限后重试。');
-   else if(job.destination&&job.destination!=='end'){leave.current(job.destination);return;}
+   else if(job.destination==='assist'){leave.current?.();return;}
    else{setIssue('');fold?.(true);}
   }else if(job.destination)return;
   else if(next.stage==='live'){
@@ -158,7 +154,8 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
   return ()=>{clearTimeout(timer);document.removeEventListener('selectionchange',schedule);};
  },[listening,folded,fold,frame?.id,frame?.turn,frame?.user,frame?.reply]);
  const phase=error?'error':stopping?'connecting':active?frame.phase:'idle';
- const status=stopping?'正在挂断':error?'通话已停止':active?labels[frame.phase]:frame?'通话已结束':'麦克风已关闭';
+ const reconnecting=live&&phase==='connecting'&&!stopping;
+ const status=stopping?'正在挂断':error?'通话已停止':reconnecting?'正在重连':active?labels[frame.phase]:frame?'通话已结束':'麦克风已关闭';
  const idleFold=useIdleFold(!active&&!error,fold);
  if(folded)return <VoiceAvatar expand={()=>fold?.(false)}
   listen={stopping?'stopping':live?'on':active?'connecting':'off'}
@@ -177,7 +174,6 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
      {[.24,.55,.92,.45,.81,.6,.31].map((v,i)=><i key={i} style={{transform:'scaleY('+(0.13+v*(frame.muted?0:frame.level)*.87)+')'}}/>)}
     </div>
     {live&&assist&&<IconButton hint="挂断并开始语音协作" disabled={stopping} onClick={()=>command('stop','assist')}><AudioLines size={17}/></IconButton>}
-    {live&&screen&&<IconButton hint="挂断并选择协作窗口" disabled={stopping} onClick={()=>command('stop','screen')}><Monitor size={16}/></IconButton>}
     {live&&!quick&&<IconButton hint={frame.muted?'取消静音':'静音'} className="phone-mute" aria-pressed={frame.muted} disabled={stopping} onClick={mute}>
      {frame.muted?<MicOff size={17}/>:<Mic size={17}/>}
     </IconButton>}
@@ -196,7 +192,9 @@ export function VoiceDock({name,autoCall,autoListen,folded,fold,assist,screen,se
   {issue&&<div className="strip-detail strip-error" role="alert">{issue}
    {!active&&<IconButton hint="语音设置" onClick={settings}><Settings2 size={17}/></IconButton>}
   </div>}
-  {expanded&&live&&!frame.realtime&&<p className="phone-context">停顿后发送到{name}会话</p>}
+  {expanded&&live&&!stopping&&!error&&(!frame.realtime||assist||reconnecting)&&<p className="phone-context">
+   {reconnecting?'连接恢复前，暂不接收语音。':frame.realtime?'按需查看当前窗口 · 可说「打开日历」':'停顿后发送到'+name+'会话'}
+  </p>}
   {expanded&&!!rows.length&&<Captions rows={rows} name={name}/>}
  </section></div>;
 }

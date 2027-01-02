@@ -219,6 +219,17 @@ test('语音失败只保留预定义数字分类，未知文本和已打断的�
  assert.deepEqual(read().map(row=>row.failureKind),[1,3,0,undefined]);
  assert.doesNotMatch(readFileSync(file,'utf8'),/team_budget_exhausted|assist_model_rate_limit|private|assist_changed/);
 });
+test('应用查找只记录本轮数字分类，不记录应用名称',async t=>{
+ const {metrics,read,file}=fixture(t);
+ const {VoiceTiming}=await import('../desktop/voice-timing.js');
+ const timing=new VoiceTiming(()=>500,metrics);
+ timing.start();
+ const first=timing.turn(1);
+ first.metric('appLookup',13);first.finish();
+ timing.start();timing.turn(2).finish();timing.close();
+ assert.deepEqual(read().map(row=>row.appLookup),[13,undefined]);
+ assert.doesNotMatch(readFileSync(file,'utf8'),/appName|fullName|binding/);
+});
 
 test('按话段统计全图回退、组合区域、编码复用和推迟，不输出画面或转写',async t=>{
  const {metrics,read}=fixture(t);

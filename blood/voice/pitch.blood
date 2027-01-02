@@ -1,0 +1,50 @@
+namespace voice
+
+@export("pitch_period")
+pub fn pitch_period(frame: [i16], mean: f64) -> u64 {
+    if frame.len() != 320 { return 0 }
+    let best: f64 = 0.55
+    let previous: f64 = 1.0
+    let peak: u64 = 0
+    let rising = false
+    let data: [f64; 160] = [0.0; 160]
+    for index in 0..160 {
+        let i = index * 2
+        data[index] = (frame[i].to_f64() + frame[i+1].to_f64()) * 0.5 - mean
+    }
+    for half in 4..107 {
+        let lag = half * 2
+        let product: f64 = 0.0
+        let power: f64 = 0.0
+        for pair in half..160 {
+            let a = data[pair]
+            let b = data[pair-half]
+            product = product + a * b
+            power = power + (a * a + b * b)
+        }
+        let corr: f64 = if power > 0.0 { 2.0 * product / power } else { 0.0 }
+        if rising && previous > corr && previous > best {
+            best = previous + 0.09
+            peak = lag - 2
+        }
+        rising = corr >= previous
+        previous = corr
+    }
+    if peak >= 32 { peak } else { 0 }
+}
+
+test "wrong frame size" {
+    let bad: Vec<i16> = [0,1]
+    assert pitch_period(bad, 0.0) == 0
+}
+test "silent and periodic frames" {
+    let frame: Vec<i16> = []
+    for i in 0..320 {
+        frame.push(0)
+    }
+    assert pitch_period(frame, 0.0) == 0
+    for i in 0..320 {
+        frame[i] = if i % 80 < 40 { 1100 } else { -1100 }
+    }
+    assert pitch_period(frame, 0.0) == 80
+}

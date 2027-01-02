@@ -8,6 +8,7 @@ import {VoiceObservationPolicy} from './voice-observation-policy.js';
 import {AdaptiveVideoCadence,VideoEncodingCache} from './assist-stream.js';
 import type {VoiceMedia} from '../src/service/voice-media.js';
 import {VoiceTiming} from './voice-timing.js';
+import {voiceFailureKind} from './voice-failure.js';
 import {PartialTranscriptPrewarm} from './voice-partial-prewarm.js';
 import {VoiceTiles} from './voice-tiles.js';
 import type {VoicePerformance} from './voice-performance.js';
@@ -32,7 +33,7 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.literal('speechEnd'),id,quiet:z.number().int().min(0).max(3000),kind:z.enum(['navigation','sequence','sentence','open','default']).optional()}),
  z.strictObject({action:z.literal('decide'),id,sequence,approvalId:id,allow:z.boolean()}),
  z.strictObject({action:z.literal('begin'),stamp:id,confirmed:z.literal(true),control:z.literal(true).optional(),
-  quickNavigation:z.literal(true).optional(),remember:z.boolean().optional(),brief:z.literal(true).optional(),realtime:z.literal(true).optional()}),
+  keepVolume:z.literal(true).optional(),quickNavigation:z.literal(true).optional(),remember:z.boolean().optional(),brief:z.literal(true).optional(),realtime:z.literal(true).optional()}),
  z.strictObject({action:z.literal('cancelBegin'),stamp:id}),
  z.strictObject({action:z.enum(['stop','heartbeat']),id}),
  z.strictObject({action:z.literal('audio'),id,packet:voicePacket,tentative:z.literal(true).optional()}),
@@ -40,12 +41,12 @@ const request=z.discriminatedUnion('action',[
  z.strictObject({action:z.enum(['accept','interrupt','hold']),id,sequence})
 ]);
 type Target={roomId:string;botId:string};
-type Options={quickNavigation?:true;remember?:boolean;brief?:true;realtime?:true};
+type Options={keepVolume?:true;quickNavigation?:true;remember?:boolean;brief?:true;realtime?:true};
 type Candidate=Target&{scope?:string;hint?:string;sampled?:true;realtime?:string;computer?:VoiceComputer;followFront?:true;stamp:string;hostStamp:string;streaming:boolean;expires:number};
 type Context=AssistText&{question:string};
 type Hold={release:()=>void;started:boolean};
 type Session=Target&{
- streamChoices?:boolean;
+ keepVolume?:true;streamChoices?:boolean;
  quickNavigation?:boolean;sampled?:true;video?:{busy:boolean;opened?:()=>void;partial?:(text:string)=>void;stop?:()=>void};
  asrVocabulary?:boolean;localNavigation?:boolean;media?:VoiceMedia;timing?:VoiceTiming;prewarm?:PartialTranscriptPrewarm;endTurn?:(failed:boolean,interrupted:boolean)=>void;
  followFront?:true;front?:{identity:string;label:string};
@@ -145,7 +146,7 @@ export class VoiceBar{
      options.remember&&!c.hint||options.realtime&&!c.realtime)throw fail('assist_invalid');
   this.candidate=undefined;
   const s:Session={roomId,botId,assistId:randomUUID(),key:randomUUID(),stamp,ready:false,computer:c.computer,sampled:c.sampled,quickNavigation:options.quickNavigation,streaming:c.streaming,segments:new Set(),
-   followFront:c.followFront,sequence:0,interrupting:false,beat:now+15000};
+   keepVolume:options.keepVolume,followFront:c.followFront,sequence:0,interrupting:false,beat:now+15000};
   this.current=s;
   this.timer=setInterval(()=>{if(this.current===s&&this.expired(s))this.close();},250).unref();
   try{
@@ -421,7 +422,7 @@ export class VoiceBar{
   if(!s.streaming)throw fail('assist_invalid');
   if(packet.action==='start'){
    if(s.stream)throw fail('voice_stream_busy');
-   if(!s.computer)void this.events?.audioDucking?.duck().catch(()=>{});
+   if(!s.computer&&!s.keepVolume)void this.events?.audioDucking?.duck().catch(()=>{});
    const capture:NonNullable<Session['stream']>={next:0,pending:false,sequence:s.sequence+1,hold,speech:s.speech};
    s.stream=capture;
    try{
@@ -480,7 +481,7 @@ export class VoiceBar{
   }
   return this.remote(s,'controlStep',payload);
  }
- private async draft(s:Session,sequence:number,question:string){
+ private async draft(s:Session,sequence:number,question:string,phone?:'application'|'screen'){
   if(s.interrupting||s.turn||sequence!==s.sequence+1)throw fail('assist_stale');
   const instruction=s.instruction;
   if(s.computer&&(instruction?.question!==question||instruction.sequence!==sequence))throw fail('assist_stale');
@@ -508,8 +509,11 @@ export class VoiceBar{
    guard();
    if(front.identity!==s.front?.identity)throw fail('assist_changed');
   }
+  // Plan and capture must agree about who owns the frame. A phone
+  // read submits one image directly and cannot ask for a local action.
+  const localNavigation=phone==='screen'?false:s.localNavigation;
   const result=s.computer?await s.computer.run({
-   directEntry:s.followFront===true&&s.localNavigation===true,
+   applicationOnly:phone==='application',directEntry:!phone&&s.followFront===true&&s.localNavigation===true,
    noWindow:s.followFront?async()=>{
     guard();
     await this.remote(s,'interrupt',{kind:'controlStep',sequence});
@@ -551,7 +555,7 @@ export class VoiceBar{
     guard();
     return result.name;
    }:undefined,
-   localNavigation:s.localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
+   localNavigation,quickNavigation:s.quickNavigation,panelBounds:this.events?.panelBounds,
    onTakeover:()=>{
     if(this.current===s&&s.turn===turn)
      void this.remote(s,'interrupt',{kind:'controlStep',sequence}).catch(()=>{});
@@ -570,7 +574,7 @@ export class VoiceBar{
    request:async(payload,signalLocal,claimImage)=>{
     guard();
     let reply,localFocus=false;
-    if(s.localNavigation&&(payload.step===1||navigating)){
+    if(localNavigation&&(payload.step===1||navigating)){
      const {png,...scene}=payload;
      const offer=s.streamChoices&&payload.step===1?
       spokenChoiceSequence(question,z.array(voiceControl).max(100).parse(scene.controls)):undefined;
@@ -680,6 +684,43 @@ export class VoiceBar{
    throw error;
   }finally{s.interrupting=false;}
  }
+ // Main-process only. A call does not supply a question, target name,
+ // screenshot, or approval through the panel's request schema.
+ async phoneTurn(target:Target,callId:string,interrupt:number,signal:AbortSignal){
+  signal.throwIfAborted();
+  const cancel=()=>this.close();
+  signal.addEventListener('abort',cancel,{once:true});
+  let timer:ReturnType<typeof setInterval>|undefined;
+  try{
+   const {stamp}=await this.inspect(target,true,undefined,true);
+   signal.throwIfAborted();
+   const {id}=await this.begin(target,stamp,true,{keepVolume:true,brief:true});
+   signal.throwIfAborted();
+   const s=this.current;
+   if(!s||!s.followFront||!s.computer)throw fail('assist_changed');
+   let beating=false;
+   timer=setInterval(()=>{
+    if(beating)return;
+    beating=true;
+    void this.invoke(target,{action:'heartbeat',id}).catch(cancel).finally(()=>{beating=false;});
+   },850).unref();
+   const result=await this.remote(s,'phoneTranscript',{callId,interrupt});
+   this.check(s);signal.throwIfAborted();
+   if(!result.controlId||!result.question||!['application','screen'].includes(result.kind))throw fail('assist_invalid');
+   const speech=s.speech={ended:true};
+   await this.bindFront(s,speech);
+   this.check(s);signal.throwIfAborted();
+   s.instruction={question:result.question,controlId:result.controlId,clip:callId,sequence:1};
+   const reply=await this.draft(s,1,result.question,result.kind);
+   signal.throwIfAborted();
+   if(!('answer' in reply)||!reply.answer?.suggestion)throw fail('assist_model');
+   return reply.answer.suggestion;
+  }finally{
+   clearInterval(timer);
+   signal.removeEventListener('abort',cancel);
+   await this.stop().catch(()=>{});
+  }
+ }
  async invoke(target:Target,raw:unknown){
   const parsed=request.safeParse(raw);
   if(!parsed.success)throw fail('assist_invalid');
@@ -713,7 +754,8 @@ export class VoiceBar{
     if(!s.computer)throw fail('assist_invalid');
     if(input.action==='speechStart'){
      s.prewarm?.invalidate('stopped');
-     void this.events?.audioDucking?.duck().catch(()=>{});
+     // The loudspeaker can be the chosen speech source for this session.
+     if(!s.keepVolume)void this.events?.audioDucking?.duck().catch(()=>{});
      s.speech={ended:false};
      s.computer.clearGuide();
      s.timing?.start(s.media);
@@ -759,7 +801,19 @@ export class VoiceBar{
     if(!s.computer||!s.turn||s.sequence!==input.sequence||s.turn.hold||s.stream||s.interrupting)throw fail('assist_stale');
     s.turn.hold={release:s.computer.hold(input.sequence),started:false};
     return ok;
-   case 'audio':return this.audio(s,input.packet,input.tentative);
+   case 'audio':{
+    const speech=s.speech;
+    try{return await this.audio(s,input.packet,input.tentative);}
+    catch(error){
+     // Pre-draft failures have no planner sequence. Keeping this row
+     // unnumbered leaves the next real operation's metrics intact.
+     if(this.current===s&&speech===s.speech&&!s.turn&&!input.tentative&&!s.interrupting&&
+        !(error instanceof Error&&error.message==='assist_cancelled')){
+      this.events?.performance?.record({failed:1,failureKind:voiceFailureKind(input.packet.action,error)});
+     }
+     throw error;
+    }
+   }
    case 'draft':return this.draft(s,input.sequence,input.question);
    case 'interrupt':return this.interrupt(s,input.sequence);
    case 'accept':

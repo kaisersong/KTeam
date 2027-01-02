@@ -54,10 +54,10 @@ test('顶部语音条只在点选起草后直接听写，开启中可取消，�
     signal=s;receive=feed;
    }
   });
-  await dom.mount(createElement(VoiceStrip,{target:{roomId:'r',name:'助理',botId:'bot'},screen:()=>actions.push('screen')}));
+  await dom.mount(createElement(VoiceStrip,{target:{roomId:'r',name:'助理',botId:'bot'}}));
   assert.equal(actions.length,0);
   assert.doesNotMatch(dom.markup(),/转写|录音|草稿|<select/);
-  for(const action of ['开启语音协作','只起草，不操作窗口','固定窗口看屏并操作','选择窗口协作','关闭语音条']){
+  for(const action of ['开启语音协作','只起草，不操作窗口','语音选项','关闭语音条']){
    assert.ok(dom.markup().includes('role="tooltip">'+action+'<'));
   }
   await dom.click('只起草');
@@ -82,50 +82,40 @@ test('顶部语音条只在点选起草后直接听写，开启中可取消，�
   await act(async()=>toggle());
   assert.equal((signal as AbortSignal|undefined)?.aborted,true);
   assert.equal(actions.includes('audio'),false);
-  assert.equal(actions.includes('screen'),false);
-  await dom.click('选择窗口');
-  assert.equal(actions.at(-1),'screen');
+  assert.doesNotMatch(dom.markup(),/固定窗口|选择窗口|窗口预览|<select/);
   await dom.click('关闭语音条');
   assert.equal(actions.at(-1),'close');
  });
 });
 
-// The tiny click fixture has one private Element prototype per document.
-function supportSelect(){
- Object.defineProperty(Object.getPrototypeOf(document.createElement('select')),'options',{get(){return this.childNodes;}});
-}
-
-function elementProps(tag:'img'|'select'|'input',label?:string){
+function optionProps(label:string){
  const queue=[document.body as HTMLElement];
  for(const item of queue){
-  if(item.localName===tag&&(!label||item.parentNode?.textContent?.includes(label))){
+  if(item.localName==='input'&&item.parentNode?.textContent?.includes(label)){
    const props=Object.keys(item).find(key=>key.startsWith('__reactProps'));
    assert.ok(props);
    return (item as any)[props];
   }
   queue.push(...Array.from(item.childNodes) as HTMLElement[]);
  }
- assert.fail('missing '+tag);
-}
-async function previewEvent(event:'onLoad'|'onError'){
- await act(async()=>{elementProps('img')[event]();});
+ assert.fail('missing '+label);
 }
 
 const target={roomId:'r',name:'同事',botId:'b'};
-const destination={stamp:'stamp',model:'vision',provider:'https://image.test',asr:'https://speech.test',streaming:false,
- control:{windows:[{id:'window-1',label:'清单'}],windowId:'window-1',preview:{png:'abcd',width:400,height:320}}};
+const destination={stamp:'stamp',model:'vision',provider:'https://image.test',asr:'https://speech.test',streaming:false,followFront:true};
 
-test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停止和取消后均须重新开启',async t=>{
+test('听取电脑声音仅影响本次收音和外放音量，启动失败、停止和取消后均须重新开启',async t=>{
  const VoiceStrip=await loadStrip(t);
  const sessions:{mode:string;hearComputer:boolean;signal:AbortSignal}[]=[];
  const begins:unknown[]=[];
  await withClickDom(async dom=>{
-  supportSelect();
-  const windows=[...destination.control.windows,{id:'window-2',label:'日程'}];
   Object.assign(window,{
    pointAssist:{onToggle:()=>()=>{},voiceBar:async(input:any)=>{
-    if(input.action==='inspect')return {...destination,control:input.control?
-     {...destination.control,windows,windowId:input.windowId??'window-1'}:undefined};
+    if(input.action==='inspect'){
+     assert.equal(input.windowId,undefined);
+     assert.equal(input.followFront,input.control);
+     return {...destination,followFront:input.followFront};
+    }
     if(input.action==='begin'){begins.push(input);return {id:'live'};}
     return {ok:true};
    }},
@@ -141,17 +131,15 @@ test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停�
    await dom.click('听取电脑声音');
    assert.match(dom.markup(),/role="switch"[^>]*aria-checked="true"/);
   };
-  await dom.click('看屏并操作');
+  await dom.click('语音选项');
   assert.match(dom.markup(),/仅本次。只用麦克风，开启后外放可能触发操作/);
-  await previewEvent('onLoad');await enable();
-  await act(async()=>elementProps('select').onChange({target:{value:'window-2'}}));
-  off();
-  await dom.click('确认并开始看屏操作');
+  await enable();await dom.click('取消开启');
+  await dom.click('语音选项');off();
   assert.equal(begins.length,0);assert.equal(sessions.length,0);
-  await previewEvent('onLoad');await enable();await dom.click('确认并开始看屏操作');
+  await enable();await dom.click('应用并继续聆听');
   assert.match(dom.markup(),/当前麦克风无法按所选方式处理电脑声音，请检查声音设置或更换麦克风/);
-  await dom.click('看屏并操作');off();
-  await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
+  await dom.click('语音选项');off();
+  await dom.click('应用并继续聆听');
   await dom.click('停止语音');
   await dom.click('只起草');await dom.click('语音选项');await enable();
   assert.match(dom.markup(),/外放可能写入草稿/);
@@ -164,11 +152,12 @@ test('听取电脑声音仅影响本次麦克风，换窗、启动失败、停�
    ['conversation',true,true],['conversation',false,true],
   ]);
   const begin={action:'begin',confirmed:true,stamp:'stamp'};
-  assert.deepEqual(begins,[{...begin,control:true,quickNavigation:true},{...begin,control:true,quickNavigation:true},begin,begin,begin,begin]);
+  assert.deepEqual(begins,[{...begin,keepVolume:true,control:true,quickNavigation:true},
+   {...begin,control:true,quickNavigation:true},begin,begin,{...begin,keepVolume:true},begin]);
  });
 });
 
-test('看屏入口展示窗口预览和去向，确认后才开麦，单次确认绑定本轮，改口和停止撤销旧按钮',async t=>{
+test('当前窗口选项展示去向，应用后才开麦，单次确认绑定本轮，改口和停止撤销旧按钮',async t=>{
  const VoiceStrip=await loadStrip(t);
  t.mock.timers.enable({apis:['setInterval']});
  const actions:any[]=[];
@@ -176,7 +165,6 @@ test('看屏入口展示窗口预览和去向，确认后才开麦，单次确�
  let progress:any;
  const replies=new Map<number,(response:unknown)=>void>();
  await withClickDom(async dom=>{
-  supportSelect();
   const beat=()=>act(async()=>{t.mock.timers.tick(750);});
   const say=()=>act(async()=>{
    for(let i=0;i<45;i++)receive(new Int16Array(320).fill(i<12?1500:0));
@@ -188,7 +176,7 @@ test('看屏入口展示窗口预览和去向，确认后才开麦，单次确�
      actions.push(input);
      if(input.action==='inspect')return destination;
      if(input.action==='begin')return {id:'run'};
-     if(input.action==='heartbeat')return {ok:true,progress};
+     if(input.action==='heartbeat')return {ok:true,progress,windowLabel:progress?.message==='正在启动应用'?'清单':'计算器'};
      if(input.action==='audio')return {text:'切换到概览'};
      if(input.action==='draft')return new Promise(resolve=>replies.set(input.sequence,resolve));
      return {ok:true};
@@ -198,21 +186,18 @@ test('看屏入口展示窗口预览和去向，确认后才开麦，单次确�
   });
   await dom.mount(createElement(VoiceStrip,{target}));
   assert.equal(actions.length,0);
-  await dom.click('看屏并操作');
-  assert.deepEqual(actions,[{action:'inspect',control:true}]);
-  assert.match(dom.markup(),/清单的窗口预览/);assert.match(dom.markup(),/data:image\/png;base64,abcd/);
+  await dom.click('语音选项');
+  assert.deepEqual(actions,[{action:'inspect',control:true,followFront:true}]);
+  assert.doesNotMatch(dom.markup(),/固定窗口|选择窗口|窗口预览|<select|data:image/);
   assert.match(dom.markup(),/speech.test/);assert.match(dom.markup(),/image.test/);
   assert.match(dom.markup(),/6 步/);
   assert.equal(capture,undefined);
-  await dom.click('确认并开始看屏操作');
-  assert.equal(actions.length,1);
-  await previewEvent('onLoad');
-  await dom.click('确认并开始看屏操作');
+  await dom.click('应用并继续聆听');
   assert.deepEqual(actions.at(-1),{action:'begin',stamp:'stamp',confirmed:true,control:true,quickNavigation:true});
   assert.doesNotMatch(dom.markup(),/data:image/);
   await say();
   assert.match(dom.markup(),/正在查看窗口/);
-  assert.match(dom.markup(),/清单/);
+  assert.match(dom.markup(),/当前窗口/);
   assert.match(dom.markup(),/停止当前操作/);
   progress={sequence:1,step:1,message:'正在检查',approval:{id:'one',label:'点击概览'}};
   await beat();
@@ -257,7 +242,6 @@ test('看屏执行时展示具体动作、完成后标明已核对，停止按�
  let receive!:(pcm:Int16Array)=>void,progress:any,capture:AbortSignal|undefined;
  const replies=new Map<number,(response:unknown)=>void>();
  await withClickDom(async dom=>{
-  supportSelect();
   const beat=()=>act(async()=>{t.mock.timers.tick(750);});
   const say=()=>act(async()=>{
    for(let i=0;i<45;i++)receive(new Int16Array(320).fill(i<12?1500:0));
@@ -269,7 +253,7 @@ test('看屏执行时展示具体动作、完成后标明已核对，停止按�
      actions.push(input);
      if(input.action==='inspect')return destination;
      if(input.action==='begin')return {id:'run'};
-     if(input.action==='heartbeat')return {ok:true,progress};
+     if(input.action==='heartbeat')return {ok:true,progress,windowLabel:progress?.message==='正在启动应用'?'清单':'计算器'};
      if(input.action==='audio')return {text:'打开计算器'};
      if(input.action==='draft')return new Promise(resolve=>replies.set(input.sequence,resolve));
      return {ok:true};
@@ -278,18 +262,18 @@ test('看屏执行时展示具体动作、完成后标明已核对，停止按�
    capture:async(signal:AbortSignal,feed:typeof receive)=>{capture=signal;receive=feed;}
   });
   await dom.mount(createElement(VoiceStrip,{target}));
-  await dom.click('看屏并操作');await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
+  await dom.click('开启语音协作');
   await say();
-  assert.match(dom.markup(),/清单/);
+  assert.match(dom.markup(),/当前窗口/);
   assert.match(dom.markup(),/停止当前操作/);
   assert.match(dom.markup(),/>停止</);
   progress={sequence:1,step:1,message:'正在启动应用'};
   await beat();
-  assert.match(dom.markup(),/正在启动应用/);
+  assert.match(dom.markup(),/清单.*正在启动应用/);
   progress={sequence:1,step:1,message:'点击「计算器」'};
   await beat();
   assert.match(dom.markup(),/正在点击 计算器/);
-  assert.match(dom.markup(),/清单/);
+  assert.match(dom.markup(),/计算器.*正在点击/);
   progress={sequence:1,step:2,message:'向下滚动「内容」'};
   await beat();
   assert.match(dom.markup(),/正在向下滚动/);
@@ -314,40 +298,38 @@ test('看屏执行时展示具体动作、完成后标明已核对，停止按�
  });
 });
 
-test('没有可确认的预览时不开始操作，检查中取消后丢弃迟到的窗口，权限错误可跳转',async t=>{
+test('拒绝旧的固定窗口和缺失跟随授权的响应，检查中取消后丢弃迟到结果，权限错误可跳转',async t=>{
  const VoiceStrip=await loadStrip(t);
  let resolve!:(value:unknown)=>void,attempt=0;
  const actions:string[]=[];
  await withClickDom(async dom=>{
-  supportSelect();
   Object.assign(window,{pointAssist:{onToggle:()=>()=>{},voiceBar:async({action}:{action:string})=>{
    actions.push(action);
    if(action!=='inspect')return {ok:true};
    if(++attempt===1)return new Promise(r=>{resolve=r;});
-   if(attempt===2)return {...destination,control:{...destination.control,windowId:'',preview:undefined}};
-   if(attempt===3)return destination;
+   if(attempt===2)return {...destination,control:{windowId:'old',windows:[{id:'old',label:'清单'}],preview:{png:'abcd'}}};
+   if(attempt===3)return {...destination,followFront:undefined};
    if(attempt===4)throw Error('assist_control_blocked');
    if(attempt===5)throw Error('assist_effect_unknown');
    throw Error('assist_permission');
   }}});
   await dom.mount(createElement(VoiceStrip,{target,settings:(page:string)=>actions.push(page)}));
-  await dom.click('看屏并操作');await dom.click('取消开启');
+  await dom.click('开启语音协作');await dom.click('取消开启');
   await act(async()=>resolve(destination));
   assert.deepEqual(actions,['inspect','cancelBegin']);
   assert.doesNotMatch(dom.markup(),/清单|允许本次|确认并开始/);
-  await dom.click('看屏并操作');
-  assert.match(dom.markup(),/选择要操作的窗口/);
-  await dom.click('确认并开始看屏操作');
-  assert.equal(actions.includes('begin'),false);
-  await dom.click('取消开启');await dom.click('看屏并操作');
-  await previewEvent('onError');
-  assert.match(dom.markup(),/预览加载失败/);
-  await dom.click('确认并开始看屏操作');assert.equal(actions.includes('begin'),false);
-  await dom.click('取消开启');await dom.click('看屏并操作');
+  for(let n=0;n<2;n++){
+   await dom.click('开启语音协作');
+   assert.match(dom.markup(),/看屏操作暂不可用/);
+   assert.doesNotMatch(dom.markup(),/清单|<select|data:image|选择窗口/);
+   assert.deepEqual(actions.slice(-2),['inspect','cancelBegin']);
+   assert.equal(actions.includes('begin'),false);
+  }
+  await dom.click('开启语音协作');
   assert.match(dom.markup(),/这一步无法安全操作/);
-  await dom.click('看屏并操作');
+  await dom.click('开启语音协作');
   assert.match(dom.markup(),/没能确认这一步是否生效，已停止，请先核对窗口。/);
-  await dom.click('看屏并操作');
+  await dom.click('开启语音协作');
   assert.match(dom.markup(),/屏幕录制和辅助功能/);
   await dom.click('打开设置');
   assert.equal(actions.at(-1),'computer');
@@ -359,7 +341,6 @@ test('看屏模型异常时清空旧答案与审批，继续收音到下一句�
  let signal!:AbortSignal,receive!:(pcm:Int16Array)=>void;
  const calls:string[]=[];
  await withClickDom(async dom=>{
-  supportSelect();
   const say=()=>act(async()=>{
    for(let i=0;i<45;i++)receive(new Int16Array(320).fill(i<12?1500:0));
   });
@@ -385,7 +366,7 @@ test('看屏模型异常时清空旧答案与审批，继续收音到下一句�
    capture:async(s:AbortSignal,feed:typeof receive)=>{signal=s;receive=feed;}
   });
   await dom.mount(createElement(VoiceStrip,{target}));
-  await dom.click('看屏并操作');await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
+  await dom.click('开启语音协作');
   await say();assert.match(dom.markup(),/原来的回答/);
   await dom.click('复制结果');assert.match(dom.markup(),/复制失败/);
   for(const message of [/没能解析模型的回复，这一步未执行。请说出窗口里显示的完整名称/,/模型请求失败，本轮未能取得结果。请先核对窗口，再继续说/]){
@@ -428,7 +409,6 @@ test('转写按段保留全文，空终稿和新起音不抹去旧字，修订�
  const questions:string[]=[];
  let receive!:(pcm:Int16Array)=>void,segment=0,partial='';
  await withClickDom(async dom=>{
-  supportSelect();
   const feed=async(count:number,volume:number)=>act(async()=>{
    for(let i=0;i<count;i++)receive(new Int16Array(320).fill(volume));
   });
@@ -450,7 +430,7 @@ test('转写按段保留全文，空终稿和新起音不抹去旧字，修订�
    capture:async(_signal:AbortSignal,feed:typeof receive)=>{receive=feed;}
   });
   const open=async()=>{
-   await dom.click('看屏并操作');await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
+   await dom.click('开启语音协作');
   };
   await dom.mount(createElement(VoiceStrip,{target}));await open();
   partial=first;
@@ -459,7 +439,8 @@ test('转写按段保留全文，空终稿和新起音不抹去旧字，修订�
   assert.deepEqual(questions,[]);
   partial='';await feed(10,1200);assert.ok(dom.markup().includes(first));
   partial='临时片段';await feed(10,1200);assert.match(dom.markup(),/临时片段/);
-  await feed(80,0);assert.doesNotMatch(dom.markup(),/临时片段/);
+  await feed(80,0);assert.match(dom.markup(),/临时片段/);
+  await feed(12,0);assert.doesNotMatch(dom.markup(),/临时片段/);
   assert.equal(dom.markup().split(first).length,2);assert.match(dom.markup(),/新的终稿/);
   assert.deepEqual(questions,['新的终稿']);
   await dom.click('收起结果');assert.doesNotMatch(dom.markup(),/保留开头/);
@@ -476,7 +457,6 @@ test('插话在当前音频帧暂停派发并移除旧批准，不等心跳、�
  const calls:string[]=[];
  const pending={sequence:1,step:1,message:'待审',approval:{id:'one',label:'点击旧目标'}};
  await withClickDom(async dom=>{
-  supportSelect();
   let beat=0;
   Object.assign(window,{
    pointAssist:{
@@ -494,7 +474,7 @@ test('插话在当前音频帧暂停派发并移除旧批准，不等心跳、�
    capture:async(_signal:AbortSignal,feed:typeof receive)=>{receive=feed;}
   });
   await dom.mount(createElement(VoiceStrip,{target}));
-  await dom.click('看屏并操作');await previewEvent('onLoad');await dom.click('确认并开始看屏操作');
+  await dom.click('开启语音协作');
   await act(async()=>{for(let i=0;i<45;i++)receive(new Int16Array(320).fill(i<12?1400:0));});
   await act(async()=>{t.mock.timers.tick(750);});
   assert.match(dom.markup(),/允许本次/);
@@ -505,13 +485,13 @@ test('插话在当前音频帧暂停派发并移除旧批准，不等心跳、�
      const sec=(320*j+i)/16000,phase=2*Math.PI*(165*sec+280*sec*sec);
      return 1600*(Math.sin(phase)+.3*Math.sin(2*phase));
     }));
-    if(calls.at(-1)==='hold'){
+    if(calls.includes('hold')){
      assert.match(dom.markup(),/已暂停/);
      assert.doesNotMatch(dom.markup(),/允许本次|旧目标/);
      break;
     }
    }
-   assert.equal(calls.at(-1),'hold');
+   assert.deepEqual(calls.slice(-2),['hold','speechStart']);
    stale({ok:true,progress:pending});
   });
   assert.doesNotMatch(dom.markup(),/允许本次|旧目标/);
@@ -530,7 +510,7 @@ test('唤起即听并跟随前台，未说话不选窗，默认简单导航，�
     onToggle:(listener:()=>void)=>{toggle=listener;return ()=>{};},
     voiceBar:async(input:any)=>{
      actions.push(input);
-     if(input.action==='inspect')return {...destination,control:undefined,followFront:true,sampled:true,realtime:'vision'};
+     if(input.action==='inspect')return {...destination,followFront:true,sampled:true,realtime:'vision'};
      if(input.action==='begin')return {id:'bar'};
      return {ok:true};
     },
@@ -569,14 +549,14 @@ test('当前窗口选项重新打开时还原，切回操作和重建沿用，�
   let restored=false,available=true;
   Object.assign(window,{
    pointAssist:{onToggle:()=>()=>{},voiceBar:async(input:any)=>{
-    if(input.action==='inspect')return {...destination,control:undefined,followFront:input.followFront,
+    if(input.action==='inspect')return {...destination,followFront:input.followFront,
      realtime:available?'vision':undefined,windowOptions:input.followFront&&restored?saved:undefined};
     if(input.action==='begin'){starts.push(input);return {id:'run-'+starts.length};}
     return {ok:true};
    }},
    capture:async(_signal:AbortSignal,_feed:unknown,_fail:unknown,_mode:string,hear:boolean)=>{heard.push(hear);}
   });
-  const option=(label:string)=>elementProps('input',label);
+  const option=optionProps;
   const change=async(label:string,checked:boolean)=>act(async()=>option(label).onChange({currentTarget:{checked}}));
   const quick='展开侧边栏',realtime='说话时就把窗口画面发给模型',brief='优先简短回答';
   const expected={action:'begin',confirmed:true,control:true,stamp:'stamp',brief:true,realtime:true};
@@ -587,7 +567,7 @@ test('当前窗口选项重新打开时还原，切回操作和重建沿用，�
   await change(quick,false);await change(realtime,true);await change(brief,true);
   await dom.click('听取电脑声音');
   await dom.click('应用并继续聆听');
-  assert.deepEqual(starts.at(-1),expected);
+  assert.deepEqual(starts.at(-1),{...expected,keepVolume:true});
   assert.deepEqual(heard,[false,true]);
   restored=true;
   await dom.click('语音选项');
@@ -624,7 +604,7 @@ test('起草默认关闭，点一次切换并等待旧会话停止；失败、�
    addEventListener:events.addEventListener.bind(events),removeEventListener:events.removeEventListener.bind(events),
    pointAssist:{onToggle:()=>()=>{},voiceBar:async(input:any)=>{
     calls.push(input);
-    if(input.action==='inspect')return {...destination,control:undefined,followFront:input.followFront};
+    if(input.action==='inspect')return {...destination,followFront:input.followFront};
     if(input.action==='begin')return {id:'live'};
     if(input.action==='stop'){
      if(fail)throw Error('assist_busy');
@@ -676,7 +656,7 @@ test('切换起草和调整选项保留本次转写，新的收音不复用之�
   const questions:string[]=[];
   Object.assign(window,{
    pointAssist:{onToggle:()=>()=>{},voiceBar:async(input:any)=>{
-    if(input.action==='inspect')return {...destination,control:undefined,followFront:input.followFront};
+    if(input.action==='inspect')return {...destination,followFront:input.followFront};
     if(input.action==='begin')return {id:'run-'+(++opened)};
     if(input.action==='audio')return {text:questions.length?'第二句':'第一句'};
     if(input.action==='draft'){
@@ -716,7 +696,7 @@ test('唤起后的授权检查可取消，窗口权限不足时提示设置而�
     if(input.action==='inspect'){
      if(++step===1)return new Promise(r=>{resolve=r;});
      if(step===2)throw Error('assist_opt_in');
-     if(step===3)return {...destination,control:undefined};
+     if(step===3)return {...destination,followFront:undefined};
      if(step===4)throw Error('team_budget_exhausted');
      if(step===5)throw Error('voice_quota_exceeded');
      if(step===6)throw Error('assist_model_rate_limit');
@@ -734,7 +714,7 @@ test('唤起后的授权检查可取消，窗口权限不足时提示设置而�
   });
   await dom.mount(createElement(VoiceStrip,{target,autoStart:true}));
   await dom.click('取消开启');
-  await act(async()=>resolve({...destination,control:undefined,followFront:true}));
+  await act(async()=>resolve({...destination,followFront:true}));
   assert.deepEqual(calls,['inspect','cancelBegin']);
   await dom.click('开启语音');
   assert.match(dom.markup(),/语音操作当前窗口.*打开设置/);

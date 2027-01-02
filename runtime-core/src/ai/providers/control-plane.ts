@@ -97,15 +97,20 @@ export function resolveRuntimeModelBinding(rawConfig: ConfigInput, requestedMode
     reasoningEfforts: legacyCodingAlias ? [] : getSupportedModelReasoningEfforts({ providerId, providerType: providerConfig.type, protocol: providerConfig.protocol, wireModel, baseUrl: transport.baseUrl }),
   });
 
-  // The official endpoint still serves the 0910 alias with native vision.
-  // Keep saved model IDs and tool bindings intact, and leave custom gateways alone.
-  const officialDeepSeekPreview = providerId === 'deepseek'
-    && providerConfig.protocol === 'openai_legacy'
-    && wireModel === 'deepseek-v4.1-flash-expires-on-0910'
-    && isOfficialDeepSeekEndpoint(transport.baseUrl);
   const capabilities = modelEntry.capabilities
     ?? (legacyCodingAlias && catalogModel ? ['tools', 'thinking'] : catalogModel?.capabilities)
     ?? (providerConfig.type === 'first_party' ? providerProfile?.defaultModel.capabilities ?? [] : []);
+  // Older desktop imports recorded tools/thinking only. Never broaden a custom
+  // gateway, an explicit empty list, or a model with other capability flags.
+  const legacyFlags = modelEntry.capabilities === undefined || (Array.isArray(capabilities) && capabilities.length > 0
+    && capabilities.every((flag) => flag === 'tools' || flag === 'thinking'));
+  const flash = providerConfig.protocol === 'openai_legacy'
+    ? wireModel === 'deepseek-v4-flash'
+    : providerConfig.protocol === 'openai_responses'
+      && ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].includes(wireModel);
+  const preview = providerId === 'deepseek' && providerConfig.protocol === 'openai_legacy'
+    && wireModel === 'deepseek-v4.1-flash-expires-on-0910';
+  const officialFlash = (preview || flash) && legacyFlags && isOfficialDeepSeekEndpoint(transport.baseUrl);
 
   return {
     providerId,
@@ -116,7 +121,7 @@ export function resolveRuntimeModelBinding(rawConfig: ConfigInput, requestedMode
     apiKey: transport.apiKey,
     baseUrl: transport.baseUrl,
     headers: transport.headers,
-    capabilities: officialDeepSeekPreview && !capabilities.includes('image_in')
+    capabilities: officialFlash && !capabilities.includes('image_in')
       ? [...capabilities, 'image_in']
       : capabilities,
     ...(runtimeOptions ? { runtimeOptions } : {}),

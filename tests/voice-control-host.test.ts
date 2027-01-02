@@ -598,3 +598,18 @@ test('按角色询问时仅压缩无关控件，保留同类重名项、混合�
  for(const extra of [{results:['已核对']},{previous:{question:'有输入框吗？'}}])
   assert.equal(compact('按钮显示什么？',extra).length,4);
 });
+
+test('通话的应用口令不能降级为视觉操作，读图凭证不能领取动作或升级为点击',()=>{
+ const host=new VoiceControlSession();
+ const id=host.phone('打开云之家。','application');
+ assert.throws(()=>host.claim(step(id),0),/assist_stale/);
+ assert.throws(()=>host.claimReply(id,1,0),/assist_stale/);
+ assert.equal(host.claimApplication(id,1,0),'云之家');
+ assert.throws(()=>host.claimApplication(id,1,0),/assist_stale/);
+ const read=new VoiceControlSession(),image=read.phone('当前界面在做什么？','screen');
+ assert.throws(()=>read.claimApplication(image,1,0),/assist_stale/);
+ assert.throws(()=>read.claimConversation(image,1,0),/assist_stale/);
+ const turn=read.claim(step(image),0);
+ assert.equal(turn.readOnly,true);
+ assert.throws(()=>turn.finish(JSON.stringify(click)),/assist_control_protocol/);
+});

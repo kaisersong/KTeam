@@ -38,6 +38,12 @@ precondition(!Action.named("example",aliases:aliases))
 precondition(!Action.named("studio",aliases:["Example Studio"]))
 precondition(!Action.named("studio",aliases:["Studio Beta"]))
 precondition(!Action.named("studio",aliases:["Studios"]))
+let vendorApp = URL(fileURLWithPath:"/Applications/Vendor/Example.app",isDirectory:true)
+precondition(Action.runningLocation(vendorApp) && !Action.launchLocation(vendorApp))
+for path in ["/tmp/Example.app","/Applications/Other.app/Contents/Helper.app",
+             "/Applications/.Cache/Example.app","/Applications/Vendor/Example.tool"] {
+    precondition(!Action.runningLocation(URL(fileURLWithPath:path)))
+}
 
 // Out-of-order completion must preserve every copy, including duplicate
 // labels. A later inventory must see additions, removals and replacements.
@@ -73,6 +79,15 @@ func nameFailure(_ name:String,_ entries:[Action.Names],_ status:Status = .notFo
     } catch { precondition(error as? Status == status) }
 }
 let full = appName("星河青禾")
+for only:String? in [nil,"星河青禾"] {
+    let versions = Action.NameIndex([appName("星河青禾 V12"),full],only:only)
+    let base = try versions.match("星河青禾",inspect:false)
+    precondition(base.indices == [1] && base.fullName == nil)
+}
+let versioned = try match("星河青禾v12",in:[full,appName("星河青禾 V12")],inspect:false)
+precondition(versioned.indices == [1] && versioned.fullName == "星河青禾 V12")
+nameFailure("星河青禾",[appName("星河青禾 V12")])
+nameFailure("星河青禾v13",[full,appName("星河青禾 V12")])
 let pair = [full,Action.Names(file:"Example",declared:["Example","星河青禾"])]
 let exact = try match("青禾",in:pair + [appName("青禾")],inspect:true)
 precondition(exact.indices == [2] && !exact.suggestion && exact.fullName == nil)
@@ -196,7 +211,7 @@ precondition(Action.permissionAgent("com.apple.security.agent"))
 precondition(!Action.permissionAgent("org.example.app"))
 
 let first = Action.App(url:URL(fileURLWithPath:"/Applications/Example.app"),bundle:"org.example.app",signer:"A",hashes:["one"])
-let other = Action.App(url:URL(fileURLWithPath:"/Users/demo/Applications/Example.app"),bundle:first.bundle,signer:"A",hashes:["native","two"])
+let other = Action.App(url:FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Example.app"),bundle:first.bundle,signer:"A",hashes:["native","two"])
 let conflict = Action.App(url:other.url,bundle:first.bundle,signer:"B",hashes:["three"])
 let instances = [first,other]
 let current = Action.Instance(pid:42,app:other,stamp:"1.2-two",visible:true)
@@ -231,6 +246,10 @@ let cold = try Action.choose("example",instances,[],front:8)
 let running = try Action.choose("example",instances,[current],front:8)
 let already = try Action.choose("example",instances,[current],front:42)
 let restore = try Action.choose("example",instances,[hidden],front:42)
+let vendor = Action.App(url:vendorApp,bundle:first.bundle,signer:first.signer,hashes:["two"])
+let vendorProcess = Action.Instance(pid:42,app:vendor,stamp:"1.2-two",visible:false)
+let vendorPlan = try Action.choose("example",[vendor],[vendorProcess],front:8)
+precondition(vendorPlan.activateOnly)
 let replaced = try Action.choose("example",instances,[restarted],front:8)
 precondition(Set(exact.preview(cold).keys) == Set(["status","binding"]))
 precondition(Set(short.preview(running).keys) == Set(["status","binding","fullName"]))

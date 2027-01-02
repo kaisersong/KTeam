@@ -10,7 +10,7 @@ import {volcHeaders} from './voice.js';
 import {openVolcengine} from './voice-volcengine.js';
 
 type Socket=ReturnType<typeof openVolcengine>;
-type Tail={audio:Buffer[];preview?:{command:string;object:string};silence:number;sealed?:number;open:()=>Socket};
+type Tail={audio:Buffer[];preview?:{command:string;object:string};silence:number;voiced:number;resuming?:number;sealed?:number;open:(protectLead?:boolean)=>Socket};
 type Capture={id:string;revision:string;next:number;bytes:number;socket:Socket;personalWords:string[];tail?:Tail};
 function release(capture:Capture){
  const tail=capture.tail;
@@ -20,15 +20,26 @@ function release(capture:Capture){
 
 // The hint is not a transcript or an endpoint. Count only consecutive
 // quiet 20 ms PCM frames in the authenticated stream, even across packets.
-function quietBytes(bytes:Buffer,prior:number){
- if(bytes.length%640)return 0;
- let count=prior;
+function measurePause(tail:Tail,bytes:Buffer){
+ if(bytes.length%640){
+  tail.silence=0;tail.resuming=undefined;tail.voiced=Infinity;
+  return false;
+ }
+ let resumed=false;
  for(let i=0;i<bytes.length;i+=640){
   let energy=0;
   for(let j=i;j<i+640;j+=2)energy+=bytes.readInt16LE(j)**2;
-  count=energy<=320*240**2?count+640:0;
+  if(energy<=320*240**2){
+   tail.silence+=640;tail.resuming=undefined;
+   continue;
+  }
+  // A short leading word, a breath of at least 600 ms, then three
+  // consecutive voiced frames. A single noise spike cannot restart ASR.
+  if(tail.silence>=30*640&&tail.voiced>=5&&tail.voiced<=25)tail.resuming=0;
+  tail.silence=0;tail.voiced++;
+  if(tail.resuming!==undefined&&++tail.resuming===3)resumed=true;
  }
- return count;
+ return resumed;
 }
 
 // A partial can flag a truncated final, never supply the target. Only
@@ -51,7 +62,8 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
   return '';
  }
  const last=tail.silence;
- tail.silence=quietBytes(pcm,last);
+ const resumed=measurePause(tail,pcm);
+ const protectLead=resumed&&!final&&capture.bytes<=3*32000&&tail.sealed===undefined&&capture.socket.awaitingFirstWord;
  if(tail.sealed!==undefined){
   const partial=capture.socket.partial;
   if(quiet&&tail.silence===last+pcm.length){
@@ -61,11 +73,12 @@ function write(capture:Capture,pcm:Buffer,final:boolean,quiet:boolean){
    tail.audio.push(pcm);
    return partial;
   }
-  // Speech resumed. Replace the provisional recognition with the complete
-  // longer utterance, once, on the same pinned provider. No model request,
-  // control receipt, or user action was issued for the shorter clip.
+ }
+ if(tail.sealed!==undefined||protectLead){
+  // Both paths consume the same one-shot buffer. Retiring it also
+  // disables final-result recovery and any further socket replacement.
   capture.socket.close();
-  capture.socket=tail.open();
+  capture.socket=tail.open(protectLead);
   for(const bytes of tail.audio)capture.socket.write(bytes,false);
   release(capture);
  }else if(capture.bytes<=8*32000){
@@ -128,9 +141,9 @@ export class VoiceStream {
    if(revision!==await integrationRevision())throw new KTeamError('integration_changed',409);
    if(this.stopped||this.active)throw new KTeamError('voice_stream_busy',409);
    const id=randomUUID();
-   const open=()=>openVolcengine(profile,volcHeaders(profile),vocabulary);
+   const open=(protectLead=false)=>openVolcengine(profile,volcHeaders(profile),vocabulary,prepareFinal&&protectLead);
    const personalWords=Array.isArray(voice.personalWords)?voice.personalWords:[];
-   this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,open}:undefined};
+   this.active={id,revision,next:0,bytes:0,socket:open(),personalWords,tail:prepareFinal?{audio:[],silence:0,voiced:0,open}:undefined};
    this.resetTimeout(this.active);
    return {ok:true,id};
   }

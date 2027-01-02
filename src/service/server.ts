@@ -171,7 +171,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
   approvals.setDirectoryGroupProvider(scope=>groupDirectoryApproval(upstream,teamStore,scope));
   const peerExchanges=new PeerExchanges(upstream,teamStore);
   const coordinator=new TeamCoordinator(upstream,teamStore,owner.epoch,{catalog:modelCatalog,identity:id=>isNativeModel(id)?localAgents.identity(id):modelIdentity(id),boundIdentity:binding=>isNativeModel(binding.modelId)?localAgents.boundIdentity(binding):modelIdentity(binding.modelId)});
-  let voiceDuplex:Promise<VoiceDuplex>|undefined;
+  let voiceDuplex:Promise<VoiceDuplex>|undefined,activeDuplex:VoiceDuplex|undefined;
   const groupMembers=new GroupMembers(upstream,teamStore);
   const teamRoles = new TeamRoles(upstream,teamStore,undefined,localAgents);
   const noteRecords=new AssistNoteRecords(conversations,upstream,teamStore);
@@ -188,7 +188,8 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite);
   const aimpCollaboration=new AimpCollaboration(options.root,aimpNetwork,createAimpAssistantTurn(teamStore,localAgents,automation.assistant),
     ()=>isAssistantAvailable(teamStore),changes.upstreamWrite,Date.now,insights);
-  const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id));
+  const screenAssist:ScreenAssistHost=new ScreenAssistHost(upstream,teamStore,coordinator,id=>assistWrites.cancelAssist(id),undefined,
+    (id,turn,target,revision)=>activeDuplex?.consumeTranscript(id,turn,target,revision));
   const assistWrites:AssistWrites=new AssistWrites(noteRecords,teamStore,(id,room)=>screenAssist.canAppend(id,room));
   const dailyWork=new AssistantDaily(teamStore,new AssistantDailySources(mailConnectors,enterpriseConnectors),()=>automation.assistant.identity()?.roomId,Date.now,()=>automation.assistant.verifyDailyScope(),dailyBriefPublisher(upstream,teamStore,coordinator,()=>automation.assistant.identity(),owner.epoch),createEvidenceLinker(teamStore,()=>automation.assistant.identity(),systemOneChoice),
     new AssistantInboxTriage(teamStore,()=>automation.assistant.identity(),account=>ontology.communication(account)));
@@ -579,7 +580,7 @@ export async function startHost(options: { root: string; upstream: UpstreamOptio
           voiceDuplex??=Promise.all([import('./voice-duplex.js'),import('./voice-context.js')])
             .then(([{VoiceDuplex},{loadVoiceContext}])=>new VoiceDuplex((roomId,botId)=>loadVoiceContext(upstream,teamStore,coordinator,roomId,botId)))
             .catch(error=>{voiceDuplex=undefined;throw error;});
-          const duplex=await voiceDuplex;
+          const duplex=activeDuplex=await voiceDuplex;
           if(hostClosing)throw new KTeamError('host_closing',503);
           return send(res,200,await duplex.handle(input));
         }

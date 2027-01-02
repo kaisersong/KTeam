@@ -39,11 +39,13 @@ export function localIdentity() {
 
 export function verifyLocalTeam(app, team) {
   if (!/^[A-Z0-9]{10}$/.test(team)) throw Error('local_mac_invalid_team');
+  const tiles = join(app, 'Contents/Resources/voice-tiles.node');
   for (const [path, id] of [
     [app, 'com.kteam.desktop'],
     [join(app, 'Contents/Helpers/KTeamPoint'), 'KTeamPoint'],
     [join(app, 'Contents/Helpers/KTeam Mac Connector.app'), 'com.kteam.desktop.mac-personal'],
     [join(app, 'Contents/Resources/voice-disclosure.node'), null],
+    ...(existsSync(tiles) || process.env.KTEAM_BLOOD_TILES === '1' ? [[tiles, null]] : []),
   ]) {
     const requirement = (id ? 'identifier "' + id + '" and ' : '') +
       'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "' + team + '"';

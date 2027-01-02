@@ -5,11 +5,11 @@ import {voiceBarTurns,type VoiceBarState} from '../desktop/renderer/src/voice-ba
 
 type Request=Parameters<typeof voiceBarTurns>[0]['request'];
 type Input=Parameters<Request>[0];
-function session(handle:(input:Input)=>ReturnType<Request>|undefined,streaming=true){
+function session(handle:(input:Input)=>ReturnType<Request>|undefined,streaming=true,hearComputer=false){
  const controller=new AbortController(),actions:Input[]=[],errors:unknown[]=[],edges:string[]=[],states:VoiceBarState[]=[];
  let stream=0;
  const quiet:number[]=[],ends:number[]=[],kinds:(string|undefined)[]=[];
- const turns=voiceBarTurns({signal:controller.signal,control:true,streaming,
+ const turns=voiceBarTurns({signal:controller.signal,control:true,streaming,hearComputer,
   update:state=>states.push(state),fail:e=>errors.push(e),
   onSpeechStart:()=>edges.push('start'),onSpeechQuiet:()=>quiet.push(edges.length),
   onSpeechEnd:(ms,kind)=>{ends.push(ms);kinds.push(kind);edges.push('end');},
@@ -116,7 +116,7 @@ test('短候选静音后保留有限的噪声估计，相同弱声不再暂停�
     return amplitude*(Math.sin(phase)+.3*Math.sin(2*phase));
    }));
   }
-  speak(22,2600);await s.feed(65,0);
+  speak(22,2600);await s.feed(90,0);
   speak(4,600);await s.feed(65,0);
   assert.deepEqual(s.model(),['draft','hold']);assert.equal(s.states.at(-1)?.phase,'acting');
   speak(4,600);await s.feed(65,0);
@@ -150,8 +150,8 @@ test('真实静音达到 80 毫秒只预取一次，续说再静音可重新预�
   await s.feed(38,0);assert.deepEqual(s.quiet,[1]);assert.deepEqual(s.ends,[]);
   await s.feed(30,1050);await s.feed(13,0);assert.deepEqual(s.quiet,[1,1]);
   await s.feed(120,0);assert.deepEqual(s.quiet,[1,1]);assert.deepEqual(s.ends,[1300]);
-  await s.feed(10,900);await s.feed(40,0);assert.deepEqual(s.ends,[1300,660]);
-  assert.deepEqual(s.kinds,['default','default']);
+  await s.feed(10,900);await s.feed(90,0);assert.deepEqual(s.ends,[1300,streaming?1800:660]);
+  assert.deepEqual(s.kinds,['default',streaming?'open':'default']);
   assert.deepEqual(s.quiet,[1,1,3]);assert.deepEqual(s.errors,[]);s.controller.abort();
  }
  const controller=new AbortController(),ends:number[]=[];
@@ -724,4 +724,92 @@ test('反向口令等待第二个控件完整出现，半个名称不提前封�
   s.controller.abort();
   assert.deepEqual(s.errors,[]);
  }
+});
+
+test('完整中文指令增长且在停声后保持稳定才提前收尾，终稿是唯一可派发文本',async()=>{
+ for(const [prefix,text,ms] of [
+  ['打开','打开云之家。',320],['我现在打开','我现在打开的是什么界面？在干嘛？',460],
+  ['打开','打开计算器',320],['现在','现在几点了？',460],
+  ['请在当前输入框里输入','请在当前输入框里输入明天上午开会',840],
+  ['请在当前输入框里输入明天上午','请在当前输入框里输入，明天上午开会',840],
+  ['请在当前输入框里输入明天上午','请在当前输入框里输入，明天，上午开会',1800],
+  ['打开','打开计算器然后输入金额',1300],['打开','打开计算器吗',1300],
+  ['在输入框里输入','在输入框里输入账号和密码',1800],
+  ['请在当前输入框里输入','请在当前输入框里输入明天上午',1800],
+ ] as const){
+  let partial:string=prefix,finish!:(reply:{text:string})=>void;
+  const pending=new Promise<{text:string}>(resolve=>{finish=resolve;});
+  const s=session(input=>{
+   if(input.action!=='audio')return;
+   if(input.packet.action==='audio')return Promise.resolve({text:partial});
+   if(input.packet.action==='finish')return pending;
+  });
+  await s.feed(40,940);partial=text;await s.feed(10,920);
+  await s.feed(ms/20-1,0);
+  assert.deepEqual(s.ends,[],text);
+  await s.feed(1,0);
+  assert.deepEqual(s.ends,[ms],text);
+  assert.deepEqual(s.model(),[]);
+  finish({text:'不要操作'});await flush();
+  assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:'不要操作'}]);
+  assert.equal(s.packets().filter(p=>p.action==='finish').length,1);
+  assert.deepEqual(s.errors,[]);
+  s.controller.abort();
+ }
+});
+
+test('短句断点不跨改口、撤回或新一轮发声，取消后不重放',async()=>{
+ for(const mode of ['revised','empty','resume']){
+  let text='打开';
+  const s=session(a=>a.action==='audio'&&a.packet.action==='audio'?Promise.resolve({text}):undefined);
+  await s.feed(40,940);text='打开计算器';await s.feed(10,920);await s.feed(6,0);
+  if(mode==='resume')await s.feed(10,900);
+  else{text=mode==='empty'?'':'打开日历';await s.feed(5,0);text='打开计算器';}
+  await s.feed(21,0);assert.deepEqual(s.ends,[],mode);s.controller.abort();
+  await s.feed(65,0);assert.deepEqual(s.model(),[]);
+  assert.equal(s.packets().filter(p=>p.action==='finish').length,0);
+ }
+});
+
+test('短起音尚无转写、短语或听写对象在一秒半后续说，保留一条完整终稿',async()=>{
+ for(const [prefix,content] of [['','她们想去看电影'],['今天上午','今天上午会议结束了'],['请在当前输入框里输入这是一段','请在当前输入框里输入这是一段演示用文字']]){
+  let text=prefix;
+  const s=session(input=>input.action==='audio'&&['audio','finish'].includes(input.packet.action)?Promise.resolve({text}):undefined);
+  await s.feed(prefix?46:15,1400);await s.feed(75,0);
+  assert.deepEqual(s.ends,[]);assert.deepEqual(s.model(),[]);
+  text=content;
+  await s.feed(48,1300);await s.feed(100,0);
+  assert.deepEqual(s.edges,['start','end']);
+  assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:content}]);
+  s.controller.abort();
+ }
+});
+
+test('问屏时在两个问题中间换气，只在第二个完整问题稳定后提前断句',async()=>{
+ let text='我现在打开的是什么界面';
+ const s=session(a=>a.action==='audio'&&['audio','finish'].includes(a.packet.action)?Promise.resolve({text}):undefined);
+ await s.feed(55,1250);await s.feed(26,0);
+ assert.deepEqual(s.ends,[]);
+ await s.feed(10,1200);text+='？在干嘛？';await s.feed(10,1200);
+ await s.feed(22,0);assert.deepEqual(s.ends,[]);
+ await s.feed(1,0);assert.deepEqual(s.ends,[460]);
+ assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:text}]);
+ s.controller.abort();
+});
+
+test('外放收音允许低音量首尾跨过长停顿，不在续说前提交半句',async()=>{
+ let text='请在当前输入框里输入今年上半年';
+ const s=session(a=>a.action==='audio'&&['audio','finish'].includes(a.packet.action)?Promise.resolve({text}):undefined,true,true);
+ const speak=async()=>{
+  for(let j=0;j<45;j++){
+   s.receive(Int16Array.from({length:320},(_,i)=>2500*Math.sin((320*j+i)*2*Math.PI/43)));
+   if(j%5===4)await flush();
+  }
+ };
+ await speak();await s.feed(102,0);
+ assert.deepEqual(s.ends,[]);
+ text+='的销售情况';await speak();await s.feed(115,0);
+ assert.deepEqual(s.edges,['start','end']);
+ assert.deepEqual(s.actions.filter(a=>a.action==='draft'),[{action:'draft',sequence:1,question:text}]);
+ s.controller.abort();
 });
