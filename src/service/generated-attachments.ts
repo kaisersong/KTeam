@@ -21,14 +21,24 @@ function referencesFile(reply:string,path:string){
  });
 }
 
-/** Only a current, same-run file receipt can publish a copy into the Room. */
+// The broker measures UTF-16 units after group prefixes are added. Only the
+// actual outbound body may become a text attachment, never a model-supplied path.
+export function roomReply(text:string){
+ if(text.length<=32768)return {text};
+ const data=Buffer.from(text);
+ if(data.length>4*1024*1024)throw new KTeamError('library_file_too_large',413);
+ const name='完整答复-'+hash(data).slice(0,12)+'.md';
+ return {text:'本次答复超过单条消息上限，全文见附件「'+name+'」。',document:{name,data}};
+}
+
+/** Files on disk still require a same-run receipt. */
 export async function publishGeneratedAttachments(input:{
  upstream:Upstreams;store:TeamStore;conversations:ConversationService;jobId:string;roomId:string;botId:string;
- replyMessageId:string;replyText:string;admission:Record<string,unknown>;guard:()=>Promise<number|undefined>;
+ replyMessageId:string;replyText:string;document?:{name:string;data:Buffer};admission:Record<string,unknown>;guard:()=>Promise<number|undefined>;
 }){
  const {upstream,store,conversations,jobId,roomId,botId,replyMessageId,replyText,admission,guard}=input;
  const delivered:{ref:string;version:number;sha256:string;media_type:string}[]=[];
- const normalizedReply=replyText.replaceAll('\\','/');
+ const normalizedReply=(input.document?.data.toString('utf8')??replyText).replaceAll('\\','/');
  const candidates=store.generatedFilesForJob(roomId,jobId).filter(record=>record.botId===botId)
   .flatMap(record=>{
    const receipt=store.generatedFilesForTool(roomId,String(record.id))[0];
@@ -38,17 +48,22 @@ export async function publishGeneratedAttachments(input:{
    const path=file.path.replaceAll('\\','/');
    return referencesFile(normalizedReply,path)||renderers.has(receipt.facts.toolName)?[String(record.id)]:[];
   });
- if(!candidates.length)return delivered;
+ const document=input.document;
+ if(!candidates.length&&!document)return delivered;
  const capabilities=await upstream.aimp(roomId,'status').then(result=>result.capabilities as string[]|undefined).catch(()=>undefined);
- if(!capabilities?.includes('room-artifact-reply-v1'))return delivered;
+ if(!capabilities?.includes('room-artifact-reply-v1')){
+  if(document)throw new KTeamError('aimp_artifact_verification_failed',409);
+  return delivered;
+ }
 
  const sentFileIds=new Set<string>();
- for(const toolCallId of candidates.slice(0,8)){
+ for(const toolCallId of (document?[null,...candidates]:candidates).slice(0,8)){
+  if(toolCallId!==null&&document&&!delivered.length)break;
   try{
    const importRevision=await guard();
    if(importRevision===undefined)break;
    await upstream.aimp(roomId,'execution-check',admission);
-   const {name,data}=generatedFileBytes(store,roomId,toolCallId);
+   const {name,data}=toolCallId===null?document!:generatedFileBytes(store,roomId,toolCallId);
    const imported=await conversations.importFile(roomId,{name,data:data.toString('base64')},importRevision);
    const file=imported.file as MessageAttachment;
    if(file?.name!==name||file?.sha256!==hash(data)||file.bytes!==data.length||sentFileIds.has(file.fileId))continue;
@@ -69,7 +84,8 @@ export async function publishGeneratedAttachments(input:{
     sentFileIds.add(file.fileId);
     delivered.push({ref:`message://${roomId}/${message.messageId}`,version:1,sha256:hash(message.text),media_type:'text/plain'});
    }
-  }catch{/* The original reply and file receipts stay available. Unknown sends are observed only. */}
+  }catch(error){if(toolCallId===null)throw error;/* The original reply and file receipts stay available. Unknown sends are observed only. */}
  }
+ if(document&&!delivered.length)throw new KTeamError('aimp_artifact_verification_failed',409);
  return delivered;
 }
